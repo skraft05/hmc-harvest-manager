@@ -12,9 +12,22 @@ The previous feed, `https://filebin.net/hmc-kfd-updates`, is expired (HTTP 404).
 
 A Mac update is a non-draft, non-prerelease release whose tag is a version (`v0.2.0`) and whose assets include a Mac `.zip` or `.dmg`. `electron-builder.yml` publishes those assets, including `latest-mac.yml`, to GitHub Releases.
 
+The one-time Mac install is the 0.1.0 reboot package:
+
+https://github.com/skraft05/hmc-harvest-manager/releases/download/v0.1.0/HMC-Harvest-Manager-0.1.0-mac.zip
+
+Unzip it, move `HMC Harvest Manager.app` to Applications, then clear the download quarantine once:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/HMC Harvest Manager.app"
+```
+
+Open the app. It checks this repository’s GitHub Releases and shows the confirmed TSP743II sample-label settings. Node for Apple silicon and Intel is inside the app. A newer release with a higher version tag and a Mac `.zip` or `.dmg` shows a Download update button.
+
 ```bash
 npm test
 npm run check-updates
+npm run package:mac
 ```
 
 ## Star TSP743II sample label

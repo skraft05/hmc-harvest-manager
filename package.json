@@ -7,7 +7,8 @@
   "scripts": {
     "test": "node --test",
     "check-updates": "node scripts/check-updates.js",
-    "confirm-printer": "node scripts/confirm-printer.js"
+    "confirm-printer": "node scripts/confirm-printer.js",
+    "package:mac": "node scripts/build-reboot-package.js"
   },
   "engines": {
     "node": ">=20"
