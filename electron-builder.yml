@@ -1,0 +1,15 @@
+# Mac packages publish to GitHub Releases. Do not point publish.url at Filebin.
+appId: com.kraftfamilydairies.hmcharvestmanager
+productName: HMC Harvest Manager
+files:
+  - src/**/*
+  - package.json
+mac:
+  category: public.app-category.business
+  target:
+    - zip
+    - dmg
+publish:
+  provider: github
+  owner: skraft05
+  repo: hmc-harvest-manager
