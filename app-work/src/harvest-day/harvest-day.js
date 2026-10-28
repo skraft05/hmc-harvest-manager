@@ -1,7 +1,10 @@
 /**
  * Harvest Day screen.
- * Packing, cover, inoculant, labour, and electricity follow figuring.cjs,
- * the same formulas as the HMC PGCIL screen. Every matched load is paid.
+ * Packing, cover, inoculant, and labour follow figuring.cjs, the same
+ * formulas as the HMC PGCIL screen. These silage commodities do not use
+ * electricity, and loader and mill operators stay on the HMC sheet.
+ * Plastics, oxygen barrier, and inoculant models are saved once and chosen
+ * per commodity. Every matched load is paid.
  */
 
 const F = window.HmcFiguring
@@ -18,6 +21,7 @@ const state = {
   holds: {},
   excluded: {},
   programs: {},
+  parts: { covers: [], barriers: [], inoculants: [] },
   fields: [],
   pileScales: [],
   routeNote: '',
@@ -46,10 +50,27 @@ function profileId() {
   return document.querySelector('#profile').value
 }
 
-function activeProgram() {
-  const id = profileId()
-  if (!state.programs[id]) state.programs[id] = F.defaultSilageProgram()
-  return state.programs[id]
+function commodityId() {
+  const select = document.querySelector('#pgcil-commodity')
+  return select && select.value ? select.value : profileId()
+}
+
+function programFor(id) {
+  if (!state.programs[id]) {
+    state.programs[id] = id === 'hmc' ? F.defaultHmcPgcil() : F.defaultSilageProgram()
+  }
+  const program = state.programs[id]
+  if (!program.labourDetail) program.labourDetail = {}
+  program.labourDetail.roles = id === 'hmc' ? F.ensureHmcRoles(program.labourDetail.roles) : F.silageRoles(program.labourDetail.roles)
+  return program
+}
+
+function pricingProgram() {
+  return programFor(commodityId())
+}
+
+function harvestProgram() {
+  return programFor(profileId())
 }
 
 function yearOf(load) {
@@ -149,7 +170,7 @@ function rebuild() {
 }
 
 function sheetProgram() {
-  const program = F.normalizeProgram(activeProgram())
+  const program = F.normalizeProgram(harvestProgram())
   if (program.labourDetail.useActualCampaign) {
     program.campaign = { ...program.campaign, ...F.campaignFromLines(state.lines) }
   }
@@ -259,7 +280,7 @@ function equipBlock(title, hint, path, eq) {
        <label class="field">Salvage value $${numInput(`${path}.salvageValue`, eq.salvageValue, '1')}</label>
        <label class="field">Expected life (years)${numInput(`${path}.expectedLifeYears`, eq.expectedLifeYears, '0.1')}</label>
        <label class="field">Annual hours of use${numInput(`${path}.annualHoursOfUse`, eq.annualHoursOfUse, '1')}</label>
-       <label class="field">Depreciation $/hour<input readonly value="${F.depreciationPerHour(eq).toFixed(2)}" /></label>`
+       <label class="field">Depreciation $/hour<input data-computed="${path}.depreciation" readonly value="${F.depreciationPerHour(eq).toFixed(2)}" /></label>`
   return `<section class="cost-block">
     <h3>${title}</h3>
     <p class="muted hint">${hint} Owned: depreciation $/hr = (purchase − salvage) ÷ (life years × annual hours). Lease: enter lease $/hour. Total $/hr = (capital + maintenance + operating) × how many machines. Operator wages are not included here.</p>
@@ -273,14 +294,42 @@ function equipBlock(title, hint, path, eq) {
       ${ownedFields}
       <label class="field">Maintenance $/hour${numInput(`${path}.maintenanceCostPerHour`, eq.maintenanceCostPerHour, '0.01')}</label>
       <label class="field">Operating / fuel $/hour${numInput(`${path}.operatingCostPerHour`, eq.operatingCostPerHour, '0.01')}</label>
-      <label class="field">Total $/hour<input readonly value="${F.equipmentPerHour(eq).toFixed(2)}" /></label>
+      <label class="field">Total $/hour<input data-computed="${path}.perHour" readonly value="${F.equipmentPerHour(eq).toFixed(2)}" /></label>
     </div>
   </section>`
 }
 
-function rollFields(title, path, roll) {
+function partOptions(kind, selectedId) {
+  const listName = kind === 'cover' ? 'covers' : kind === 'barrier' ? 'barriers' : 'inoculants'
+  const list = state.parts[listName] || []
+  const options = ['<option value="">Custom numbers</option>']
+  const sorted = list.slice().sort((left, right) => F.partLabel(kind, left).localeCompare(F.partLabel(kind, right)))
+  for (const part of sorted) {
+    options.push(
+      `<option value="${escapeHtml(part.id)}" ${part.id === selectedId ? 'selected' : ''}>${escapeHtml(F.partLabel(kind, part))}</option>`,
+    )
+  }
+  return options.join('')
+}
+
+function partPicker(kind, selectedId) {
+  const labels = {
+    cover: 'Saved bunker cover',
+    barrier: 'Saved oxygen barrier',
+    inoculant: 'Saved inoculant',
+  }
+  return `<div class="part-row">
+    <label class="field">${labels[kind]}
+      <select data-part-kind="${kind}">${partOptions(kind, selectedId)}</select>
+    </label>
+    <button class="mini-btn" type="button" data-save-part="${kind}">Save part</button>
+  </div>`
+}
+
+function rollFields(title, path, roll, kind, selectedId) {
   return `<div>
     <h3>${title}</h3>
+    ${partPicker(kind, selectedId)}
     <div class="equip-grid">
       <label class="field">Product / plastic type<input data-path="${path}.productName" data-kind="text" value="${escapeHtml(roll.productName)}" /></label>
       <label class="field">Roll width (ft)${numInput(`${path}.widthFt`, roll.widthFt, '0.1')}</label>
@@ -291,14 +340,14 @@ function rollFields(title, path, roll) {
 }
 
 function renderSettings() {
-  const program = F.normalizeProgram(activeProgram())
+  const hmc = commodityId() === 'hmc'
+  const program = F.normalizeProgram(pricingProgram(), { keepCrew: hmc })
   const focus = document.activeElement
   const focusPath = focus && focus.dataset ? focus.dataset.path : ''
   const caret = focus && typeof focus.selectionStart === 'number' ? focus.selectionStart : null
   const labour = program.labourDetail
   const inoculant = program.inoculantDetail
   const plastic = program.plasticDetail
-  const power = program.electricityDetail
   const roles = labour.roles
     .map(
       (role, index) => `<div class="equip-grid">
@@ -309,77 +358,33 @@ function renderSettings() {
       </div>`,
     )
     .join('')
-  pgcilSettings.innerHTML = [
+  const machines = [
     equipBlock(
       'Packing HP — horsepower hour / ton',
       'Packing tractor / packer. Set how many packers.',
       'packingHp',
       program.packingHp,
     ),
-    `<section class="cost-block">
-      <h3>Cover</h3>
-      <p class="muted hint">Plastic $/ton = roll cost ÷ tons one roll covers. Tons per roll = width × length × bunker density ÷ 2,000.</p>
-      ${rollFields('Bunker cover', 'plasticDetail.cover', plastic.cover)}
-      <div class="equip-grid">
-        <label class="field">Bunker density lb / sq ft${numInput('plasticDetail.densityLbPerSqFt', plastic.densityLbPerSqFt, '1')}</label>
-        <label class="field override-label"><input data-path="plasticDetail.oxygenBarrierEnabled" type="checkbox" ${plastic.oxygenBarrierEnabled ? 'checked' : ''} /> Oxygen barrier</label>
-      </div>
-      ${plastic.oxygenBarrierEnabled ? rollFields('Oxygen barrier', 'plasticDetail.oxygenBarrier', plastic.oxygenBarrier) : ''}
-    </section>`,
-    `<section class="cost-block">
-      <h3>Inoculant</h3>
-      <p class="muted hint">Product $/ton = price per unit ÷ tons covered per unit, doubled when the dose is double. Water is priced per 1,000 gallons.</p>
-      <div class="equip-grid">
-        <label class="field">Product<input data-path="inoculantDetail.productName" data-kind="text" value="${escapeHtml(inoculant.productName)}" /></label>
-        <label class="field">Company<input data-path="inoculantDetail.company" data-kind="text" value="${escapeHtml(inoculant.company)}" /></label>
-        <label class="field">Unit<input data-path="inoculantDetail.unitLabel" data-kind="text" value="${escapeHtml(inoculant.unitLabel)}" /></label>
-        <label class="field">Price per unit $${numInput('inoculantDetail.pricePerUnit', inoculant.pricePerUnit, '0.01')}</label>
-        <label class="field">Tons covered per unit${numInput('inoculantDetail.tonsCoveredPerUnit', inoculant.tonsCoveredPerUnit, '1')}</label>
-        <label class="field">Water gallons per unit${numInput('inoculantDetail.waterGallonsPerUnit', inoculant.waterGallonsPerUnit, '1')}</label>
-        <label class="field">Water $ / 1,000 gal${numInput('inoculantDetail.waterPricePer1000Gallons', inoculant.waterPricePer1000Gallons, '0.01')}</label>
-        <label class="field">Dose<select data-path="inoculantDetail.doseMode">
-          <option value="single" ${inoculant.doseMode === 'double' ? '' : 'selected'}>Single</option>
-          <option value="double" ${inoculant.doseMode === 'double' ? 'selected' : ''}>Double</option>
-        </select></label>
-      </div>
-    </section>`,
-    `<section class="cost-block">
-      <h3>Labour</h3>
-      <p class="muted hint">Labour $/ton = crew wages ÷ campaign tons. With “use this harvest” on, tons are the lab-adjusted pay tons on this sheet, including loads over the moisture cap. Hours per day × harvest days, unless you enter a total.</p>
-      <div class="equip-grid">
-        <label class="field">Hours basis<select data-path="labourDetail.hoursBasis">
-          <option value="per_day" ${labour.hoursBasis === 'per_day' ? 'selected' : ''}>Hours per day</option>
-          <option value="full_campaign" ${labour.hoursBasis === 'full_campaign' ? 'selected' : ''}>Full campaign hours</option>
-          <option value="total_estimate" ${labour.hoursBasis === 'total_estimate' ? 'selected' : ''}>Total hours and tons</option>
-        </select></label>
-        <label class="field">Hours per day${numInput('labourDetail.hoursPerDay', labour.hoursPerDay, '0.5')}</label>
-        <label class="field">Campaign hours${numInput('labourDetail.campaignHours', labour.campaignHours, '1')}</label>
-        <label class="field">Estimated days${numInput('labourDetail.estimatedCampaignDays', labour.estimatedCampaignDays, '1')}</label>
-        <label class="field">Estimated total hours${numInput('labourDetail.estimatedTotalHours', labour.estimatedTotalHours, '1')}</label>
-        <label class="field">Estimated total tons${numInput('labourDetail.estimatedTotalTons', labour.estimatedTotalTons, '1')}</label>
-        <label class="field override-label"><input data-path="labourDetail.useActualCampaign" type="checkbox" ${labour.useActualCampaign ? 'checked' : ''} /> Use this harvest's tons and days</label>
-      </div>
-      ${roles}
-    </section>`,
-    `<section class="cost-block">
-      <h3>Electricity</h3>
-      <p class="muted hint">Same shore-power or temporary-equipment figuring as HMC. Temporary power uses the packing equipment formula.</p>
-      <div class="equip-grid">
-        <label class="field">Power<select data-path="electricityDetail.mode">
-          <option value="shore" ${power.mode === 'temporary' ? '' : 'selected'}>Shore power</option>
-          <option value="temporary" ${power.mode === 'temporary' ? 'selected' : ''}>Temporary / generator</option>
-        </select></label>
-        ${
-          power.mode === 'temporary'
-            ? ''
-            : `<label class="field">Bill $/hour${numInput('electricityDetail.shoreBillPerHour', power.shoreBillPerHour, '0.01')}</label>
-               <label class="field">Bill per unit $${numInput('electricityDetail.shoreBillPerUnit', power.shoreBillPerUnit, '0.01')}</label>
-               <label class="field">Units${numInput('electricityDetail.shoreUnits', power.shoreUnits, '1')}</label>`
-        }
-      </div>
-      ${power.mode === 'temporary' ? equipBlock('Temporary power equipment', 'Generator / temp service.', 'electricityDetail.temporary', power.temporary) : ''}
-    </section>`,
-    `<div class="pgcil-grid">
+  ]
+  if (hmc) {
+    machines.push(
+      equipBlock(
+        'Loader',
+        'Loader machine cost. Loader operator wages are under labour.',
+        'loaderEquipment',
+        program.loaderEquipment,
+      ),
+      equipBlock(
+        'Mill',
+        'Grinder / roller mill. The mill operator wage is under labour.',
+        'grindEquipment',
+        program.grindEquipment,
+      ),
+    )
+  }
+  const silageBreakouts = hmc
+    ? ''
+    : `<div class="pgcil-grid">
       <div class="pgcil-card"><h3>Chopping</h3>
         <label class="field">Basis<select data-path="chopping.basis">
           <option value="adjusted_ton" ${program.chopping.basis === 'adjusted_ton' ? 'selected' : ''}>Adjusted ton</option>
@@ -414,8 +419,63 @@ function renderSettings() {
         </select></label>
         <label class="field">${program.fuelSurcharge.basis === 'percent_trucking' ? '%' : '$'}${numInput('fuelSurcharge.rate', program.fuelSurcharge.rate, '0.01')}</label>
       </div>
-    </div>`,
+    </div>`
+  pgcilSettings.innerHTML = [
+    ...machines,
+    `<section class="cost-block">
+      <h3>Cover</h3>
+      <p class="muted hint">Plastic $/ton = roll cost ÷ tons one roll covers. Tons per roll = width × length × bunker density ÷ 2,000. Save a plastic once, then pick it on any commodity.</p>
+      ${rollFields('Bunker cover', 'plasticDetail.cover', plastic.cover, 'cover', plastic.coverPartId)}
+      <div class="equip-grid">
+        <label class="field">Bunker density lb / sq ft${numInput('plasticDetail.densityLbPerSqFt', plastic.densityLbPerSqFt, '1')}</label>
+        <label class="field override-label"><input data-path="plasticDetail.oxygenBarrierEnabled" type="checkbox" ${plastic.oxygenBarrierEnabled ? 'checked' : ''} /> Oxygen barrier</label>
+      </div>
+      ${plastic.oxygenBarrierEnabled ? rollFields('Oxygen barrier', 'plasticDetail.oxygenBarrier', plastic.oxygenBarrier, 'barrier', plastic.barrierPartId) : `<h3>Oxygen barrier</h3>${partPicker('barrier', plastic.barrierPartId)}`}
+    </section>`,
+    `<section class="cost-block">
+      <h3>Inoculant</h3>
+      <p class="muted hint">Product $/ton = price per unit ÷ tons covered per unit, doubled when the dose is double. Water is priced per 1,000 gallons. One company can have more than one model. Saving stores the model; the dose on this commodity can be changed after you pick it.</p>
+      ${partPicker('inoculant', inoculant.partId)}
+      <div class="equip-grid">
+        <label class="field">Model<input data-path="inoculantDetail.productName" data-kind="text" value="${escapeHtml(inoculant.productName)}" /></label>
+        <label class="field">Company<input data-path="inoculantDetail.company" data-kind="text" value="${escapeHtml(inoculant.company)}" /></label>
+        <label class="field">Unit<input data-path="inoculantDetail.unitLabel" data-kind="text" value="${escapeHtml(inoculant.unitLabel)}" /></label>
+        <label class="field">Price per unit $${numInput('inoculantDetail.pricePerUnit', inoculant.pricePerUnit, '0.01')}</label>
+        <label class="field">Tons covered per unit${numInput('inoculantDetail.tonsCoveredPerUnit', inoculant.tonsCoveredPerUnit, '1')}</label>
+        <label class="field">Water gallons per unit${numInput('inoculantDetail.waterGallonsPerUnit', inoculant.waterGallonsPerUnit, '1')}</label>
+        <label class="field">Water $ / 1,000 gal${numInput('inoculantDetail.waterPricePer1000Gallons', inoculant.waterPricePer1000Gallons, '0.01')}</label>
+        <label class="field">Dose<select data-path="inoculantDetail.doseMode">
+          <option value="single" ${inoculant.doseMode === 'double' ? '' : 'selected'}>Single</option>
+          <option value="double" ${inoculant.doseMode === 'double' ? 'selected' : ''}>Double</option>
+        </select></label>
+      </div>
+    </section>`,
+    `<section class="cost-block">
+      <h3>Labour</h3>
+      <p class="muted hint">${hmc ? 'Labour $/ton = crew wages ÷ campaign tons. This HMC sheet includes the loader operator and the mill operator.' : 'Labour $/ton = crew wages ÷ campaign tons. Loader operators and mill operators are on the HMC sheet only. With “use this harvest” on, tons are the lab-adjusted pay tons on this sheet, including loads over the moisture cap.'}</p>
+      <div class="equip-grid">
+        <label class="field">Hours basis<select data-path="labourDetail.hoursBasis">
+          <option value="per_day" ${labour.hoursBasis === 'per_day' ? 'selected' : ''}>Hours per day</option>
+          <option value="full_campaign" ${labour.hoursBasis === 'full_campaign' ? 'selected' : ''}>Full campaign hours</option>
+          <option value="total_estimate" ${labour.hoursBasis === 'total_estimate' ? 'selected' : ''}>Total hours and tons</option>
+        </select></label>
+        <label class="field">Hours per day${numInput('labourDetail.hoursPerDay', labour.hoursPerDay, '0.5')}</label>
+        <label class="field">Campaign hours${numInput('labourDetail.campaignHours', labour.campaignHours, '1')}</label>
+        <label class="field">Estimated days${numInput('labourDetail.estimatedCampaignDays', labour.estimatedCampaignDays, '1')}</label>
+        <label class="field">Estimated total hours${numInput('labourDetail.estimatedTotalHours', labour.estimatedTotalHours, '1')}</label>
+        <label class="field">Estimated total tons${numInput('labourDetail.estimatedTotalTons', labour.estimatedTotalTons, '1')}</label>
+        <label class="field override-label"><input data-path="labourDetail.useActualCampaign" type="checkbox" ${labour.useActualCampaign ? 'checked' : ''} /> Use this harvest's tons and days</label>
+      </div>
+      ${roles}
+    </section>`,
+    silageBreakouts,
   ].join('')
+  const note = document.querySelector('#pgcil-note')
+  if (note) {
+    note.textContent = hmc
+      ? 'HMC pricing keeps the loader and the mill operator. Silage loads below still use the crop selected at the top.'
+      : 'Pay tons, including loads over the moisture cap, run through every one of these costs. Loader and mill operators are on the HMC sheet only.'
+  }
   if (focusPath) {
     const next = pgcilSettings.querySelector(`[data-path="${CSS.escape(focusPath)}"]`)
     if (next) {
@@ -427,15 +487,21 @@ function renderSettings() {
   }
 }
 
-function renderReadout(program) {
+function renderReadout() {
+  const hmc = commodityId() === 'hmc'
+  const program = F.normalizeProgram(pricingProgram(), { keepCrew: hmc })
   const rates = F.calculateHmcPgcil(program)
   const cells = [
     ['Packing', rates.packingPerTon],
+  ]
+  if (hmc) {
+    cells.push(['Loader', rates.loaderPerTon], ['Mill', rates.grindMillPerTon])
+  }
+  cells.push(
     ['Cover', rates.coveringPerTon],
     ['Inoculant', rates.inoculantPerTon],
     ['Labour', rates.labourPerTon],
-    ['Elect', rates.electricityPerTon],
-  ]
+  )
   pgcilReadout.innerHTML = cells
     .map(([label, value]) => `<span>${label} ${formatMoney(value)}/ton</span>`)
     .concat([`<span>${rates.periodHours.toFixed(1)} h · ${formatTons(rates.periodTons)} tons</span>`])
@@ -514,8 +580,7 @@ function renderExcluded() {
 function renderTable() {
   const all = presentedLines()
   const lines = visibleLines(all)
-  const program = sheetProgram()
-  renderReadout(program)
+  renderReadout()
   const overCap = all.filter((line) => line.overCap).length
   const held = all.filter((line) => line.holdGrower).length
   const cells = [
@@ -585,9 +650,11 @@ function saveLocal() {
       holds: state.holds,
       excluded: state.excluded,
       programs: state.programs,
+      parts: state.parts,
       fields: state.fields,
       pileScales: state.pileScales,
       profileId: profileId(),
+      pgcilCommodity: commodityId(),
     }),
   )
 }
@@ -606,9 +673,15 @@ function loadLocal() {
     if (saved.holds) state.holds = saved.holds
     if (saved.excluded) state.excluded = saved.excluded
     if (saved.programs) state.programs = saved.programs
+    if (saved.parts) state.parts = F.normalizeParts(saved.parts)
     if (Array.isArray(saved.fields)) state.fields = saved.fields
     if (Array.isArray(saved.pileScales)) state.pileScales = saved.pileScales
     if (saved.profileId) document.querySelector('#profile').value = saved.profileId
+    const commodity = document.querySelector('#pgcil-commodity')
+    if (commodity) {
+      const wanted = saved.pgcilCommodity || profileId()
+      if ([...commodity.options].some((option) => option.value === wanted)) commodity.value = wanted
+    }
   } catch {
     /* keep defaults */
   }
@@ -713,18 +786,41 @@ async function buildFromPaths(scalePath, labPath) {
   render()
 }
 
+function refreshEquipmentReadouts() {
+  const hmc = commodityId() === 'hmc'
+  const program = F.normalizeProgram(pricingProgram(), { keepCrew: hmc })
+  const keys = hmc ? ['packingHp', 'loaderEquipment', 'grindEquipment'] : ['packingHp']
+  for (const key of keys) {
+    const depreciation = pgcilSettings.querySelector(`[data-computed="${key}.depreciation"]`)
+    const perHour = pgcilSettings.querySelector(`[data-computed="${key}.perHour"]`)
+    if (depreciation) depreciation.value = F.depreciationPerHour(program[key]).toFixed(2)
+    if (perHour) perHour.value = F.equipmentPerHour(program[key]).toFixed(2)
+  }
+}
+
+let moneyTimer = 0
+
+function scheduleMoney() {
+  refreshEquipmentReadouts()
+  clearTimeout(moneyTimer)
+  moneyTimer = setTimeout(() => render({ settings: false, yards: false }), 60)
+}
+
 function onProgramInput(event) {
   const input = event.target
   if (!input.dataset || !input.dataset.path) return
   const structural = input.tagName === 'SELECT' || input.type === 'checkbox'
-  setPath(activeProgram(), input.dataset.path, readControl(input))
-  if (input.dataset.path === 'packingHp.unitCount') {
-    activeProgram().packingHp.unitCount = Math.max(1, Math.round(Number(activeProgram().packingHp.unitCount) || 1))
+  setPath(pricingProgram(), input.dataset.path, readControl(input))
+  if (/\.unitCount$/.test(input.dataset.path)) {
+    const count = Math.max(1, Math.round(Number(readControl(input)) || 1))
+    setPath(pricingProgram(), input.dataset.path, count)
+    if (document.activeElement !== input) input.value = String(count)
   }
   saveLocal()
-  if (structural) render({ yards: false })
-  else render({ settings: false, yards: false })
-  if (!structural) renderSettings()
+  if (structural) {
+    clearTimeout(moneyTimer)
+    render({ yards: false })
+  } else scheduleMoney()
 }
 
 document.querySelector('#filters').addEventListener('click', (event) => {
@@ -774,8 +870,42 @@ for (const id of ['#grower-rate', '#truck-rate', '#chop-rate']) {
   document.querySelector(id).addEventListener('input', readRates)
 }
 
+function draftForPart(kind) {
+  const program = pricingProgram()
+  if (kind === 'inoculant') return { ...program.inoculantDetail, id: program.inoculantDetail?.partId || '' }
+  if (kind === 'barrier') return { ...program.plasticDetail.oxygenBarrier, id: program.plasticDetail?.barrierPartId || '' }
+  return { ...program.plasticDetail.cover, id: program.plasticDetail?.coverPartId || '' }
+}
+
 pgcilSettings.addEventListener('input', onProgramInput)
-pgcilSettings.addEventListener('change', onProgramInput)
+pgcilSettings.addEventListener('change', (event) => {
+  const select = event.target.closest('select[data-part-kind]')
+  if (!select) {
+    onProgramInput(event)
+    return
+  }
+  const kind = select.dataset.partKind
+  const program = pricingProgram()
+  if (!select.value) F.clearPartLink(program, kind)
+  else {
+    const part = F.findPart(state.parts, kind, select.value)
+    if (part) F.applyPart(program, kind, part)
+  }
+  saveLocal()
+  clearTimeout(moneyTimer)
+  render({ yards: false })
+})
+pgcilSettings.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-save-part]')
+  if (!button) return
+  const kind = button.dataset.savePart
+  const saved = F.savePart(state.parts, kind, draftForPart(kind))
+  state.parts = saved.parts
+  if (saved.part) F.applyPart(pricingProgram(), kind, saved.part)
+  saveLocal()
+  clearTimeout(moneyTimer)
+  render({ yards: false })
+})
 
 function yardRecord(owner, id) {
   const list = owner === 'pile' ? state.pileScales : state.fields
@@ -883,7 +1013,14 @@ document.querySelector('#import-scouting').addEventListener('click', () => {
   render()
 })
 
+document.querySelector('#pgcil-commodity').addEventListener('change', () => {
+  saveLocal()
+  render({ yards: false })
+})
+
 document.querySelector('#profile').addEventListener('change', () => {
+  const commodity = document.querySelector('#pgcil-commodity')
+  if (commodity) commodity.value = profileId()
   saveLocal()
   if (state.paths.scalePath && state.paths.labPath && window.hmcDesktop) {
     void buildFromPaths(state.paths.scalePath, state.paths.labPath)

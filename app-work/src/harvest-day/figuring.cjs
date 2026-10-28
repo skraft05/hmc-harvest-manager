@@ -1,7 +1,9 @@
 /**
  * Harvest Day figuring shared by the screen and the Electron tests.
- * Packing, cover, inoculant, labour, and electricity follow the HMC PGCIL
- * formulas. Chopping and trucking stay on the silage breakouts.
+ * Packing, cover, inoculant, and labour follow the HMC PGCIL formulas.
+ * Silage does not use the electricity line, the loader, or the mill operator.
+ * Chopping and trucking stay on the silage breakouts. Plastics, oxygen
+ * barrier, and inoculant models are a shared saved list.
  * Moisture over the contract cap does not change these tons.
  */
 const HmcFiguring = (function () {
@@ -56,6 +58,21 @@ const HmcFiguring = (function () {
       { id: 'loader', label: 'Loader operator(s)', headcount: 0, wagePerHour: 0, hoursAdjust: 0 },
       { id: 'mill', label: 'Mill operator (if any)', headcount: 0, wagePerHour: 0, hoursAdjust: 0 },
     ]
+  }
+
+  function silageRoles(roles) {
+    const source = Array.isArray(roles) ? roles.map(normalizeRole) : defaultRoles()
+    const kept = source.filter((role) => role.id !== 'loader' && role.id !== 'mill')
+    if (kept.length) return kept
+    return defaultRoles().filter((role) => role.id !== 'loader' && role.id !== 'mill')
+  }
+
+  function ensureHmcRoles(roles) {
+    const current = Array.isArray(roles) ? roles.map(normalizeRole) : []
+    const defaults = defaultRoles()
+    const merged = defaults.map((role) => current.find((item) => item.id === role.id) || { ...role })
+    const extra = current.filter((role) => !defaults.some((item) => item.id === role.id))
+    return merged.concat(extra)
   }
 
   function defaultHmcPgcil() {
@@ -198,6 +215,8 @@ const HmcFiguring = (function () {
         ),
         oxygenBarrierEnabled: Boolean(src.plasticDetail?.oxygenBarrierEnabled),
         densityLbPerSqFt: num(src.plasticDetail?.densityLbPerSqFt) || base.plasticDetail.densityLbPerSqFt,
+        coverPartId: String(src.plasticDetail?.coverPartId || ''),
+        barrierPartId: String(src.plasticDetail?.barrierPartId || ''),
       },
       packingHp: normalizeEquipment(src.packingHp, base.packingHp.label),
       loaderEquipment: normalizeEquipment(src.loaderEquipment, base.loaderEquipment.label),
@@ -220,6 +239,7 @@ const HmcFiguring = (function () {
         grindHours: Math.max(0, num(src.inoculantDetail?.grindHours)),
         gallonsAppliedPerTon: Math.max(0, num(src.inoculantDetail?.gallonsAppliedPerTon)),
         doseMode: src.inoculantDetail?.doseMode === 'double' ? 'double' : 'single',
+        partId: String(src.inoculantDetail?.partId || ''),
       },
       campaign: {
         firstLoadDate: String(src.campaign?.firstLoadDate || ''),
@@ -446,8 +466,10 @@ const HmcFiguring = (function () {
   }
 
   function defaultSilageProgram() {
+    const hmc = defaultHmcPgcil()
     return {
-      ...defaultHmcPgcil(),
+      ...hmc,
+      labourDetail: { ...hmc.labourDetail, roles: silageRoles() },
       chopping: { basis: 'adjusted_ton', rate: 0 },
       trucking: {
         mode: 'flat_load',
@@ -460,11 +482,18 @@ const HmcFiguring = (function () {
     }
   }
 
-  function normalizeProgram(input) {
+  function normalizeProgram(input, options) {
     const program = defaultSilageProgram()
     const src = input || {}
     const hmc = normalizeHmc(src)
     Object.assign(program, hmc)
+    const keepCrew = Boolean(options && options.keepCrew)
+    program.labourDetail.roles = keepCrew ? ensureHmcRoles(hmc.labourDetail.roles) : silageRoles(hmc.labourDetail.roles)
+    if (!keepCrew) {
+      program.loaderEquipment = blankEquipment('Loader')
+      program.grindEquipment = blankEquipment('Grinder / roller mill')
+      program.loaderGrindRoller = blankBucket()
+    }
     const choppingBases = ['adjusted_ton', 'straight_ton', 'acre']
     program.chopping = {
       basis: choppingBases.includes(src.chopping?.basis) ? src.chopping.basis : 'adjusted_ton',
@@ -514,13 +543,31 @@ const HmcFiguring = (function () {
 
   function calculateSilagePgcil(metrics, program) {
     const config = normalizeProgram(program)
+    config.electricity = { dollarsPerHour: 0, hours: 0, tons: 0, dollarsPerTon: 0 }
+    config.electricityDetail = {
+      mode: 'shore',
+      shoreBillPerHour: 0,
+      shoreBillPerUnit: 0,
+      shoreUnits: 0,
+      temporary: {
+        label: '',
+        costMode: 'owned',
+        leasePricePerHour: 0,
+        purchasePrice: 0,
+        salvageValue: 0,
+        expectedLifeYears: 0,
+        annualHoursOfUse: 0,
+        maintenanceCostPerHour: 0,
+        operatingCostPerHour: 0,
+        unitCount: 1,
+      },
+    }
     const hmc = calculateHmcPgcil(config)
     const adjusted = num(metrics?.adjustedTons)
     const packing = money(adjusted * hmc.packingPerTon)
     const cover = money(adjusted * hmc.coveringPerTon)
     const inoculant = money(adjusted * hmc.inoculantPerTon)
     const labour = money(adjusted * hmc.labourPerTon)
-    const electricity = money(adjusted * hmc.electricityPerTon)
     const chopping = choppingCost(config.chopping, metrics || {})
     const trucking = truckingCost(config.trucking, metrics || {})
     const fuelSurcharge = fuelCost(config.fuelSurcharge, metrics || {}, trucking)
@@ -531,9 +578,8 @@ const HmcFiguring = (function () {
       cover,
       inoculant,
       labour,
-      electricity,
       fuelSurcharge,
-      total: money(packing + chopping + trucking + cover + inoculant + labour + electricity + fuelSurcharge),
+      total: money(packing + chopping + trucking + cover + inoculant + labour + fuelSurcharge),
       rates: hmc,
     }
   }
@@ -710,6 +756,146 @@ const HmcFiguring = (function () {
     })
   }
 
+  function newPartId(kind) {
+    return `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  }
+
+  function normalizeCoverPart(part) {
+    return {
+      id: String(part?.id || ''),
+      productName: String(part?.productName || '').trim(),
+      widthFt: Math.max(0, num(part?.widthFt)),
+      lengthFt: Math.max(0, num(part?.lengthFt)),
+      costPerRollWithShipping: Math.max(0, num(part?.costPerRollWithShipping)),
+    }
+  }
+
+  function normalizeInoculantPart(part) {
+    return {
+      id: String(part?.id || ''),
+      company: String(part?.company || '').trim(),
+      productName: String(part?.productName || '').trim(),
+      unitLabel: String(part?.unitLabel || '').trim(),
+      pricePerUnit: Math.max(0, num(part?.pricePerUnit)),
+      tonsCoveredPerUnit: Math.max(0, num(part?.tonsCoveredPerUnit)),
+      waterGallonsPerUnit: Math.max(0, num(part?.waterGallonsPerUnit)),
+      waterPricePer1000Gallons: Math.max(0, num(part?.waterPricePer1000Gallons)),
+      doseMode: part?.doseMode === 'double' ? 'double' : 'single',
+    }
+  }
+
+  function normalizeParts(input) {
+    const src = input || {}
+    const covers = (Array.isArray(src.covers) ? src.covers : []).map(normalizeCoverPart)
+    const barriers = (Array.isArray(src.barriers) ? src.barriers : []).map(normalizeCoverPart)
+    const inoculants = (Array.isArray(src.inoculants) ? src.inoculants : []).map(normalizeInoculantPart)
+    for (const part of covers.concat(barriers, inoculants)) {
+      if (!part.id) part.id = newPartId('part')
+    }
+    return { covers, barriers, inoculants }
+  }
+
+  function partListName(kind) {
+    if (kind === 'cover') return 'covers'
+    if (kind === 'barrier') return 'barriers'
+    if (kind === 'inoculant') return 'inoculants'
+    return ''
+  }
+
+  function partMatchKey(kind, part) {
+    const name = String(part?.productName || '').trim().toLowerCase()
+    if (kind === 'inoculant') {
+      const company = String(part?.company || '').trim().toLowerCase()
+      if (!company && !name) return ''
+      return `${company}|${name}`
+    }
+    return name
+  }
+
+  function partLabel(kind, part) {
+    if (kind === 'inoculant') {
+      const company = String(part?.company || '').trim()
+      const model = String(part?.productName || '').trim()
+      if (company && model) return `${company} — ${model}`
+      return company || model || 'Untitled inoculant'
+    }
+    const name = String(part?.productName || '').trim()
+    if (name) return name
+    return kind === 'barrier' ? 'Untitled oxygen barrier' : 'Untitled bunker cover'
+  }
+
+  function findPart(catalog, kind, id) {
+    const listName = partListName(kind)
+    if (!listName || !id) return null
+    const parts = normalizeParts(catalog)
+    return parts[listName].find((item) => item.id === id) || null
+  }
+
+  function savePart(catalog, kind, draft) {
+    const parts = normalizeParts(catalog)
+    const listName = partListName(kind)
+    if (!listName) return { parts, part: null }
+    const incoming = kind === 'inoculant' ? normalizeInoculantPart(draft) : normalizeCoverPart(draft)
+    const list = parts[listName]
+    const key = partMatchKey(kind, incoming)
+    let index = key ? list.findIndex((item) => partMatchKey(kind, item) === key) : -1
+    if (index < 0 && incoming.id) {
+      const byId = list.findIndex((item) => item.id === incoming.id)
+      if (byId >= 0 && partMatchKey(kind, list[byId]) === key) index = byId
+    }
+    if (index >= 0) {
+      incoming.id = list[index].id || incoming.id || newPartId(kind)
+      list[index] = incoming
+    } else {
+      incoming.id = newPartId(kind)
+      list.push(incoming)
+    }
+    return { parts, part: incoming }
+  }
+
+  function applyPart(program, kind, part) {
+    if (!program || !part) return program
+    if (kind === 'cover' || kind === 'barrier') {
+      if (!program.plasticDetail) program.plasticDetail = {}
+      const roll = {
+        productName: part.productName || '',
+        widthFt: num(part.widthFt),
+        lengthFt: num(part.lengthFt),
+        costPerRollWithShipping: num(part.costPerRollWithShipping),
+      }
+      if (kind === 'cover') {
+        program.plasticDetail.cover = roll
+        program.plasticDetail.coverPartId = part.id
+      } else {
+        program.plasticDetail.oxygenBarrier = roll
+        program.plasticDetail.barrierPartId = part.id
+        program.plasticDetail.oxygenBarrierEnabled = true
+      }
+      return program
+    }
+    if (kind === 'inoculant') {
+      if (!program.inoculantDetail) program.inoculantDetail = {}
+      program.inoculantDetail.productName = part.productName || ''
+      program.inoculantDetail.company = part.company || ''
+      program.inoculantDetail.unitLabel = part.unitLabel || ''
+      program.inoculantDetail.pricePerUnit = num(part.pricePerUnit)
+      program.inoculantDetail.tonsCoveredPerUnit = num(part.tonsCoveredPerUnit)
+      program.inoculantDetail.waterGallonsPerUnit = num(part.waterGallonsPerUnit)
+      program.inoculantDetail.waterPricePer1000Gallons = num(part.waterPricePer1000Gallons)
+      program.inoculantDetail.doseMode = part.doseMode === 'double' ? 'double' : 'single'
+      program.inoculantDetail.partId = part.id
+    }
+    return program
+  }
+
+  function clearPartLink(program, kind) {
+    if (!program) return program
+    if (kind === 'cover' && program.plasticDetail) program.plasticDetail.coverPartId = ''
+    if (kind === 'barrier' && program.plasticDetail) program.plasticDetail.barrierPartId = ''
+    if (kind === 'inoculant' && program.inoculantDetail) program.inoculantDetail.partId = ''
+    return program
+  }
+
   function campaignFromLines(lines) {
     const dates = (lines || [])
       .map((line) => String(line.arrivedAt || '').slice(0, 10))
@@ -760,6 +946,14 @@ const HmcFiguring = (function () {
     straightLineMiles,
     rematchLoads,
     campaignFromLines,
+    silageRoles,
+    ensureHmcRoles,
+    normalizeParts,
+    partLabel,
+    findPart,
+    savePart,
+    applyPart,
+    clearPartLink,
   }
 })()
 
