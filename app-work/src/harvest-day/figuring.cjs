@@ -134,12 +134,25 @@ const HmcFiguring = (function () {
   }
 
   function normalizeRole(role) {
+    const id = String(role?.id || 'role')
     return {
-      id: String(role?.id || 'role'),
+      id,
       label: String(role?.label || 'Staff'),
       headcount: Math.max(0, num(role?.headcount)),
       wagePerHour: Math.max(0, num(role?.wagePerHour)),
       hoursAdjust: num(role?.hoursAdjust),
+      custom: Boolean(role?.custom) || id.startsWith('custom-'),
+    }
+  }
+
+  function newLabourRole(label) {
+    return {
+      id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      label: String(label || 'New position'),
+      headcount: 0,
+      wagePerHour: 0,
+      hoursAdjust: 0,
+      custom: true,
     }
   }
 
@@ -948,6 +961,7 @@ const HmcFiguring = (function () {
     campaignFromLines,
     silageRoles,
     ensureHmcRoles,
+    newLabourRole,
     normalizeParts,
     partLabel,
     findPart,
