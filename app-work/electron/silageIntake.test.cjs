@@ -22,6 +22,7 @@ const {
 const { parseLabMoistureCsv } = require('./labMoisture.cjs')
 const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
 const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.cjs')
+const { calculatePgcil, defaultSilageProgram } = require('./silagePgcil.cjs')
 
 test('excel ticket time keeps the scale wall clock', () => {
   const iso = excelSerialToLocalIso(46290.01526079861)
@@ -235,6 +236,40 @@ test('a refused load still adjusts tons for every payout', () => {
   assert.equal(summary.refused, 1)
   assert.equal(summary.overridden, 1)
   assert.equal(summary.truck, held.truckAmount + paid.truckAmount)
+})
+
+test('silage PGCIL has independent chopping and trucking choices', () => {
+  const program = defaultSilageProgram()
+  program.packing = { basis: 'adjusted_ton', rate: 1.2 }
+  program.chopping = { basis: 'acre', rate: 55 }
+  program.trucking = {
+    mode: 'adjusted_ton_miles',
+    adjustedTonRate: 4,
+    perMile: 1.5,
+  }
+  program.cover = { basis: 'straight_ton', rate: 0.5 }
+  program.inoculant = { basis: 'adjusted_ton', rate: 0.75 }
+  program.labour = { basis: 'flat', flat: 20 }
+  program.fuelSurcharge = { basis: 'percent_trucking', rate: 10 }
+  const costs = calculatePgcil(
+    { adjustedTons: 30, straightTons: 25, acres: 2, miles: 10 },
+    program,
+  )
+  assert.deepEqual(costs, {
+    packing: 36,
+    chopping: 110,
+    trucking: 135,
+    cover: 12.5,
+    inoculant: 22.5,
+    labour: 20,
+    fuelSurcharge: 13.5,
+    total: 349.5,
+  })
+
+  program.trucking = { mode: 'straight_ton_miles', straightTonRate: 3, perMile: 2 }
+  assert.equal(calculatePgcil({ adjustedTons: 30, straightTons: 25, miles: 10 }, program).trucking, 95)
+  program.trucking = { mode: 'flat_load', flatPerLoad: 250 }
+  assert.equal(calculatePgcil({ adjustedTons: 30, straightTons: 25, miles: 10 }, program).trucking, 250)
 })
 
 test('a sample that fits two customers is not assigned', () => {

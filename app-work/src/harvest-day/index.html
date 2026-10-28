@@ -65,6 +65,19 @@
           </div>
         </section>
 
+        <section class="panel panel-pad pgcil-panel">
+          <div class="section-head">
+            <div>
+              <p class="page-kicker">Per commodity cost program</p>
+              <h2 class="section-title">P · C · T · C · I · L</h2>
+              <p class="muted">This is silage math, separate from the existing HMC PGCIL. Rates save independently for each crop.</p>
+            </div>
+            <label class="field metric-field">Route miles per load<input id="route-miles" type="number" min="0" step="0.1" value="0" /></label>
+          </div>
+          <div class="pgcil-grid" id="pgcil-settings"></div>
+          <p class="muted" id="pgcil-note">Packing, cover, inoculant, and labour can use adjusted tons, straight tons, acres, or a flat amount. Chopping uses adjusted tons, straight tons, or acres.</p>
+        </section>
+
         <section class="results-strip" id="totals" aria-live="polite"></section>
 
         <section class="panel panel-pad table-panel">
@@ -96,6 +109,7 @@
                   <th>Grower</th>
                   <th>Truck</th>
                   <th>Chopping</th>
+                  <th>PGCIL</th>
                   <th>Sample</th>
                 </tr>
               </thead>

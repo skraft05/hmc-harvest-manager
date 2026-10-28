@@ -13,6 +13,8 @@ const state = {
   paths: { scalePath: '', labPath: '' },
   rates: { grower: 0, truck: 0, chopping: 0 },
   overrides: {},
+  routeMiles: 0,
+  programs: {},
 }
 
 const rowsEl = document.querySelector('#rows')
@@ -20,6 +22,65 @@ const emptyEl = document.querySelector('#empty')
 const totalsEl = document.querySelector('#totals')
 const fileNote = document.querySelector('#file-note')
 const lead = document.querySelector('#lead')
+const pgcilSettings = document.querySelector('#pgcil-settings')
+
+const COST_NAMES = ['packing', 'chopping', 'cover', 'inoculant', 'labour']
+const COST_LABELS = {
+  packing: 'Packing',
+  chopping: 'Chopping',
+  cover: 'Cover',
+  inoculant: 'Inoculant',
+  labour: 'Labour',
+}
+
+function defaultProgram() {
+  const rate = (basis = 'adjusted_ton') => ({ basis, rate: 0, flat: 0 })
+  return {
+    packing: rate(),
+    chopping: rate(),
+    trucking: { mode: 'flat_load', flatPerLoad: 0, adjustedTonRate: 0, straightTonRate: 0, perMile: 0 },
+    cover: rate(),
+    inoculant: rate(),
+    labour: rate(),
+    fuelSurcharge: { basis: 'none', rate: 0 },
+  }
+}
+
+function activeProgram() {
+  const id = document.querySelector('#profile').value
+  if (!state.programs[id]) state.programs[id] = defaultProgram()
+  return state.programs[id]
+}
+
+function costFromRate(config, line) {
+  if (config.basis === 'straight_ton') return Number(line.wetTons || 0) * Number(config.rate || 0)
+  if (config.basis === 'acre') return 0
+  if (config.basis === 'flat') return Number(config.flat || config.rate || 0)
+  return Number(line.payTons || 0) * Number(config.rate || 0)
+}
+
+function pgcilFor(line) {
+  const p = activeProgram()
+  const packing = costFromRate(p.packing, line)
+  const chopping = costFromRate(p.chopping, line)
+  const cover = costFromRate(p.cover, line)
+  const inoculant = costFromRate(p.inoculant, line)
+  const labour = costFromRate(p.labour, line)
+  const miles = Number(state.routeMiles || 0)
+  let trucking = Number(p.trucking.flatPerLoad || 0)
+  if (p.trucking.mode === 'adjusted_ton_miles') {
+    trucking = Number(line.payTons || 0) * Number(p.trucking.adjustedTonRate || 0) + miles * Number(p.trucking.perMile || 0)
+  } else if (p.trucking.mode === 'straight_ton_miles') {
+    trucking = Number(line.wetTons || 0) * Number(p.trucking.straightTonRate || 0) + miles * Number(p.trucking.perMile || 0)
+  }
+  let fuel = 0
+  if (p.fuelSurcharge.basis === 'percent_trucking') fuel = trucking * Number(p.fuelSurcharge.rate || 0) / 100
+  if (p.fuelSurcharge.basis === 'adjusted_ton') fuel = Number(line.payTons || 0) * Number(p.fuelSurcharge.rate || 0)
+  if (p.fuelSurcharge.basis === 'straight_ton') fuel = Number(line.wetTons || 0) * Number(p.fuelSurcharge.rate || 0)
+  if (p.fuelSurcharge.basis === 'mile') fuel = miles * Number(p.fuelSurcharge.rate || 0)
+  if (p.fuelSurcharge.basis === 'flat') fuel = Number(p.fuelSurcharge.rate || 0)
+  return { packing, chopping, trucking, cover, inoculant, labour, fuel, total: packing + chopping + trucking + cover + inoculant + labour + fuel }
+}
 
 function money(tons, rate) {
   const price = Number(rate)
@@ -116,6 +177,7 @@ function renderTotals(lines) {
     ['Pay tons', formatTons(sum(all, (line) => line.payTons)), ''],
     ['Grower on check', formatMoney(sum(all, (line) => line.growerOnCheck)), 'is-good'],
     ['Truck + chopping', formatMoney(sum(all, (line) => (line.truckAmount || 0) + (line.choppingAmount || 0))), ''],
+    ['PGCIL', formatMoney(sum(all, (line) => pgcilFor(line).total)), ''],
   ]
   totalsEl.innerHTML = cells
     .map(
@@ -129,8 +191,55 @@ function renderTotals(lines) {
     : 'Scale loads matched to lab samples. Pay tons follow the contract even when moisture is over the cap.'
 }
 
+function rateCard(name, config, canUseFlat = true) {
+  const choices = [
+    ['adjusted_ton', 'Adjusted ton'],
+    ['straight_ton', 'Straight ton'],
+    ['acre', 'Acre'],
+    ...(canUseFlat ? [['flat', 'Flat']] : []),
+  ]
+  return `<div class="pgcil-card"><h3>${COST_LABELS[name]}</h3>
+    <label class="field">Basis<select data-cost="${name}" data-key="basis">${choices.map(([value, label]) => `<option value="${value}" ${config.basis === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+    <label class="field">${config.basis === 'flat' ? 'Flat $ / load' : '$ / basis'}<input data-cost="${name}" data-key="${config.basis === 'flat' ? 'flat' : 'rate'}" type="number" min="0" step="0.01" value="${config.basis === 'flat' ? config.flat || 0 : config.rate || 0}" /></label>
+  </div>`
+}
+
+function renderPgcilSettings() {
+  const program = activeProgram()
+  pgcilSettings.innerHTML = [
+    rateCard('packing', program.packing),
+    rateCard('chopping', program.chopping, false),
+    `<div class="pgcil-card"><h3>Trucking</h3>
+      <label class="field">Method<select data-cost="trucking" data-key="mode">
+        <option value="flat_load" ${program.trucking.mode === 'flat_load' ? 'selected' : ''}>Flat rate / load</option>
+        <option value="adjusted_ton_miles" ${program.trucking.mode === 'adjusted_ton_miles' ? 'selected' : ''}>Adjusted ton + miles</option>
+        <option value="straight_ton_miles" ${program.trucking.mode === 'straight_ton_miles' ? 'selected' : ''}>Straight ton + miles</option>
+      </select></label>
+      ${program.trucking.mode === 'flat_load'
+        ? `<label class="field">Flat $ / load<input data-cost="trucking" data-key="flatPerLoad" type="number" min="0" step="0.01" value="${program.trucking.flatPerLoad || 0}" /></label>`
+        : `<label class="field">$ / ${program.trucking.mode === 'adjusted_ton_miles' ? 'adjusted ton' : 'straight ton'}<input data-cost="trucking" data-key="${program.trucking.mode === 'adjusted_ton_miles' ? 'adjustedTonRate' : 'straightTonRate'}" type="number" min="0" step="0.01" value="${program.trucking.mode === 'adjusted_ton_miles' ? program.trucking.adjustedTonRate || 0 : program.trucking.straightTonRate || 0}" /></label>
+          <label class="field">$ / mile<input data-cost="trucking" data-key="perMile" type="number" min="0" step="0.01" value="${program.trucking.perMile || 0}" /></label>`}
+    </div>`,
+    rateCard('cover', program.cover),
+    rateCard('inoculant', program.inoculant),
+    rateCard('labour', program.labour),
+    `<div class="pgcil-card"><h3>Fuel surcharge</h3>
+      <label class="field">Basis<select data-cost="fuelSurcharge" data-key="basis">
+        <option value="none" ${program.fuelSurcharge.basis === 'none' ? 'selected' : ''}>None</option>
+        <option value="percent_trucking" ${program.fuelSurcharge.basis === 'percent_trucking' ? 'selected' : ''}>% of trucking</option>
+        <option value="adjusted_ton" ${program.fuelSurcharge.basis === 'adjusted_ton' ? 'selected' : ''}>$ / adjusted ton</option>
+        <option value="straight_ton" ${program.fuelSurcharge.basis === 'straight_ton' ? 'selected' : ''}>$ / straight ton</option>
+        <option value="mile" ${program.fuelSurcharge.basis === 'mile' ? 'selected' : ''}>$ / mile</option>
+        <option value="flat" ${program.fuelSurcharge.basis === 'flat' ? 'selected' : ''}>Flat $ / load</option>
+      </select></label>
+      <label class="field">${program.fuelSurcharge.basis === 'percent_trucking' ? '%' : '$ / basis'}<input data-cost="fuelSurcharge" data-key="rate" type="number" min="0" step="0.01" value="${program.fuelSurcharge.rate || 0}" /></label>
+    </div>`,
+  ].join('')
+}
+
 function render() {
   const lines = visibleLines()
+  renderPgcilSettings()
   renderTotals(lines)
   rowsEl.innerHTML = lines
     .map((line) => {
@@ -157,6 +266,7 @@ function render() {
         <td>${grower}</td>
         <td>${formatMoney(line.truckAmount)}</td>
         <td>${formatMoney(line.choppingAmount)}</td>
+        <td>${formatMoney(pgcilFor(line).total)}</td>
         <td>${escapeHtml(sampleLabel(line))}</td>
       </tr>`
     })
@@ -178,6 +288,8 @@ function saveLocal() {
     JSON.stringify({
       rates: state.rates,
       overrides: state.overrides,
+      routeMiles: state.routeMiles,
+      programs: state.programs,
       profileId: document.querySelector('#profile').value,
     }),
   )
@@ -188,6 +300,8 @@ function loadLocal() {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}')
     if (saved.rates) state.rates = { ...state.rates, ...saved.rates }
     if (saved.overrides) state.overrides = saved.overrides
+    if (saved.programs) state.programs = saved.programs
+    if (saved.routeMiles != null) state.routeMiles = Number(saved.routeMiles) || 0
     if (saved.profileId) document.querySelector('#profile').value = saved.profileId
   } catch {
     /* keep defaults */
@@ -195,6 +309,7 @@ function loadLocal() {
   document.querySelector('#grower-rate').value = state.rates.grower
   document.querySelector('#truck-rate').value = state.rates.truck
   document.querySelector('#chop-rate').value = state.rates.chopping
+  document.querySelector('#route-miles').value = state.routeMiles
 }
 
 function readRates() {
@@ -285,6 +400,34 @@ document.querySelector('#search').addEventListener('input', (event) => {
 for (const id of ['#grower-rate', '#truck-rate', '#chop-rate']) {
   document.querySelector(id).addEventListener('input', readRates)
 }
+
+document.querySelector('#route-miles').addEventListener('input', (event) => {
+  state.routeMiles = Number(event.target.value) || 0
+  saveLocal()
+  render()
+})
+
+pgcilSettings.addEventListener('input', (event) => {
+  const input = event.target
+  const cost = input.dataset.cost
+  const key = input.dataset.key
+  if (!cost || !key) return
+  const program = activeProgram()
+  program[cost][key] = input.type === 'number' ? Number(input.value) || 0 : input.value
+  saveLocal()
+  render()
+})
+
+pgcilSettings.addEventListener('change', (event) => {
+  const input = event.target
+  const cost = input.dataset.cost
+  const key = input.dataset.key
+  if (!cost || !key) return
+  const program = activeProgram()
+  program[cost][key] = input.type === 'number' ? Number(input.value) || 0 : input.value
+  saveLocal()
+  render()
+})
 
 document.querySelector('#profile').addEventListener('change', () => {
   saveLocal()
