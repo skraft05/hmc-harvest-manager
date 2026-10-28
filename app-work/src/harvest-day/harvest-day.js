@@ -208,6 +208,12 @@ function readRates() {
 }
 
 async function loadDemo() {
+  if (window.HARVEST_DAY_DEMO) {
+    state.lines = window.HARVEST_DAY_DEMO.lines || []
+    fileNote.textContent = window.HARVEST_DAY_DEMO.note || 'Badger corn silage download and lab FD64769.'
+    render()
+    return
+  }
   const response = await fetch('./demo-lines.json')
   if (!response.ok) throw new Error('Demo file missing')
   const payload = await response.json()
