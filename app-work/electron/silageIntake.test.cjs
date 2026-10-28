@@ -307,6 +307,115 @@ test('packing, cover, inoculant, and labour use the HMC formulas', () => {
   assert.equal(figuring.defaultGallonsPerTon('single'), 0.25 / 1.12)
 })
 
+test('silage ignores loader and mill; HMC still counts them', () => {
+  const program = defaultSilageProgram()
+  program.labourDetail = {
+    hoursBasis: 'total_estimate',
+    estimatedTotalHours: 10,
+    estimatedTotalTons: 100,
+    useActualCampaign: false,
+    roles: [
+      { id: 'packer', label: 'Packer operator(s)', headcount: 1, wagePerHour: 10, hoursAdjust: 0 },
+      { id: 'loader', label: 'Loader operator(s)', headcount: 1, wagePerHour: 50, hoursAdjust: 0 },
+      { id: 'mill', label: 'Mill operator (if any)', headcount: 1, wagePerHour: 40, hoursAdjust: 0 },
+    ],
+  }
+  program.loaderEquipment = { costMode: 'lease', leasePricePerHour: 80, unitCount: 1, label: 'Loader' }
+  program.grindEquipment = { costMode: 'lease', leasePricePerHour: 20, unitCount: 1, label: 'Mill' }
+  const silage = calculatePgcil({ adjustedTons: 100, straightTons: 100, acres: 0, miles: 0 }, program)
+  assert.equal(silage.labour, 100)
+  assert.equal(silage.total, 100)
+  assert.equal(figuring.normalizeProgram(program).labourDetail.roles.some((role) => role.id === 'loader'), false)
+  assert.equal(figuring.normalizeProgram(program).labourDetail.roles.some((role) => role.id === 'mill'), false)
+
+  const hmc = figuring.calculateHmcPgcil(figuring.normalizeProgram(program, { keepCrew: true }))
+  assert.equal(hmc.labourPerTon, 10)
+  assert.equal(hmc.loaderPerTon, 8)
+  assert.equal(hmc.grindMillPerTon, 2)
+  assert.equal(defaultSilageProgram().labourDetail.roles.map((role) => role.id).join(','), 'packer,scalehouse')
+})
+
+test('saved plastics and inoculant models fill a commodity', () => {
+  let parts = figuring.normalizeParts({})
+  const cover = figuring.savePart(parts, 'cover', {
+    productName: '9 mil bunker',
+    widthFt: 40,
+    lengthFt: 100,
+    costPerRollWithShipping: 400,
+  })
+  parts = cover.parts
+  assert.equal(parts.covers.length, 1)
+  const renamed = figuring.savePart(parts, 'cover', { ...cover.part, costPerRollWithShipping: 450 })
+  parts = renamed.parts
+  assert.equal(parts.covers.length, 1)
+  assert.equal(parts.covers[0].costPerRollWithShipping, 450)
+
+  const program = defaultSilageProgram()
+  figuring.applyPart(program, 'cover', renamed.part)
+  assert.equal(program.plasticDetail.cover.productName, '9 mil bunker')
+  assert.equal(program.plasticDetail.cover.costPerRollWithShipping, 450)
+  assert.equal(program.plasticDetail.coverPartId, renamed.part.id)
+  const covered = calculatePgcil({ adjustedTons: 100 }, program)
+  assert.equal(covered.rates.coveringPerTon, 450 / ((40 * 100 * 45) / 2000))
+
+  const first = figuring.savePart(parts, 'inoculant', {
+    company: 'Lallemand',
+    productName: 'Biotal',
+    unitLabel: 'pail',
+    pricePerUnit: 250,
+    tonsCoveredPerUnit: 500,
+    waterGallonsPerUnit: 110,
+    doseMode: 'single',
+  })
+  parts = first.parts
+  const second = figuring.savePart(parts, 'inoculant', {
+    company: 'Lallemand',
+    productName: 'Biotal II',
+    pricePerUnit: 300,
+    tonsCoveredPerUnit: 400,
+    doseMode: 'double',
+  })
+  parts = second.parts
+  assert.equal(parts.inoculants.length, 2)
+  assert.equal(figuring.partLabel('inoculant', second.part), 'Lallemand — Biotal II')
+  figuring.applyPart(program, 'inoculant', second.part)
+  assert.equal(program.inoculantDetail.company, 'Lallemand')
+  assert.equal(program.inoculantDetail.productName, 'Biotal II')
+  assert.equal(program.inoculantDetail.pricePerUnit, 300)
+  assert.equal(program.inoculantDetail.doseMode, 'double')
+  program.inoculantDetail.doseMode = 'single'
+  const resaved = figuring.savePart(parts, 'inoculant', { ...program.inoculantDetail, id: program.inoculantDetail.partId })
+  assert.equal(resaved.parts.inoculants.length, 2)
+  assert.equal(resaved.parts.inoculants.find((item) => item.productName === 'Biotal').doseMode, 'single')
+  assert.equal(resaved.parts.inoculants.find((item) => item.productName === 'Biotal II').doseMode, 'single')
+
+  const barrier = figuring.savePart(resaved.parts, 'barrier', {
+    productName: 'Clear barrier',
+    widthFt: 20,
+    lengthFt: 50,
+    costPerRollWithShipping: 100,
+  })
+  figuring.applyPart(program, 'barrier', barrier.part)
+  assert.equal(program.plasticDetail.oxygenBarrierEnabled, true)
+  assert.equal(program.plasticDetail.oxygenBarrier.productName, 'Clear barrier')
+  figuring.clearPartLink(program, 'cover')
+  assert.equal(program.plasticDetail.coverPartId, '')
+  assert.equal(program.plasticDetail.cover.costPerRollWithShipping, 450)
+
+  const biotal = resaved.parts.inoculants.find((item) => item.productName === 'Biotal')
+  const branched = figuring.savePart(resaved.parts, 'inoculant', {
+    id: biotal.id,
+    company: 'Lallemand',
+    productName: 'Biotal Plus',
+    pricePerUnit: 10,
+    tonsCoveredPerUnit: 100,
+  })
+  assert.equal(branched.parts.inoculants.length, 3)
+  assert.equal(branched.parts.inoculants.find((item) => item.id === biotal.id).productName, 'Biotal')
+  assert.equal(branched.part.productName, 'Biotal Plus')
+  assert.notEqual(branched.part.id, biotal.id)
+})
+
 test('dropping a lab test rematches the load to the other sample', () => {
   const arrived = excelSerialToLocalIso(46298.5)
   const later = new Date(Date.parse(arrived) + 3 * 60 * 60 * 1000).toISOString()
