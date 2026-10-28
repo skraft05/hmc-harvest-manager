@@ -22,6 +22,17 @@ const EXPECTED_HEADERS = [
   'Dry Matter (%)',
 ]
 
+/** FD64124 uses "Moisture (%)"; FD64769 uses "Moisture AsFed". */
+const MOISTURE_COLUMNS = ['Moisture (%)', 'Moisture AsFed', 'Moisture']
+const DRY_MATTER_COLUMNS = ['Dry Matter (%)', 'Dry Matter AsFed', 'Dry Matter']
+const CORE_COLUMNS = [
+  'Lab Number',
+  'Feedstuff',
+  'Date Sampled',
+  'Sample ID',
+  'Client Name',
+]
+
 /** Trailing clock time embedded in Sample ID */
 const TIME_RE = /\b(\d{1,2}:\d{2}\s*[AaPp][Mm])\s*$/
 
@@ -118,6 +129,20 @@ function cell(row, idx, name) {
   const i = idx[normKey(name)]
   if (i == null || i < 0 || i >= row.length) return ''
   return String(row[i] ?? '').trim()
+}
+
+/**
+ * First column in `names` that exists on the header, even if the cell is blank.
+ * @param {string[]} row
+ * @param {Record<string, number>} idx
+ * @param {string[]} names
+ * @returns {string}
+ */
+function cellFirst(row, idx, names) {
+  for (const name of names) {
+    if (idx[normKey(name)] != null) return cell(row, idx, name)
+  }
+  return ''
 }
 
 /**
@@ -278,8 +303,8 @@ function parseSampleId(sampleId) {
 function isMethodJunkRow(row, idx) {
   const lab = cell(row, idx, 'Lab Number')
   const sampleId = cell(row, idx, 'Sample ID')
-  const moisture = cell(row, idx, 'Moisture (%)')
-  const dm = cell(row, idx, 'Dry Matter (%)')
+  const moisture = cellFirst(row, idx, MOISTURE_COLUMNS)
+  const dm = cellFirst(row, idx, DRY_MATTER_COLUMNS)
   if (!lab && !sampleId && /^calc$/i.test(moisture)) return true
   if (!lab && !sampleId && /nfta/i.test(dm)) return true
   if (!lab && !sampleId && !moisture && !dm) return true
@@ -317,10 +342,15 @@ function parseLabMoistureCsv(text) {
 
   const header = rows[0]
   const idx = mapHeaderIndexes(header)
-  for (const expected of EXPECTED_HEADERS) {
+  for (const expected of CORE_COLUMNS) {
     if (idx[normKey(expected)] == null) {
       warnings.push(`Missing expected column: ${expected}`)
     }
+  }
+  const hasMoisture = MOISTURE_COLUMNS.some((name) => idx[normKey(name)] != null)
+  const hasDm = DRY_MATTER_COLUMNS.some((name) => idx[normKey(name)] != null)
+  if (!hasMoisture && !hasDm) {
+    warnings.push('Missing expected column: Moisture (%) or Moisture AsFed')
   }
 
   /** @type {LabSample[]} */
@@ -334,8 +364,8 @@ function parseLabMoistureCsv(text) {
     }
 
     const sampleId = cell(row, idx, 'Sample ID')
-    const moisturePct = parsePct(cell(row, idx, 'Moisture (%)'))
-    const dryMatterPct = parsePct(cell(row, idx, 'Dry Matter (%)'))
+    const moisturePct = parsePct(cellFirst(row, idx, MOISTURE_COLUMNS))
+    const dryMatterPct = parsePct(cellFirst(row, idx, DRY_MATTER_COLUMNS))
     const labNumber = cell(row, idx, 'Lab Number').replace(/\s+/g, '')
     const dateSampled = cell(row, idx, 'Date Sampled')
 
@@ -398,6 +428,8 @@ function parseLabMoistureFile(filePath, encoding = 'utf8') {
 
 module.exports = {
   EXPECTED_HEADERS,
+  MOISTURE_COLUMNS,
+  DRY_MATTER_COLUMNS,
   parseCsvLine,
   parseSampleId,
   parseUsDateParts,
