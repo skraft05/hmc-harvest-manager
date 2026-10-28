@@ -26,6 +26,7 @@ const githubReleases = require('./githubReleases.cjs')
 const labMoisture = require('./labMoisture.cjs')
 const harvestProfiles = require('./harvestProfiles.cjs')
 const { buildHarvestDay } = require('./harvestDayBuild.cjs')
+const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 
 security.enableAppSandbox()
 
@@ -2967,6 +2968,56 @@ ipcMain.handle('hmc:harvest-day-build', async (_e, payload) => {
       ok: false,
       message: e instanceof Error ? e.message : 'Harvest Day build failed',
       lines: [],
+    }
+  }
+})
+
+ipcMain.handle('hmc:route-miles', async (_e, payload) => {
+  const from = payload?.from || {}
+  const to = payload?.to || {}
+  const coords = [from.lat, from.lng, to.lat, to.lng]
+  if (!coords.every((value) => Number.isFinite(Number(value)))) {
+    return {
+      ok: false,
+      miles: null,
+      message: 'Field entrance and pile scale both need a latitude and longitude.',
+    }
+  }
+  const url = osrmRouteUrl(from, to)
+  try {
+    const body = await new Promise((resolve, reject) => {
+      const req = https.get(
+        url,
+        {
+          headers: {
+            'User-Agent': `HMC-Harvest-Manager/${APP_VERSION} (field route)`,
+            Accept: 'application/json',
+          },
+        },
+        (res) => {
+          const chunks = []
+          res.on('data', (chunk) => chunks.push(chunk))
+          res.on('end', () => {
+            if (res.statusCode !== 200) {
+              reject(new Error(`Route HTTP ${res.statusCode}`))
+              return
+            }
+            resolve(Buffer.concat(chunks).toString('utf8'))
+          })
+        },
+      )
+      req.on('error', reject)
+    })
+    const miles = milesFromOsrm(JSON.parse(body))
+    if (miles == null) {
+      return { ok: false, miles: null, message: 'No driving route between that field entrance and pile scale.' }
+    }
+    return { ok: true, miles, source: 'route' }
+  } catch (error) {
+    return {
+      ok: false,
+      miles: null,
+      message: error instanceof Error ? error.message : 'Driving route failed',
     }
   }
 })

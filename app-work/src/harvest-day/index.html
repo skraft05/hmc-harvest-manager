@@ -21,8 +21,9 @@
         </div>
         <p class="nav-current">Harvest Day</p>
         <p class="nav-note">
-          A refused load keeps its lab sample. Truck, chopping, and the grower
-          ton adjustment still run. Override puts the grower amount on the check.
+          Every load is paid from its lab-adjusted tons. A moisture cap is a
+          harvest stop, not a hold on the check. Drop a bad test and the other
+          samples cover those loads.
         </p>
       </aside>
       <main class="main">
@@ -30,7 +31,7 @@
           <p class="page-kicker">Silage</p>
           <h1 class="page-title">Harvest Day</h1>
           <p class="page-lead" id="lead">
-            Scale loads matched to lab samples. Pay tons follow the contract even when moisture is over the cap.
+            Scale loads stay on the check even when moisture is over the contract cap.
           </p>
         </header>
 
@@ -39,10 +40,10 @@
             <label class="field">
               Crop
               <select id="profile">
-                <option value="corn_silage">Corn silage — 30% DM, refuse over 68%</option>
-                <option value="sorghum_silage">Sorghum silage — 30% DM, refuse over 68%</option>
-                <option value="alfalfa_silage">Alfalfa haylage — dry tons, refuse over 66.9%</option>
-                <option value="small_grains_silage">Small grains — dry tons, refuse over 66.9%</option>
+                <option value="corn_silage">Corn silage — 30% DM, stop over 68%</option>
+                <option value="sorghum_silage">Sorghum silage — 30% DM, stop over 68%</option>
+                <option value="alfalfa_silage">Alfalfa haylage — dry tons, stop over 66.9%</option>
+                <option value="small_grains_silage">Small grains — dry tons, stop over 66.9%</option>
               </select>
             </label>
             <label class="field">
@@ -60,7 +61,7 @@
           </div>
           <div class="btn-row">
             <button class="btn btn-primary" id="reload" type="button">Reload scale and lab</button>
-            <button class="btn btn-secondary" id="clear-overrides" type="button">Clear overrides</button>
+            <button class="btn btn-secondary" id="clear-holds" type="button">Clear holds</button>
             <p class="muted file-note" id="file-note"></p>
           </div>
         </section>
@@ -70,12 +71,42 @@
             <div>
               <p class="page-kicker">Per commodity cost program</p>
               <h2 class="section-title">P · C · T · C · I · L</h2>
-              <p class="muted">This is silage math, separate from the existing HMC PGCIL. Rates save independently for each crop.</p>
+              <p class="muted">Packing, cover, inoculant, and labour use the same equipment, plastic, and crew figuring as HMC. Chopping and trucking are set for each silage. Rates save with the crop.</p>
             </div>
-            <label class="field metric-field">Route miles per load<input id="route-miles" type="number" min="0" step="0.1" value="0" /></label>
           </div>
-          <div class="pgcil-grid" id="pgcil-settings"></div>
-          <p class="muted" id="pgcil-note">Packing, cover, inoculant, and labour can use adjusted tons, straight tons, acres, or a flat amount. Chopping uses adjusted tons, straight tons, or acres.</p>
+          <div id="pgcil-readout" class="readout"></div>
+          <div id="pgcil-settings"></div>
+          <p class="muted" id="pgcil-note">Pay tons, including loads over the moisture cap, run through every one of these costs. Acre chopping uses each field's size.</p>
+        </section>
+
+        <section class="panel panel-pad yard-panel" id="yards">
+          <div class="section-head">
+            <div>
+              <p class="page-kicker">Field to scale</p>
+              <h2 class="section-title">Loaded miles</h2>
+              <p class="muted">Mileage starts at the field entrance and follows the driving route to the scale at the pile being made. Each field picks its pile. A typed mileage is what gets paid for that field. Acre rates use the field size, split across its loads by pay tons.</p>
+            </div>
+          </div>
+          <h3 class="block-title">Pile scales</h3>
+          <div id="pile-list"></div>
+          <button class="btn btn-secondary" id="add-pile" type="button">Add pile scale</button>
+          <h3 class="block-title">Fields</h3>
+          <div id="field-list"></div>
+          <div class="btn-row">
+            <button class="btn btn-secondary" id="add-field" type="button">Add field</button>
+            <button class="btn btn-primary" id="route-all" type="button">Calculate routes</button>
+          </div>
+          <label class="field scouting-field">Scouting points for the year
+            <textarea id="scouting" rows="4" placeholder="field, acres, lat, lng, year"></textarea>
+          </label>
+          <button class="btn btn-secondary" id="import-scouting" type="button">Add scouting points</button>
+          <p class="muted" id="route-note"></p>
+        </section>
+
+        <section class="panel panel-pad">
+          <h2 class="section-title">Lab tests set aside</h2>
+          <p class="muted">Drop a test that is out of line. The other samples for that field are used on the loads.</p>
+          <div id="excluded-tests" class="excluded-list"></div>
         </section>
 
         <section class="results-strip" id="totals" aria-live="polite"></section>
@@ -84,9 +115,9 @@
           <div class="toolbar">
             <div class="chips" id="filters" role="tablist">
               <button class="chip is-active" type="button" data-filter="all">All</button>
-              <button class="chip" type="button" data-filter="refused">Refused</button>
-              <button class="chip" type="button" data-filter="overridden">Overridden</button>
-              <button class="chip" type="button" data-filter="accepted">Accepted</button>
+              <button class="chip" type="button" data-filter="refused">Over cap</button>
+              <button class="chip" type="button" data-filter="held">Held</button>
+              <button class="chip" type="button" data-filter="accepted">Paid</button>
               <button class="chip" type="button" data-filter="unmatched">No sample</button>
             </div>
             <label class="field search-field">
@@ -104,8 +135,9 @@
                   <th>Wet tons</th>
                   <th>Moisture</th>
                   <th>Pay tons</th>
+                  <th>Miles</th>
                   <th>Contract</th>
-                  <th>Override</th>
+                  <th>Hold grower</th>
                   <th>Grower</th>
                   <th>Truck</th>
                   <th>Chopping</th>
@@ -121,6 +153,7 @@
       </main>
     </div>
     <script src="./demo-lines.js"></script>
+    <script src="./figuring.cjs"></script>
     <script src="./harvest-day.js"></script>
   </body>
 </html>

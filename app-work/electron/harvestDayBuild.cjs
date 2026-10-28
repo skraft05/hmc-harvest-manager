@@ -6,7 +6,7 @@
 
 const { parseLabMoistureFile } = require('./labMoisture.cjs')
 const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
-const { parseScaleXls, matchScaleLoads } = require('./scaleTickets.cjs')
+const { parseScaleXls, matchScaleLoads, catalogLabSamples } = require('./scaleTickets.cjs')
 const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.cjs')
 
 /**
@@ -14,7 +14,8 @@ const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.c
  * @param {string} opts.scalePath
  * @param {string} opts.labPath
  * @param {string} [opts.profileId]
- * @param {Record<string, boolean>} [opts.overrides]
+ * @param {Record<string, boolean>} [opts.holds]  Ticket numbers whose grower pay stays off the check
+ * @param {string[]} [opts.excludedSampleIds]
  * @param {number} [opts.growerPerTon]
  * @param {number} [opts.truckPerTon]
  * @param {number} [opts.choppingPerTon]
@@ -27,12 +28,14 @@ function buildHarvestDay(opts) {
     const profile = resolveHarvestProfile({ feedstuff: sample.feedstuff })
     return profile && profile.id === profileId && sample.sampledAt
   })
+  const excludedSampleIds = Array.isArray(opts?.excludedSampleIds) ? opts.excludedSampleIds : []
   const matched = matchScaleLoads({
     loads: scale.harvestLoads,
     samples,
     mode: 'nearest',
+    excludedSampleIds,
   })
-  const overrides = opts?.overrides || {}
+  const holds = opts?.holds || {}
   const rates = {
     growerPerTon: opts?.growerPerTon,
     truckPerTon: opts?.truckPerTon,
@@ -55,7 +58,7 @@ function buildHarvestDay(opts) {
         gapMinutes: row.gapMinutes,
         profileId,
         matched: true,
-        overrideRefused: Boolean(overrides[row.ticketNumber]),
+        holdGrower: Boolean(holds[row.ticketNumber]),
       }),
     )
   }
@@ -80,6 +83,13 @@ function buildHarvestDay(opts) {
     labSamples: samples.length,
     lines,
     summary: summarizeSettlement(lines),
+    samples: catalogLabSamples(samples, scale.harvestLoads),
+    loads: scale.harvestLoads.map((load) => ({
+      ticketNumber: load.ticketNumber,
+      customer: load.customer,
+      arrivedAt: load.arrivedAt,
+      wetTons: load.tons,
+    })),
   }
 }
 

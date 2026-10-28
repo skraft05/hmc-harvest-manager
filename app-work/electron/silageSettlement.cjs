@@ -1,9 +1,9 @@
 /**
  * Ton adjustment and payouts for a silage load.
- * A contract refusal does not drop the lab sample. Pay tons always come from
- * the sample. Truck and chopping are paid on those tons either way.
- * The grower amount is calculated either way and stays off the check until
- * the load is inside the moisture cap or someone overrides the refusal.
+ * Every matched load is paid from its lab-adjusted tons. A moisture reading
+ * over the contract cap is a harvest stop, not a reason to hold the check.
+ * Holding the grower off the check is a separate switch and does not change
+ * the tons used for trucking, chopping, or the other PGCIL lines.
  */
 
 'use strict'
@@ -58,13 +58,13 @@ function settleHarvestLoad(input) {
         ? judgment.status
         : 'missing'
   }
-  const refused = contractStatus === 'refused'
-  const override = refused && Boolean(input?.overrideRefused)
-  const includeGrower = contractStatus === 'accepted' || override
+  const overCap = contractStatus === 'refused'
+  const holdGrower = Boolean(input?.holdGrower)
   const payTons = matched ? payTonsFor(input?.wetTons, dryMatterPct, profileId) : null
   const growerAmount = dollars(payTons, input?.growerPerTon)
   const truckAmount = dollars(payTons, input?.truckPerTon)
   const choppingAmount = dollars(payTons, input?.choppingPerTon)
+  const includeGrower = matched && !holdGrower && growerAmount != null
   const rule = getSilageContract(profileId)
 
   return {
@@ -82,12 +82,16 @@ function settleHarvestLoad(input) {
     maxMoisturePct: rule ? rule.maxMoisturePct : null,
     matched,
     contractStatus,
-    override,
+    overCap,
+    stopReason: overCap
+      ? `Moisture is over the ${rule ? rule.maxMoisturePct : ''}% contract cap. That is a harvest stop. The load is still paid.`
+      : '',
+    holdGrower,
     includeGrower,
     payTons,
     growerAmount,
     growerOnCheck: includeGrower ? growerAmount : null,
-    growerHeld: includeGrower ? null : growerAmount,
+    growerHeld: holdGrower ? growerAmount : null,
     truckAmount,
     choppingAmount,
   }
@@ -119,8 +123,9 @@ function summarizeSettlement(lines) {
   return {
     loads: rows.length,
     accepted: rows.filter((row) => row.contractStatus === 'accepted').length,
-    refused: rows.filter((row) => row.contractStatus === 'refused' && !row.override).length,
-    overridden: rows.filter((row) => row.override).length,
+    refused: rows.filter((row) => row.contractStatus === 'refused').length,
+    overCap: rows.filter((row) => row.overCap || row.contractStatus === 'refused').length,
+    held: rows.filter((row) => row.holdGrower).length,
     unmatched: rows.filter((row) => row.contractStatus === 'unmatched').length,
     payTons: sum((row) => row.payTons),
     growerOnCheck: sum((row) => row.growerOnCheck),
