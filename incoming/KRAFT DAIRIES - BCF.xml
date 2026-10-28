@@ -1,0 +1,412 @@
+<?xml version="1.0" standalone="yes"?>
+<Standard_XML_Data>
+  <Lab_Name Value="Hastings" Name="Lab_Name" />
+  <Sample_Data>
+    <Sample_No Value="64826" Name="Sample_No" />
+    <Name Value="BATH HOME 11:30 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BATH HOME 11:30 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="25.5" Name="DM" />
+    <Moisture Value="74.5" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64827" Name="Sample_No" />
+    <Name Value="BATH HOME 12:40 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BATH HOME 12:40 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="25.4" Name="DM" />
+    <Moisture Value="74.6" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64828" Name="Sample_No" />
+    <Name Value="BATH HOME 2:00 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BATH HOME 2:00 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="26.1" Name="DM" />
+    <Moisture Value="73.9" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64829" Name="Sample_No" />
+    <Name Value="BATH HOME 3:20 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BATH HOME 3:20 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="25.8" Name="DM" />
+    <Moisture Value="74.2" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64830" Name="Sample_No" />
+    <Name Value="BATH HOME 7:00 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BATH HOME 7:00 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="25.3" Name="DM" />
+    <Moisture Value="74.7" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64831" Name="Sample_No" />
+    <Name Value="BATH HOME 7:50 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BATH HOME 7:50 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="25.7" Name="DM" />
+    <Moisture Value="74.3" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64832" Name="Sample_No" />
+    <Name Value="BATH HOME 9:20 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BATH HOME 9:20 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="25.4" Name="DM" />
+    <Moisture Value="74.6" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64833" Name="Sample_No" />
+    <Name Value="BRIAN KEMBEL 10:40 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BRIAN KEMBEL 10:40 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="28.8" Name="DM" />
+    <Moisture Value="71.2" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64834" Name="Sample_No" />
+    <Name Value="BRIAN KEMBEL 11:50 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BRIAN KEMBEL 11:50 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="30.2" Name="DM" />
+    <Moisture Value="69.8" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64835" Name="Sample_No" />
+    <Name Value="BRIAN KEMBEL 12:20 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BRIAN KEMBEL 12:20 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="30.2" Name="DM" />
+    <Moisture Value="69.8" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64836" Name="Sample_No" />
+    <Name Value="BRIAN KEMBEL 2:20 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="BRIAN KEMBEL 2:20 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="29.1" Name="DM" />
+    <Moisture Value="70.9" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64837" Name="Sample_No" />
+    <Name Value="HOOGLAND 3T 9:50 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="HOOGLAND 3T 9:50 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="43.1" Name="DM" />
+    <Moisture Value="56.9" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64838" Name="Sample_No" />
+    <Name Value="HOOGLAND 3T 10:30 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="HOOGLAND 3T 10:30 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="46.7" Name="DM" />
+    <Moisture Value="53.3" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64839" Name="Sample_No" />
+    <Name Value="HOOGLAND 3T 12:00 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="HOOGLAND 3T 12:00 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="44.6" Name="DM" />
+    <Moisture Value="55.4" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64840" Name="Sample_No" />
+    <Name Value="HOOGLAND 3T 1:50 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="HOOGLAND 3T 1:50 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="41.8" Name="DM" />
+    <Moisture Value="58.2" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64841" Name="Sample_No" />
+    <Name Value="HOOGLAND 9:20 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="HOOGLAND 9:20 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="42.7" Name="DM" />
+    <Moisture Value="57.3" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64842" Name="Sample_No" />
+    <Name Value="KRAFT LINEAR 3:00 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="KRAFT LINEAR 3:00 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="42.4" Name="DM" />
+    <Moisture Value="57.6" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64843" Name="Sample_No" />
+    <Name Value="KRAFT LINEAR 4:10 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="KRAFT LINEAR 4:10 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="39.7" Name="DM" />
+    <Moisture Value="60.3" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64844" Name="Sample_No" />
+    <Name Value="KRAFT LINEAR 5:20 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="KRAFT LINEAR 5:20 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="38.6" Name="DM" />
+    <Moisture Value="61.4" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64845" Name="Sample_No" />
+    <Name Value="KRAFT LINEAR 6:40 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="KRAFT LINEAR 6:40 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="36.2" Name="DM" />
+    <Moisture Value="63.8" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64846" Name="Sample_No" />
+    <Name Value="KRAFT LINEAR 8:00 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="KRAFT LINEAR 8:00 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="35.6" Name="DM" />
+    <Moisture Value="64.4" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64847" Name="Sample_No" />
+    <Name Value="KRAFT LINEAR 9:00 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="KRAFT LINEAR 9:00 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="55.6" Name="DM" />
+    <Moisture Value="44.4" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64848" Name="Sample_No" />
+    <Name Value="LINEAR 10:20 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="LINEAR 10:20 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="35.6" Name="DM" />
+    <Moisture Value="64.4" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64849" Name="Sample_No" />
+    <Name Value="LINEAR 11:00 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="LINEAR 11:00 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="34" Name="DM" />
+    <Moisture Value="66" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64850" Name="Sample_No" />
+    <Name Value="LINEAR 6:40 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="LINEAR 6:40 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="35.4" Name="DM" />
+    <Moisture Value="64.6" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64851" Name="Sample_No" />
+    <Name Value="MEEKS EBEN EZER 3:30 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="MEEKS EBEN EZER 3:30 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="41.4" Name="DM" />
+    <Moisture Value="58.6" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64852" Name="Sample_No" />
+    <Name Value="MEEKS EBEN EZER 4:40 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="MEEKS EBEN EZER 4:40 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="43.1" Name="DM" />
+    <Moisture Value="56.9" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64853" Name="Sample_No" />
+    <Name Value="MEEKS EBEN EZER 6:20 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="MEEKS EBEN EZER 6:20 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="35.8" Name="DM" />
+    <Moisture Value="64.2" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64854" Name="Sample_No" />
+    <Name Value="MEEKS - SCHLONTZ 7:03 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="MEEKS - SCHLONTZ 7:03 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="33.6" Name="DM" />
+    <Moisture Value="66.4" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64855" Name="Sample_No" />
+    <Name Value="MEEKS - SCHLONTZ 8:20 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="MEEKS - SCHLONTZ 8:20 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="29.3" Name="DM" />
+    <Moisture Value="70.7" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64856" Name="Sample_No" />
+    <Name Value="MEEKS - SCHLONTZ 9:00 AM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="MEEKS - SCHLONTZ 9:00 AM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="33.4" Name="DM" />
+    <Moisture Value="66.6" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64857" Name="Sample_No" />
+    <Name Value="MEEKS SURFINE WEST 4:10 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="MEEKS SURFINE WEST 4:10 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="40.7" Name="DM" />
+    <Moisture Value="59.3" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64858" Name="Sample_No" />
+    <Name Value="MEEKS SURFINE WEST 5:20 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="MEEKS SURFINE WEST 5:20 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="39.2" Name="DM" />
+    <Moisture Value="60.8" Name="Moisture" />
+  </Sample_Data>
+  <Sample_Data>
+    <Sample_No Value="64859" Name="Sample_No" />
+    <Name Value="MEEKS SURFINE WEST 6:20 PM" Name="Name" />
+    <Farm_ID Value=" " Name="Farm_ID" />
+    <Date_Printed Value="09/30/2026" Name="Date_Printed" />
+    <Type Value="CORN SILAGE" Name="Type" />
+    <Desc_1 Value="MEEKS SURFINE WEST 6:20 PM" Name="Desc_1" />
+    <Desc_2 Value="KRAFT DAIRIES - BCF" Name="Desc_2" />
+    <Desc_3 Value=" " Name="Desc_3" />
+    <DM Value="36.4" Name="DM" />
+    <Moisture Value="63.6" Name="Moisture" />
+  </Sample_Data>
+</Standard_XML_Data>
