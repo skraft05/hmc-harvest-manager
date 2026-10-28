@@ -158,7 +158,9 @@ function isAppFileUrl(url) {
     normalized.includes(distHint) ||
     normalized.includes('/dist/') ||
     normalized.endsWith('index.html') ||
-    normalized.endsWith('grower.html')
+    normalized.endsWith('grower.html') ||
+    normalized.includes(`${path.sep}harvest-day${path.sep}`) ||
+    normalized.includes('/harvest-day/')
   )
 }
 

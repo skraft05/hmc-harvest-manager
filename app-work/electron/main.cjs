@@ -4,6 +4,7 @@ const {
   ipcMain,
   shell,
   dialog,
+  Menu,
 } = require('electron')
 const path = require('path')
 const fs = require('fs')
@@ -24,6 +25,7 @@ const security = require('./security.cjs')
 const githubReleases = require('./githubReleases.cjs')
 const labMoisture = require('./labMoisture.cjs')
 const harvestProfiles = require('./harvestProfiles.cjs')
+const { buildHarvestDay } = require('./harvestDayBuild.cjs')
 
 security.enableAppSandbox()
 
@@ -326,6 +328,50 @@ function downloadFile(url, dest) {
   })
 }
 
+/** @type {BrowserWindow | null} */
+let harvestDayWindow = null
+
+function openHarvestDayWindow() {
+  if (harvestDayWindow && !harvestDayWindow.isDestroyed()) {
+    harvestDayWindow.focus()
+    return
+  }
+  harvestDayWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 960,
+    minHeight: 640,
+    title: 'Harvest Day',
+    webPreferences: security.secureWebPreferences({
+      preload: path.join(__dirname, 'preload.cjs'),
+    }),
+  })
+  harvestDayWindow.loadFile(path.join(__dirname, '..', 'src', 'harvest-day', 'index.html'))
+  harvestDayWindow.on('closed', () => {
+    harvestDayWindow = null
+  })
+}
+
+function installAppMenu() {
+  const template = [
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+    {
+      label: 'Harvest',
+      submenu: [
+        {
+          label: 'Harvest Day',
+          accelerator: 'CmdOrCtrl+Shift+H',
+          click: () => openHarvestDayWindow(),
+        },
+      ],
+    },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -376,6 +422,7 @@ app.whenReady().then(async () => {
   }
 
   security.applySessionHardening()
+  installAppMenu()
   createWindow()
   startGacCsvWatcher()
   void startGacBridgeProcess()
@@ -2886,6 +2933,40 @@ ipcMain.handle('hmc:lab-moisture-parse', async (_e, payload) => {
       message: e instanceof Error ? e.message : 'Lab moisture parse failed',
       samples: [],
       warnings: [],
+    }
+  }
+})
+
+ipcMain.handle('hmc:harvest-day-pick', async (_e, kind) => {
+  const lab = kind === 'lab'
+  const { canceled, filePaths } = await dialog.showOpenDialog({
+    title: lab ? 'Lab moisture CSV' : 'Scale download',
+    properties: ['openFile'],
+    filters: lab
+      ? [{ name: 'CSV', extensions: ['csv', 'CSV'] }]
+      : [{ name: 'Excel', extensions: ['xls', 'xlsx'] }],
+  })
+  if (canceled || !filePaths?.[0]) return { ok: false, cancelled: true }
+  return { ok: true, path: filePaths[0] }
+})
+
+ipcMain.handle('hmc:harvest-day-build', async (_e, payload) => {
+  try {
+    const incoming = path.join(__dirname, '..', '..', 'incoming')
+    const scalePath =
+      payload?.scalePath ||
+      path.join(incoming, 'scale download badger corn silage.xls')
+    const labPath = payload?.labPath || path.join(incoming, 'FD64769.CSV')
+    return buildHarvestDay({
+      ...payload,
+      scalePath,
+      labPath,
+    })
+  } catch (e) {
+    return {
+      ok: false,
+      message: e instanceof Error ? e.message : 'Harvest Day build failed',
+      lines: [],
     }
   }
 })

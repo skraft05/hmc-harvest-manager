@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Harvest Day — HMC Harvest Manager</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,560;9..144,650&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./harvest-day.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="side-nav">
+        <div class="brand-block">
+          <p class="brand-name">Harvest Manager</p>
+          <p class="brand-sub">Kraft Family Dairies</p>
+        </div>
+        <p class="nav-current">Harvest Day</p>
+        <p class="nav-note">
+          A refused load keeps its lab sample. Truck, chopping, and the grower
+          ton adjustment still run. Override puts the grower amount on the check.
+        </p>
+      </aside>
+      <main class="main">
+        <header class="page-header">
+          <p class="page-kicker">Silage</p>
+          <h1 class="page-title">Harvest Day</h1>
+          <p class="page-lead" id="lead">
+            Scale loads matched to lab samples. Pay tons follow the contract even when moisture is over the cap.
+          </p>
+        </header>
+
+        <section class="panel panel-pad">
+          <div class="field-grid cols-4">
+            <label class="field">
+              Crop
+              <select id="profile">
+                <option value="corn_silage">Corn silage — 30% DM, refuse over 68%</option>
+                <option value="sorghum_silage">Sorghum silage — 30% DM, refuse over 68%</option>
+                <option value="alfalfa_silage">Alfalfa haylage — dry tons, refuse over 66.9%</option>
+                <option value="small_grains_silage">Small grains — dry tons, refuse over 66.9%</option>
+              </select>
+            </label>
+            <label class="field">
+              Grower $ / pay ton
+              <input id="grower-rate" type="number" min="0" step="0.01" value="0" />
+            </label>
+            <label class="field">
+              Truck $ / pay ton
+              <input id="truck-rate" type="number" min="0" step="0.01" value="0" />
+            </label>
+            <label class="field">
+              Chopping $ / pay ton
+              <input id="chop-rate" type="number" min="0" step="0.01" value="0" />
+            </label>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary" id="reload" type="button">Reload scale and lab</button>
+            <button class="btn btn-secondary" id="clear-overrides" type="button">Clear overrides</button>
+            <p class="muted file-note" id="file-note"></p>
+          </div>
+        </section>
+
+        <section class="results-strip" id="totals" aria-live="polite"></section>
+
+        <section class="panel panel-pad table-panel">
+          <div class="toolbar">
+            <div class="chips" id="filters" role="tablist">
+              <button class="chip is-active" type="button" data-filter="all">All</button>
+              <button class="chip" type="button" data-filter="refused">Refused</button>
+              <button class="chip" type="button" data-filter="overridden">Overridden</button>
+              <button class="chip" type="button" data-filter="accepted">Accepted</button>
+              <button class="chip" type="button" data-filter="unmatched">No sample</button>
+            </div>
+            <label class="field search-field">
+              Customer
+              <input id="search" type="search" placeholder="Filter by name" />
+            </label>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Ticket</th>
+                  <th>When</th>
+                  <th>Customer</th>
+                  <th>Wet tons</th>
+                  <th>Moisture</th>
+                  <th>Pay tons</th>
+                  <th>Contract</th>
+                  <th>Override</th>
+                  <th>Grower</th>
+                  <th>Truck</th>
+                  <th>Chopping</th>
+                  <th>Sample</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <p class="empty-state" id="empty" hidden>No loads on this filter.</p>
+        </section>
+      </main>
+    </div>
+    <script src="./harvest-day.js"></script>
+  </body>
+</html>

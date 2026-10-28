@@ -21,6 +21,7 @@ const {
 } = require('./silageContract.cjs')
 const { parseLabMoistureCsv } = require('./labMoisture.cjs')
 const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
+const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.cjs')
 
 test('excel ticket time keeps the scale wall clock', () => {
   const iso = excelSerialToLocalIso(46290.01526079861)
@@ -186,6 +187,54 @@ test('nearest match stays on the named farm', () => {
   const surfine = assignments.find((row) => row.ticketNumber === '2')
   assert.equal(schluntz.moisturePct, 66)
   assert.equal(surfine.moisturePct, 60)
+})
+
+test('a refused load still adjusts tons for every payout', () => {
+  const held = settleHarvestLoad({
+    ticketNumber: '10632',
+    customer: 'Bath Home Sprinkler',
+    wetTons: 25.7,
+    moisturePct: 74.5,
+    dryMatterPct: 25.5,
+    matched: true,
+    profileId: 'corn_silage',
+    growerPerTon: 40,
+    truckPerTon: 8,
+    choppingPerTon: 12,
+  })
+  assert.equal(held.contractStatus, 'refused')
+  assert.equal(held.includeGrower, false)
+  assert.ok(Math.abs(held.payTons - 25.7 * (25.5 / 30)) < 0.0001)
+  assert.equal(held.growerOnCheck, null)
+  assert.equal(held.growerHeld, held.growerAmount)
+  assert.equal(held.truckAmount, Math.round(held.payTons * 8 * 100) / 100)
+  assert.equal(held.choppingAmount, Math.round(held.payTons * 12 * 100) / 100)
+
+  const paid = settleHarvestLoad({
+    ticketNumber: '10632',
+    customer: 'Bath Home Sprinkler',
+    wetTons: 25.7,
+    moisturePct: 74.5,
+    dryMatterPct: 25.5,
+    matched: true,
+    profileId: 'corn_silage',
+    overrideRefused: true,
+    growerPerTon: 40,
+    truckPerTon: 8,
+    choppingPerTon: 12,
+  })
+  assert.equal(paid.override, true)
+  assert.equal(paid.includeGrower, true)
+  assert.equal(paid.payTons, held.payTons)
+  assert.equal(paid.truckAmount, held.truckAmount)
+  assert.equal(paid.choppingAmount, held.choppingAmount)
+  assert.equal(paid.growerOnCheck, held.growerAmount)
+  assert.equal(paid.growerHeld, null)
+
+  const summary = summarizeSettlement([held, paid])
+  assert.equal(summary.refused, 1)
+  assert.equal(summary.overridden, 1)
+  assert.equal(summary.truck, held.truckAmount + paid.truckAmount)
 })
 
 test('a sample that fits two customers is not assigned', () => {
