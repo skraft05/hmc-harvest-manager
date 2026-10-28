@@ -335,6 +335,30 @@ test('silage ignores loader and mill; HMC still counts them', () => {
   assert.equal(defaultSilageProgram().labourDetail.roles.map((role) => role.id).join(','), 'packer,scalehouse')
 })
 
+test('an added labour position is paid on every commodity', () => {
+  const program = defaultSilageProgram()
+  program.labourDetail.hoursBasis = 'total_estimate'
+  program.labourDetail.estimatedTotalHours = 10
+  program.labourDetail.estimatedTotalTons = 100
+  program.labourDetail.useActualCampaign = false
+  program.labourDetail.roles[0].headcount = 1
+  program.labourDetail.roles[0].wagePerHour = 10
+  const added = figuring.newLabourRole('Rake hand')
+  added.headcount = 2
+  added.wagePerHour = 15
+  program.labourDetail.roles.push(added)
+  const costs = calculatePgcil({ adjustedTons: 100, straightTons: 100, acres: 0, miles: 0 }, program)
+  assert.equal(costs.labour, 400)
+  const silage = figuring.normalizeProgram(program)
+  assert.equal(silage.labourDetail.roles.some((role) => role.label === 'Rake hand' && role.custom), true)
+  assert.equal(silage.labourDetail.roles.some((role) => role.id === 'loader'), false)
+  const hmc = figuring.normalizeProgram(program, { keepCrew: true })
+  assert.equal(hmc.labourDetail.roles.some((role) => role.label === 'Rake hand'), true)
+  assert.equal(hmc.labourDetail.roles.some((role) => role.id === 'loader'), true)
+  assert.equal(hmc.labourDetail.roles.some((role) => role.id === 'mill'), true)
+  assert.equal(figuring.calculateHmcPgcil(hmc).labourPerTon, 4)
+})
+
 test('saved plastics and inoculant models fill a commodity', () => {
   let parts = figuring.normalizeParts({})
   const cover = figuring.savePart(parts, 'cover', {

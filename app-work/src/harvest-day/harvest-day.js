@@ -350,11 +350,14 @@ function renderSettings() {
   const plastic = program.plasticDetail
   const roles = labour.roles
     .map(
-      (role, index) => `<div class="equip-grid">
-        <label class="field">Role<input data-path="labourDetail.roles.${index}.label" data-kind="text" value="${escapeHtml(role.label)}" /></label>
-        <label class="field">Headcount${numInput(`labourDetail.roles.${index}.headcount`, role.headcount, '1')}</label>
-        <label class="field">Wage $/hour${numInput(`labourDetail.roles.${index}.wagePerHour`, role.wagePerHour, '0.01')}</label>
-        <label class="field">Hours adjust<input data-path="labourDetail.roles.${index}.hoursAdjust" type="number" step="0.1" value="${role.hoursAdjust || 0}" /></label>
+      (role, index) => `<div class="role-row">
+        <div class="equip-grid">
+          <label class="field">Role<input data-path="labourDetail.roles.${index}.label" data-kind="text" value="${escapeHtml(role.label)}" /></label>
+          <label class="field">Headcount${numInput(`labourDetail.roles.${index}.headcount`, role.headcount, '1')}</label>
+          <label class="field">Wage $/hour${numInput(`labourDetail.roles.${index}.wagePerHour`, role.wagePerHour, '0.01')}</label>
+          <label class="field">Hours adjust<input data-path="labourDetail.roles.${index}.hoursAdjust" type="number" step="0.1" value="${role.hoursAdjust || 0}" /></label>
+        </div>
+        ${role.custom ? `<button class="mini-btn" type="button" data-remove-role="${index}">Remove position</button>` : ''}
       </div>`,
     )
     .join('')
@@ -452,7 +455,7 @@ function renderSettings() {
     </section>`,
     `<section class="cost-block">
       <h3>Labour</h3>
-      <p class="muted hint">${hmc ? 'Labour $/ton = crew wages ÷ campaign tons. This HMC sheet includes the loader operator and the mill operator.' : 'Labour $/ton = crew wages ÷ campaign tons. Loader operators and mill operators are on the HMC sheet only. With “use this harvest” on, tons are the lab-adjusted pay tons on this sheet, including loads over the moisture cap.'}</p>
+      <p class="muted hint">${hmc ? 'Labour $/ton = crew wages ÷ campaign tons. This HMC sheet includes the loader operator and the mill operator. Add any other position used on this commodity.' : 'Labour $/ton = crew wages ÷ campaign tons. Add any other position used on this commodity. Loader operators and mill operators are on the HMC sheet only. With “use this harvest” on, tons are the lab-adjusted pay tons on this sheet, including loads over the moisture cap.'}</p>
       <div class="equip-grid">
         <label class="field">Hours basis<select data-path="labourDetail.hoursBasis">
           <option value="per_day" ${labour.hoursBasis === 'per_day' ? 'selected' : ''}>Hours per day</option>
@@ -467,6 +470,7 @@ function renderSettings() {
         <label class="field override-label"><input data-path="labourDetail.useActualCampaign" type="checkbox" ${labour.useActualCampaign ? 'checked' : ''} /> Use this harvest's tons and days</label>
       </div>
       ${roles}
+      <button class="btn btn-secondary add-role" type="button" data-add-role="1">Add position</button>
     </section>`,
     silageBreakouts,
   ].join('')
@@ -896,6 +900,27 @@ pgcilSettings.addEventListener('change', (event) => {
   render({ yards: false })
 })
 pgcilSettings.addEventListener('click', (event) => {
+  const addRole = event.target.closest('[data-add-role]')
+  if (addRole) {
+    pricingProgram().labourDetail.roles.push(F.newLabourRole())
+    saveLocal()
+    clearTimeout(moneyTimer)
+    render({ yards: false })
+    const labels = pgcilSettings.querySelectorAll('[data-path^="labourDetail.roles"][data-path$=".label"]')
+    const last = labels[labels.length - 1]
+    if (last) last.focus()
+    return
+  }
+  const removeRole = event.target.closest('[data-remove-role]')
+  if (removeRole) {
+    const roles = pricingProgram().labourDetail.roles
+    const index = Number(removeRole.dataset.removeRole)
+    if (roles[index] && roles[index].custom) roles.splice(index, 1)
+    saveLocal()
+    clearTimeout(moneyTimer)
+    render({ yards: false })
+    return
+  }
   const button = event.target.closest('[data-save-part]')
   if (!button) return
   const kind = button.dataset.savePart

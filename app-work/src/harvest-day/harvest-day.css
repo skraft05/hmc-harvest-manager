@@ -85,6 +85,9 @@ button, input, select { font: inherit; color: inherit; }
 .part-row { display: flex; gap: 10px; align-items: end; margin: 0 0 10px; flex-wrap: wrap; }
 .part-row .field { flex: 1; min-width: 220px; }
 .part-row .mini-btn { min-height: 44px; }
+.role-row { margin-top: 10px; }
+.role-row .mini-btn { margin-top: 8px; }
+.add-role { margin-top: 12px; }
 .cost-block { border: 1px solid var(--line); background: #fff; border-radius: var(--radius); padding: 14px; margin-top: 12px; }
 .cost-block h3 { margin: 0 0 6px; color: var(--brand-deep); font-family: var(--font-display); }
 .cost-block .hint { margin: 0 0 10px; }
