@@ -1,0 +1,222 @@
+/**
+ * node --test app-work/electron/silageIntake.test.cjs
+ */
+
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const {
+  excelSerialToLocalIso,
+  customerMatchesSample,
+  parseScaleRows,
+  matchScaleLoads,
+} = require('./scaleTickets.cjs')
+const {
+  judgeMoisture,
+  tonsAtTargetDm,
+  dryHayDollarsPerLb,
+  wetTonValueFromDryHay,
+  mileageDeduct,
+} = require('./silageContract.cjs')
+const { parseLabMoistureCsv } = require('./labMoisture.cjs')
+const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
+
+test('excel ticket time keeps the scale wall clock', () => {
+  const iso = excelSerialToLocalIso(46290.01526079861)
+  const when = new Date(iso)
+  assert.equal(when.getFullYear(), 2026)
+  assert.equal(when.getMonth(), 8)
+  assert.equal(when.getDate(), 25)
+  assert.equal(when.getHours(), 0)
+  assert.equal(when.getMinutes(), 21)
+})
+
+test('scale customer names match lab sample ids', () => {
+  assert.equal(
+    customerMatchesSample('Bath Home Sprinkler', { growerHint: 'BATH HOME', fieldHint: '' }),
+    true,
+  )
+  assert.equal(
+    customerMatchesSample('Nick Meeks Schluntz', {
+      growerHint: 'MEEKS',
+      fieldHint: 'SCHLONTZ',
+    }),
+    true,
+  )
+  assert.equal(
+    customerMatchesSample('Nick Meeks Surfine', {
+      growerHint: 'MEEKS',
+      fieldHint: 'SCHLONTZ',
+    }),
+    false,
+  )
+  assert.equal(
+    customerMatchesSample('Bernie Hoogland 3T', { growerHint: 'HOOGLAND', fieldHint: '3T' }),
+    true,
+  )
+  assert.equal(
+    customerMatchesSample('gerritt hoogland q farm', {
+      growerHint: 'HOOGLAND',
+      fieldHint: '3T',
+    }),
+    false,
+  )
+  assert.equal(
+    customerMatchesSample('Kraft Linear', { growerHint: 'LINEAR', fieldHint: '' }),
+    true,
+  )
+})
+
+test('generic Silage is not corn until the file says so', () => {
+  const plain = parseScaleRows([
+    {
+      'Ticket Time': 46290.5,
+      'Ticket Number': 10,
+      Customer: 'Bath Home Sprinkler',
+      Product: 'Silage',
+      Gross: 80000,
+      Tare: 40000,
+      Net: 40000,
+      Quantity: 20,
+      Units: 'Tons',
+    },
+    {
+      'Ticket Time': 46290.6,
+      'Ticket Number': 11,
+      Customer: 'DFA Dairy Farmers of America',
+      Product: 'Milk',
+      Quantity: 44.4,
+      Units: 'Tons',
+    },
+  ])
+  assert.equal(plain.tickets.length, 2)
+  assert.equal(plain.harvestLoads.length, 0)
+
+  const corn = parseScaleRows(
+    [
+      {
+        'Ticket Time': 46290.5,
+        'Ticket Number': 10,
+        Customer: 'Bath Home Sprinkler',
+        Product: 'Silage',
+        Quantity: 20,
+        Units: 'Tons',
+      },
+    ],
+    { genericSilageProfileId: 'corn_silage' },
+  )
+  assert.equal(corn.harvestLoads.length, 1)
+  assert.equal(corn.harvestLoads[0].profileId, 'corn_silage')
+  assert.equal(corn.harvestLoads[0].ticketNumber, '10')
+  assert.equal(corn.harvestLoads[0].tons, 20)
+})
+
+test('FD64769 moisture columns parse', () => {
+  const csv = [
+    'Account,Lab Number,Date Received,Date Reported,Feedstuff,Date Sampled,Sample ID,Client Name,Sample Location,Moisture AsFed,Dry Matter AsFed',
+    '16649,64826,09/29/2026,09/30/2026,CORN SILAGE,09/27/2026,BATH HOME 11:30 AM,KRAFT DAIRIES - BCF,,74.5,25.5',
+    '16649,64769,09/29/2026,09/30/2026,ALFALFA HAYLAGE,,HAYLAGE BCF 41.1%,BCF,,55.4,44.6',
+  ].join('\n')
+  const parsed = parseLabMoistureCsv(csv)
+  assert.equal(parsed.samples.length, 2)
+  assert.equal(parsed.warnings.some((w) => /Moisture/.test(w)), false)
+  assert.equal(parsed.samples[0].moisturePct, 74.5)
+  assert.equal(parsed.samples[0].dryMatterPct, 25.5)
+  assert.equal(parsed.samples[0].parsedId.growerHint, 'BATH HOME')
+  assert.ok(parsed.samples[0].sampledAt)
+  assert.equal(resolveHarvestProfile({ feedstuff: parsed.samples[1].feedstuff }).id, 'alfalfa_silage')
+})
+
+test('contract moisture caps and exhibit B dollars', () => {
+  assert.equal(judgeMoisture('corn_silage', 68).accepted, true)
+  assert.equal(judgeMoisture('corn_silage', 68.1).accepted, false)
+  assert.equal(judgeMoisture('alfalfa_silage', 66.9).accepted, true)
+  assert.equal(judgeMoisture('alfalfa_silage', 67).accepted, false)
+  assert.equal(judgeMoisture('small_grains_silage', 66.9).accepted, true)
+  assert.equal(judgeMoisture('sorghum_silage', 70).status, 'refused')
+
+  assert.equal(tonsAtTargetDm(30, 40, 30), 40)
+  assert.equal(dryHayDollarsPerLb(70, 88), 0.03977)
+  assert.equal(wetTonValueFromDryHay(70, 36), 28.63)
+  assert.equal(wetTonValueFromDryHay(70, 100), 79.54)
+  assert.equal(mileageDeduct(10, 80), 0)
+  assert.equal(mileageDeduct(10, 90), 15)
+})
+
+test('nearest match stays on the named farm', () => {
+  const arrived = excelSerialToLocalIso(46298.5)
+  const loads = [
+    {
+      id: '1',
+      ticketNumber: '1',
+      customer: 'Nick Meeks Schluntz',
+      tons: 22,
+      arrivedAt: arrived,
+    },
+    {
+      id: '2',
+      ticketNumber: '2',
+      customer: 'Nick Meeks Surfine',
+      tons: 18,
+      arrivedAt: arrived,
+    },
+  ]
+  const samples = [
+    {
+      labNumber: '1',
+      sampleId: 'MEEKS - SCHLONTZ 12:00 PM',
+      moisturePct: 66,
+      dryMatterPct: 34,
+      sampledAt: arrived,
+      parsedId: { growerHint: 'MEEKS', fieldHint: 'SCHLONTZ', time: '12:00 PM', raw: '' },
+    },
+    {
+      labNumber: '2',
+      sampleId: 'MEEKS SURFINE WEST 12:00 PM',
+      moisturePct: 60,
+      dryMatterPct: 40,
+      sampledAt: arrived,
+      parsedId: { growerHint: 'MEEKS SURFINE', fieldHint: '', time: '12:00 PM', raw: '' },
+    },
+  ]
+  const { assignments, unmatched } = matchScaleLoads({ loads, samples, mode: 'nearest' })
+  assert.equal(unmatched.length, 0)
+  const schluntz = assignments.find((row) => row.ticketNumber === '1')
+  const surfine = assignments.find((row) => row.ticketNumber === '2')
+  assert.equal(schluntz.moisturePct, 66)
+  assert.equal(surfine.moisturePct, 60)
+})
+
+test('a sample that fits two customers is not assigned', () => {
+  const arrived = excelSerialToLocalIso(46298.4)
+  const loads = [
+    {
+      id: 'g',
+      ticketNumber: 'g',
+      customer: 'gerritt hoogland q farm',
+      tons: 12,
+      arrivedAt: arrived,
+    },
+    {
+      id: 'b',
+      ticketNumber: 'b',
+      customer: 'Bernie Hoogland 3T',
+      tons: 20,
+      arrivedAt: arrived,
+    },
+  ]
+  const samples = [
+    {
+      labNumber: '9',
+      sampleId: 'HOOGLAND 9:20 PM',
+      moisturePct: 57.3,
+      dryMatterPct: 42.7,
+      sampledAt: arrived,
+      parsedId: { growerHint: 'HOOGLAND', fieldHint: '', time: '9:20 PM', raw: '' },
+    },
+  ]
+  const { assignments, unmatched } = matchScaleLoads({ loads, samples, mode: 'nearest' })
+  assert.equal(assignments.length, 0)
+  assert.equal(unmatched.length, 2)
+})
