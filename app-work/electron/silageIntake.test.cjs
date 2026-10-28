@@ -21,6 +21,9 @@ const {
 } = require('./silageContract.cjs')
 const { parseLabMoistureCsv } = require('./labMoisture.cjs')
 const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
+const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.cjs')
+const { calculatePgcil, defaultSilageProgram } = require('./silagePgcil.cjs')
+const figuring = require('../src/harvest-day/figuring.cjs')
 
 test('excel ticket time keeps the scale wall clock', () => {
   const iso = excelSerialToLocalIso(46290.01526079861)
@@ -186,6 +189,219 @@ test('nearest match stays on the named farm', () => {
   const surfine = assignments.find((row) => row.ticketNumber === '2')
   assert.equal(schluntz.moisturePct, 66)
   assert.equal(surfine.moisturePct, 60)
+})
+
+test('a load over the moisture cap is still paid', () => {
+  const paid = settleHarvestLoad({
+    ticketNumber: '10632',
+    customer: 'Bath Home Sprinkler',
+    wetTons: 25.7,
+    moisturePct: 74.5,
+    dryMatterPct: 25.5,
+    matched: true,
+    profileId: 'corn_silage',
+    growerPerTon: 40,
+    truckPerTon: 8,
+    choppingPerTon: 12,
+  })
+  assert.equal(paid.contractStatus, 'refused')
+  assert.equal(paid.overCap, true)
+  assert.equal(paid.includeGrower, true)
+  assert.ok(Math.abs(paid.payTons - 25.7 * (25.5 / 30)) < 0.0001)
+  assert.equal(paid.growerOnCheck, paid.growerAmount)
+  assert.equal(paid.growerHeld, null)
+  assert.match(paid.stopReason, /harvest stop/)
+  assert.equal(paid.truckAmount, Math.round(paid.payTons * 8 * 100) / 100)
+  assert.equal(paid.choppingAmount, Math.round(paid.payTons * 12 * 100) / 100)
+
+  const held = settleHarvestLoad({
+    ticketNumber: '10632',
+    customer: 'Bath Home Sprinkler',
+    wetTons: 25.7,
+    moisturePct: 74.5,
+    dryMatterPct: 25.5,
+    matched: true,
+    profileId: 'corn_silage',
+    holdGrower: true,
+    growerPerTon: 40,
+    truckPerTon: 8,
+    choppingPerTon: 12,
+  })
+  assert.equal(held.holdGrower, true)
+  assert.equal(held.includeGrower, false)
+  assert.equal(held.payTons, paid.payTons)
+  assert.equal(held.truckAmount, paid.truckAmount)
+  assert.equal(held.choppingAmount, paid.choppingAmount)
+  assert.equal(held.growerOnCheck, null)
+  assert.equal(held.growerHeld, paid.growerAmount)
+
+  const summary = summarizeSettlement([paid, held])
+  assert.equal(summary.refused, 2)
+  assert.equal(summary.held, 1)
+  assert.equal(summary.growerOnCheck, paid.growerAmount)
+  assert.equal(summary.truck, held.truckAmount + paid.truckAmount)
+})
+
+test('packing, cover, inoculant, and labour use the HMC formulas', () => {
+  const program = defaultSilageProgram()
+  program.packingHp = { costMode: 'lease', leasePricePerHour: 100, unitCount: 1, label: 'Packer' }
+  program.labourDetail = {
+    hoursBasis: 'total_estimate',
+    estimatedTotalHours: 10,
+    estimatedTotalTons: 100,
+    useActualCampaign: false,
+    roles: [{ id: 'packer', label: 'Packer operator(s)', headcount: 2, wagePerHour: 20, hoursAdjust: 0 }],
+  }
+  program.plasticDetail = {
+    cover: { productName: 'Black & white', widthFt: 40, lengthFt: 100, costPerRollWithShipping: 500 },
+    oxygenBarrierEnabled: false,
+    densityLbPerSqFt: 50,
+  }
+  program.inoculantDetail = {
+    pricePerUnit: 250,
+    tonsCoveredPerUnit: 500,
+    doseMode: 'single',
+    waterPricePer1000Gallons: 0,
+  }
+  program.chopping = { basis: 'acre', rate: 55 }
+  program.trucking = { mode: 'adjusted_ton_miles', adjustedTonRate: 4, perMile: 1.5 }
+  program.fuelSurcharge = { basis: 'percent_trucking', rate: 10 }
+
+  const costs = calculatePgcil(
+    { adjustedTons: 30, straightTons: 25, acres: 2, miles: 10 },
+    program,
+  )
+  assert.equal(costs.packing, 300)
+  assert.equal(costs.cover, 150)
+  assert.equal(costs.inoculant, 15)
+  assert.equal(costs.labour, 120)
+  assert.equal(costs.electricity, 0)
+  assert.equal(costs.chopping, 110)
+  assert.equal(costs.trucking, 135)
+  assert.equal(costs.fuelSurcharge, 13.5)
+  assert.equal(costs.total, 843.5)
+  assert.equal(costs.rates.packingPerHour, 100)
+  assert.equal(costs.rates.coveringPerTon, 5)
+
+  program.trucking = { mode: 'straight_ton_miles', straightTonRate: 3, perMile: 2 }
+  assert.equal(calculatePgcil({ adjustedTons: 30, straightTons: 25, miles: 10 }, program).trucking, 95)
+  program.trucking = { mode: 'flat_load', flatPerLoad: 250 }
+  assert.equal(calculatePgcil({ adjustedTons: 30, straightTons: 25, miles: 10 }, program).trucking, 250)
+
+  const owned = figuring.equipmentPerHour({
+    costMode: 'owned',
+    purchasePrice: 100000,
+    salvageValue: 20000,
+    expectedLifeYears: 10,
+    annualHoursOfUse: 1000,
+    maintenanceCostPerHour: 2,
+    operatingCostPerHour: 5,
+    unitCount: 2,
+  })
+  assert.equal(owned, 30)
+  assert.equal(figuring.defaultGallonsPerTon('single'), 0.25 / 1.12)
+})
+
+test('dropping a lab test rematches the load to the other sample', () => {
+  const arrived = excelSerialToLocalIso(46298.5)
+  const later = new Date(Date.parse(arrived) + 3 * 60 * 60 * 1000).toISOString()
+  const loads = [
+    {
+      id: '1',
+      ticketNumber: '1',
+      customer: 'Bath Home Sprinkler',
+      tons: 30,
+      arrivedAt: arrived,
+    },
+  ]
+  const samples = [
+    {
+      labNumber: '1',
+      sampleId: 'BATH HOME 9 AM',
+      moisturePct: 80,
+      dryMatterPct: 20,
+      sampledAt: arrived,
+      parsedId: { growerHint: 'BATH HOME', fieldHint: '', time: '9:00 AM', raw: '' },
+    },
+    {
+      labNumber: '2',
+      sampleId: 'BATH HOME 12 PM',
+      moisturePct: 64,
+      dryMatterPct: 36,
+      sampledAt: later,
+      parsedId: { growerHint: 'BATH HOME', fieldHint: '', time: '12:00 PM', raw: '' },
+    },
+  ]
+  const first = matchScaleLoads({ loads, samples, mode: 'nearest' })
+  assert.equal(first.assignments[0].sampleId, 'BATH HOME 9 AM')
+  const next = matchScaleLoads({
+    loads,
+    samples,
+    mode: 'nearest',
+    excludedSampleIds: ['BATH HOME 9 AM'],
+  })
+  assert.equal(next.assignments[0].sampleId, 'BATH HOME 12 PM')
+  assert.equal(next.assignments[0].moisturePct, 64)
+
+  const catalog = require('./scaleTickets.cjs').catalogLabSamples(samples, loads)
+  const rematched = figuring.rematchLoads(
+    loads.map((load) => ({ ...load, wetTons: load.tons })),
+    catalog,
+    ['BATH HOME 9 AM'],
+  )
+  assert.equal(rematched[0].sample.sampleId, 'BATH HOME 12 PM')
+})
+
+test('field mileage follows the selected pile scale, and acres split by pay tons', () => {
+  const fields = [
+    {
+      id: 'bath',
+      name: 'Bath Home Sprinkler',
+      acres: 80,
+      year: '2026',
+      lat: 40.5,
+      lng: -101.5,
+      pileScaleId: 'quail',
+      routeMiles: 12.4,
+      milesManual: '',
+    },
+    {
+      id: 'bath-old',
+      name: 'Bath Home Sprinkler',
+      acres: 10,
+      year: '2025',
+      routeMiles: 4,
+      milesManual: '',
+    },
+  ]
+  const piles = [{ id: 'quail', name: 'Quail scale', lat: 40.7, lng: -101.3 }]
+  const routed = figuring.mileageForLoad({ customer: 'Bath Home Sprinkler' }, fields, '2026')
+  assert.equal(routed.miles, 12.4)
+  assert.equal(routed.source, 'route')
+  assert.equal(routed.field.pileScaleId, piles[0].id)
+
+  fields[0].milesManual = 9
+  const manual = figuring.mileageForLoad({ customer: 'Bath Home Sprinkler' }, fields, '2026')
+  assert.equal(manual.miles, 9)
+  assert.equal(manual.source, 'manual')
+  assert.notEqual(manual.miles, figuring.straightLineMiles(fields[0], piles[0]))
+
+  const lines = [
+    { ticketNumber: '1', customer: 'Bath Home Sprinkler', payTons: 30, arrivedAt: '2026-09-25T10:00:00.000Z' },
+    { ticketNumber: '2', customer: 'Bath Home Sprinkler', payTons: 10, arrivedAt: '2026-09-25T11:00:00.000Z' },
+  ]
+  const shares = figuring.acreShares(lines, fields, () => '2026')
+  assert.equal(shares.get('1'), 60)
+  assert.equal(shares.get('2'), 20)
+
+  const imported = figuring.parseScoutingTable(
+    'field,acres,lat,lng,year\nKraft Linear,140,40.58,-101.54,2026',
+  )
+  assert.equal(imported[0].name, 'Kraft Linear')
+  assert.equal(imported[0].acres, 140)
+  assert.equal(imported[0].lat, 40.58)
+  assert.equal(figuring.milesFromOsrm({ routes: [{ distance: 16093.44 }] }), 10)
+  assert.equal(figuring.payTonsFor(25.7, 25.5, 'corn_silage'), 25.7 * (25.5 / 30))
 })
 
 test('a sample that fits two customers is not assigned', () => {

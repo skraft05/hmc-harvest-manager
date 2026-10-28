@@ -58,7 +58,7 @@ const DESKTOP_CSP = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://server.arcgisonline.com https://services.arcgisonline.com https://*.arcgisonline.com",
-  "connect-src 'self' https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com https://*.githubusercontent.com https://filebin.net https://litter.catbox.moe https://files.catbox.moe https://gofile.io https://*.gofile.io https://nominatim.openstreetmap.org https://photon.komoot.io http://127.0.0.1:5173 http://localhost:5173 http://127.0.0.1:8787 http://localhost:8787",
+  "connect-src 'self' https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com https://*.githubusercontent.com https://filebin.net https://litter.catbox.moe https://files.catbox.moe https://gofile.io https://*.gofile.io https://nominatim.openstreetmap.org https://photon.komoot.io https://router.project-osrm.org http://127.0.0.1:5173 http://localhost:5173 http://127.0.0.1:8787 http://localhost:8787",
   "worker-src 'self' blob:",
   "child-src 'self' blob:",
   "object-src 'none'",
@@ -158,7 +158,9 @@ function isAppFileUrl(url) {
     normalized.includes(distHint) ||
     normalized.includes('/dist/') ||
     normalized.endsWith('index.html') ||
-    normalized.endsWith('grower.html')
+    normalized.endsWith('grower.html') ||
+    normalized.includes(`${path.sep}harvest-day${path.sep}`) ||
+    normalized.includes('/harvest-day/')
   )
 }
 

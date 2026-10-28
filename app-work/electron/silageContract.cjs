@@ -3,10 +3,12 @@
  * Quality targets on the harvest profiles are separate from these pay bases.
  *
  * Corn silage (2025 form) and sorghum (2026): $/ton standing at 30% dry matter.
- * Refuse when moisture is over 68%.
+ * The form says refuse when moisture is over 68%. That cap is a harvest stop.
+ * The load is still paid from the lab-adjusted tons.
  *
  * Alfalfa haylage and small grains cereal silage (2026): priced from dry hay
- * at 12% moisture (88% DM). Refuse when moisture is higher than 66.9%.
+ * at 12% moisture (88% DM). The form says refuse when moisture is higher than
+ * 66.9%. That cap is a harvest stop. The load is still paid.
  * Small grains also deduct $0.15/ton/mile after 80 miles from the KFD yard.
  */
 
@@ -17,7 +19,7 @@
  * @property {string} profileId
  * @property {string} label
  * @property {number} contractYear
- * @property {number} maxMoisturePct   Refuse when tested moisture is greater than this
+ * @property {number} maxMoisturePct   Harvest-stop flag when tested moisture is greater than this
  * @property {'standing_dm' | 'dry_hay'} pricing
  * @property {number | null} payTargetDmPct   Standing-price dry matter, percent
  * @property {number | null} hayMoisturePct   Dry-hay price moisture, percent

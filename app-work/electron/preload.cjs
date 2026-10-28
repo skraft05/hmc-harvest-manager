@@ -20,6 +20,9 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   /** Parse a lab moisture CSV path (or open dialog if omitted). Silage foundation — does not alter HMC/GAC. */
   parseLabMoisture: (pathOrPayload) =>
     ipcRenderer.invoke('hmc:lab-moisture-parse', pathOrPayload),
+  pickHarvestFile: (kind) => ipcRenderer.invoke('hmc:harvest-day-pick', kind),
+  buildHarvestDay: (payload) => ipcRenderer.invoke('hmc:harvest-day-build', payload),
+  routeMiles: (from, to) => ipcRenderer.invoke('hmc:route-miles', { from, to }),
   emailHtml: (payload) => ipcRenderer.invoke('hmc:email-html', payload),
   paymentCalendarPreview: (payload) =>
     ipcRenderer.invoke('hmc:payment-calendar-preview', payload),

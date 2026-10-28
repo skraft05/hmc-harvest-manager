@@ -219,7 +219,14 @@ function parseScaleXls(filePath, opts = {}) {
  */
 function matchScaleLoads(opts) {
   const loads = Array.isArray(opts?.loads) ? opts.loads : []
-  const samples = Array.isArray(opts?.samples) ? opts.samples : []
+  const excluded = new Set(
+    (Array.isArray(opts?.excludedSampleIds) ? opts.excludedSampleIds : []).map((id) => String(id)),
+  )
+  const samples = (Array.isArray(opts?.samples) ? opts.samples : []).filter((sample) => {
+    if (excluded.has(String(sample?.sampleId || ''))) return false
+    if (sample?.labNumber && excluded.has(String(sample.labNumber))) return false
+    return true
+  })
   const mode = ['nearest', 'previous', 'interpolate'].includes(opts?.mode)
     ? opts.mode
     : 'nearest'
@@ -269,6 +276,27 @@ function matchScaleLoads(opts) {
   return { assignments, unmatched, mode }
 }
 
+/**
+ * Samples the Harvest Day screen can rematch after one test is dropped.
+ * A sample that fits two customers is left untagged so it is not used.
+ * @param {object[]} samples
+ * @param {object[]} loads
+ */
+function catalogLabSamples(samples, loads) {
+  const customers = [...new Set((loads || []).map((load) => load.customer).filter(Boolean))]
+  return (samples || []).map((sample) => {
+    const hits = customers.filter((customer) => customerMatchesSample(customer, sample.parsedId))
+    return {
+      sampleId: sample.sampleId || '',
+      labNumber: sample.labNumber || '',
+      moisturePct: sample.moisturePct ?? null,
+      dryMatterPct: sample.dryMatterPct ?? null,
+      sampledAt: sample.sampledAt || null,
+      customer: hits.length === 1 ? hits[0] : '',
+    }
+  })
+}
+
 module.exports = {
   excelSerialToLocalIso,
   nameTokens,
@@ -279,4 +307,5 @@ module.exports = {
   parseScaleRows,
   parseScaleXls,
   matchScaleLoads,
+  catalogLabSamples,
 }
