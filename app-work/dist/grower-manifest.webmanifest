@@ -1,0 +1,17 @@
+{
+  "name": "HMC Grower Portal",
+  "short_name": "HMC Grower",
+  "description": "Read-only High Moisture Corn loads, progress, and settlement for contracted growers.",
+  "start_url": "./grower.html",
+  "display": "standalone",
+  "background_color": "#f4f7f4",
+  "theme_color": "#1f4d3a",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
