@@ -1,7 +1,8 @@
 /**
  * Harvest Day screen.
- * Packing, cover, inoculant, labour, and electricity follow figuring.cjs,
- * the same formulas as the HMC PGCIL screen. Every matched load is paid.
+ * Packing, cover, inoculant, and labour follow figuring.cjs, the same
+ * formulas as the HMC PGCIL screen. These silage commodities do not use
+ * electricity. Every matched load is paid.
  */
 
 const F = window.HmcFiguring
@@ -259,7 +260,7 @@ function equipBlock(title, hint, path, eq) {
        <label class="field">Salvage value $${numInput(`${path}.salvageValue`, eq.salvageValue, '1')}</label>
        <label class="field">Expected life (years)${numInput(`${path}.expectedLifeYears`, eq.expectedLifeYears, '0.1')}</label>
        <label class="field">Annual hours of use${numInput(`${path}.annualHoursOfUse`, eq.annualHoursOfUse, '1')}</label>
-       <label class="field">Depreciation $/hour<input readonly value="${F.depreciationPerHour(eq).toFixed(2)}" /></label>`
+       <label class="field">Depreciation $/hour<input data-computed="${path}.depreciation" readonly value="${F.depreciationPerHour(eq).toFixed(2)}" /></label>`
   return `<section class="cost-block">
     <h3>${title}</h3>
     <p class="muted hint">${hint} Owned: depreciation $/hr = (purchase − salvage) ÷ (life years × annual hours). Lease: enter lease $/hour. Total $/hr = (capital + maintenance + operating) × how many machines. Operator wages are not included here.</p>
@@ -273,7 +274,7 @@ function equipBlock(title, hint, path, eq) {
       ${ownedFields}
       <label class="field">Maintenance $/hour${numInput(`${path}.maintenanceCostPerHour`, eq.maintenanceCostPerHour, '0.01')}</label>
       <label class="field">Operating / fuel $/hour${numInput(`${path}.operatingCostPerHour`, eq.operatingCostPerHour, '0.01')}</label>
-      <label class="field">Total $/hour<input readonly value="${F.equipmentPerHour(eq).toFixed(2)}" /></label>
+      <label class="field">Total $/hour<input data-computed="${path}.perHour" readonly value="${F.equipmentPerHour(eq).toFixed(2)}" /></label>
     </div>
   </section>`
 }
@@ -298,7 +299,6 @@ function renderSettings() {
   const labour = program.labourDetail
   const inoculant = program.inoculantDetail
   const plastic = program.plasticDetail
-  const power = program.electricityDetail
   const roles = labour.roles
     .map(
       (role, index) => `<div class="equip-grid">
@@ -361,24 +361,6 @@ function renderSettings() {
       </div>
       ${roles}
     </section>`,
-    `<section class="cost-block">
-      <h3>Electricity</h3>
-      <p class="muted hint">Same shore-power or temporary-equipment figuring as HMC. Temporary power uses the packing equipment formula.</p>
-      <div class="equip-grid">
-        <label class="field">Power<select data-path="electricityDetail.mode">
-          <option value="shore" ${power.mode === 'temporary' ? '' : 'selected'}>Shore power</option>
-          <option value="temporary" ${power.mode === 'temporary' ? 'selected' : ''}>Temporary / generator</option>
-        </select></label>
-        ${
-          power.mode === 'temporary'
-            ? ''
-            : `<label class="field">Bill $/hour${numInput('electricityDetail.shoreBillPerHour', power.shoreBillPerHour, '0.01')}</label>
-               <label class="field">Bill per unit $${numInput('electricityDetail.shoreBillPerUnit', power.shoreBillPerUnit, '0.01')}</label>
-               <label class="field">Units${numInput('electricityDetail.shoreUnits', power.shoreUnits, '1')}</label>`
-        }
-      </div>
-      ${power.mode === 'temporary' ? equipBlock('Temporary power equipment', 'Generator / temp service.', 'electricityDetail.temporary', power.temporary) : ''}
-    </section>`,
     `<div class="pgcil-grid">
       <div class="pgcil-card"><h3>Chopping</h3>
         <label class="field">Basis<select data-path="chopping.basis">
@@ -434,7 +416,6 @@ function renderReadout(program) {
     ['Cover', rates.coveringPerTon],
     ['Inoculant', rates.inoculantPerTon],
     ['Labour', rates.labourPerTon],
-    ['Elect', rates.electricityPerTon],
   ]
   pgcilReadout.innerHTML = cells
     .map(([label, value]) => `<span>${label} ${formatMoney(value)}/ton</span>`)
@@ -713,18 +694,41 @@ async function buildFromPaths(scalePath, labPath) {
   render()
 }
 
+function refreshEquipmentReadouts() {
+  const program = F.normalizeProgram(activeProgram())
+  const shown = [
+    ['packingHp.depreciation', F.depreciationPerHour(program.packingHp)],
+    ['packingHp.perHour', F.equipmentPerHour(program.packingHp)],
+  ]
+  for (const [key, amount] of shown) {
+    const field = pgcilSettings.querySelector(`[data-computed="${key}"]`)
+    if (field) field.value = amount.toFixed(2)
+  }
+}
+
+let moneyTimer = 0
+
+function scheduleMoney() {
+  refreshEquipmentReadouts()
+  clearTimeout(moneyTimer)
+  moneyTimer = setTimeout(() => render({ settings: false, yards: false }), 60)
+}
+
 function onProgramInput(event) {
   const input = event.target
   if (!input.dataset || !input.dataset.path) return
   const structural = input.tagName === 'SELECT' || input.type === 'checkbox'
   setPath(activeProgram(), input.dataset.path, readControl(input))
   if (input.dataset.path === 'packingHp.unitCount') {
-    activeProgram().packingHp.unitCount = Math.max(1, Math.round(Number(activeProgram().packingHp.unitCount) || 1))
+    const count = Math.max(1, Math.round(Number(activeProgram().packingHp.unitCount) || 1))
+    activeProgram().packingHp.unitCount = count
+    if (document.activeElement !== input) input.value = String(count)
   }
   saveLocal()
-  if (structural) render({ yards: false })
-  else render({ settings: false, yards: false })
-  if (!structural) renderSettings()
+  if (structural) {
+    clearTimeout(moneyTimer)
+    render({ yards: false })
+  } else scheduleMoney()
 }
 
 document.querySelector('#filters').addEventListener('click', (event) => {

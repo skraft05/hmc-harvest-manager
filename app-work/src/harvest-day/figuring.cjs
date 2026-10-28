@@ -1,7 +1,8 @@
 /**
  * Harvest Day figuring shared by the screen and the Electron tests.
- * Packing, cover, inoculant, labour, and electricity follow the HMC PGCIL
- * formulas. Chopping and trucking stay on the silage breakouts.
+ * Packing, cover, inoculant, and labour follow the HMC PGCIL formulas.
+ * Silage does not use the electricity line. Chopping and trucking stay on
+ * the silage breakouts.
  * Moisture over the contract cap does not change these tons.
  */
 const HmcFiguring = (function () {
@@ -514,13 +515,31 @@ const HmcFiguring = (function () {
 
   function calculateSilagePgcil(metrics, program) {
     const config = normalizeProgram(program)
+    config.electricity = { dollarsPerHour: 0, hours: 0, tons: 0, dollarsPerTon: 0 }
+    config.electricityDetail = {
+      mode: 'shore',
+      shoreBillPerHour: 0,
+      shoreBillPerUnit: 0,
+      shoreUnits: 0,
+      temporary: {
+        label: '',
+        costMode: 'owned',
+        leasePricePerHour: 0,
+        purchasePrice: 0,
+        salvageValue: 0,
+        expectedLifeYears: 0,
+        annualHoursOfUse: 0,
+        maintenanceCostPerHour: 0,
+        operatingCostPerHour: 0,
+        unitCount: 1,
+      },
+    }
     const hmc = calculateHmcPgcil(config)
     const adjusted = num(metrics?.adjustedTons)
     const packing = money(adjusted * hmc.packingPerTon)
     const cover = money(adjusted * hmc.coveringPerTon)
     const inoculant = money(adjusted * hmc.inoculantPerTon)
     const labour = money(adjusted * hmc.labourPerTon)
-    const electricity = money(adjusted * hmc.electricityPerTon)
     const chopping = choppingCost(config.chopping, metrics || {})
     const trucking = truckingCost(config.trucking, metrics || {})
     const fuelSurcharge = fuelCost(config.fuelSurcharge, metrics || {}, trucking)
@@ -531,9 +550,8 @@ const HmcFiguring = (function () {
       cover,
       inoculant,
       labour,
-      electricity,
       fuelSurcharge,
-      total: money(packing + chopping + trucking + cover + inoculant + labour + electricity + fuelSurcharge),
+      total: money(packing + chopping + trucking + cover + inoculant + labour + fuelSurcharge),
       rates: hmc,
     }
   }

@@ -275,13 +275,18 @@ test('packing, cover, inoculant, and labour use the HMC formulas', () => {
   assert.equal(costs.cover, 150)
   assert.equal(costs.inoculant, 15)
   assert.equal(costs.labour, 120)
-  assert.equal(costs.electricity, 0)
+  assert.equal(costs.electricity, undefined)
   assert.equal(costs.chopping, 110)
   assert.equal(costs.trucking, 135)
   assert.equal(costs.fuelSurcharge, 13.5)
   assert.equal(costs.total, 843.5)
   assert.equal(costs.rates.packingPerHour, 100)
   assert.equal(costs.rates.coveringPerTon, 5)
+  program.electricityDetail = { mode: 'shore', shoreBillPerHour: 40 }
+  assert.equal(
+    calculatePgcil({ adjustedTons: 30, straightTons: 25, acres: 2, miles: 10 }, program).total,
+    costs.total,
+  )
 
   program.trucking = { mode: 'straight_ton_miles', straightTonRate: 3, perMile: 2 }
   assert.equal(calculatePgcil({ adjustedTons: 30, straightTons: 25, miles: 10 }, program).trucking, 95)

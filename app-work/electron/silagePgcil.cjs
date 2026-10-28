@@ -1,7 +1,8 @@
 /**
  * Silage cost program.
- * Packing, cover, inoculant, labour, and electricity use the HMC PGCIL
- * formulas. Chopping and trucking keep the silage breakouts.
+ * Packing, cover, inoculant, and labour use the HMC PGCIL formulas.
+ * Electricity is not part of these silage commodities. Chopping and trucking
+ * keep the silage breakouts.
  */
 
 'use strict'
