@@ -26,6 +26,7 @@ const githubReleases = require('./githubReleases.cjs')
 const labMoisture = require('./labMoisture.cjs')
 const harvestProfiles = require('./harvestProfiles.cjs')
 const { buildHarvestDay } = require('./harvestDayBuild.cjs')
+const { parseScaleXls } = require('./scaleTickets.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 
 security.enableAppSandbox()
@@ -329,43 +330,9 @@ function downloadFile(url, dest) {
   })
 }
 
-/** @type {BrowserWindow | null} */
-let harvestDayWindow = null
-
-function openHarvestDayWindow() {
-  if (harvestDayWindow && !harvestDayWindow.isDestroyed()) {
-    harvestDayWindow.focus()
-    return
-  }
-  harvestDayWindow = new BrowserWindow({
-    width: 1440,
-    height: 920,
-    minWidth: 960,
-    minHeight: 640,
-    title: 'Harvest Day',
-    webPreferences: security.secureWebPreferences({
-      preload: path.join(__dirname, 'preload.cjs'),
-    }),
-  })
-  harvestDayWindow.loadFile(path.join(__dirname, '..', 'src', 'harvest-day', 'index.html'))
-  harvestDayWindow.on('closed', () => {
-    harvestDayWindow = null
-  })
-}
-
 function installAppMenu() {
   const template = [
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
-    {
-      label: 'Harvest',
-      submenu: [
-        {
-          label: 'Harvest Day',
-          accelerator: 'CmdOrCtrl+Shift+H',
-          click: () => openHarvestDayWindow(),
-        },
-      ],
-    },
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' },
@@ -2957,7 +2924,9 @@ ipcMain.handle('hmc:harvest-day-build', async (_e, payload) => {
     const scalePath =
       payload?.scalePath ||
       path.join(incoming, 'scale download badger corn silage.xls')
-    const labPath = payload?.labPath || path.join(incoming, 'FD64769.CSV')
+    const labPath = payload?.scaleOnly
+      ? null
+      : payload?.labPath || path.join(incoming, 'FD64769.CSV')
     return buildHarvestDay({
       ...payload,
       scalePath,
@@ -2969,6 +2938,37 @@ ipcMain.handle('hmc:harvest-day-build', async (_e, payload) => {
       message: e instanceof Error ? e.message : 'Harvest Day build failed',
       lines: [],
     }
+  }
+})
+
+ipcMain.handle('hmc:scale-tickets-read', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog({
+    title: 'Scale tickets for bills of lading',
+    properties: ['openFile'],
+    filters: [{ name: 'Excel', extensions: ['xls', 'xlsx'] }],
+  })
+  if (canceled || !filePaths?.[0]) return { ok: false, cancelled: true }
+  try {
+    const parsed = parseScaleXls(filePaths[0])
+    return {
+      ok: true,
+      fileName: path.basename(filePaths[0]),
+      tickets: parsed.tickets
+        .filter((ticket) => ticket.ticketNumber)
+        .map((ticket) => ({
+          ticketNumber: ticket.ticketNumber,
+          truckNumber: ticket.truckNumber,
+          customer: ticket.customer,
+          product: ticket.product,
+          grossLb: ticket.grossLb,
+          tareLb: ticket.tareLb,
+          netLb: ticket.netLb,
+          tons: ticket.tons,
+          arrivedAt: ticket.arrivedAt,
+        })),
+    }
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : 'Could not read that scale workbook' }
   }
 })
 
