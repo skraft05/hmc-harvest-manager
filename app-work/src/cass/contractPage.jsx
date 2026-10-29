@@ -313,7 +313,7 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   async function readFile(file) {
     if (!file) return
     setReading(true)
-    setNote('')
+    setNote(/\.pdf$/i.test(file.name) || file.type === 'application/pdf' ? 'Reading the file. A scan from the printer takes a moment.' : '')
     try {
       const text = await fileToText(file)
       const parsed = parseContractText(text)
@@ -375,7 +375,7 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   return (
     <section className="panel panel-pad">
       <h2 className="section-title">Import signed / scanned contract</h2>
-      <p className="muted">Upload the contract as a Word file or a PDF, or paste its text. Review what was read before it is applied. A photo of a contract can be pasted as text.</p>
+      <p className="muted">Upload the contract as a Word file or a PDF, including a scan from the printer. Review what was read before it is applied. If the scan is too faint, paste the text below.</p>
       <div className="btn-row">
         <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
           {reading ? 'Reading…' : 'Upload Word or PDF'}

@@ -146,3 +146,24 @@ test('the information premium CS form PDF and a filled copy extract the add-on',
   assert.equal(filled.fields[0].latitude, 40.251)
   assert.equal(filled.fields[0].longitude, -103.812)
 })
+
+test('a printer scan of a corn contract is read from the page picture', async () => {
+  const { pdfPageImages } = require('../src/cass/pdfImages.cjs')
+  const { readScannedPdf, closeScanner } = require('./scanContract.cjs')
+  const file = path.join(__dirname, 'fixtures', 'scanned-corn-contract.pdf')
+  const bytes = fs.readFileSync(file)
+  const images = pdfPageImages(bytes)
+  assert.equal(images.length, 1)
+  assert.equal(images[0].mime, 'image/png')
+  assert.equal(String.fromCharCode(images[0].bytes[0], images[0].bytes[1]), '\u0089P')
+  try {
+    const scanned = await readScannedPdf(bytes)
+    assert.equal(scanned.ok, true, scanned.message)
+    const parsed = parseContractText(scanned.text)
+    assert.equal(parsed.growerName, 'Bernie Hoogland')
+    assert.equal(parsed.price, 42)
+    assert.equal(parsed.acres, 90)
+  } finally {
+    await closeScanner()
+  }
+})

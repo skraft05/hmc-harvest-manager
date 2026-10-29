@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   routeMiles: (from, to) => ipcRenderer.invoke('hmc:route-miles', { from, to }),
   readScaleTickets: () => ipcRenderer.invoke('hmc:scale-tickets-read'),
   fillSilageContract: (model) => ipcRenderer.invoke('hmc:silage-contract-docx', model),
+  readScannedPdf: (base64) => ipcRenderer.invoke('hmc:read-scanned-pdf', base64),
   emailHtml: (payload) => ipcRenderer.invoke('hmc:email-html', payload),
   paymentCalendarPreview: (payload) =>
     ipcRenderer.invoke('hmc:payment-calendar-preview', payload),

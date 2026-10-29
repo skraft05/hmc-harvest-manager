@@ -28,6 +28,7 @@ const harvestProfiles = require('./harvestProfiles.cjs')
 const { buildHarvestDay } = require('./harvestDayBuild.cjs')
 const { parseScaleXls } = require('./scaleTickets.cjs')
 const { fillSilageContractDocx } = require('./silageContractDocx.cjs')
+const { readScannedPdf } = require('./scanContract.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 
 security.enableAppSandbox()
@@ -2939,6 +2940,16 @@ ipcMain.handle('hmc:harvest-day-build', async (_e, payload) => {
       message: e instanceof Error ? e.message : 'Harvest Day build failed',
       lines: [],
     }
+  }
+})
+
+ipcMain.handle('hmc:read-scanned-pdf', async (_event, base64) => {
+  try {
+    const bytes = Buffer.from(String(base64 || ''), 'base64')
+    if (bytes.length < 100) return { ok: false, message: 'That PDF was empty.' }
+    return await readScannedPdf(bytes)
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : 'Could not read that scan.' }
   }
 })
 

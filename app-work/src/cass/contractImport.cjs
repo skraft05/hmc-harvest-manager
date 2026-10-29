@@ -371,7 +371,16 @@ async function inflatePdf(bytes) {
   return ''
 }
 
-/** Pull the text out of a text-based PDF. A photo scan has no text layer. */
+function bytesToBase64(bytes) {
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + chunk)))
+  }
+  return btoa(binary)
+}
+
+/** Pull the text out of a PDF. A printer scan is a picture, read in the desktop app. */
 async function pdfToText(buffer) {
   const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)
   const raw = new TextDecoder('latin1').decode(data)
@@ -427,8 +436,14 @@ async function pdfToText(buffer) {
     pieces.push(stringsFromContent(obj.streamText, (name) => alias.get(name) || null))
   }
   const joined = pieces.filter(Boolean).join('\n').replace(/\u0000/g, '').trim()
-  if (joined.length < 40) throw new Error('This PDF has no contract text. If it is a scan, paste the text below.')
-  return joined
+  if (joined.length >= 40) return joined
+  const desktop = typeof window !== 'undefined' ? window.hmcDesktop : null
+  if (desktop?.readScannedPdf) {
+    const result = await desktop.readScannedPdf(bytesToBase64(data))
+    if (result?.ok && String(result.text || '').trim().length >= 20) return result.text
+    throw new Error(result?.message || 'Could not read the words on that scan. Paste the text below.')
+  }
+  throw new Error('This PDF has no contract text. If it is a scan, open it in the desktop app, or paste the text below.')
 }
 
 async function fileToText(file) {
