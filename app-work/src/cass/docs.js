@@ -62,12 +62,17 @@ function parties(company, party) {
     <tr>${cell(`<span class="ulink">${esc(c.email || '')}</span>`, { colspan: 3, className: 'party left' })}${spacer()}${cell(esc(p.email || ''), { colspan: 3, className: 'party left' })}</tr>`
 }
 
-const KIND_TITLE = { grower: 'Settlement Sheet', chopper: 'Chopping Settlement', trucking: 'Hauling Settlement' }
+const KIND_TITLE = {
+  grower: 'Settlement Sheet',
+  chopper: 'Chopping Settlement',
+  trucking: 'Hauling Settlement',
+  truck: 'Hauling Settlement',
+}
 
 /**
  * One page per party, same Excel layout as the HMC grower settlement.
  * @param {object} opts
- * @param {'grower'|'chopper'|'trucking'} opts.kind
+ * @param {'grower'|'chopper'|'trucking'|'truck'} opts.kind
  * @param {string} opts.commodity
  * @param {object} opts.settlement   from cassMath.settlementFor
  * @param {object} opts.party        { name, address, cityStateZip, contactName, phone, email }
@@ -128,7 +133,7 @@ export function settlementSheet(opts) {
   <div class="sheet settlement-sheet">
     <table class="xl-sheet">
       <colgroup><col class="col-b"/><col class="col-c"/><col class="col-d"/><col class="col-e"/><col class="col-f"/><col class="col-g"/><col class="col-h"/></colgroup>
-      <tr class="r-title">${cell(esc(`${year} ${label} ${KIND_TITLE[kind]}`), { colspan: 7, className: 'title' })}</tr>
+      <tr class="r-title">${cell(esc(`${year} ${label} ${KIND_TITLE[kind] || 'Settlement Sheet'}`), { colspan: 7, className: 'title' })}</tr>
       ${gap}
       ${parties(company, party)}
       ${gap}
@@ -142,21 +147,50 @@ export function settlementSheet(opts) {
       ${gap}
       ${body}
     </table>
+    ${truckSummary(kind, s)}
     ${company?.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
   </div>`
 }
 
-export function loadSheet(opts) {
-  const { kind, commodity, settlement: s, party } = opts
-  const amountOf = (line) =>
-    kind === 'grower'
-      ? line.growerAmount
-      : kind === 'chopper'
-        ? line.pgcil.chopping
-        : M.money(line.pgcil.trucking + line.pgcil.fuelSurcharge)
-  const rows = s.lines
+function truckSummary(kind, settlement) {
+  if (kind !== 'trucking') return ''
+  const groups = settlement.trucks || []
+  if (!groups.length) return ''
+  const rows = groups
     .map(
-      (line) => `<tr>
+      (group) => `<tr>
+        <td>${esc(group.label)}</td>
+        <td class="n">${group.totals.loads}</td>
+        <td class="n">${tons(group.totals.wetTons)}</td>
+        <td class="n">${tons(group.totals.payTons)}</td>
+        <td class="n">${tons(group.totals.miles, 1)}</td>
+        <td class="n">${usd(group.net)}</td>
+      </tr>`,
+    )
+    .join('')
+  return `
+    <table class="load-grid" style="margin-top:14px">
+      <thead>
+        <tr class="title-row"><th colspan="6">Trucks</th></tr>
+        <tr><th>Truck</th><th>Loads</th><th>Wet tons</th><th>Pay tons</th><th>Miles</th><th>Hauling</th></tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>`
+}
+
+function amountOf(kind, line) {
+  if (kind === 'grower') return line.growerAmount
+  if (kind === 'chopper') return line.pgcil.chopping
+  return M.money(M.num(line.pgcil?.trucking) + M.num(line.pgcil?.fuelSurcharge))
+}
+
+function statusOf(kind, line) {
+  const base = line.overCap ? 'Over cap' : line.matched ? 'Paid' : 'No sample'
+  return line.holdGrower && kind === 'grower' ? `${base} · held` : base
+}
+
+function loadLineRow(kind, line) {
+  return `<tr>
         <td>${esc(line.ticketNumber)}</td>
         <td>${esc(line.arrivedWall || dateText(line.arrivedAt))}</td>
         <td>${esc(line.customer)}</td>
@@ -165,21 +199,50 @@ export function loadSheet(opts) {
         <td class="n">${line.moisturePct == null ? '—' : pct(line.moisturePct)}</td>
         <td class="n">${tons(line.payTons)}</td>
         <td class="n">${line.miles == null ? '—' : tons(line.miles, 1)}</td>
-        <td>${line.overCap ? 'Over cap' : line.matched ? 'Paid' : 'No sample'}${line.holdGrower && kind === 'grower' ? ' · held' : ''}</td>
-        <td class="n">${usd(amountOf(line))}</td>
-      </tr>`,
-    )
-    .join('')
-  const total = s.lines.reduce((sum, line) => sum + M.num(amountOf(line)), 0)
+        <td>${esc(statusOf(kind, line))}</td>
+        <td class="n">${usd(amountOf(kind, line))}</td>
+      </tr>`
+}
+
+function byArrival(lines) {
+  return [...(lines || [])].sort(
+    (a, b) =>
+      String(a.arrivedAt).localeCompare(String(b.arrivedAt)) ||
+      String(a.ticketNumber).localeCompare(String(b.ticketNumber), undefined, { numeric: true }),
+  )
+}
+
+const LOAD_HEAD = '<tr><th>Ticket</th><th>Arrived</th><th>Scale customer</th><th>Truck</th><th>Wet tons</th><th>Moisture</th><th>Pay tons</th><th>Miles</th><th>Status</th><th>Amount</th></tr>'
+
+function totalsRow(label, lines, kind) {
+  const totals = M.summarize(lines)
+  const total = lines.reduce((sum, line) => sum + M.num(amountOf(kind, line)), 0)
+  return `<tr><td colspan="4"><strong>${esc(label)}</strong></td><td class="n"><strong>${tons(totals.wetTons)}</strong></td><td></td><td class="n"><strong>${tons(totals.payTons)}</strong></td><td class="n">${tons(totals.miles, 1)}</td><td></td><td class="n"><strong>${usd(total)}</strong></td></tr>`
+}
+
+export function loadSheet(opts) {
+  const { kind, commodity, settlement: s, party } = opts
+  const groups = kind === 'trucking' ? (s.trucks?.length ? s.trucks : M.truckGroups(s.lines)) : null
+  const body = groups
+    ? groups
+        .map((group) => {
+          const title = group.key ? `Truck ${group.label}` : group.label
+          return `<tr><th colspan="10" style="background:#1a3d2b;color:#fff;text-align:left;padding:6px 8px">${esc(title)}</th></tr>
+        ${LOAD_HEAD}
+        ${byArrival(group.lines).map((line) => loadLineRow(kind, line)).join('') || '<tr><td colspan="10">No loads.</td></tr>'}
+        ${totalsRow(title, group.lines, kind)}`
+        })
+        .join('')
+    : byArrival(s.lines).map((line) => loadLineRow(kind, line)).join('')
   return `
   <div class="load-sheet">
     <table class="load-grid">
       <thead>
         <tr class="title-row"><th colspan="10">${esc(M.commodityLabel(commodity))} loads — ${esc(party?.name || 'Unassigned')}</th></tr>
-        <tr><th>Ticket</th><th>Arrived</th><th>Scale customer</th><th>Truck</th><th>Wet tons</th><th>Moisture</th><th>Pay tons</th><th>Miles</th><th>Status</th><th>Amount</th></tr>
+        ${groups ? '' : LOAD_HEAD}
       </thead>
-      <tbody>${rows || '<tr><td colspan="10">No loads.</td></tr>'}</tbody>
-      <tfoot><tr><td colspan="4"><strong>Totals</strong></td><td class="n"><strong>${tons(s.totals.wetTons)}</strong></td><td></td><td class="n"><strong>${tons(s.totals.payTons)}</strong></td><td class="n">${tons(s.totals.miles, 1)}</td><td></td><td class="n"><strong>${usd(total)}</strong></td></tr></tfoot>
+      <tbody>${body || '<tr><td colspan="10">No loads.</td></tr>'}</tbody>
+      <tfoot>${totalsRow(groups ? 'All trucks' : 'Totals', s.lines, kind)}</tfoot>
     </table>
   </div>`
 }

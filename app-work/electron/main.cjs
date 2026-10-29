@@ -2980,6 +2980,7 @@ ipcMain.handle('hmc:scale-tickets-read', async () => {
         .map((ticket) => ({
           ticketNumber: ticket.ticketNumber,
           truckNumber: ticket.truckNumber,
+          haulerName: ticket.haulerName || '',
           customer: ticket.customer,
           product: ticket.product,
           grossLb: ticket.grossLb,

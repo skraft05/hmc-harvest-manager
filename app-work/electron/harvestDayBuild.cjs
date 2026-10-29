@@ -90,6 +90,7 @@ function buildHarvestDay(opts) {
       arrivedAt: load.arrivedAt,
       wetTons: load.tons,
       truckNumber: load.truckNumber,
+      haulerName: load.haulerName || '',
       grossLb: load.grossLb,
       tareLb: load.tareLb,
       netLb: load.netLb,
