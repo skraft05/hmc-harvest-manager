@@ -408,7 +408,7 @@ function bytesToBase64(bytes) {
 }
 
 /** Pull the text out of a PDF. A printer scan is a picture, read in the desktop app. */
-async function pdfToText(buffer) {
+async function pdfToContract(buffer) {
   const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)
   const raw = new TextDecoder('latin1').decode(data)
   const objects = []
@@ -463,23 +463,34 @@ async function pdfToText(buffer) {
     pieces.push(stringsFromContent(obj.streamText, (name) => alias.get(name) || null))
   }
   const joined = pieces.filter(Boolean).join('\n').replace(/\u0000/g, '').trim()
-  if (joined.length >= 40) return joined
+  if (joined.length >= 40) return { text: joined, snippets: [] }
   const desktop = typeof window !== 'undefined' ? window.hmcDesktop : null
   if (desktop?.readScannedPdf) {
     const result = await desktop.readScannedPdf(bytesToBase64(data))
-    if (result?.ok && String(result.text || '').trim().length >= 20) return result.text
+    if (result?.ok && String(result.text || '').trim().length >= 20) {
+      const snippets = Array.isArray(result.snippets) ? result.snippets.filter((item) => typeof item?.dataUrl === 'string' && item.dataUrl.startsWith('data:image/')).slice(0, 8) : []
+      return { text: result.text, snippets }
+    }
     throw new Error(result?.message || 'Could not read the words on that scan. Paste the text below.')
   }
   throw new Error('This PDF has no contract text. If it is a scan, open it in the desktop app, or paste the text below.')
 }
 
-async function fileToText(file) {
+async function pdfToText(buffer) {
+  return (await pdfToContract(buffer)).text
+}
+
+async function fileToContract(file) {
   const name = String(file?.name || '')
   const type = String(file?.type || '')
   const buffer = await file.arrayBuffer()
-  if (/\.docx$/i.test(name)) return docxToText(buffer)
-  if (/\.pdf$/i.test(name) || type === 'application/pdf') return pdfToText(buffer)
-  return new TextDecoder().decode(buffer)
+  if (/\.docx$/i.test(name)) return { text: await docxToText(buffer), snippets: [] }
+  if (/\.pdf$/i.test(name) || type === 'application/pdf') return pdfToContract(buffer)
+  return { text: new TextDecoder().decode(buffer), snippets: [] }
 }
 
-module.exports = { parseContractText, xmlToText, docxToText, pdfToText, fileToText, clean }
+async function fileToText(file) {
+  return (await fileToContract(file)).text
+}
+
+module.exports = { parseContractText, xmlToText, docxToText, pdfToText, pdfToContract, fileToText, fileToContract, clean }

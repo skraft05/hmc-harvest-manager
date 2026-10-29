@@ -40,6 +40,19 @@ function text(value) {
 }
 
 /**
+ * Header match is case-insensitive. "Truck Number", "Truck", and "Hauler" all count.
+ * @param {Record<string, unknown>} row
+ * @param {string[]} names
+ */
+function rowValue(row, names) {
+  const wanted = new Set(names.map((name) => name.toLowerCase()))
+  for (const [key, value] of Object.entries(row || {})) {
+    if (wanted.has(String(key).trim().toLowerCase())) return value
+  }
+  return undefined
+}
+
+/**
  * Excel serial → ISO instant of that wall-clock time in the machine timezone.
  * Same convention as labMoisture.combineSampledAt.
  * @param {unknown} serial
@@ -151,7 +164,21 @@ function parseScaleRow(row, genericSilageProfileId) {
   const product = text(row['Product'] ?? row.product)
   const customer = text(row['Customer'] ?? row.customer)
   const ticketNumber = text(row['Ticket Number'] ?? row.ticketNumber).replace(/\.0$/, '')
-  const truckNumber = text(row['Truck Number'] ?? row.truckNumber).replace(/\.0$/, '')
+  const truckNumber = text(
+    rowValue(row, ['Truck Number', 'Truck', 'Truck #', 'Truck No', 'Truck No.', 'Unit Number']) ?? row.truckNumber,
+  ).replace(/\.0$/, '')
+  const haulerName = text(
+    rowValue(row, [
+      'Hauler',
+      'Hauler Name',
+      'Carrier',
+      'Carrier Name',
+      'Trucking Company',
+      'Trucking Company Name',
+      'Trucking',
+      'Hauling Company',
+    ]),
+  ).replace(/\s+/g, ' ')
   const gross = num(row['Gross'] ?? row.gross)
   const tare = num(row['Tare'] ?? row.tare)
   const net = num(row['Net'] ?? row.net)
@@ -167,6 +194,7 @@ function parseScaleRow(row, genericSilageProfileId) {
     id: ticketNumber || '',
     ticketNumber,
     truckNumber,
+    haulerName,
     customer,
     product,
     grossLb: gross,

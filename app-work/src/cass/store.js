@@ -1,5 +1,6 @@
 import M from './cassMath.cjs'
 import { R } from './react.js'
+import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
 
 const { F } = M
 const KEY = 'hmc-cass-v1'
@@ -139,30 +140,54 @@ export function newId(prefix) {
   return `${prefix}-${Date.now().toString(36)}-${seq.toString(36)}`
 }
 
+function truckFromExample(ticket, explicit) {
+  const own = String(explicit || '').trim()
+  if (own) return own
+  return demoTrucks[String(ticket)] || ''
+}
+
 export function seedDemo(demo) {
-  if (state.seededDemo || !demo || !Array.isArray(demo.lines)) return
-  if (state.harvests.corn_silage.loads.length) {
-    updateCass((d) => {
-      d.seededDemo = true
-    })
-    return
-  }
   updateCass((d) => {
-    d.seededDemo = true
-    d.harvests.corn_silage.loads = demo.lines.map((line) => ({
-      ticketNumber: line.ticketNumber,
-      customer: line.customer,
-      arrivedAt: line.arrivedAt,
-      arrivedWall: line.arrivedWall || '',
-      wetTons: line.wetTons,
-      truckNumber: line.truckNumber || '',
-      moisturePct: line.moisturePct,
-      dryMatterPct: line.dryMatterPct,
-      sampleId: line.sampleId,
-      labNumber: line.labNumber || '',
-      gapMinutes: line.gapMinutes,
-    }))
-    d.harvests.corn_silage.fileNote = demo.note || 'Badger corn silage download.'
+    const hv = d.harvests.corn_silage
+    if (!d.seededDemo && !hv.loads.length && demo && Array.isArray(demo.lines)) {
+      d.seededDemo = true
+      hv.loads = demo.lines.map((line) => ({
+        ticketNumber: line.ticketNumber,
+        customer: line.customer,
+        arrivedAt: line.arrivedAt,
+        arrivedWall: line.arrivedWall || '',
+        wetTons: line.wetTons,
+        truckNumber: truckFromExample(line.ticketNumber, line.truckNumber),
+        haulerName: line.haulerName || '',
+        moisturePct: line.moisturePct,
+        dryMatterPct: line.dryMatterPct,
+        sampleId: line.sampleId,
+        labNumber: line.labNumber || '',
+        gapMinutes: line.gapMinutes,
+      }))
+      const truckCount = new Set(hv.loads.map((load) => load.truckNumber).filter(Boolean)).size
+      hv.fileNote = `${demo.note || 'Badger corn silage download.'} ${truckCount} truck numbers from the scale download.`
+    } else if (hv.loads.length) {
+      d.seededDemo = true
+    }
+    if (!d.exampleTrucksApplied) {
+      let filled = 0
+      for (const load of hv.loads) {
+        if (!String(load.truckNumber || '').trim()) {
+          const truck = demoTrucks[String(load.ticketNumber)]
+          if (truck) {
+            load.truckNumber = truck
+            filled += 1
+          }
+        }
+        if (load.haulerName == null) load.haulerName = ''
+      }
+      d.exampleTrucksApplied = true
+      if (filled) {
+        const note = hv.fileNote || 'Corn silage example.'
+        hv.fileNote = `${note} Truck numbers filled from the scale download (${filled} loads).`
+      }
+    }
   })
 }
 

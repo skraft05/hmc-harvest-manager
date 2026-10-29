@@ -3,10 +3,29 @@ import { D } from './deps.js'
 import { useCass, updateCass, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
 
+/** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
+function linkScaleHaulers(loads) {
+  if (typeof D.useStore.getState !== 'function') return
+  const store = D.useStore.getState()
+  if (!store.ensureTruckingCompany) return
+  const seen = new Set()
+  for (const load of loads || []) {
+    const name = String(load.haulerName || '').trim()
+    if (!name) continue
+    const truck = String(load.truckNumber || '').trim()
+    const key = `${name.toLowerCase()}|${truck.toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const company = store.ensureTruckingCompany(name)
+    if (company?.id && truck && store.ensureTruckUnit) store.ensureTruckUnit(company.id, truck)
+  }
+}
+
 export function useHarvestLines(commodity) {
   const s = useCass()
   const growers = D.useStore((st) => st.growers)
   const truckUnits = D.useStore((st) => st.truckUnits)
+  const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   return R.useMemo(() => {
     if (!M.isCass(commodity)) return { lines: [], program: programFor(s, commodity), pricing: {} }
     return M.presentHarvest({
@@ -18,8 +37,9 @@ export function useHarvestLines(commodity) {
       growers,
       fields: s.fields,
       truckUnits,
+      truckingCompanies,
     })
-  }, [s, commodity, growers, truckUnits])
+  }, [s, commodity, growers, truckUnits, truckingCompanies])
 }
 
 function statusLabel(line) {
@@ -55,7 +75,7 @@ export function CassScreen() {
 
   const visible = lines.filter((line) => {
     const q = search.trim().toLowerCase()
-    if (q && !`${line.customer} ${line.ticketNumber} ${line.truckNumber}`.toLowerCase().includes(q)) return false
+    if (q && !`${line.customer} ${line.ticketNumber} ${line.truckNumber} ${line.haulerName}`.toLowerCase().includes(q)) return false
     if (filter === 'refused') return line.overCap
     if (filter === 'held') return line.holdGrower
     if (filter === 'accepted') return line.contractStatus === 'accepted' && !line.holdGrower
@@ -71,10 +91,25 @@ export function CassScreen() {
   }
 
   function setAssign(ticket, key, value) {
+    const source = lines.find((line) => line.ticketNumber === ticket)
+    const truck = key === 'truckingCompanyId' ? source?.truckNumber || '' : ''
+    const sameTruck = truck ? M.truckKey(truck) : ''
     updateCass((d) => {
-      const a = d.harvests[commodity].assign
-      a[ticket] = { ...(a[ticket] || {}), [key]: value }
+      const hv = d.harvests[commodity]
+      const tickets = sameTruck
+        ? hv.loads.filter((load) => M.truckKey(load.truckNumber) === sameTruck).map((load) => String(load.ticketNumber))
+        : [ticket]
+      for (const id of tickets.length ? tickets : [ticket]) {
+        const next = { ...(hv.assign[id] || {}) }
+        if (key === 'truckingCompanyId' && !value) delete next.truckingCompanyId
+        else next[key] = value
+        hv.assign[id] = next
+      }
     })
+    if (key === 'truckingCompanyId' && value && truck && typeof D.useStore.getState === 'function') {
+      const store = D.useStore.getState()
+      if (store.ensureTruckUnit) store.ensureTruckUnit(value, String(truck).trim())
+    }
   }
 
   function setHold(ticket, on) {
@@ -104,22 +139,27 @@ export function CassScreen() {
     try {
       const built = await desk.buildHarvestDay({ scalePath: scale.path, labPath, scaleOnly: !withLab, profileId: commodity })
       if (!built || !built.ok) throw new Error(built?.message || 'Could not read those files.')
+      const loads = (built.loads || []).map((load) => ({
+        ticketNumber: load.ticketNumber,
+        customer: load.customer,
+        arrivedAt: load.arrivedAt,
+        arrivedWall: fmtWhen(load.arrivedAt),
+        wetTons: load.wetTons,
+        truckNumber: load.truckNumber || '',
+        haulerName: load.haulerName || '',
+        grossLb: load.grossLb ?? null,
+        tareLb: load.tareLb ?? null,
+        netLb: load.netLb ?? null,
+      }))
+      linkScaleHaulers(loads)
+      const truckCount = new Set(loads.map((load) => load.truckNumber).filter(Boolean)).size
+      const haulerCount = new Set(loads.map((load) => load.haulerName).filter(Boolean)).size
       updateCass((d) => {
         const hv = d.harvests[commodity]
-        hv.loads = (built.loads || []).map((load) => ({
-          ticketNumber: load.ticketNumber,
-          customer: load.customer,
-          arrivedAt: load.arrivedAt,
-          arrivedWall: fmtWhen(load.arrivedAt),
-          wetTons: load.wetTons,
-          truckNumber: load.truckNumber || '',
-          grossLb: load.grossLb ?? null,
-          tareLb: load.tareLb ?? null,
-          netLb: load.netLb ?? null,
-        }))
+        hv.loads = loads
         hv.samples = built.samples || []
         hv.paths = { scalePath: scale.path, labPath }
-        hv.fileNote = `${hv.loads.length} scale loads, ${hv.samples.length} lab samples for ${M.commodityLabel(commodity)}.`
+        hv.fileNote = `${loads.length} scale loads, ${(built.samples || []).length} lab samples, ${truckCount} truck numbers${haulerCount ? `, ${haulerCount} haulers` : ''} for ${M.commodityLabel(commodity)}.`
       })
     } catch (error) {
       updateCass((d) => {
@@ -241,7 +281,10 @@ export function CassScreen() {
                   <td>{line.ticketNumber}</td>
                   <td>{fmtWhen(line.arrivedAt, line.arrivedWall)}</td>
                   <td>{line.customer}</td>
-                  <td>{line.truckNumber || '—'}</td>
+                  <td>
+                    <div>{line.truckNumber || '—'}</div>
+                    {line.haulerName ? <div className="muted">{line.haulerName}</div> : null}
+                  </td>
                   <td>
                     <select value={line.contractId} onChange={(e) => setAssign(line.ticketNumber, 'contractId', e.target.value)}>
                       <option value="">No contract</option>
@@ -309,7 +352,7 @@ export function CassScreen() {
           {!visible.length ? <Empty>No loads on this filter.</Empty> : null}
         </div>
         <p className="muted cass-hint">
-          Contract, hauler, and chopper fill in from the scale customer, the truck number (Trucking companies on HMC Harvest), and the field defaults below. Pick a different one on any load.
+          Truck numbers come from the scale file. A hauler fills in from a Hauler column on that file, or from the trucking company that owns the truck number. Choosing a hauler on one load sets it for every load on that truck. The chopper and contract still follow the scale customer and the field defaults below.
         </p>
       </section>
 
