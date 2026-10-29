@@ -24,7 +24,8 @@ function dollars(tons, rate) {
 /**
  * Tons the contract actually prices.
  * Standing contracts (corn, sorghum) restate wet tons at the pay dry-matter.
- * Dry-hay contracts (alfalfa, small grains) use dry tons.
+ * Dry-hay contracts (alfalfa, small grains) restate wet tons as hay at 12%
+ * moisture (88% DM), which is what the contract price is per ton of.
  * @param {number | null | undefined} wetTons
  * @param {number | null | undefined} dryMatterPct
  * @param {string} profileId
@@ -38,7 +39,7 @@ function payTonsFor(wetTons, dryMatterPct, profileId) {
   if (rule.pricing === 'standing_dm') {
     return tonsAtTargetDm(wet, dm, rule.payTargetDmPct)
   }
-  return wet * (dm / 100)
+  return tonsAtTargetDm(wet, dm, 100 - rule.hayMoisturePct)
 }
 
 /**

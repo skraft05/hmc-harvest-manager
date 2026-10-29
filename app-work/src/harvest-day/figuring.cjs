@@ -15,8 +15,8 @@ const HmcFiguring = (function () {
   const CONTRACTS = {
     corn_silage: { pricing: 'standing_dm', payTargetDmPct: 30, maxMoisturePct: 68 },
     sorghum_silage: { pricing: 'standing_dm', payTargetDmPct: 30, maxMoisturePct: 68 },
-    alfalfa_silage: { pricing: 'dry_hay', payTargetDmPct: null, maxMoisturePct: 66.9 },
-    small_grains_silage: { pricing: 'dry_hay', payTargetDmPct: null, maxMoisturePct: 66.9 },
+    alfalfa_silage: { pricing: 'dry_hay', payTargetDmPct: 88, maxMoisturePct: 66.9 },
+    small_grains_silage: { pricing: 'dry_hay', payTargetDmPct: 88, maxMoisturePct: 66.9 },
   }
 
   function num(value) {
@@ -485,7 +485,7 @@ const HmcFiguring = (function () {
       labourDetail: { ...hmc.labourDetail, roles: silageRoles() },
       chopping: { basis: 'adjusted_ton', rate: 0 },
       trucking: {
-        mode: 'flat_load',
+        mode: 'adjusted_ton_miles',
         flatPerLoad: 0,
         adjustedTonRate: 0,
         straightTonRate: 0,
@@ -514,7 +514,7 @@ const HmcFiguring = (function () {
     }
     const truckModes = ['flat_load', 'adjusted_ton_miles', 'straight_ton_miles']
     program.trucking = {
-      mode: truckModes.includes(src.trucking?.mode) ? src.trucking.mode : 'flat_load',
+      mode: truckModes.includes(src.trucking?.mode) ? src.trucking.mode : 'adjusted_ton_miles',
       flatPerLoad: num(src.trucking?.flatPerLoad),
       adjustedTonRate: num(src.trucking?.adjustedTonRate),
       straightTonRate: num(src.trucking?.straightTonRate),
@@ -601,13 +601,15 @@ const HmcFiguring = (function () {
     return CONTRACTS[String(profileId || '').trim()] || null
   }
 
-  function payTonsFor(wetTons, dryMatterPct, profileId) {
+  // Standing contracts restate wet tons at 30% DM. Dry-hay contracts are priced
+  // per ton of hay at 12% moisture, so pay tons are restated at 88% DM.
+  function payTonsFor(wetTons, dryMatterPct, profileId, targetDmPct) {
     const wet = num(wetTons)
     const dm = num(dryMatterPct)
     const rule = contractRule(profileId)
     if (!(wet > 0) || !(dm > 0) || !rule) return null
-    if (rule.pricing === 'standing_dm') return wet * (dm / rule.payTargetDmPct)
-    return wet * (dm / 100)
+    const target = num(targetDmPct) > 0 ? num(targetDmPct) : rule.payTargetDmPct
+    return wet * (dm / target)
   }
 
   function moistureStop(profileId, moisturePct) {
