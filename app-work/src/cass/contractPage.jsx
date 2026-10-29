@@ -169,10 +169,33 @@ function WriterSection({ commodity, grower, contract, patch, patchGrower }) {
 }
 
 function FieldsSection({ commodity, contract, patch }) {
+  const book = useCass()
   const fields = contract.fields?.length ? contract.fields : [forms.blankField()]
   const MapView = D.FieldMap
+  const [note, setNote] = R.useState('')
   function setFields(next) {
     patch({ fields: next })
+  }
+  function fieldHasDetail(field) {
+    return Boolean(String(field.name || '').trim() && field.name !== 'Field 1') || field.location || field.crossroads || field.latitude != null || Number(field.acres) > 0 || field.landownerName
+  }
+  function remember() {
+    updateCass((draft) => {
+      draft.fields = M.rememberFields(draft.fields, contract.growerId, fields, contract.harvestYear, () => newId('field'))
+    })
+    setNote('Saved these fields under this grower. A later contract can add them back by the same field names.')
+  }
+  function recall() {
+    const saved = M.contractFieldsFromBook(book.fields, contract.growerId, () => newId('field'))
+    if (!saved.length) {
+      setNote('No saved fields for this grower yet. Remember this contract’s fields first.')
+      return
+    }
+    const names = new Set(fields.filter(fieldHasDetail).map((field) => String(field.name || '').trim().toLowerCase()))
+    const fresh = saved.filter((field) => !names.has(String(field.name || '').trim().toLowerCase()))
+    const kept = fields.filter(fieldHasDetail)
+    setFields([...(kept.length ? kept : []), ...fresh])
+    setNote(fresh.length ? `Added ${fresh.length} saved field${fresh.length === 1 ? '' : 's'}.` : 'Those saved fields are already on this contract.')
   }
   return (
     <section className="panel panel-pad">
@@ -182,7 +205,7 @@ function FieldsSection({ commodity, contract, patch }) {
         <div key={field.id} style={{ marginBottom: 20, paddingBottom: 16, borderBottom: index < fields.length - 1 ? '1px solid var(--line, #d4cdc0)' : undefined }}>
           {MapView ? (
             <MapView
-              title={`Field ${index + 1}`}
+              title={`Field ${index + 1} entrance`}
               value={{ label: field.name || '', address: field.location || '', crossroads: field.crossroads || '', latitude: field.latitude ?? null, longitude: field.longitude ?? null }}
               onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, name: value.label || item.name, location: value.address, crossroads: value.crossroads, latitude: value.latitude, longitude: value.longitude } : item)))}
             />
@@ -198,6 +221,9 @@ function FieldsSection({ commodity, contract, patch }) {
           <div className="field-grid cols-3" style={{ marginTop: 12 }}>
             <Num label="Acres" step="0.1" value={field.acres} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, acres: value } : item)))} />
             <Text label="Varieties" value={field.varieties} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, varieties: value } : item)))} />
+            <Text label="Landowner" value={field.landownerName || ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, landownerName: value } : item)))} />
+            <Text label="Landowner phone" value={field.landownerPhone || ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, landownerPhone: value } : item)))} />
+            <Text label="Landowner address" value={field.landownerAddress || ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, landownerAddress: value } : item)))} />
           </div>
           {commodity === 'alfalfa_silage' ? (
             <div className="field-grid cols-4" style={{ marginTop: 12 }}>
@@ -221,9 +247,15 @@ function FieldsSection({ commodity, contract, patch }) {
           ) : null}
         </div>
       ))}
-      <button type="button" className="btn btn-secondary" onClick={() => setFields([...fields, forms.blankField(`Field ${fields.length + 1}`)])}>
-        + Add field
-      </button>
+      <div className="btn-row">
+        <button type="button" className="btn btn-secondary" onClick={() => setFields([...fields, forms.blankField(`Field ${fields.length + 1}`)])}>
+          + Add field
+        </button>
+        <button type="button" className="btn btn-primary" onClick={remember}>Remember these fields</button>
+        <button type="button" className="btn btn-secondary" onClick={recall}>Add from saved fields</button>
+      </div>
+      {note ? <p className="muted">{note}</p> : null}
+      <p className="muted cass-hint">The pin is the field entrance. Saved fields stay with this grower and come back on a later contract under the same field name, with the entrance and the landowner.</p>
     </section>
   )
 }
@@ -520,7 +552,8 @@ function WordSection({ commodity, grower, contract }) {
 export function ContractPage({ commodity, lines }) {
   const growers = D.useStore((state) => state.growers)
   const addGrower = D.useStore((state) => state.addGrower)
-  const contracts = useCass().contracts.filter((row) => row.commodity === commodity)
+  const book = useCass()
+  const contracts = book.contracts.filter((row) => row.commodity === commodity)
   const [selectedGrower, setSelectedGrower] = R.useState('')
   const [selectedContract, setSelectedContract] = R.useState('')
   const [newName, setNewName] = R.useState('')
@@ -552,6 +585,19 @@ export function ContractPage({ commodity, lines }) {
   }
 
   const unmatched = [...new Set((lines || []).filter((line) => !line.contractId).map((line) => line.customer))]
+  const proposals = M.proposeGrowers(unmatched, growers, book.fields)
+  function addProposed() {
+    if (!proposals.length || !D.newGrower) return
+    const created = proposals.map((proposal) => ({ proposal, grower: D.newGrower(proposal.name) }))
+    created.forEach((item) => addGrower(item.grower))
+    updateCass((draft) => {
+      created.forEach((item, index) => {
+        draft.contracts.push(forms.blankSilageContract(item.grower.id, commodity, index, newId('sc')))
+      })
+    })
+    setSelectedGrower(created[0].grower.id)
+    setNewName('')
+  }
   return (
     <div className="split-layout grower-workspace">
       <section className="panel">
@@ -614,7 +660,9 @@ export function ContractPage({ commodity, lines }) {
         {unmatched.length ? (
           <section className="panel panel-pad">
             <h2 className="section-title">Scale customers without a contract</h2>
-            <p className="muted">{unmatched.slice(0, 40).join(' · ')}</p>
+            <p className="muted">These scale names did not match a grower closely enough. Adding them creates the grower and a contract, and later loads with that grower’s name in the scale customer go to that contract. A shared name such as Nick Meeks stays one grower when the field changes.</p>
+            <p className="muted">{proposals.map((proposal) => `${proposal.name} (${proposal.customers.join(', ')})`).join(' · ')}</p>
+            <button type="button" className="btn btn-primary" onClick={addProposed}>Add these growers</button>
           </section>
         ) : null}
       </div>

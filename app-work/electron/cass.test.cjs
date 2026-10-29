@@ -81,6 +81,67 @@ test('grower pay uses the contract price and the contract decides the commodity'
   assert.equal(out.lines[2].growerAmount, 1200)
 })
 
+test('a scale customer keeps the grower when the field is added to the name', () => {
+  const growers = [
+    { id: 'bath', name: 'Keith Bath' },
+    { id: 'bernie', name: 'Bernie Hoogland' },
+    { id: 'gerritt', name: 'Gerritt Hoogland' },
+    { id: 'meeks', name: 'Nick Meeks' },
+  ]
+  const contracts = [
+    { id: 'bath-corn', growerId: 'bath', commodity: 'corn_silage', pricePerPayTon: 37, active: true, harvestYear: '2026' },
+    { id: 'bernie-corn', growerId: 'bernie', commodity: 'corn_silage', pricePerPayTon: 50, active: true, harvestYear: '2026' },
+    { id: 'gerritt-corn', growerId: 'gerritt', commodity: 'corn_silage', pricePerPayTon: 48, active: true, harvestYear: '2026' },
+    { id: 'meeks-a', growerId: 'meeks', commodity: 'corn_silage', pricePerPayTon: 40, scaleNames: 'Schluntz', active: true, harvestYear: '2026' },
+    { id: 'meeks-b', growerId: 'meeks', commodity: 'corn_silage', pricePerPayTon: 41, scaleNames: 'Surfine', active: true, harvestYear: '2026' },
+  ]
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([
+      load('1', 'Bath Home Sprinkler', 20, 30),
+      load('2', 'Bernie Hoogland 3T', 20, 30),
+      load('3', 'gerritt hoogland q farm', 20, 30),
+      load('4', 'Nick Meeks Schluntz', 20, 30),
+      load('5', 'Nick Meeks Eben Ezer', 20, 30),
+    ]),
+    program: program(),
+    pricing: M.defaultPricing('corn_silage'),
+    contracts,
+    growers,
+  })
+  assert.equal(out.lines[0].growerId, 'bath')
+  assert.equal(out.lines[0].contractId, 'bath-corn')
+  assert.equal(out.lines[0].contractPinned, false)
+  assert.equal(out.lines[1].growerId, 'bernie')
+  assert.equal(out.lines[1].contractId, 'bernie-corn')
+  assert.equal(out.lines[2].growerId, 'gerritt')
+  assert.equal(out.lines[2].contractId, 'gerritt-corn')
+  assert.equal(out.lines[3].contractId, 'meeks-a')
+  assert.equal(out.lines[4].growerId, 'meeks')
+  assert.equal(out.lines[4].contractId, '')
+
+  const pinned = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'Bath Home Sprinkler', 20, 30)], { assign: { 1: { contractId: 'none' } } }),
+    program: program(),
+    pricing: M.defaultPricing('corn_silage'),
+    contracts,
+    growers,
+  })
+  assert.equal(pinned.lines[0].contractId, '')
+  assert.equal(pinned.lines[0].contractPinned, true)
+  assert.equal(pinned.lines[0].growerId, 'bath')
+
+  const proposals = M.proposeGrowers(
+    ['Nick Meeks Schluntz', 'Nick Meeks Surfine', 'Bernie Hoogland 3T', 'Bath Home Sprinkler'],
+    [],
+    [{ name: 'Home Sprinkler' }],
+  )
+  assert.deepEqual(proposals.find((row) => row.name === 'Nick Meeks').customers, ['Nick Meeks Schluntz', 'Nick Meeks Surfine'])
+  assert.equal(proposals.find((row) => row.customers.includes('Bernie Hoogland 3T')).name, 'Bernie Hoogland')
+  assert.equal(proposals.find((row) => row.customers.includes('Bath Home Sprinkler')).name, 'Bath')
+})
+
 test('over-cap loads stay paid and hold only takes the grower off the check', () => {
   const out = M.presentHarvest({
     commodity: 'corn_silage',
@@ -361,6 +422,63 @@ test('alfalfa cuttings keep their own price and acres', () => {
   })
   assert.equal(only.lines[0].cutting, 'first')
   assert.equal(only.lines[0].growerPrice, 200)
+})
+
+test('a delivery location sets the miles, and a grower field is remembered by name', () => {
+  const fields = [{ id: 'f1', name: 'North', acres: 40, year: '2026', lat: 40.1, lng: -103.5, pileScaleId: 'scale1', routeMiles: 12, growerId: 'g1' }]
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'North', 20, 30)], { assign: { 1: { destinationId: 'pit1', destinationMiles: 18.5 } } }),
+    program: program({ trucking: { mode: 'adjusted_ton_miles', adjustedTonRate: 0, perMile: 2, flatPerLoad: 0, straightTonRate: 0 } }),
+    pricing: M.defaultPricing('corn_silage'),
+    fields,
+    pileScales: [{ id: 'pit1', name: 'Home pit', kind: 'pit', lat: 40.2, lng: -103.2 }],
+  })
+  assert.equal(out.lines[0].miles, 18.5)
+  assert.equal(out.lines[0].destinationId, 'pit1')
+  assert.equal(out.lines[0].destinationName, 'Home pit')
+  assert.equal(out.lines[0].mileSource, 'destination')
+  assert.equal(out.lines[0].pgcil.trucking, Math.round(18.5 * 2 * 100) / 100)
+
+  const inherited = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('2', 'North', 20, 30)]),
+    program: program(),
+    pricing: M.defaultPricing('corn_silage'),
+    fields,
+    pileScales: [{ id: 'scale1', name: 'Main scale', kind: 'scale' }],
+  })
+  assert.equal(inherited.lines[0].fieldId, 'f1')
+  assert.equal(inherited.lines[0].destinationId, 'scale1')
+  assert.equal(inherited.lines[0].destinationName, 'Main scale')
+  assert.equal(inherited.lines[0].miles, 12)
+
+  const book = M.rememberFields(
+    [],
+    'g1',
+    [{ name: 'North', location: 'CR 23', crossroads: 'Lindell', latitude: 40.1, longitude: -103.4, acres: 40, landownerName: 'Bath', landownerPhone: '9705550100', landownerAddress: '16134 County Road 23' }],
+    '2026',
+    () => 'field-1',
+  )
+  assert.equal(book.length, 1)
+  assert.equal(book[0].landownerName, 'Bath')
+  assert.equal(book[0].lat, 40.1)
+  assert.equal(book[0].address, 'CR 23')
+  const again = M.rememberFields(book, 'g1', [{ name: 'North', acres: 42, latitude: 40.2, longitude: -103.5, landownerName: 'Bath' }], '2027', () => 'field-2')
+  assert.equal(again.length, 1)
+  assert.equal(again[0].id, 'field-1')
+  assert.equal(again[0].acres, 42)
+  assert.equal(again[0].year, '2027')
+  assert.equal(again[0].address, 'CR 23')
+  assert.equal(again[0].crossroads, 'Lindell')
+  assert.equal(again[0].landownerPhone, '9705550100')
+  const recalled = M.contractFieldsFromBook(again, 'g1', (field) => `${field.id}-c`)
+  assert.equal(recalled[0].name, 'North')
+  assert.equal(recalled[0].landownerName, 'Bath')
+  assert.equal(recalled[0].latitude, 40.2)
+  assert.equal(recalled[0].location, 'CR 23')
+  assert.equal(M.contractFieldsFromBook(again, 'someone-else').length, 0)
+  assert.equal(M.rememberFields(book, 'g1', [{ name: 'Field 1' }], '2027').length, 1)
 })
 
 test('bills of lading use scale weights and invoices total the picked loads', () => {

@@ -47,7 +47,7 @@ function migrateOld(state) {
   if (old.programs) state.programs = old.programs
   if (old.parts) state.parts = F.normalizeParts(old.parts)
   if (Array.isArray(old.fields)) state.fields = old.fields
-  if (Array.isArray(old.pileScales)) state.pileScales = old.pileScales
+  if (Array.isArray(old.pileScales)) state.pileScales = old.pileScales.map(normalizePlace)
   const crop = M.isCass(old.profileId) ? old.profileId : 'corn_silage'
   state.commodity = crop
   if (old.holds) state.harvests[crop].holds = old.holds
@@ -72,7 +72,25 @@ function load() {
     next.harvests[id] = { ...blankHarvest(), ...((saved.harvests || {})[id] || {}) }
     next.pricing[id] = M.normalizePricing(id, (saved.pricing || {})[id])
   }
+  next.pileScales = (saved.pileScales || []).map(normalizePlace)
+  next.fields = Array.isArray(saved.fields) ? saved.fields : []
   return next
+}
+
+function normalizePlace(place) {
+  const row = place || {}
+  return {
+    ...row,
+    id: row.id,
+    name: row.name || '',
+    kind: row.kind === 'pit' ? 'pit' : 'scale',
+    yard: row.yard || '',
+    address: row.address || '',
+    crossroads: row.crossroads || '',
+    lat: row.lat ?? null,
+    lng: row.lng ?? null,
+    active: row.active !== false,
+  }
 }
 
 let state = load()

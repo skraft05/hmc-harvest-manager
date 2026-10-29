@@ -220,6 +220,9 @@ function blankField(name = 'Field 1') {
     acres: '',
     acresByCutting: { first: '', second: '', third: '', fourth: '' },
     varieties: '',
+    landownerName: '',
+    landownerPhone: '',
+    landownerAddress: '',
     active: true,
   }
 }
@@ -271,7 +274,8 @@ function fieldAcres(contract) {
 
 function fieldLine(field) {
   const gps = field.latitude != null && field.longitude != null ? `${field.latitude}, ${field.longitude}` : ''
-  return [field.name, field.location, field.crossroads, gps, field.acres ? `${Number(field.acres)} ac` : '', field.varieties]
+  const owner = field.landownerName ? `Landowner ${field.landownerName}` : ''
+  return [field.name, field.location, field.crossroads, gps, field.acres ? `${Number(field.acres)} ac` : '', field.varieties, owner]
     .map((part) => String(part || '').trim())
     .filter(Boolean)
     .join(' — ')

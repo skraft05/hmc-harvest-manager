@@ -707,6 +707,18 @@ const HmcFiguring = (function () {
       const sameYear = hits.filter((field) => String(field.year || '') === String(year))
       if (sameYear.length) hits = sameYear
     }
+    if (hits.length > 1) {
+      const count = (field) =>
+        String(field?.name || '')
+          .toUpperCase()
+          .replace(/&/g, ' AND ')
+          .replace(/[^A-Z0-9]+/g, ' ')
+          .trim()
+          .split(/\s+/)
+          .filter((token) => token.length >= 2 || /\d/.test(token)).length
+      const best = Math.max(...hits.map(count))
+      hits = hits.filter((field) => count(field) === best)
+    }
     return hits.length === 1 ? hits[0] : null
   }
 
