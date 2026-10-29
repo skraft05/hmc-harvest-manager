@@ -658,6 +658,16 @@ function lineMiles(load, fields, year, assigned, places) {
   return { miles: null, source: 'destination', field: base.field, destinationId }
 }
 
+function textOrKeep(value, previous) {
+  const text = String(value ?? '').trim()
+  return text || previous || ''
+}
+
+function coordOrKeep(value, previous) {
+  if (value === '' || value == null || Number.isNaN(Number(value))) return previous ?? null
+  return Number(value)
+}
+
 function contractFieldIsBlank(field) {
   const name = String(field?.name || '').trim()
   if (!name) return true
@@ -679,15 +689,15 @@ function rememberFields(book, growerId, contractFields, year, idFor) {
     const saved = {
       growerId: growerId || '',
       name,
-      acres: num(field.acres),
+      acres: field.acres === '' || field.acres == null ? (hit ? hit.acres : 0) : num(field.acres),
       year: year || (hit && hit.year) || '',
-      lat: field.latitude ?? field.lat ?? null,
-      lng: field.longitude ?? field.lng ?? null,
-      address: field.location || field.address || '',
-      crossroads: field.crossroads || '',
-      landownerName: field.landownerName || '',
-      landownerPhone: field.landownerPhone || '',
-      landownerAddress: field.landownerAddress || '',
+      lat: coordOrKeep(field.latitude ?? field.lat, hit && hit.lat),
+      lng: coordOrKeep(field.longitude ?? field.lng, hit && hit.lng),
+      address: textOrKeep(field.location || field.address, hit && hit.address),
+      crossroads: textOrKeep(field.crossroads, hit && hit.crossroads),
+      landownerName: textOrKeep(field.landownerName, hit && hit.landownerName),
+      landownerPhone: textOrKeep(field.landownerPhone, hit && hit.landownerPhone),
+      landownerAddress: textOrKeep(field.landownerAddress, hit && hit.landownerAddress),
       active: true,
     }
     if (hit) Object.assign(hit, saved)

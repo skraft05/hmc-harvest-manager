@@ -3,7 +3,7 @@ import { setDeps } from './deps.js'
 import { seedDemo, getCass, updateCass, M } from './store.js'
 import { pdfToText } from './contractImport.cjs'
 import demo from '../harvest-day/demo-lines.json'
-import { CassScreen } from './cass.jsx'
+import { CassScreen, Facilities } from './cass.jsx'
 import { PgcilScreen, PricingScreen } from './pgcil.jsx'
 import { GrowersScreen } from './growers.jsx'
 import { DairyScreen } from './dairy.jsx'
@@ -29,6 +29,7 @@ function install(deps) {
     Dairy: DairyScreen,
     Resell: ResellScreen,
     Settlements: SettlementsScreen,
+    Facilities,
   }
   return installed
 }

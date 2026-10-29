@@ -363,6 +363,50 @@ test('alfalfa cuttings keep their own price and acres', () => {
   assert.equal(only.lines[0].growerPrice, 200)
 })
 
+test('a delivery location sets the miles, and a grower field is remembered by name', () => {
+  const fields = [{ id: 'f1', name: 'North', acres: 40, year: '2026', lat: 40.1, lng: -103.5, pileScaleId: 'scale1', routeMiles: 12, growerId: 'g1' }]
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'North', 20, 30)], { assign: { 1: { destinationId: 'pit1', destinationMiles: 18.5 } } }),
+    program: program({ trucking: { mode: 'adjusted_ton_miles', adjustedTonRate: 0, perMile: 2, flatPerLoad: 0, straightTonRate: 0 } }),
+    pricing: M.defaultPricing('corn_silage'),
+    fields,
+    pileScales: [{ id: 'pit1', name: 'Home pit', kind: 'pit', lat: 40.2, lng: -103.2 }],
+  })
+  assert.equal(out.lines[0].miles, 18.5)
+  assert.equal(out.lines[0].destinationId, 'pit1')
+  assert.equal(out.lines[0].destinationName, 'Home pit')
+  assert.equal(out.lines[0].mileSource, 'destination')
+  assert.equal(out.lines[0].pgcil.trucking, Math.round(18.5 * 2 * 100) / 100)
+
+  const book = M.rememberFields(
+    [],
+    'g1',
+    [{ name: 'North', location: 'CR 23', crossroads: 'Lindell', latitude: 40.1, longitude: -103.4, acres: 40, landownerName: 'Bath', landownerPhone: '9705550100', landownerAddress: '16134 County Road 23' }],
+    '2026',
+    () => 'field-1',
+  )
+  assert.equal(book.length, 1)
+  assert.equal(book[0].landownerName, 'Bath')
+  assert.equal(book[0].lat, 40.1)
+  assert.equal(book[0].address, 'CR 23')
+  const again = M.rememberFields(book, 'g1', [{ name: 'North', acres: 42, latitude: 40.2, longitude: -103.5, landownerName: 'Bath' }], '2027', () => 'field-2')
+  assert.equal(again.length, 1)
+  assert.equal(again[0].id, 'field-1')
+  assert.equal(again[0].acres, 42)
+  assert.equal(again[0].year, '2027')
+  assert.equal(again[0].address, 'CR 23')
+  assert.equal(again[0].crossroads, 'Lindell')
+  assert.equal(again[0].landownerPhone, '9705550100')
+  const recalled = M.contractFieldsFromBook(again, 'g1', (field) => `${field.id}-c`)
+  assert.equal(recalled[0].name, 'North')
+  assert.equal(recalled[0].landownerName, 'Bath')
+  assert.equal(recalled[0].latitude, 40.2)
+  assert.equal(recalled[0].location, 'CR 23')
+  assert.equal(M.contractFieldsFromBook(again, 'someone-else').length, 0)
+  assert.equal(M.rememberFields(book, 'g1', [{ name: 'Field 1' }], '2027').length, 1)
+})
+
 test('bills of lading use scale weights and invoices total the picked loads', () => {
   const sale = {
     pricePerTon: 60,
