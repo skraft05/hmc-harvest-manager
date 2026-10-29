@@ -1,0 +1,624 @@
+import { h, Fragment, R } from './react.js'
+import { D } from './deps.js'
+import { useCass, updateCass, programFor, newId, M, F } from './store.js'
+import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
+
+export function useHarvestLines(commodity) {
+  const s = useCass()
+  const growers = D.useStore((st) => st.growers)
+  const truckUnits = D.useStore((st) => st.truckUnits)
+  return R.useMemo(() => {
+    if (!M.isCass(commodity)) return { lines: [], program: programFor(s, commodity), pricing: {} }
+    return M.presentHarvest({
+      commodity,
+      harvest: s.harvests[commodity],
+      program: programFor(s, commodity),
+      pricing: s.pricing[commodity],
+      contracts: s.contracts,
+      growers,
+      fields: s.fields,
+      truckUnits,
+    })
+  }, [s, commodity, growers, truckUnits])
+}
+
+function statusLabel(line) {
+  if (line.holdGrower && line.overCap) return 'Stop · held'
+  if (line.holdGrower) return 'Held'
+  if (line.overCap) return 'Stop'
+  if (line.contractStatus === 'accepted') return 'Paid'
+  if (line.contractStatus === 'unmatched') return 'No sample'
+  return 'No moisture'
+}
+
+function ruleNote(commodity, pricing) {
+  const basis = pricing.payTargetDmPct === 88 ? 'hay at 12% moisture (88% DM)' : `${pricing.payTargetDmPct}% dry matter`
+  const price = pricing.growerPerPayTon > 0 ? `${fmtMoney(pricing.growerPerPayTon)} / pay ton unless the contract says otherwise` : 'grower price comes from each contract'
+  return `${M.commodityLabel(commodity)} pays on ${basis}. Harvest stop over ${pricing.maxMoisturePct}% moisture; the load is still paid. ${price}.`
+}
+
+export function CassScreen() {
+  const s = useCass()
+  const commodity = M.isCass(s.commodity) ? s.commodity : 'corn_silage'
+  const harvest = s.harvests[commodity]
+  const pricing = M.normalizePricing(commodity, s.pricing[commodity])
+  const { lines } = useHarvestLines(commodity)
+  const growers = D.useStore((st) => st.growers)
+  const truckingCompanies = D.useStore((st) => st.truckingCompanies)
+  const setScreen = D.useStore((st) => st.setScreen)
+  const [filter, setFilter] = R.useState('all')
+  const [search, setSearch] = R.useState('')
+  const [busy, setBusy] = R.useState('')
+  const totals = M.summarize(lines)
+  const contracts = s.contracts.filter((c) => c.commodity === commodity)
+  const growerName = (id) => growers.find((g) => g.id === id)?.name || '—'
+
+  const visible = lines.filter((line) => {
+    const q = search.trim().toLowerCase()
+    if (q && !`${line.customer} ${line.ticketNumber} ${line.truckNumber}`.toLowerCase().includes(q)) return false
+    if (filter === 'refused') return line.overCap
+    if (filter === 'held') return line.holdGrower
+    if (filter === 'accepted') return line.contractStatus === 'accepted' && !line.holdGrower
+    if (filter === 'unmatched') return line.contractStatus === 'unmatched'
+    if (filter === 'nocontract') return !line.contractId
+    return true
+  })
+
+  function setCommodity(id) {
+    updateCass((d) => {
+      d.commodity = id
+    })
+  }
+
+  function setAssign(ticket, key, value) {
+    updateCass((d) => {
+      const a = d.harvests[commodity].assign
+      a[ticket] = { ...(a[ticket] || {}), [key]: value }
+    })
+  }
+
+  function setHold(ticket, on) {
+    updateCass((d) => {
+      if (on) d.harvests[commodity].holds[ticket] = true
+      else delete d.harvests[commodity].holds[ticket]
+    })
+  }
+
+  async function importFiles(withLab) {
+    const desk = window.hmcDesktop
+    if (!desk || !desk.buildHarvestDay) {
+      updateCass((d) => {
+        d.harvests[commodity].fileNote = 'Scale and lab files can be picked in the desktop app.'
+      })
+      return
+    }
+    const scale = await desk.pickHarvestFile('scale')
+    if (!scale || !scale.ok) return
+    let labPath = null
+    if (withLab) {
+      const lab = await desk.pickHarvestFile('lab')
+      if (!lab || !lab.ok) return
+      labPath = lab.path
+    }
+    setBusy('Reading files…')
+    try {
+      const built = await desk.buildHarvestDay({ scalePath: scale.path, labPath, scaleOnly: !withLab, profileId: commodity })
+      if (!built || !built.ok) throw new Error(built?.message || 'Could not read those files.')
+      updateCass((d) => {
+        const hv = d.harvests[commodity]
+        hv.loads = (built.loads || []).map((load) => ({
+          ticketNumber: load.ticketNumber,
+          customer: load.customer,
+          arrivedAt: load.arrivedAt,
+          arrivedWall: fmtWhen(load.arrivedAt),
+          wetTons: load.wetTons,
+          truckNumber: load.truckNumber || '',
+          grossLb: load.grossLb ?? null,
+          tareLb: load.tareLb ?? null,
+          netLb: load.netLb ?? null,
+        }))
+        hv.samples = built.samples || []
+        hv.paths = { scalePath: scale.path, labPath }
+        hv.fileNote = `${hv.loads.length} scale loads, ${hv.samples.length} lab samples for ${M.commodityLabel(commodity)}.`
+      })
+    } catch (error) {
+      updateCass((d) => {
+        d.harvests[commodity].fileNote = error.message
+      })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const growerOptions = contracts.map((c) => [c.id, `${growerName(c.growerId)} — ${c.name || 'Contract'}`])
+  const haulerOptions = truckingCompanies.filter((t) => t.active !== false).map((t) => [t.id, t.name])
+  const chopperOptions = s.choppers.filter((c) => c.active !== false).map((c) => [c.id, c.name])
+
+  return (
+    <div className="page cass-page">
+      <Header
+        kicker="Corn · Alfalfa · Sorghum · Small grains"
+        title="CASS"
+        lead="Silage harvest by commodity. Every matched load is paid from its lab-adjusted tons. A moisture reading over the cap is a harvest stop, not a hold on the check."
+      />
+      <CommodityBar note={ruleNote(commodity, pricing)}>
+        <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_IDS} label="Working commodity" />
+      </CommodityBar>
+
+      <section className="panel panel-pad">
+        <div className="btn-row" style={{ marginTop: 0 }}>
+          <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(true)}>
+            Import scale + lab
+          </button>
+          <button type="button" className="btn btn-secondary" disabled={Boolean(busy)} onClick={() => void importFiles(false)}>
+            Import scale only
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() =>
+              updateCass((d) => {
+                d.harvests[commodity].holds = {}
+              })
+            }
+          >
+            Clear holds
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setScreen('pricing')}>
+            Pricing rules
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setScreen('pgcil')}>
+            PGCIL math
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setScreen('settlements')}>
+            Settlements
+          </button>
+        </div>
+        <p className="muted" style={{ marginBottom: 0 }}>{busy || harvest.fileNote || 'No scale file loaded for this commodity yet.'}</p>
+      </section>
+
+      <Results
+        cells={[
+          ['Loads', String(totals.loads)],
+          ['Over cap', String(totals.overCap), totals.overCap ? 'is-warn' : ''],
+          ['Pay tons', fmtTons(totals.payTons)],
+          ['Grower on check', fmtMoney(totals.growerOnCheck), 'is-good'],
+          ['Held off check', fmtMoney(totals.growerHeld), totals.held ? 'is-warn' : ''],
+          ['Chopping', fmtMoney(totals.chopping)],
+          ['Trucking + fuel', fmtMoney(totals.trucking + totals.fuelSurcharge)],
+          ['PGCIL total', fmtMoney(totals.pgcil)],
+        ]}
+      />
+
+      <section className="panel panel-pad cass-table-panel">
+        <div className="cass-toolbar">
+          <div className="btn-row" style={{ marginTop: 0 }}>
+            {[
+              ['all', 'All'],
+              ['refused', 'Over cap'],
+              ['held', 'Held'],
+              ['accepted', 'Paid'],
+              ['unmatched', 'No sample'],
+              ['nocontract', 'No contract'],
+            ].map(([id, text]) => (
+              <button key={id} type="button" className={`chip${filter === id ? ' is-active' : ''}`} onClick={() => setFilter(id)}>
+                {text}
+              </button>
+            ))}
+          </div>
+          <div className="field" style={{ minWidth: 240 }}>
+            <label>Customer, ticket, or truck</label>
+            <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter" />
+          </div>
+        </div>
+        <div className="dairy-table-scroll cass-scroll">
+          <table className="data-table cass-loads">
+            <thead>
+              <tr>
+                <th>Ticket</th>
+                <th>When</th>
+                <th>Scale customer</th>
+                <th>Truck</th>
+                <th>Contract</th>
+                <th>Hauler</th>
+                <th>Chopper</th>
+                <th>Wet tons</th>
+                <th>Moisture</th>
+                <th>Pay tons</th>
+                <th>Miles</th>
+                <th>Status</th>
+                <th>Hold</th>
+                <th>Grower</th>
+                <th>Chopping</th>
+                <th>Trucking</th>
+                <th>PGCIL</th>
+                <th>Sample</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((line) => (
+                <tr key={line.ticketNumber} className={line.holdGrower ? 'cass-row-held' : line.overCap ? 'cass-row-over' : ''}>
+                  <td>{line.ticketNumber}</td>
+                  <td>{fmtWhen(line.arrivedAt, line.arrivedWall)}</td>
+                  <td>{line.customer}</td>
+                  <td>{line.truckNumber || '—'}</td>
+                  <td>
+                    <select value={line.contractId} onChange={(e) => setAssign(line.ticketNumber, 'contractId', e.target.value)}>
+                      <option value="">No contract</option>
+                      {growerOptions.map(([id, text]) => (
+                        <option key={id} value={id}>
+                          {text}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <select value={line.truckingCompanyId} onChange={(e) => setAssign(line.ticketNumber, 'truckingCompanyId', e.target.value)}>
+                      <option value="">—</option>
+                      {haulerOptions.map(([id, text]) => (
+                        <option key={id} value={id}>
+                          {text}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <select value={line.chopperId} onChange={(e) => setAssign(line.ticketNumber, 'chopperId', e.target.value)}>
+                      <option value="">—</option>
+                      {chopperOptions.map(([id, text]) => (
+                        <option key={id} value={id}>
+                          {text}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>{fmtTons(line.wetTons)}</td>
+                  <td>{fmtPct(line.moisturePct)}</td>
+                  <td>{fmtTons(line.payTons)}</td>
+                  <td>{line.miles == null ? '—' : fmtTons(line.miles)}</td>
+                  <td>
+                    <span className={`flag ${line.holdGrower || line.overCap || line.contractStatus !== 'accepted' ? 'flag-warn' : ''}`}>{statusLabel(line)}</span>
+                  </td>
+                  <td>
+                    <input type="checkbox" checked={line.holdGrower} onChange={(e) => setHold(line.ticketNumber, e.target.checked)} aria-label="Hold grower" />
+                  </td>
+                  <td>{line.holdGrower ? <span className="cass-held">{fmtMoney(line.growerHeld)} held</span> : fmtMoney(line.growerOnCheck)}</td>
+                  <td>{fmtMoney(line.pgcil.chopping)}</td>
+                  <td>{fmtMoney(line.pgcil.trucking + line.pgcil.fuelSurcharge)}</td>
+                  <td>{fmtMoney(line.pgcil.total)}</td>
+                  <td>
+                    {line.sampleId || '—'}
+                    {line.sampleId && harvest.samples.length ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm cass-mini"
+                        onClick={() =>
+                          updateCass((d) => {
+                            d.harvests[commodity].excluded[line.sampleId] = true
+                          })
+                        }
+                      >
+                        Drop test
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!visible.length ? <Empty>No loads on this filter.</Empty> : null}
+        </div>
+        <p className="muted cass-hint">
+          Contract, hauler, and chopper fill in from the scale customer, the truck number (Trucking companies on HMC Harvest), and the field defaults below. Pick a different one on any load.
+        </p>
+      </section>
+
+      <ExcludedTests commodity={commodity} />
+      <FieldsPanel />
+      <ChoppersPanel />
+    </div>
+  )
+}
+
+function ExcludedTests({ commodity }) {
+  const s = useCass()
+  const ids = Object.keys(s.harvests[commodity].excluded || {}).filter((id) => s.harvests[commodity].excluded[id])
+  return (
+    <section className="panel panel-pad cass-section">
+      <h2 className="section-title">Lab tests set aside</h2>
+      <p className="muted">Drop a test that is out of line. The other samples for that field cover those loads.</p>
+      {ids.length ? (
+        <div className="btn-row">
+          {ids.map((id) => (
+            <button
+              key={id}
+              type="button"
+              className="chip"
+              onClick={() =>
+                updateCass((d) => {
+                  delete d.harvests[commodity].excluded[id]
+                })
+              }
+            >
+              Restore {id}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="muted">No tests are set aside.</p>
+      )}
+    </section>
+  )
+}
+
+async function routeMiles(field, pile) {
+  const from = { lat: Number(field.lat), lng: Number(field.lng) }
+  const to = { lat: Number(pile.lat), lng: Number(pile.lng) }
+  if (window.hmcDesktop && window.hmcDesktop.routeMiles) {
+    const result = await window.hmcDesktop.routeMiles(from, to)
+    if (!result || !result.ok) throw new Error((result && result.message) || 'No driving route')
+    return result.miles
+  }
+  const response = await fetch(F.osrmRouteUrl(from, to))
+  if (!response.ok) throw new Error(`Route HTTP ${response.status}`)
+  const miles = F.milesFromOsrm(await response.json())
+  if (miles == null) throw new Error('No driving route')
+  return miles
+}
+
+function FieldsPanel() {
+  const s = useCass()
+  const truckingCompanies = D.useStore((st) => st.truckingCompanies)
+  const [note, setNote] = R.useState('')
+  const [scouting, setScouting] = R.useState('')
+  const setField = (id, key, value) =>
+    updateCass((d) => {
+      const field = d.fields.find((f) => f.id === id)
+      if (field) field[key] = value
+    })
+  const setPile = (id, key, value) =>
+    updateCass((d) => {
+      const pile = d.pileScales.find((p) => p.id === id)
+      if (pile) pile[key] = value
+    })
+  const coord = (text) => (String(text).trim() === '' ? null : Number(text))
+
+  async function routeOne(field) {
+    const pile = s.pileScales.find((p) => p.id === field.pileScaleId)
+    if (field.lat == null || field.lng == null || !pile || pile.lat == null || pile.lng == null) {
+      setNote('Each route needs the field entrance and the pile scale latitude and longitude.')
+      return
+    }
+    try {
+      const miles = await routeMiles(field, pile)
+      setField(field.id, 'routeMiles', miles)
+      setNote(`${field.name || 'Field'} to ${pile.name || 'pile scale'}: ${miles.toFixed(2)} miles by road.`)
+    } catch (error) {
+      setNote(`Could not calculate the road miles for ${field.name || 'that field'}. Type the mileage. ${error.message || ''}`)
+    }
+  }
+
+  return (
+    <section className="panel panel-pad cass-section">
+      <h2 className="section-title">Fields and loaded miles</h2>
+      <p className="muted">
+        Miles start at the field entrance and follow the driving route to the pile scale. A typed mileage is what gets paid. Field names match the scale customer. Set the default hauler and chopper for each field.
+      </p>
+      <h3 className="cass-subhead">Pile scales</h3>
+      <div className="dairy-table-scroll">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Yard</th>
+              <th>Latitude</th>
+              <th>Longitude</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {s.pileScales.map((pile) => (
+              <tr key={pile.id}>
+                <td><input value={pile.name || ''} onChange={(e) => setPile(pile.id, 'name', e.target.value)} /></td>
+                <td><input value={pile.yard || ''} onChange={(e) => setPile(pile.id, 'yard', e.target.value)} /></td>
+                <td><input type="number" step="0.000001" value={pile.lat ?? ''} onChange={(e) => setPile(pile.id, 'lat', coord(e.target.value))} /></td>
+                <td><input type="number" step="0.000001" value={pile.lng ?? ''} onChange={(e) => setPile(pile.id, 'lng', coord(e.target.value))} /></td>
+                <td>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => updateCass((d) => { d.pileScales = d.pileScales.filter((p) => p.id !== pile.id) })}>
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="btn-row">
+        <button type="button" className="btn btn-secondary" onClick={() => updateCass((d) => { d.pileScales.push({ id: newId('pile'), name: '', yard: '', lat: null, lng: null }) })}>
+          Add pile scale
+        </button>
+      </div>
+      <h3 className="cass-subhead">Fields</h3>
+      <div className="dairy-table-scroll">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Field / scale name</th>
+              <th>Acres</th>
+              <th>Year</th>
+              <th>Entrance lat</th>
+              <th>Entrance long</th>
+              <th>Pile scale</th>
+              <th>Road miles</th>
+              <th>Manual miles</th>
+              <th>Hauler</th>
+              <th>Chopper</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {s.fields.map((field) => (
+              <tr key={field.id}>
+                <td><input value={field.name || ''} onChange={(e) => setField(field.id, 'name', e.target.value)} /></td>
+                <td><input type="number" min="0" step="0.1" value={field.acres ?? 0} onChange={(e) => setField(field.id, 'acres', Number(e.target.value) || 0)} style={{ width: 80 }} /></td>
+                <td><input value={field.year || ''} onChange={(e) => setField(field.id, 'year', e.target.value)} style={{ width: 70 }} /></td>
+                <td><input type="number" step="0.000001" value={field.lat ?? ''} onChange={(e) => setField(field.id, 'lat', coord(e.target.value))} /></td>
+                <td><input type="number" step="0.000001" value={field.lng ?? ''} onChange={(e) => setField(field.id, 'lng', coord(e.target.value))} /></td>
+                <td>
+                  <select value={field.pileScaleId || ''} onChange={(e) => updateCass((d) => { const f = d.fields.find((x) => x.id === field.id); f.pileScaleId = e.target.value; f.routeMiles = null })}>
+                    <option value="">Choose pile scale</option>
+                    {s.pileScales.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name || 'Unnamed scale'}</option>
+                    ))}
+                  </select>
+                </td>
+                <td>{field.routeMiles == null ? '—' : Number(field.routeMiles).toFixed(2)}</td>
+                <td>
+                  <input type="number" min="0" step="0.01" placeholder="Manual" value={field.milesManual === '' || field.milesManual == null ? '' : field.milesManual} onChange={(e) => setField(field.id, 'milesManual', e.target.value === '' ? '' : Number(e.target.value))} style={{ width: 90 }} />
+                </td>
+                <td>
+                  <select value={field.truckingCompanyId || ''} onChange={(e) => setField(field.id, 'truckingCompanyId', e.target.value)}>
+                    <option value="">—</option>
+                    {truckingCompanies.map((t) => (
+                      <option key={t.id} value={t.id}>{t.name}</option>
+                    ))}
+                  </select>
+                </td>
+                <td>
+                  <select value={field.chopperId || ''} onChange={(e) => setField(field.id, 'chopperId', e.target.value)}>
+                    <option value="">—</option>
+                    {s.choppers.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </td>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeOne(field)}>Route</button>{' '}
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => updateCass((d) => { d.fields = d.fields.filter((f) => f.id !== field.id) })}>Remove</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!s.fields.length ? <Empty>No fields yet. Add one, or paste this year’s scouting points.</Empty> : null}
+      </div>
+      <div className="btn-row">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() =>
+            updateCass((d) => {
+              d.fields.push({ id: newId('field'), name: '', acres: 0, year: String(new Date().getFullYear()), lat: null, lng: null, pileScaleId: d.pileScales[0]?.id || '', routeMiles: null, milesManual: '', active: true, truckingCompanyId: '', chopperId: '' })
+            })
+          }
+        >
+          Add field
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={async () => {
+            for (const field of s.fields) {
+              if (field.milesManual !== '' && field.milesManual != null) continue
+              await routeOne(field)
+            }
+          }}
+        >
+          Calculate routes
+        </button>
+      </div>
+      <div className="field" style={{ marginTop: 16 }}>
+        <label>Scouting points for the year</label>
+        <textarea rows={3} value={scouting} placeholder="field, acres, lat, lng, year" onChange={(e) => setScouting(e.target.value)} />
+      </div>
+      <div className="btn-row">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => {
+            const rows = F.parseScoutingTable(scouting)
+            if (!rows.length) {
+              setNote('Paste field, acres, latitude, longitude, and year. A header row is optional.')
+              return
+            }
+            updateCass((d) => {
+              for (const row of rows) {
+                const pile = d.pileScales.find((p) => row.pileName && F.namesMatch(p.name, row.pileName))
+                d.fields.push({ id: newId('field'), name: row.name, acres: row.acres, year: row.year || String(new Date().getFullYear()), lat: row.lat, lng: row.lng, pileScaleId: pile ? pile.id : d.pileScales[0]?.id || '', routeMiles: null, milesManual: '', active: true, truckingCompanyId: '', chopperId: '' })
+              }
+            })
+            setScouting('')
+            setNote(`Added ${rows.length} field${rows.length === 1 ? '' : 's'} from scouting points.`)
+          }}
+        >
+          Add scouting points
+        </button>
+      </div>
+      {note ? <p className="muted">{note}</p> : null}
+    </section>
+  )
+}
+
+export function ChoppersPanel() {
+  const s = useCass()
+  const [name, setName] = R.useState('')
+  const set = (id, key, value) =>
+    updateCass((d) => {
+      const c = d.choppers.find((x) => x.id === id)
+      if (c) c[key] = value
+    })
+  return (
+    <section className="panel panel-pad cass-section">
+      <h2 className="section-title">Chopper companies</h2>
+      <p className="muted">Each chopper gets its own settlement sheet per commodity. Hauling companies are the trucking companies already on HMC Harvest.</p>
+      <div className="dairy-table-scroll">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Company</th>
+              <th>Contact</th>
+              <th>Phone</th>
+              <th>Email</th>
+              <th>Address</th>
+              <th>City, state ZIP</th>
+              <th>Active</th>
+            </tr>
+          </thead>
+          <tbody>
+            {s.choppers.map((c) => (
+              <tr key={c.id}>
+                <td><input value={c.name || ''} onChange={(e) => set(c.id, 'name', e.target.value)} /></td>
+                <td><input value={c.contactName || ''} onChange={(e) => set(c.id, 'contactName', e.target.value)} /></td>
+                <td><input value={c.phone || ''} onChange={(e) => set(c.id, 'phone', e.target.value)} /></td>
+                <td><input value={c.email || ''} onChange={(e) => set(c.id, 'email', e.target.value)} /></td>
+                <td><input value={c.address || ''} onChange={(e) => set(c.id, 'address', e.target.value)} /></td>
+                <td><input value={c.cityStateZip || ''} onChange={(e) => set(c.id, 'cityStateZip', e.target.value)} /></td>
+                <td><input type="checkbox" checked={c.active !== false} onChange={(e) => set(c.id, 'active', e.target.checked)} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="field-grid cols-3" style={{ alignItems: 'end', marginTop: 12 }}>
+        <Text label="New chopper company" value={name} onChange={setName} placeholder="Company name" />
+        <div className="field">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!name.trim()}
+            onClick={() => {
+              updateCass((d) => {
+                d.choppers.push({ id: newId('chop'), name: name.trim(), contactName: '', phone: '', email: '', address: '', cityStateZip: '', active: true })
+              })
+              setName('')
+            }}
+          >
+            Add chopper
+          </button>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+export { Num, Select, Fragment, h }

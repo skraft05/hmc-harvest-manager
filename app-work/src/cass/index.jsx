@@ -1,0 +1,35 @@
+import { setReact } from './react.js'
+import { setDeps } from './deps.js'
+import { seedDemo, getCass, updateCass, M } from './store.js'
+import demo from '../harvest-day/demo-lines.json'
+import { CassScreen } from './cass.jsx'
+import { PgcilScreen, PricingScreen } from './pgcil.jsx'
+import { GrowersScreen } from './growers.jsx'
+import { DairyScreen } from './dairy.jsx'
+import { ResellScreen } from './resell.jsx'
+import { SettlementsScreen } from './settlements.jsx'
+
+let installed = null
+
+/**
+ * Called once by the main bundle before it renders.
+ * @param {{ React: object, useStore: Function, PageHeader: Function, DocViewer: Function, printHtml: Function, newGrower: Function }} deps
+ */
+function install(deps) {
+  if (installed) return installed
+  setReact(deps.React)
+  setDeps(deps)
+  seedDemo(demo)
+  installed = {
+    Cass: CassScreen,
+    Pgcil: PgcilScreen,
+    Pricing: PricingScreen,
+    Growers: GrowersScreen,
+    Dairy: DairyScreen,
+    Resell: ResellScreen,
+    Settlements: SettlementsScreen,
+  }
+  return installed
+}
+
+window.HmcCass = { install, getCass, updateCass, math: M }

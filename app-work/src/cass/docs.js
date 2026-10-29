@@ -1,0 +1,296 @@
+import { M } from './store.js'
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function usd(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  return Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+}
+
+function tons(value, digits = 2) {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  return Number(value).toLocaleString('en-US', { maximumFractionDigits: digits, minimumFractionDigits: digits })
+}
+
+function pct(value) {
+  return value == null || !Number.isFinite(Number(value)) ? '—' : `${Number(value).toFixed(2)}%`
+}
+
+function dateText(iso) {
+  const date = iso ? new Date(iso) : new Date()
+  if (Number.isNaN(date.getTime())) return esc(iso)
+  return date.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
+}
+
+function cell(html, opts = {}) {
+  const span = opts.colspan ? ` colspan="${opts.colspan}"` : ''
+  const cls = ['xl', opts.className || '', opts.border || ''].filter(Boolean).join(' ')
+  return `<td class="${cls}"${span}>${html}</td>`
+}
+
+const gap = '<tr class="r-gap"><td colspan="7"></td></tr>'
+const spacer = () => cell('', {})
+
+function pair(leftLabel, leftValue, rightLabel, rightValue, edge = '') {
+  const l = edge === 'top' ? 'bl bt' : edge === 'bot' ? 'bl bb' : edge === 'both' ? 'bl bt bb' : 'bl'
+  const r = edge === 'top' ? 'br bt' : edge === 'bot' ? 'br bb' : edge === 'both' ? 'br bt bb' : 'br'
+  return `<tr>
+    ${cell(esc(leftLabel), { colspan: 2, border: l })}
+    ${cell(leftValue, { border: r, className: 'val' })}
+    ${spacer()}
+    ${cell(esc(rightLabel), { colspan: 2, border: l })}
+    ${cell(rightValue, { border: r, className: 'val' })}
+  </tr>`
+}
+
+function parties(company, party) {
+  const c = company || {}
+  const p = party || {}
+  return `
+    <tr>${cell(esc(c.legalName || c.shortName || ''), { colspan: 3, className: 'party' })}${spacer()}${cell(esc(p.name || ''), { colspan: 3, className: 'party' })}</tr>
+    <tr>${cell(esc(c.mailingAddress || ''), { colspan: 3, className: 'party left' })}${spacer()}${cell(esc(p.address || ''), { colspan: 3, className: 'party left' })}</tr>
+    <tr>${cell(esc(c.cityStateZip || ''), { colspan: 3, className: 'party left' })}${spacer()}${cell(esc(p.cityStateZip || ''), { colspan: 3, className: 'party left' })}</tr>
+    ${gap}
+    <tr>${cell(esc(c.contactName || ''), { colspan: 3, className: 'party left' })}${spacer()}${cell(esc(p.contactName || ''), { colspan: 3, className: 'party left' })}</tr>
+    <tr>${cell(`Contact # ${esc(c.phone || '')}`, { colspan: 3, className: 'party left' })}${spacer()}${cell(`Contact # ${esc(p.phone || '')}`, { colspan: 3, className: 'party left' })}</tr>
+    <tr>${cell(`<span class="ulink">${esc(c.email || '')}</span>`, { colspan: 3, className: 'party left' })}${spacer()}${cell(esc(p.email || ''), { colspan: 3, className: 'party left' })}</tr>`
+}
+
+const KIND_TITLE = { grower: 'Settlement Sheet', chopper: 'Chopping Settlement', trucking: 'Hauling Settlement' }
+
+/**
+ * One page per party, same Excel layout as the HMC grower settlement.
+ * @param {object} opts
+ * @param {'grower'|'chopper'|'trucking'} opts.kind
+ * @param {string} opts.commodity
+ * @param {object} opts.settlement   from cassMath.settlementFor
+ * @param {object} opts.party        { name, address, cityStateZip, contactName, phone, email }
+ * @param {object} opts.company      companyProfile
+ * @param {object} opts.program      normalized program (chopping, trucking, fuel)
+ * @param {object} opts.pricing
+ */
+export function settlementSheet(opts) {
+  const { kind, commodity, settlement: s, party, company, program, pricing } = opts
+  const t = s.totals
+  const label = M.commodityLabel(commodity)
+  const year = String(s.lines[0]?.arrivedAt || new Date().toISOString()).slice(0, 4)
+  const first = s.lines.map((l) => l.arrivedAt).filter(Boolean).sort()[0]
+  const last = s.lines.map((l) => l.arrivedAt).filter(Boolean).sort().slice(-1)[0]
+  const fields = [...new Set(s.lines.map((l) => l.fieldName || l.customer).filter(Boolean))].join(', ')
+  const basis =
+    pricing.payTargetDmPct === 88 ? 'Paid as hay at 12% moisture (88% DM)' : `Paid at ${pricing.payTargetDmPct}% dry matter`
+  let body = ''
+  if (kind === 'grower') {
+    const prices = [...new Set(s.lines.map((l) => l.growerPrice).filter((p) => p > 0))]
+    body = `
+      ${pair('Loads delivered', String(t.loads), 'Harvest days', String(t.days), 'top')}
+      ${pair('Wet tons delivered', tons(t.wetTons), 'Pay tons (lab adjusted)', tons(t.payTons))}
+      ${pair('Avg moisture', pct(t.avgMoisturePct), 'Avg dry matter', pct(t.avgDryMatterPct))}
+      ${pair('Loads over moisture cap', `${t.overCap} (cap ${pricing.maxMoisturePct}%)`, 'Price $ / pay ton', prices.length === 1 ? usd(prices[0]) : prices.length ? 'See loads' : '—', 'bot')}
+      ${gap}
+      ${pair('Gross grower payout', usd(s.gross), 'Mileage deduct', usd(-s.deductions), 'top')}
+      ${pair('Held off this check', usd(s.held), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}`
+  } else if (kind === 'chopper') {
+    const basisText =
+      program.chopping.basis === 'acre' ? 'acre' : program.chopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'
+    const acres = [...new Set(s.lines.map((l) => l.fieldId).filter(Boolean))]
+      .map((id) => opts.fields?.find((f) => f.id === id))
+      .reduce((sum, f) => sum + M.num(f?.acres), 0)
+    body = `
+      ${pair('Loads chopped', String(t.loads), 'Harvest days', String(t.days), 'top')}
+      ${pair('Wet tons', tons(t.wetTons), 'Adjusted (pay) tons', tons(t.payTons))}
+      ${pair('Acres on these fields', tons(acres, 1), `Rate $ / ${basisText}`, usd(program.chopping.rate), 'bot')}
+      ${gap}
+      ${pair('Chopping total', usd(s.gross), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'both')}`
+  } else {
+    const tr = program.trucking
+    const rateText =
+      tr.mode === 'flat_load'
+        ? `${usd(tr.flatPerLoad)} / load`
+        : tr.mode === 'adjusted_ton_miles'
+          ? `${usd(tr.adjustedTonRate)} / adj ton + ${usd(tr.perMile)} / mile`
+          : `${usd(tr.straightTonRate)} / ton + ${usd(tr.perMile)} / mile`
+    body = `
+      ${pair('Loads hauled', String(t.loads), 'Harvest days', String(t.days), 'top')}
+      ${pair('Wet tons', tons(t.wetTons), 'Adjusted (pay) tons', tons(t.payTons))}
+      ${pair('Loaded miles', tons(t.miles, 1), 'Rate', esc(rateText), 'bot')}
+      ${gap}
+      ${pair('Trucking', usd(t.trucking), 'Fuel surcharge', usd(t.fuelSurcharge), 'top')}
+      ${pair('Total hauling', usd(s.gross), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}`
+  }
+  return `
+  <div class="sheet settlement-sheet">
+    <table class="xl-sheet">
+      <colgroup><col class="col-b"/><col class="col-c"/><col class="col-d"/><col class="col-e"/><col class="col-f"/><col class="col-g"/><col class="col-h"/></colgroup>
+      <tr class="r-title">${cell(esc(`${year} ${label} ${KIND_TITLE[kind]}`), { colspan: 7, className: 'title' })}</tr>
+      ${gap}
+      ${parties(company, party)}
+      ${gap}
+      <tr>
+        ${cell(dateText(), { className: 'party left' })}
+        ${cell('', { colspan: 2 })}
+        ${spacer()}
+        ${cell(esc(kind === 'grower' ? basis : `${label} harvest`), { colspan: 3, className: 'banner' })}
+      </tr>
+      <tr>${cell(`Harvest ${esc(first ? dateText(first) : '—')} – ${esc(last ? dateText(last) : '—')}`, { colspan: 3, className: 'party left' })}${spacer()}${cell(`Fields: ${esc(fields || '—')}`, { colspan: 3, className: 'party left' })}</tr>
+      ${gap}
+      ${body}
+    </table>
+    ${company?.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
+  </div>`
+}
+
+export function loadSheet(opts) {
+  const { kind, commodity, settlement: s, party } = opts
+  const amountOf = (line) =>
+    kind === 'grower'
+      ? line.growerAmount
+      : kind === 'chopper'
+        ? line.pgcil.chopping
+        : M.money(line.pgcil.trucking + line.pgcil.fuelSurcharge)
+  const rows = s.lines
+    .map(
+      (line) => `<tr>
+        <td>${esc(line.ticketNumber)}</td>
+        <td>${esc(line.arrivedWall || dateText(line.arrivedAt))}</td>
+        <td>${esc(line.customer)}</td>
+        <td>${esc(line.truckNumber || '')}</td>
+        <td class="n">${tons(line.wetTons)}</td>
+        <td class="n">${line.moisturePct == null ? '—' : pct(line.moisturePct)}</td>
+        <td class="n">${tons(line.payTons)}</td>
+        <td class="n">${line.miles == null ? '—' : tons(line.miles, 1)}</td>
+        <td>${line.overCap ? 'Over cap' : line.matched ? 'Paid' : 'No sample'}${line.holdGrower && kind === 'grower' ? ' · held' : ''}</td>
+        <td class="n">${usd(amountOf(line))}</td>
+      </tr>`,
+    )
+    .join('')
+  const total = s.lines.reduce((sum, line) => sum + M.num(amountOf(line)), 0)
+  return `
+  <div class="load-sheet">
+    <table class="load-grid">
+      <thead>
+        <tr class="title-row"><th colspan="10">${esc(M.commodityLabel(commodity))} loads — ${esc(party?.name || 'Unassigned')}</th></tr>
+        <tr><th>Ticket</th><th>Arrived</th><th>Scale customer</th><th>Truck</th><th>Wet tons</th><th>Moisture</th><th>Pay tons</th><th>Miles</th><th>Status</th><th>Amount</th></tr>
+      </thead>
+      <tbody>${rows || '<tr><td colspan="10">No loads.</td></tr>'}</tbody>
+      <tfoot><tr><td colspan="4"><strong>Totals</strong></td><td class="n"><strong>${tons(s.totals.wetTons)}</strong></td><td></td><td class="n"><strong>${tons(s.totals.payTons)}</strong></td><td class="n">${tons(s.totals.miles, 1)}</td><td></td><td class="n"><strong>${usd(total)}</strong></td></tr></tfoot>
+    </table>
+  </div>`
+}
+
+function addressBlock(label, party) {
+  const p = party || {}
+  return `<td style="vertical-align:top;border:1px solid #000;padding:6px;width:50%">
+    <strong>${esc(label)}</strong><br/>
+    ${esc(p.name || p.label || '')}<br/>
+    ${esc(p.address || '')}${p.cityStateZip ? `<br/>${esc(p.cityStateZip)}` : ''}
+    ${p.phone ? `<br/>${esc(p.phone)}` : ''}
+  </td>`
+}
+
+export function billOfLading({ sale, load, company, buyer, hauler }) {
+  const net = M.netFromWeights(load)
+  return `
+  <div class="sheet">
+    <h1 style="text-align:center;font-size:18pt">Bill of Lading</h1>
+    <p style="text-align:center;margin:0 0 10px">BOL # <strong>${esc(load.bolNumber)}</strong> · Sale ${esc(sale.saleNumber || sale.quoteNumber)} · ${dateText(load.date)}</p>
+    <table style="margin-bottom:10px"><tr>
+      ${addressBlock('Shipper', { name: company?.legalName, address: company?.mailingAddress, cityStateZip: company?.cityStateZip, phone: company?.phone })}
+      ${addressBlock('Consignee', { name: buyer?.name || sale.buyerName, address: sale.deliveryAddress || buyer?.deliveryAddress?.address || '' })}
+    </tr></table>
+    <table style="margin-bottom:10px" border="1">
+      <tr><th style="text-align:left;padding:4px">Commodity</th><td style="padding:4px">${esc(M.commodityLabel(sale.commodity))}</td>
+          <th style="text-align:left;padding:4px">Scale ticket</th><td style="padding:4px">${esc(load.ticketNumber || '—')}</td></tr>
+      <tr><th style="text-align:left;padding:4px">Carrier</th><td style="padding:4px">${esc(hauler?.name || load.carrier || '—')}</td>
+          <th style="text-align:left;padding:4px">Truck / trailer</th><td style="padding:4px">${esc(load.truckNumber || '—')}</td></tr>
+      <tr><th style="text-align:left;padding:4px">Driver</th><td style="padding:4px">${esc(load.driver || '—')}</td>
+          <th style="text-align:left;padding:4px">Weights from</th><td style="padding:4px">${load.source === 'import' ? 'Imported scale ticket' : 'Entered scale weights'}</td></tr>
+    </table>
+    <table border="1">
+      <tr><th style="padding:4px">Gross lb</th><th style="padding:4px">Tare lb</th><th style="padding:4px">Net lb</th><th style="padding:4px">Net tons</th></tr>
+      <tr>
+        <td class="n" style="padding:4px">${M.num(load.grossLb) ? M.num(load.grossLb).toLocaleString('en-US') : '—'}</td>
+        <td class="n" style="padding:4px">${M.num(load.tareLb) ? M.num(load.tareLb).toLocaleString('en-US') : '—'}</td>
+        <td class="n" style="padding:4px">${net ? net.toLocaleString('en-US') : '—'}</td>
+        <td class="n" style="padding:4px"><strong>${tons(M.loadTons(load), 3)}</strong></td>
+      </tr>
+    </table>
+    ${load.notes ? `<p><strong>Notes:</strong> ${esc(load.notes)}</p>` : ''}
+    <table style="margin-top:40px"><tr>
+      <td style="width:33%;border-top:1px solid #000;padding-top:4px">Shipper signature / date</td><td style="width:2%"></td>
+      <td style="width:32%;border-top:1px solid #000;padding-top:4px">Driver signature / date</td><td style="width:2%"></td>
+      <td style="width:31%;border-top:1px solid #000;padding-top:4px">Received by / date</td>
+    </tr></table>
+  </div>`
+}
+
+export function invoiceDoc({ sale, invoice, company, buyer }) {
+  const rows = invoice.rows
+    .map(
+      (row) => `<tr>
+        <td style="padding:3px">${esc(row.load.bolNumber)}</td>
+        <td style="padding:3px">${dateText(row.load.date)}</td>
+        <td style="padding:3px">${esc(row.load.ticketNumber || '—')}</td>
+        <td class="n" style="padding:3px">${tons(row.tons, 3)}</td>
+        <td class="n" style="padding:3px">${usd(sale.pricePerTon)}</td>
+        <td class="n" style="padding:3px">${usd(row.product)}</td>
+        <td class="n" style="padding:3px">${usd(row.freight)}</td>
+        <td class="n" style="padding:3px">${usd(row.total)}</td>
+      </tr>`,
+    )
+    .join('')
+  return `
+  <div class="sheet">
+    <table><tr>
+      <td style="vertical-align:top"><h1 style="font-size:18pt;margin:0">${esc(company?.legalName || '')}</h1>
+        ${esc(company?.mailingAddress || '')}<br/>${esc(company?.cityStateZip || '')}<br/>${esc(company?.phone || '')} · ${esc(company?.email || '')}</td>
+      <td style="vertical-align:top;text-align:right"><h1 style="font-size:20pt;margin:0">Invoice</h1>
+        Invoice # <strong>${esc(invoice.number)}</strong><br/>Date ${dateText(invoice.date)}<br/>Sale ${esc(sale.saleNumber)}${invoice.dueDate ? `<br/>Due ${dateText(invoice.dueDate)}` : ''}</td>
+    </tr></table>
+    <table style="margin:12px 0"><tr>${addressBlock('Bill to', { name: buyer?.name || sale.buyerName, address: sale.billingAddress || buyer?.billingAddress?.address || buyer?.deliveryAddress?.address || '' })}<td></td></tr></table>
+    <p><strong>${esc(M.commodityLabel(sale.commodity))}</strong> — ${invoice.rows.length} load${invoice.rows.length === 1 ? '' : 's'} by scale weight</p>
+    <table border="1">
+      <thead><tr><th style="padding:3px">BOL #</th><th style="padding:3px">Date</th><th style="padding:3px">Ticket</th><th style="padding:3px">Net tons</th><th style="padding:3px">$ / ton</th><th style="padding:3px">Product</th><th style="padding:3px">Freight</th><th style="padding:3px">Line total</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot>
+        <tr><td colspan="3" style="padding:3px"><strong>Totals</strong></td><td class="n" style="padding:3px"><strong>${tons(invoice.tons, 3)}</strong></td><td></td><td class="n" style="padding:3px">${usd(invoice.product)}</td><td class="n" style="padding:3px">${usd(invoice.freight)}</td><td class="n" style="padding:3px"><strong>${usd(invoice.amount)}</strong></td></tr>
+      </tfoot>
+    </table>
+    <p style="margin-top:16px;font-size:14pt;text-align:right">Amount due: <strong>${usd(invoice.amount)}</strong></p>
+    ${company?.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
+  </div>`
+}
+
+export function quoteDoc({ sale, company, buyer }) {
+  const est = M.quoteEstimate(sale)
+  const freightText =
+    sale.freightMode === 'per_ton'
+      ? `${usd(sale.freightRate)} / ton`
+      : sale.freightMode === 'per_mile'
+        ? `${usd(sale.freightRate)} / mile × ${tons(sale.miles, 1)} mi × ${sale.estimatedLoads || 0} loads`
+        : sale.freightMode === 'per_load'
+          ? `${usd(sale.freightRate)} / load × ${sale.estimatedLoads || 0} loads`
+          : 'FOB our scale (buyer hauls)'
+  return `
+  <div class="sheet">
+    <h1 style="font-size:18pt">${sale.status === 'quote' ? 'Quote' : 'Sales confirmation'} ${esc(sale.status === 'quote' ? sale.quoteNumber : sale.saleNumber)}</h1>
+    <p>${esc(company?.legalName || '')} · ${dateText(sale.status === 'quote' ? sale.createdAt : sale.confirmedAt)}</p>
+    <table border="1" style="margin-top:8px">
+      <tr><th style="text-align:left;padding:4px">Buyer</th><td style="padding:4px">${esc(buyer?.name || sale.buyerName || '')}</td></tr>
+      <tr><th style="text-align:left;padding:4px">Commodity</th><td style="padding:4px">${esc(M.commodityLabel(sale.commodity))}</td></tr>
+      <tr><th style="text-align:left;padding:4px">Tons</th><td style="padding:4px">${tons(sale.tons)}</td></tr>
+      <tr><th style="text-align:left;padding:4px">Price</th><td style="padding:4px">${usd(sale.pricePerTon)} / ton by scale weight</td></tr>
+      <tr><th style="text-align:left;padding:4px">Freight</th><td style="padding:4px">${esc(freightText)}</td></tr>
+      <tr><th style="text-align:left;padding:4px">Estimated total</th><td style="padding:4px"><strong>${usd(est.total)}</strong></td></tr>
+      ${sale.validUntil ? `<tr><th style="text-align:left;padding:4px">Good through</th><td style="padding:4px">${dateText(sale.validUntil)}</td></tr>` : ''}
+      ${sale.notes ? `<tr><th style="text-align:left;padding:4px">Notes</th><td style="padding:4px">${esc(sale.notes)}</td></tr>` : ''}
+    </table>
+    <p style="margin-top:12px">Final billing is by net scale weight on each bill of lading.</p>
+  </div>`
+}

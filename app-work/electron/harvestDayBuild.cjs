@@ -12,7 +12,7 @@ const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.c
 /**
  * @param {object} opts
  * @param {string} opts.scalePath
- * @param {string} opts.labPath
+ * @param {string | null} [opts.labPath]  Omit to load scale tickets without lab moisture
  * @param {string} [opts.profileId]
  * @param {Record<string, boolean>} [opts.holds]  Ticket numbers whose grower pay stays off the check
  * @param {string[]} [opts.excludedSampleIds]
@@ -23,7 +23,7 @@ const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.c
 function buildHarvestDay(opts) {
   const profileId = opts?.profileId || 'corn_silage'
   const scale = parseScaleXls(opts.scalePath, { genericSilageProfileId: profileId })
-  const lab = parseLabMoistureFile(opts.labPath)
+  const lab = opts.labPath ? parseLabMoistureFile(opts.labPath) : { samples: [] }
   const samples = lab.samples.filter((sample) => {
     const profile = resolveHarvestProfile({ feedstuff: sample.feedstuff })
     return profile && profile.id === profileId && sample.sampledAt
@@ -89,6 +89,10 @@ function buildHarvestDay(opts) {
       customer: load.customer,
       arrivedAt: load.arrivedAt,
       wetTons: load.tons,
+      truckNumber: load.truckNumber,
+      grossLb: load.grossLb,
+      tareLb: load.tareLb,
+      netLb: load.netLb,
     })),
   }
 }
