@@ -3,10 +3,10 @@ import { D } from './deps.js'
 import { updateCass, newId, useCass } from './store.js'
 import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
 import forms from './contractForms.cjs'
-import { parseContractText, docxToText } from './contractImport.cjs'
+import { parseContractText, fileToText } from './contractImport.cjs'
 
 const OPS = {
-  corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest.',
+  corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. Information Premium CS Form adds $0.50/ton standing at 30% dry matter when returned by April 15th, 2026.',
   sorghum_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest.',
   alfalfa_silage: 'Haylage with a moisture content higher than 66.9% will be refused. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Pricing is based on dry hay delivered at 12 % moisture. Exhibit B is an example of the pricing formula only.',
   small_grains_silage: 'Silage with a moisture content higher than 66.9% will be refused. Pricing is based on dry Cereal hay delivered at 12 % moisture. Base up to 80 miles from the KFD yard, then .15/ton/mile deduct to the grower. Final settlement will not be made before 30 days from the last day of harvest.',
@@ -288,8 +288,17 @@ function PricingSection({ commodity, contract, patch }) {
             </p>
           ) : null}
           {commodity === 'small_grains_silage' ? (
-            <p className="muted">Base up to 80 miles from the KFD yard, then .15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+            <p className="muted">Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
           ) : null}
+        </Fragment>
+      ) : null}
+      {commodity === 'corn_silage' ? (
+        <Fragment>
+          <p className="muted">Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+          <label className="check-row" style={{ marginTop: 8 }}>
+            <input type="checkbox" checked={Boolean(contract.infoPremiumAddon)} onChange={(event) => patch({ infoPremiumAddon: event.target.checked })} />
+            Information Premium CS Form returned — add $0.50/ton standing at 30% dry matter. Return the form by April 15th, 2026.
+          </label>
         </Fragment>
       ) : null}
     </section>
@@ -306,7 +315,7 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
     setReading(true)
     setNote('')
     try {
-      const text = /\.docx$/i.test(file.name) ? await docxToText(await file.arrayBuffer()) : await file.text()
+      const text = await fileToText(file)
       const parsed = parseContractText(text)
       setScan(parsed)
       setNote(parsed.notes.length ? `Read the file — check these: ${parsed.notes.join(' ')}` : 'Read the file. Review it, then apply.')
@@ -348,6 +357,10 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
       const fields = contract.fields?.length ? contract.fields.map((field, index) => (index === 0 ? { ...field, location: scan.fieldLocation } : field)) : [{ ...forms.blankField(), location: scan.fieldLocation }]
       next.fields = fields
     }
+    if (scan.infoPremium) next.infoPremiumAddon = true
+    if (scan.fields?.length) {
+      next.fields = scan.fields.map((field, index) => ({ ...forms.blankField(field.name || `Field ${index + 1}`), ...field }))
+    }
     if (scan.payouts?.length) {
       const share = 1 / scan.payouts.length
       next.tranches = scan.payouts.map((id) => {
@@ -362,11 +375,11 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   return (
     <section className="panel panel-pad">
       <h2 className="section-title">Import signed / scanned contract</h2>
-      <p className="muted">Upload the Word contract, or paste its text. Review what was read before it is applied. A photo can be pasted as text.</p>
+      <p className="muted">Upload the contract as a Word file or a PDF, or paste its text. Review what was read before it is applied. A photo of a contract can be pasted as text.</p>
       <div className="btn-row">
         <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
-          {reading ? 'Reading…' : 'Upload Word file'}
-          <input type="file" accept=".docx,.txt,text/plain" hidden disabled={reading} onChange={(event) => readFile(event.target.files?.[0])} />
+          {reading ? 'Reading…' : 'Upload Word or PDF'}
+          <input type="file" accept=".docx,.pdf,.txt,application/pdf,text/plain" hidden disabled={reading} onChange={(event) => readFile(event.target.files?.[0])} />
         </label>
         {scan ? (
           <button type="button" className="btn btn-primary" onClick={apply}>Apply extracted values</button>

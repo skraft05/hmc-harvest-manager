@@ -1,7 +1,9 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const forms = require('../src/cass/contractForms.cjs')
-const { parseContractText } = require('../src/cass/contractImport.cjs')
+const fs = require('fs')
+const path = require('path')
+const { parseContractText, pdfToText } = require('../src/cass/contractImport.cjs')
 const { fillSilageContractDocx, plainText } = require('./silageContractDocx.cjs')
 
 const grower = {
@@ -29,7 +31,15 @@ test('corn and sorghum payout options are the dates on those contracts', () => {
       ['February 10th, 2027', '2027-02-10'],
     ],
   )
-  assert.deepEqual(forms.payoutOptions('corn_silage').map((option) => option.id), ['days_30'])
+  assert.deepEqual(
+    forms.payoutOptions('corn_silage').map((option) => [option.label, option.due]),
+    [
+      ['30 days after harvest completion', ''],
+      ['December 10th, 2026', '2026-12-10'],
+      ['January 10th, 2027', '2027-01-10'],
+      ['February 10th, 2027', '2027-02-10'],
+    ],
+  )
   const early = forms.trancheDue({ lastHarvestDate: '2026-09-20' }, { option: 'days_30', payoutDueDate: '2026-10-01' }, 'corn_silage')
   assert.equal(early, '2026-10-20')
   assert.match(forms.payoutWarning({ lastHarvestDate: '2026-09-20' }, { option: 'days_30', payoutDueDate: '2026-10-01' }, 'corn_silage'), /30 days/)
@@ -55,8 +65,23 @@ test('alfalfa and small grains keep every contract provision, including Exhibit 
   assert.equal(forms.dryHayPerLb(70), 0.03977)
   assert.equal(forms.wetTonFromDryHay(70, 36), 28.63)
   assert.match(forms.contractHtml('alfalfa_silage', { grower, contract: { cuttings: { first: true, second: false } } }), /☑1st/)
-  assert.match(forms.contractHtml('corn_silage', { grower, contract: { pricePerPayTon: 55 } }), /standing at 30% dry matter/)
-  assert.match(forms.contractHtml('corn_silage', { grower, contract: {} }), /Silage over 68% moisture will not be accepted/)
+  const corn = forms.contractHtml('corn_silage', {
+    grower,
+    contract: { pricePerPayTon: 55, acres: 80, contractDate: '2026-03-15', tranches: [{ option: 'jan_2027', percentOfTons: 1, payoutDueDate: '2027-01-10' }] },
+  })
+  for (const sentence of [
+    'Silage over 68% moisture will not be accepted.',
+    'standing at 30% dry matter',
+    'Base up to 80 miles from KFD yard, then $.15/ton/mile deduct to grower.',
+    'Gain another $0.50/ton',
+    'April 15th, 2026',
+    'December 10th, 2026',
+    'January 10th, 2027,  ☑',
+    'this 15th day of March 2026',
+  ]) {
+    assert.ok(corn.includes(sentence), `corn dropped: ${sentence}`)
+  }
+  assert.equal(corn.includes('2025'), false)
 })
 
 test('a filled Word contract imports back onto the form', async () => {
@@ -90,4 +115,34 @@ test('a filled Word contract imports back onto the form', async () => {
   assert.equal(imported.acres, 200)
   assert.deepEqual(imported.payouts, ['jan_2027', 'feb_2027'])
   assert.equal(imported.landownerAddress, '200 Main Street')
+})
+
+test('the 2026 corn silage PDF reads back as text', async () => {
+  const file = path.join(__dirname, '..', '..', 'incoming', '2026 Corn Silage Contract.pdf')
+  const text = await pdfToText(fs.readFileSync(file))
+  assert.match(text, /Silage over 68% moisture will not be accepted/)
+  assert.match(text, /80 miles from KFD yard/)
+  assert.match(text, /\$0\.50/)
+  assert.match(text, /December 10th, 2026/)
+  assert.match(text, /April 15th, 2026/)
+  const parsed = parseContractText(`${text}\nBetween Bernie Hoogland, (“Grower”)\nPricing: $42 / ton, standing at 30% dry matter\nNumber of Acres Contracted: 90`)
+  assert.equal(parsed.growerName, 'Bernie Hoogland')
+  assert.equal(parsed.price, 42)
+  assert.equal(parsed.acres, 90)
+  assert.equal(parsed.infoPremium, false)
+})
+
+test('the information premium CS form PDF and a filled copy extract the add-on', async () => {
+  const file = path.join(__dirname, '..', '..', 'incoming', '2026 Information Premium CS Form.pdf')
+  const text = await pdfToText(fs.readFileSync(file))
+  assert.match(text, /Information Premium CS Form:\s*\$0\.50/)
+  assert.match(text, /April 15th, 2026/)
+  assert.match(text, /Grower Name:/)
+  const filled = parseContractText(`${text}\nGrower Name: Bernie Hoogland Primary County: Morgan\nCorn Acres: 90\nVariety(s): Pioneer 1366 Brand(s): Pioneer\nField 1 North pivot Lat 40.251 Long -103.812`)
+  assert.equal(filled.growerName, 'Bernie Hoogland')
+  assert.equal(filled.acres, 90)
+  assert.equal(filled.varieties, 'Pioneer 1366')
+  assert.equal(filled.infoPremium, true)
+  assert.equal(filled.fields[0].latitude, 40.251)
+  assert.equal(filled.fields[0].longitude, -103.812)
 })
