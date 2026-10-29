@@ -1,0 +1,197 @@
+/**
+ * node --test app-work/electron/cass.test.cjs
+ */
+
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const M = require('../src/cass/cassMath.cjs')
+const figuring = require('../src/harvest-day/figuring.cjs')
+const { payTonsFor } = require('./silageSettlement.cjs')
+const { wetTonValueFromDryHay } = require('./silageContract.cjs')
+const demo = require('../src/harvest-day/demo-lines.json')
+
+function program(overrides = {}) {
+  const p = figuring.defaultSilageProgram()
+  return { ...p, ...overrides }
+}
+
+function harvest(loads, extra = {}) {
+  return { loads, samples: [], holds: {}, excluded: {}, assign: {}, ...extra }
+}
+
+const load = (ticket, customer, wetTons, dm, extra = {}) => ({
+  ticketNumber: ticket,
+  customer,
+  arrivedAt: '2026-09-25T15:00:00.000Z',
+  wetTons,
+  dryMatterPct: dm,
+  moisturePct: dm == null ? null : 100 - dm,
+  ...extra,
+})
+
+test('dry hay pay tons are hay at 12% moisture, matching the contract Exhibit B', () => {
+  const pay = figuring.payTonsFor(10, 36, 'alfalfa_silage')
+  assert.ok(Math.abs(pay - 10 * (36 / 88)) < 1e-9)
+  assert.ok(Math.abs(payTonsFor(10, 36, 'small_grains_silage') - pay) < 1e-9)
+  // Exhibit B: $70 / ton hay at 36% DM is $28.63 a wet ton (it rounds $/lb first).
+  assert.equal(wetTonValueFromDryHay(70, 36), 28.63)
+  assert.ok(Math.abs((pay / 10) * 70 - 28.63) < 0.01)
+  assert.equal(figuring.payTonsFor(25.7, 25.5, 'corn_silage'), 25.7 * (25.5 / 30))
+})
+
+test('trucking on adjusted ton + miles is the adjusted load price plus the mileage', () => {
+  const fields = [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 12 }]
+  const p = program({ trucking: { mode: 'adjusted_ton_miles', adjustedTonRate: 4, perMile: 3, flatPerLoad: 0, straightTonRate: 0 } })
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'Bernie Hoogland 3T', 30, 33)]),
+    program: p,
+    pricing: M.defaultPricing('corn_silage'),
+    fields,
+  })
+  const line = out.lines[0]
+  assert.ok(Math.abs(line.payTons - 33) < 1e-9)
+  assert.equal(line.miles, 12)
+  assert.equal(line.pgcil.trucking, Math.round((33 * 4 + 12 * 3) * 100) / 100)
+})
+
+test('grower pay uses the contract price and the contract decides the commodity', () => {
+  const growers = [{ id: 'g1', name: 'Bernie Hoogland' }]
+  const contracts = [
+    { id: 'c-corn', growerId: 'g1', commodity: 'corn_silage', pricePerPayTon: 50, scaleNames: 'Hoogland 3T', active: true },
+    { id: 'c-alf', growerId: 'g1', commodity: 'alfalfa_silage', pricePerPayTon: 200, scaleNames: 'Hoogland 3T', active: true },
+    { id: 'c-corn2', growerId: 'g1', commodity: 'corn_silage', pricePerPayTon: 44, scaleNames: 'Hoogland Q', active: true },
+  ]
+  const pricing = { ...M.defaultPricing('corn_silage'), growerPerPayTon: 40 }
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'Bernie Hoogland 3T', 30, 30), load('2', 'Bernie Hoogland Q', 30, 30), load('3', 'Somebody Else', 30, 30)]),
+    program: program(),
+    pricing,
+    contracts,
+    growers,
+  })
+  assert.equal(out.lines[0].contractId, 'c-corn')
+  assert.equal(out.lines[0].growerAmount, 1500)
+  assert.equal(out.lines[1].contractId, 'c-corn2')
+  assert.equal(out.lines[1].growerAmount, 1320)
+  assert.equal(out.lines[2].contractId, '')
+  assert.equal(out.lines[2].growerAmount, 1200)
+})
+
+test('over-cap loads stay paid and hold only takes the grower off the check', () => {
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'A Farm', 20, 30), load('2', 'A Farm', 20, 31)], { holds: { 2: true } }),
+    program: program({ chopping: { basis: 'adjusted_ton', rate: 10 } }),
+    pricing: { ...M.defaultPricing('corn_silage'), growerPerPayTon: 50, maxMoisturePct: 68 },
+  })
+  const [first, second] = out.lines
+  assert.equal(first.overCap, true)
+  assert.equal(first.growerOnCheck, 1000)
+  assert.equal(second.holdGrower, true)
+  assert.equal(second.growerOnCheck, null)
+  assert.ok(second.growerHeld > 0)
+  assert.ok(second.pgcil.chopping > 0)
+})
+
+test('small grains deduct comes off the grower check past 80 miles', () => {
+  const fields = [{ id: 'f1', name: 'Far Field', acres: 10, year: '2026', milesManual: 100 }]
+  const pricing = { ...M.defaultPricing('small_grains_silage'), growerPerPayTon: 80 }
+  const out = M.presentHarvest({
+    commodity: 'small_grains_silage',
+    harvest: harvest([load('1', 'Far Field', 20, 35.2)]),
+    program: program(),
+    pricing,
+    fields,
+  })
+  const line = out.lines[0]
+  assert.equal(line.mileageDeduct, Math.round(20 * 20 * 0.15 * 100) / 100)
+  assert.equal(line.growerAmount, Math.round((line.payTons * 80 - 60) * 100) / 100)
+})
+
+test('settlements split by grower, chopper, and hauler', () => {
+  const growers = [{ id: 'g1', name: 'A Farm' }, { id: 'g2', name: 'B Ranch' }]
+  const truckUnits = [{ id: 'u1', companyId: 'tc1', truckNumber: '22' }]
+  const fields = [
+    { id: 'f1', name: 'A Farm', acres: 10, year: '2026', milesManual: 5, chopperId: 'ch1', truckingCompanyId: 'tc2' },
+    { id: 'f2', name: 'B Ranch', acres: 10, year: '2026', milesManual: 8, chopperId: 'ch2', truckingCompanyId: 'tc2' },
+  ]
+  const p = program({
+    chopping: { basis: 'adjusted_ton', rate: 10 },
+    trucking: { mode: 'adjusted_ton_miles', adjustedTonRate: 2, perMile: 1, flatPerLoad: 0, straightTonRate: 0 },
+    fuelSurcharge: { basis: 'percent_trucking', rate: 10 },
+  })
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'A Farm', 30, 30, { truckNumber: '22' }), load('2', 'B Ranch', 30, 30), load('3', 'A Farm', 30, 30)], {
+      assign: { 3: { chopperId: 'ch2' } },
+    }),
+    program: p,
+    pricing: { ...M.defaultPricing('corn_silage'), growerPerPayTon: 50 },
+    growers,
+    fields,
+    truckUnits,
+  })
+  assert.equal(out.lines[0].truckingCompanyId, 'tc1')
+  assert.equal(out.lines[1].truckingCompanyId, 'tc2')
+  const growerA = M.settlementFor('grower', 'g1', out.lines)
+  assert.equal(growerA.totals.loads, 2)
+  assert.equal(growerA.net, 3000)
+  const ch2 = M.settlementFor('chopper', 'ch2', out.lines)
+  assert.equal(ch2.totals.loads, 2)
+  assert.equal(ch2.net, 600)
+  const tc2 = M.settlementFor('trucking', 'tc2', out.lines)
+  assert.equal(tc2.totals.loads, 2)
+  assert.equal(tc2.net, Math.round(((60 + 8) * 1.1 + (60 + 5) * 1.1) * 100) / 100)
+  assert.deepEqual(M.settlementParties('trucking', out.lines).sort(), ['tc1', 'tc2'])
+})
+
+test('bills of lading use scale weights and invoices total the picked loads', () => {
+  const sale = {
+    pricePerTon: 60,
+    tons: 100,
+    freightMode: 'per_ton',
+    freightRate: 5,
+    loads: [
+      { id: 'a', grossLb: 80000, tareLb: 30000 },
+      { id: 'b', tons: 24.5 },
+      { id: 'c', netLb: 51000 },
+    ],
+    invoices: [],
+  }
+  assert.equal(M.loadTons(sale.loads[0]), 25)
+  assert.equal(M.loadTons(sale.loads[1]), 24.5)
+  assert.equal(M.loadTons(sale.loads[2]), 25.5)
+  const totals = M.saleTotals(sale)
+  assert.equal(totals.delivered.tons, 75)
+  assert.equal(totals.delivered.total, 75 * 65)
+  assert.equal(totals.remainingTons, 25)
+  const inv = M.invoiceFor(sale, ['a', 'c'])
+  assert.equal(inv.tons, 50.5)
+  assert.equal(inv.amount, 50.5 * 65)
+  sale.invoices.push({ loadIds: inv.loadIds, amount: inv.amount })
+  assert.deepEqual(M.saleTotals(sale).unbilledLoads.map((l) => l.id), ['b'])
+  assert.equal(M.quoteEstimate({ tons: 100, pricePerTon: 60, freightMode: 'per_mile', freightRate: 3, miles: 20, estimatedLoads: 4 }).total, 6000 + 240)
+})
+
+test('the Badger corn silage download prices every matched load', () => {
+  const loads = demo.lines.map((l) => ({ ...l }))
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest(loads),
+    program: program(),
+    pricing: { ...M.defaultPricing('corn_silage'), growerPerPayTon: 45 },
+  })
+  const matched = out.lines.filter((l) => l.matched)
+  assert.equal(out.lines.length, demo.lines.length)
+  assert.ok(matched.length > 400)
+  for (const line of matched) {
+    assert.ok(Math.abs(line.payTons - line.wetTons * (line.dryMatterPct / 30)) < 1e-9)
+    assert.equal(line.growerAmount, Math.round(line.payTons * 45 * 100) / 100)
+  }
+  const t = M.summarize(out.lines)
+  assert.ok(Math.abs(t.growerOnCheck - matched.reduce((s, l) => s + l.growerAmount, 0)) < 0.01)
+})
