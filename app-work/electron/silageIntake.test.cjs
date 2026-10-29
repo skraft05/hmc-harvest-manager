@@ -10,6 +10,8 @@ const {
   excelSerialToLocalIso,
   customerMatchesSample,
   parseScaleRows,
+  parseScaleRow,
+  parseScaleXls,
   matchScaleLoads,
 } = require('./scaleTickets.cjs')
 const {
@@ -113,6 +115,36 @@ test('generic Silage is not corn until the file says so', () => {
   assert.equal(corn.harvestLoads[0].profileId, 'corn_silage')
   assert.equal(corn.harvestLoads[0].ticketNumber, '10')
   assert.equal(corn.harvestLoads[0].tons, 20)
+})
+
+test('scale rows keep the truck number and a hauler column when the file has one', () => {
+  const path = require('node:path')
+  const ticket = parseScaleRow(
+    {
+      'Ticket Time': 46290.5,
+      'Ticket Number': 10632,
+      Truck: '57',
+      Hauler: 'High Plains Trucking',
+      Customer: 'gerritt hoogland q farm',
+      Product: 'Silage',
+      Quantity: 25.7,
+      Units: 'Tons',
+    },
+    'corn_silage',
+  )
+  assert.equal(ticket.truckNumber, '57')
+  assert.equal(ticket.haulerName, 'High Plains Trucking')
+
+  const file = parseScaleXls(path.join(__dirname, '../../incoming/scale download badger corn silage.xls'), {
+    genericSilageProfileId: 'corn_silage',
+  })
+  assert.equal(file.harvestLoads.length, 529)
+  assert.ok(file.harvestLoads.every((load) => load.truckNumber))
+  assert.equal(file.harvestLoads.find((load) => load.ticketNumber === '10632').truckNumber, '57')
+  const trucks = require('../src/harvest-day/demo-trucks.json')
+  for (const load of file.harvestLoads) {
+    assert.equal(trucks[load.ticketNumber], load.truckNumber)
+  }
 })
 
 test('FD64769 moisture columns parse', () => {

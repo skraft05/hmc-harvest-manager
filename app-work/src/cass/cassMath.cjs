@@ -113,12 +113,35 @@ function contractFor(load, contracts, growers, commodity) {
   return (sameYear.length ? sameYear : matches)[0]
 }
 
+/** "03" and "3" are the same truck. Blank stays blank. */
+function truckKey(value) {
+  const raw = String(value ?? '').trim()
+  if (!raw) return ''
+  if (/^\d+$/.test(raw)) return String(Number(raw))
+  return raw.toLowerCase()
+}
+
+function sameName(a, b) {
+  const left = String(a || '').trim().toLowerCase().replace(/\s+/g, ' ')
+  const right = String(b || '').trim().toLowerCase().replace(/\s+/g, ' ')
+  return Boolean(left) && left === right
+}
+
+function companyIdByName(ctx, name) {
+  const hit = (ctx.truckingCompanies || []).find((company) => company.active !== false && sameName(company.name, name))
+  return hit ? hit.id : ''
+}
+
 function truckingCompanyFor(load, ctx, field, assigned) {
   if (assigned && assigned.truckingCompanyId) return assigned.truckingCompanyId
-  const truck = String(load.truckNumber || '').trim().toLowerCase()
+  const named = companyIdByName(ctx, load.haulerName)
+  if (named) return named
+  const truck = truckKey(load.truckNumber)
   if (truck) {
-    const unit = (ctx.truckUnits || []).find((u) => String(u.truckNumber || '').trim().toLowerCase() === truck)
-    if (unit && unit.companyId) return unit.companyId
+    const unit = (ctx.truckUnits || []).find(
+      (u) => u.active !== false && u.companyId && truckKey(u.truckNumber) === truck,
+    )
+    if (unit) return unit.companyId
   }
   if (field && field.truckingCompanyId) return field.truckingCompanyId
   return ctx.pricing.defaultTruckingCompanyId || ''
@@ -167,6 +190,7 @@ function matchedLoads(harvest) {
  * @param {object[]} [ctx.growers]
  * @param {object[]} [ctx.fields]
  * @param {object[]} [ctx.truckUnits]
+ * @param {object[]} [ctx.truckingCompanies]
  */
 function presentHarvest(ctx) {
   const commodity = ctx.commodity
@@ -188,6 +212,7 @@ function presentHarvest(ctx) {
       arrivedAt: load.arrivedAt || '',
       arrivedWall: load.arrivedWall || '',
       truckNumber: load.truckNumber || '',
+      haulerName: load.haulerName || '',
       grossLb: load.grossLb ?? null,
       tareLb: load.tareLb ?? null,
       netLb: load.netLb ?? null,
@@ -341,7 +366,68 @@ function groupBy(lines, keyOf) {
  * One settlement for a grower, chopper, or trucking company.
  * @param {'grower' | 'chopper' | 'trucking'} kind
  */
+function displayTruck(lines) {
+  const counts = new Map()
+  for (const line of lines || []) {
+    const label = String(line.truckNumber || '').trim()
+    if (!label) continue
+    counts.set(label, (counts.get(label) || 0) + 1)
+  }
+  if (!counts.size) return 'No truck number'
+  return [...counts.entries()].sort(
+    (a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { numeric: true }),
+  )[0][0]
+}
+
+/** One group per truck number, with hauling dollars. Blank truck numbers stay together. */
+function truckGroups(lines) {
+  const groups = new Map()
+  for (const line of lines || []) {
+    const key = truckKey(line.truckNumber)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(line)
+  }
+  return [...groups.entries()]
+    .map(([key, groupLines]) => {
+      const totals = summarize(groupLines)
+      return {
+        key,
+        label: displayTruck(groupLines),
+        lines: groupLines,
+        totals,
+        net: money(totals.trucking + totals.fuelSurcharge),
+      }
+    })
+    .sort((a, b) => {
+      if (!a.key) return 1
+      if (!b.key) return -1
+      return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' })
+    })
+}
+
+function haulSettlement(kind, id, mine, extra = {}) {
+  const totals = summarize(mine)
+  const gross = money(totals.trucking + totals.fuelSurcharge)
+  return {
+    kind,
+    id,
+    lines: mine,
+    totals,
+    gross,
+    deductions: 0,
+    held: 0,
+    net: gross,
+    trucks: truckGroups(mine),
+    ...extra,
+  }
+}
+
 function settlementFor(kind, id, lines) {
+  if (kind === 'truck') {
+    const key = truckKey(id)
+    const mine = (lines || []).filter((line) => truckKey(line.truckNumber) === key)
+    return haulSettlement(kind, key, mine, { truckLabel: displayTruck(mine) })
+  }
   const pick =
     kind === 'grower' ? (l) => l.growerId : kind === 'chopper' ? (l) => l.chopperId : (l) => l.truckingCompanyId
   const mine = (lines || []).filter((line) => (pick(line) || '') === (id || ''))
@@ -361,11 +447,11 @@ function settlementFor(kind, id, lines) {
   if (kind === 'chopper') {
     return { kind, id, lines: mine, totals, gross: money(totals.chopping), deductions: 0, held: 0, net: money(totals.chopping) }
   }
-  const gross = money(totals.trucking + totals.fuelSurcharge)
-  return { kind, id, lines: mine, totals, gross, deductions: 0, held: 0, net: gross }
+  return haulSettlement(kind, id, mine)
 }
 
 function settlementParties(kind, lines) {
+  if (kind === 'truck') return truckGroups(lines).map((group) => group.key)
   const pick =
     kind === 'grower' ? (l) => l.growerId : kind === 'chopper' ? (l) => l.chopperId : (l) => l.truckingCompanyId
   return [...groupBy(lines, pick).keys()]
@@ -473,6 +559,8 @@ module.exports = {
   presentHarvest,
   summarize,
   groupBy,
+  truckKey,
+  truckGroups,
   settlementFor,
   settlementParties,
   netFromWeights,

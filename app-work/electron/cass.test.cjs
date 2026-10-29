@@ -168,6 +168,94 @@ test('settlements split by grower, chopper, and hauler', () => {
   assert.deepEqual(M.settlementParties('trucking', out.lines).sort(), ['tc1', 'tc2'])
 })
 
+test('a scale hauler name and a leading-zero truck number fill the hauler', () => {
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([
+      load('1', 'A Farm', 30, 30, { truckNumber: '03', haulerName: 'High Plains' }),
+      load('2', 'A Farm', 30, 30, { truckNumber: '3' }),
+      load('3', 'A Farm', 30, 30, { truckNumber: '40', haulerName: 'Other Haul' }),
+    ]),
+    program: program(),
+    pricing: M.defaultPricing('corn_silage'),
+    truckingCompanies: [
+      { id: 'hp', name: 'High Plains', active: true },
+      { id: 'oh', name: 'Other Haul', active: true },
+    ],
+    truckUnits: [{ id: 'u', companyId: 'hp', truckNumber: '3', active: true }],
+  })
+  assert.equal(out.lines[0].truckingCompanyId, 'hp')
+  assert.equal(out.lines[1].truckingCompanyId, 'hp')
+  assert.equal(out.lines[2].truckingCompanyId, 'oh')
+  assert.equal(M.truckKey('03'), M.truckKey('3'))
+  const trucks = M.settlementParties('truck', out.lines)
+  assert.deepEqual(trucks, ['3', '40'])
+  const one = M.settlementFor('truck', '03', out.lines)
+  assert.equal(one.totals.loads, 2)
+  assert.equal(one.truckLabel, '03')
+  const hauler = M.settlementFor('trucking', 'hp', out.lines)
+  assert.equal(hauler.trucks.length, 1)
+  assert.equal(hauler.trucks[0].key, '3')
+  assert.equal(hauler.trucks[0].totals.loads, 2)
+})
+
+test('hauler settlement and load sheets section each truck', async () => {
+  const mem = new Map()
+  global.localStorage = {
+    getItem: (key) => (mem.has(key) ? mem.get(key) : null),
+    setItem: (key, value) => mem.set(key, value),
+    removeItem: (key) => mem.delete(key),
+  }
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([
+      load('1', 'A Farm', 10, 30, { truckNumber: '22' }),
+      load('2', 'B Ranch', 12, 30, { truckNumber: '40' }),
+    ]),
+    program: program({
+      trucking: { mode: 'straight_ton', straightTonRate: 1, perMile: 0, flatPerLoad: 0, adjustedTonRate: 0 },
+      fuelSurcharge: { basis: 'percent_trucking', rate: 0 },
+    }),
+    pricing: M.defaultPricing('corn_silage'),
+    truckingCompanies: [{ id: 'tc', name: 'High Plains', active: true }],
+    truckUnits: [
+      { id: 'a', companyId: 'tc', truckNumber: '22', active: true },
+      { id: 'b', companyId: 'tc', truckNumber: '40', active: true },
+    ],
+  })
+  const hauler = M.settlementFor('trucking', 'tc', out.lines)
+  const { settlementSheet, loadSheet } = await import('../src/cass/docs.js')
+  const programNorm = require('../src/harvest-day/figuring.cjs').normalizeProgram(program())
+  const sheet = settlementSheet({
+    kind: 'trucking',
+    commodity: 'corn_silage',
+    settlement: hauler,
+    party: { name: 'High Plains' },
+    company: { legalName: 'Kraft' },
+    program: programNorm,
+    pricing: M.defaultPricing('corn_silage'),
+  })
+  const loadsHtml = loadSheet({
+    kind: 'trucking',
+    commodity: 'corn_silage',
+    settlement: hauler,
+    party: { name: 'High Plains' },
+  })
+  assert.match(sheet, /High Plains/)
+  assert.match(sheet, />22</)
+  assert.match(sheet, />40</)
+  assert.ok(loadsHtml.indexOf('Truck 22') < loadsHtml.indexOf('Truck 40'))
+  assert.match(loadsHtml, /All trucks/)
+  const truckSheet = loadSheet({
+    kind: 'truck',
+    commodity: 'corn_silage',
+    settlement: M.settlementFor('truck', '22', out.lines),
+    party: { name: 'Truck 22' },
+  })
+  assert.match(truckSheet, /Truck 22/)
+  assert.equal(truckSheet.includes('Truck 40'), false)
+})
+
 test('bills of lading use scale weights and invoices total the picked loads', () => {
   const sale = {
     pricePerTon: 60,
