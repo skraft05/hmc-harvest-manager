@@ -10,7 +10,7 @@ function perTon(value, tons) {
 }
 
 function CommodityAnalytics({ commodity }) {
-  const { lines } = useHarvestLines(commodity)
+  const { lines, program } = useHarvestLines(commodity)
   const growers = D.useStore((st) => st.growers)
   const t = M.summarize(lines)
   const byGrower = [...M.groupBy(lines, (l) => l.growerId || `?${l.customer}`).entries()]
@@ -26,13 +26,19 @@ function CommodityAnalytics({ commodity }) {
   const costRows = [
     ['Grower', t.growerTotal],
     ['Chopping', t.chopping],
+  ]
+  if (commodity === 'alfalfa_silage') {
+    costRows.push(['Swathing', t.swathing], ['Merging', t.merging])
+  }
+  if ((program.extras || []).some((row) => row.name || row.rate || row.perMile) || t.other) costRows.push(['Other', t.other])
+  costRows.push(
     ['Trucking', t.trucking],
     ['Fuel surcharge', t.fuelSurcharge],
     ['Packing', t.packing],
     ['Cover', t.cover],
     ['Inoculant', t.inoculant],
     ['Labour', t.labour],
-  ]
+  )
   if (!lines.length) return <Empty>No {M.commodityLabel(commodity).toLowerCase()} loads on CASS yet.</Empty>
   return (
     <Fragment>
@@ -191,11 +197,12 @@ function AllAnalytics() {
       acc.allIn += r.t.allIn
       acc.grower += r.t.growerTotal
       acc.chopping += r.t.chopping
+      acc.otherWork += r.t.swathing + r.t.merging + r.t.other
       acc.trucking += r.t.trucking + r.t.fuelSurcharge
       acc.pgcil += r.t.pgcil
       return acc
     },
-    { loads: 0, wetTons: 0, payTons: 0, allIn: 0, grower: 0, chopping: 0, trucking: 0, pgcil: 0 },
+    { loads: 0, wetTons: 0, payTons: 0, allIn: 0, grower: 0, chopping: 0, otherWork: 0, trucking: 0, pgcil: 0 },
   )
   return (
     <Fragment>
@@ -225,6 +232,7 @@ function AllAnalytics() {
                 <th>Avg moisture</th>
                 <th>Grower $</th>
                 <th>Chopping $</th>
+                <th>Other work $</th>
                 <th>Trucking $</th>
                 <th>PGCIL $</th>
                 <th>All-in $ / pay ton</th>
@@ -238,7 +246,7 @@ function AllAnalytics() {
                 <td>{fmtTons(hmc.wetTons)}</td>
                 <td className="muted">HMC view</td>
                 <td>{fmtPct(hmc.avgMoisturePct)}</td>
-                <td className="muted" colSpan={5}>
+                <td className="muted" colSpan={6}>
                   Pick High Moisture Corn above for HMC pricing, PGCIL, and payouts.
                 </td>
               </tr>
@@ -252,6 +260,7 @@ function AllAnalytics() {
                   <td>{fmtPct(t.avgMoisturePct)}</td>
                   <td>{fmtMoney(t.growerTotal)}</td>
                   <td>{fmtMoney(t.chopping)}</td>
+                  <td>{fmtMoney(t.swathing + t.merging + t.other)}</td>
                   <td>{fmtMoney(t.trucking + t.fuelSurcharge)}</td>
                   <td>{fmtMoney(t.pgcil)}</td>
                   <td>{fmtMoney(t.perPayTon)}</td>
@@ -266,6 +275,7 @@ function AllAnalytics() {
                 <td />
                 <td><strong>{fmtMoney(cassTotals.grower)}</strong></td>
                 <td><strong>{fmtMoney(cassTotals.chopping)}</strong></td>
+                <td><strong>{fmtMoney(cassTotals.otherWork)}</strong></td>
                 <td><strong>{fmtMoney(cassTotals.trucking)}</strong></td>
                 <td><strong>{fmtMoney(cassTotals.pgcil)}</strong></td>
                 <td><strong>{fmtMoney(cassTotals.payTons > 0 ? cassTotals.allIn / cassTotals.payTons : null)}</strong></td>

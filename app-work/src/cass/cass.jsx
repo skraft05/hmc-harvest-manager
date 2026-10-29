@@ -62,7 +62,7 @@ export function CassScreen() {
   const commodity = M.isCass(s.commodity) ? s.commodity : 'corn_silage'
   const harvest = s.harvests[commodity]
   const pricing = M.normalizePricing(commodity, s.pricing[commodity])
-  const { lines } = useHarvestLines(commodity)
+  const { lines, program } = useHarvestLines(commodity)
   const growers = D.useStore((st) => st.growers)
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   const setScreen = D.useStore((st) => st.setScreen)
@@ -70,6 +70,8 @@ export function CassScreen() {
   const [search, setSearch] = R.useState('')
   const [busy, setBusy] = R.useState('')
   const totals = M.summarize(lines)
+  const alfalfa = commodity === 'alfalfa_silage'
+  const showOther = (program.extras || []).some((row) => row.name || row.rate || row.perMile)
   const contracts = s.contracts.filter((c) => c.commodity === commodity)
   const growerName = (id) => growers.find((g) => g.id === id)?.name || '—'
 
@@ -225,6 +227,13 @@ export function CassScreen() {
           ['Grower on check', fmtMoney(totals.growerOnCheck), 'is-good'],
           ['Held off check', fmtMoney(totals.growerHeld), totals.held ? 'is-warn' : ''],
           ['Chopping', fmtMoney(totals.chopping)],
+          ...(alfalfa
+            ? [
+                ['Swathing', fmtMoney(totals.swathing)],
+                ['Merging', fmtMoney(totals.merging)],
+              ]
+            : []),
+          ...(showOther ? [['Other', fmtMoney(totals.other)]] : []),
           ['Trucking + fuel', fmtMoney(totals.trucking + totals.fuelSurcharge)],
           ['PGCIL total', fmtMoney(totals.pgcil)],
         ]}
@@ -270,6 +279,9 @@ export function CassScreen() {
                 <th>Hold</th>
                 <th>Grower</th>
                 <th>Chopping</th>
+                {alfalfa ? <th>Swathing</th> : null}
+                {alfalfa ? <th>Merging</th> : null}
+                {showOther ? <th>Other</th> : null}
                 <th>Trucking</th>
                 <th>PGCIL</th>
                 <th>Sample</th>
@@ -327,6 +339,9 @@ export function CassScreen() {
                   </td>
                   <td>{line.holdGrower ? <span className="cass-held">{fmtMoney(line.growerHeld)} held</span> : fmtMoney(line.growerOnCheck)}</td>
                   <td>{fmtMoney(line.pgcil.chopping)}</td>
+                  {alfalfa ? <td>{fmtMoney(line.pgcil.swathing)}</td> : null}
+                  {alfalfa ? <td>{fmtMoney(line.pgcil.merging)}</td> : null}
+                  {showOther ? <td>{fmtMoney(line.pgcil.other)}</td> : null}
                   <td>{fmtMoney(line.pgcil.trucking + line.pgcil.fuelSurcharge)}</td>
                   <td>{fmtMoney(line.pgcil.total)}</td>
                   <td>

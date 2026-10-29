@@ -1,6 +1,6 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { useCass, updateCass, ensureProgram, programFor, M, F } from './store.js'
+import { useCass, updateCass, ensureProgram, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Header, fmtMoney, fmtTons, Num, Text, Select, Results } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 
@@ -207,6 +207,15 @@ function SilagePgcil({ commodity }) {
           ['Inoculant / ton', fmtMoney(rates.inoculantPerTon)],
           ['Labour / ton', fmtMoney(rates.labourPerTon)],
           ['Chopping (this harvest)', fmtMoney(totals.chopping)],
+          ...(commodity === 'alfalfa_silage'
+            ? [
+                ['Swathing (this harvest)', fmtMoney(totals.swathing)],
+                ['Merging (this harvest)', fmtMoney(totals.merging)],
+              ]
+            : []),
+          ...((program.extras || []).some((row) => row.name || row.rate || row.perMile) || totals.other
+            ? [['Other (this harvest)', fmtMoney(totals.other)]]
+            : []),
           ['Trucking + fuel', fmtMoney(totals.trucking + totals.fuelSurcharge)],
           ['PGCIL total', fmtMoney(totals.pgcil)],
           ['Campaign', `${rates.periodHours.toFixed(1)} h · ${fmtTons(rates.periodTons, 0)} t`],
@@ -216,7 +225,14 @@ function SilagePgcil({ commodity }) {
         <h2 className="section-title">Chopping and trucking</h2>
         <p className="muted">
           Set on Pricing Rules for {M.commodityLabel(commodity)}. Chopping is {fmtMoney(program.chopping.rate)} per{' '}
-          {program.chopping.basis === 'acre' ? 'acre' : program.chopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'}. Trucking is {truckText}.
+          {program.chopping.basis === 'acre' ? 'acre' : program.chopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'}.
+          {commodity === 'alfalfa_silage'
+            ? ` Swathing is ${fmtMoney(program.swathing.rate)} and merging is ${fmtMoney(program.merging.rate)}, on the same kind of basis.`
+            : ''}{' '}
+          Trucking is {truckText}.
+          {(program.extras || []).some((row) => row.name || row.rate || row.perMile)
+            ? ` Other pieces add ${fmtMoney(totals.other)} on this harvest.`
+            : ''}
         </p>
         <button type="button" className="btn btn-secondary" onClick={() => setScreen('pricing')}>
           Open Pricing Rules
@@ -395,6 +411,12 @@ function SilagePricing({ commodity }) {
         </div>
         <p className="muted cass-hint">Acre uses the field size from CASS, split across that field’s loads by pay tons.</p>
       </section>
+      {commodity === 'alfalfa_silage' ? (
+        <Fragment>
+          <FieldWork title="Swathing" path="swathing" service={program.swathing} edit={edit} />
+          <FieldWork title="Merging" path="merging" service={program.merging} edit={edit} />
+        </Fragment>
+      ) : null}
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Trucking</h2>
         <p className="muted">Adjusted ton + miles is the price for the adjusted load plus the mileage: pay tons × $ / adjusted ton + loaded miles × $ / mile, per load.</p>
@@ -442,7 +464,105 @@ function SilagePricing({ commodity }) {
           <Num label={program.fuelSurcharge.basis === 'percent_trucking' ? '%' : '$'} value={program.fuelSurcharge.rate} onChange={(v) => edit('fuelSurcharge.rate', v)} />
         </div>
       </section>
+      <OtherCharges commodity={commodity} />
     </Fragment>
+  )
+}
+
+const SERVICE_BASES = [
+  ['adjusted_ton', 'Adjusted (pay) ton'],
+  ['straight_ton', 'Straight (wet) ton'],
+  ['acre', 'Acre'],
+]
+
+const EXTRA_METHODS = [
+  ['adjusted_ton', 'Adjusted (pay) ton'],
+  ['straight_ton', 'Straight (wet) ton'],
+  ['acre', 'Acre'],
+  ['adjusted_ton_miles', 'Adjusted ton + miles'],
+  ['straight_ton_miles', 'Straight ton + miles'],
+  ['flat_load', 'Flat $ / load'],
+  ['mile', '$ / mile'],
+  ['percent_trucking', '% of trucking'],
+]
+
+function serviceRateLabel(basis) {
+  if (basis === 'acre') return '$ / acre'
+  if (basis === 'straight_ton') return '$ / straight ton'
+  return '$ / adjusted ton'
+}
+
+function extraRateLabel(method) {
+  if (method === 'percent_trucking') return '%'
+  if (method === 'flat_load') return 'Flat $ / load'
+  if (method === 'mile') return '$ / mile'
+  if (method === 'acre') return '$ / acre'
+  if (method === 'straight_ton') return '$ / straight ton'
+  if (method === 'straight_ton_miles') return '$ / straight ton'
+  return '$ / adjusted ton'
+}
+
+function FieldWork({ title, path, service, edit }) {
+  const basis = service?.basis || 'adjusted_ton'
+  return (
+    <section className="panel panel-pad cass-section">
+      <h2 className="section-title">{title}</h2>
+      <div className="field-grid cols-4">
+        <Select label="Basis" value={basis} onChange={(v) => edit(`${path}.basis`, v)} options={SERVICE_BASES} />
+        <Num label={serviceRateLabel(basis)} value={service?.rate || 0} onChange={(v) => edit(`${path}.rate`, v)} />
+      </div>
+      <p className="muted cass-hint">Same bases as chopping. Acre uses the field size from CASS, split across that field’s loads by pay tons.</p>
+    </section>
+  )
+}
+
+function OtherCharges({ commodity }) {
+  const [program, edit] = useProgramEditor(commodity)
+  const rows = Array.isArray(program.extras) ? program.extras : []
+  const add = () =>
+    updateCass((d) => {
+      const p = ensureProgram(d, commodity)
+      if (!Array.isArray(p.extras)) p.extras = []
+      p.extras.push({ id: newId('other'), name: '', method: 'adjusted_ton', rate: 0, perMile: 0 })
+    })
+  const remove = (id) =>
+    updateCass((d) => {
+      const p = ensureProgram(d, commodity)
+      p.extras = (p.extras || []).filter((row) => row.id !== id)
+    })
+  return (
+    <section className="panel panel-pad cass-section">
+      <h2 className="section-title">Other</h2>
+      <p className="muted">
+        Add a named piece and price it the same ways as chopping, trucking, and fuel: adjusted ton, straight ton, acre, ton plus miles, a flat amount per load, dollars per mile, or a percent of trucking.
+        {commodity === 'hmc'
+          ? ' The piece is saved with these HMC rules. High moisture corn ticket dollars stay on the figuring above. Open a silage commodity to price that same kind of piece on every silage load.'
+          : ' Each load of this commodity is priced from the method you pick. An acre piece uses the field size and is split across that field’s loads.'}
+      </p>
+      {rows.map((row, index) => {
+        const method = row.method || 'adjusted_ton'
+        const miles = method === 'adjusted_ton_miles' || method === 'straight_ton_miles'
+        return (
+          <div key={row.id || index} className="field-grid cols-4" style={{ marginTop: index ? 12 : 0 }}>
+            <Text label="Name" value={row.name || ''} placeholder="Raking, bagging, wait time…" onChange={(v) => edit(`extras.${index}.name`, v)} />
+            <Select label="Method" value={method} onChange={(v) => edit(`extras.${index}.method`, v)} options={EXTRA_METHODS} />
+            <Num label={extraRateLabel(method)} value={row.rate || 0} onChange={(v) => edit(`extras.${index}.rate`, v)} />
+            {miles ? <Num label="$ / mile" value={row.perMile || 0} onChange={(v) => edit(`extras.${index}.perMile`, v)} /> : null}
+            <div className="field">
+              <label>Piece</label>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => remove(row.id)}>
+                Remove
+              </button>
+            </div>
+          </div>
+        )
+      })}
+      <div className="btn-row">
+        <button type="button" className="btn btn-secondary" onClick={add}>
+          Add other piece
+        </button>
+      </div>
+    </section>
   )
 }
 
@@ -450,14 +570,17 @@ export function PricingScreen({ Hmc }) {
   const [commodity, setCommodity] = useView('pricing', 'hmc')
   return (
     <div className="page cass-page">
-      <CommodityBar note={commodity === 'hmc' ? 'HMC pricing rules below. Choose a silage commodity to set its grower price, moisture basis, chopping, and trucking.' : `These rules apply to every ${M.commodityLabel(commodity)} load.`}>
+      <CommodityBar note={commodity === 'hmc' ? 'HMC pricing rules below, plus any other piece you want to price the same ways as silage.' : `These rules apply to every ${M.commodityLabel(commodity)} load. Alfalfa also prices swathing and merging.`}>
         <CommodityPicker value={commodity} onChange={setCommodity} label="Pricing for commodity" />
       </CommodityBar>
       {commodity === 'hmc' ? (
-        Hmc ? <Hmc /> : null
+        <Fragment>
+          {Hmc ? <Hmc /> : null}
+          <OtherCharges commodity="hmc" />
+        </Fragment>
       ) : (
         <Fragment>
-          <Header kicker="Pricing rules" title={`Pricing Rules — ${M.commodityLabel(commodity)}`} lead="What the grower, chopper, and hauler are paid on each load." />
+          <Header kicker="Pricing rules" title={`Pricing Rules — ${M.commodityLabel(commodity)}`} lead="What the grower, chopper, and hauler are paid on each load. Alfalfa haylage also prices swathing and merging. Any commodity can add another piece, priced by the ton, the acre, the load, or the mile." />
           <SilagePricing commodity={commodity} />
         </Fragment>
       )}
