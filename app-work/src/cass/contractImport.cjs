@@ -148,7 +148,12 @@ function parseContractText(text) {
     yearPlanted,
     crop,
     plantedSeason,
-    cuttings: { first: checked(flat, '1st'), second: checked(flat, '2nd') },
+    cuttings: {
+      first: checked(flat, '1st'),
+      second: checked(flat, '2nd'),
+      third: checked(flat, '3rd'),
+      fourth: checked(flat, '4th'),
+    },
     lienHolder,
     lienHolderPhone,
     lienHolderAddress,

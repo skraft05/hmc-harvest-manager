@@ -54,7 +54,10 @@ function fillDocumentXml(xml, model) {
     if (!before.trim()) return part
     const after = forms.fillOne(before, model)
     if (after === before) return part
-    if (part.includes('w14:checkbox')) return applyChecks(part, before, after)
+    if (part.includes('w14:checkbox')) {
+      const checked = applyChecks(part, before, after)
+      if (checked !== part) return checked
+    }
     return rewriteParagraph(part, after)
   })
   let next = filled.join('</w:p>')

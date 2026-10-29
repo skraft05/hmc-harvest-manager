@@ -3,6 +3,7 @@ import { D } from './deps.js'
 import { useCass, updateCass, ensureProgram, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Header, fmtMoney, fmtTons, Num, Text, Select, Results } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
+import forms from './contractForms.cjs'
 
 function setPath(root, path, value) {
   const parts = path.split('.')
@@ -381,6 +382,7 @@ function SilagePricing({ commodity }) {
             ? 'Priced per ton of hay at 12% moisture. Pay tons = wet tons × lab dry matter ÷ 88.'
             : 'Priced per ton standing at 30% dry matter. Pay tons = wet tons × lab dry matter ÷ 30.'}{' '}
           A contract price on Growers overrides the default price here. A load over the moisture cap is a harvest stop; it is still paid.
+          {commodity === 'alfalfa_silage' ? ' Each cutting can have its own price. A contract uses that price when the cutting is selected and its own price is 0.' : ''}
         </p>
         <div className="field-grid cols-4">
           <Num label="Default grower $ / pay ton" value={pricing.growerPerPayTon} onChange={(v) => setPricing('growerPerPayTon', v)} />
@@ -391,6 +393,23 @@ function SilagePricing({ commodity }) {
           <Num label="Mileage deduct starts after (miles)" step="1" value={pricing.includedMiles} onChange={(v) => setPricing('includedMiles', v)} hint="Small grains contract: 80 miles from the KFD yard." />
           <Num label="Mileage deduct $ / wet ton / mile" value={pricing.extraMileDeductPerTon} onChange={(v) => setPricing('extraMileDeductPerTon', v)} hint="Small grains contract: $0.15. Leave 0 for none." />
         </div>
+        {commodity === 'alfalfa_silage' ? (
+          <div className="field-grid cols-4" style={{ marginTop: 12 }}>
+            {forms.CUTTINGS.map((cutting) => (
+              <Num
+                key={cutting.id}
+                label={`${cutting.label} $ / dry ton`}
+                value={pricing.cuttings?.[cutting.id] || 0}
+                onChange={(value) =>
+                  updateCass((d) => {
+                    const current = M.normalizePricing(commodity, d.pricing[commodity])
+                    d.pricing[commodity] = { ...current, cuttings: { ...current.cuttings, [cutting.id]: value } }
+                  })
+                }
+              />
+            ))}
+          </div>
+        ) : null}
       </section>
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Chopping</h2>

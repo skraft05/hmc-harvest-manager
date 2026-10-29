@@ -107,6 +107,54 @@ const PAYOUT_OPTIONS = {
 const STANDING = new Set(['corn_silage', 'sorghum_silage'])
 const HAY = new Set(['alfalfa_silage', 'small_grains_silage'])
 
+const CUTTINGS = [
+  { id: 'first', label: '1st cutting', mark: '1st' },
+  { id: 'second', label: '2nd cutting', mark: '2nd' },
+  { id: 'third', label: '3rd cutting', mark: '3rd' },
+  { id: 'fourth', label: '4th cutting', mark: '4th' },
+]
+
+function cuttingRecord(value) {
+  if (typeof value === 'boolean') return { on: value, acres: '', price: '' }
+  if (!value || typeof value !== 'object') return { on: false, acres: '', price: '' }
+  return {
+    on: Boolean(value.on ?? value.selected),
+    acres: value.acres == null ? '' : value.acres,
+    price: value.price == null ? '' : value.price,
+  }
+}
+
+function contractCuttings(contract) {
+  const src = contract?.cuttings || {}
+  const rows = {}
+  for (const cutting of CUTTINGS) rows[cutting.id] = cuttingRecord(src[cutting.id])
+  return rows
+}
+
+function selectedCuttingIds(contract) {
+  const rows = contractCuttings(contract)
+  return CUTTINGS.filter((cutting) => rows[cutting.id].on).map((cutting) => cutting.id)
+}
+
+function cuttingDetail(contract) {
+  const rows = contractCuttings(contract)
+  return CUTTINGS.filter((cutting) => rows[cutting.id].on && (Number(rows[cutting.id].acres) > 0 || Number(rows[cutting.id].price) > 0))
+    .map((cutting) => {
+      const row = rows[cutting.id]
+      const bits = [cutting.label]
+      if (Number(row.acres) > 0) bits.push(`${row.acres} ac`)
+      if (Number(row.price) > 0) bits.push(`$${moneyText(row.price)} /dry ton`)
+      return bits.join(', ')
+    })
+    .join('; ')
+}
+
+function blankCuttings() {
+  const rows = {}
+  for (const cutting of CUTTINGS) rows[cutting.id] = { on: false, acres: '', price: '' }
+  return rows
+}
+
 function payoutOptions(commodity) {
   return PAYOUT_OPTIONS[commodity] || PAYOUT_OPTIONS.corn_silage
 }
@@ -170,6 +218,7 @@ function blankField(name = 'Field 1') {
     latitude: null,
     longitude: null,
     acres: '',
+    acresByCutting: { first: '', second: '', third: '', fourth: '' },
     varieties: '',
     active: true,
   }
@@ -200,7 +249,7 @@ function blankSilageContract(growerId, commodity, count, id) {
     contractedTons: 0,
     varieties: '',
     yearPlanted: '',
-    cuttings: { first: false, second: false },
+    cuttings: blankCuttings(),
     crop: '',
     plantedSeason: '',
     scaleNames: '',
@@ -334,9 +383,12 @@ function fillOne(paragraph, model) {
       if (contract.crop) text = text.replace(/Crop Planted:\s*/, `Crop Planted: ${contract.crop} `)
       if (contract.plantedSeason) text = text.replace(/Spring or Fall Planted:\s*[_\s]*/, `Spring or Fall Planted: ${contract.plantedSeason} `)
     }
-    if (contract.cuttings) {
-      text = markBox(text, '1st', contract.cuttings.first)
-      text = markBox(text, '2nd', contract.cuttings.second)
+    if (/Number of Cuttings Contracted/.test(text)) {
+      const rows = contractCuttings(contract)
+      if (!/☐\s*3rd|☑\s*3rd/.test(text)) text = `${text.trim()}   ☐3rd   ☐4th`
+      for (const cutting of CUTTINGS) text = markBox(text, cutting.mark, rows[cutting.id].on)
+      const detail = cuttingDetail(contract)
+      if (detail) text = `${text.trim()} Selected: ${detail}.`
     }
     if (grower.lienHolder && /Lien holder\/Lender/.test(text) && /Telephone/.test(text)) {
       text = text.replace(/Grower’s Lien holder\/Lender:?\s*/, `Grower’s Lien holder/Lender: ${grower.lienHolder} `)
@@ -408,6 +460,12 @@ module.exports = {
   payoutOption,
   isStanding,
   isHay,
+  CUTTINGS,
+  cuttingRecord,
+  contractCuttings,
+  selectedCuttingIds,
+  cuttingDetail,
+  blankCuttings,
   ordinal,
   addDays,
   formatLong,
