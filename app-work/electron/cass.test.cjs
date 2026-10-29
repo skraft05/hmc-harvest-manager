@@ -81,6 +81,67 @@ test('grower pay uses the contract price and the contract decides the commodity'
   assert.equal(out.lines[2].growerAmount, 1200)
 })
 
+test('a scale customer keeps the grower when the field is added to the name', () => {
+  const growers = [
+    { id: 'bath', name: 'Keith Bath' },
+    { id: 'bernie', name: 'Bernie Hoogland' },
+    { id: 'gerritt', name: 'Gerritt Hoogland' },
+    { id: 'meeks', name: 'Nick Meeks' },
+  ]
+  const contracts = [
+    { id: 'bath-corn', growerId: 'bath', commodity: 'corn_silage', pricePerPayTon: 37, active: true, harvestYear: '2026' },
+    { id: 'bernie-corn', growerId: 'bernie', commodity: 'corn_silage', pricePerPayTon: 50, active: true, harvestYear: '2026' },
+    { id: 'gerritt-corn', growerId: 'gerritt', commodity: 'corn_silage', pricePerPayTon: 48, active: true, harvestYear: '2026' },
+    { id: 'meeks-a', growerId: 'meeks', commodity: 'corn_silage', pricePerPayTon: 40, scaleNames: 'Schluntz', active: true, harvestYear: '2026' },
+    { id: 'meeks-b', growerId: 'meeks', commodity: 'corn_silage', pricePerPayTon: 41, scaleNames: 'Surfine', active: true, harvestYear: '2026' },
+  ]
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([
+      load('1', 'Bath Home Sprinkler', 20, 30),
+      load('2', 'Bernie Hoogland 3T', 20, 30),
+      load('3', 'gerritt hoogland q farm', 20, 30),
+      load('4', 'Nick Meeks Schluntz', 20, 30),
+      load('5', 'Nick Meeks Eben Ezer', 20, 30),
+    ]),
+    program: program(),
+    pricing: M.defaultPricing('corn_silage'),
+    contracts,
+    growers,
+  })
+  assert.equal(out.lines[0].growerId, 'bath')
+  assert.equal(out.lines[0].contractId, 'bath-corn')
+  assert.equal(out.lines[0].contractPinned, false)
+  assert.equal(out.lines[1].growerId, 'bernie')
+  assert.equal(out.lines[1].contractId, 'bernie-corn')
+  assert.equal(out.lines[2].growerId, 'gerritt')
+  assert.equal(out.lines[2].contractId, 'gerritt-corn')
+  assert.equal(out.lines[3].contractId, 'meeks-a')
+  assert.equal(out.lines[4].growerId, 'meeks')
+  assert.equal(out.lines[4].contractId, '')
+
+  const pinned = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'Bath Home Sprinkler', 20, 30)], { assign: { 1: { contractId: 'none' } } }),
+    program: program(),
+    pricing: M.defaultPricing('corn_silage'),
+    contracts,
+    growers,
+  })
+  assert.equal(pinned.lines[0].contractId, '')
+  assert.equal(pinned.lines[0].contractPinned, true)
+  assert.equal(pinned.lines[0].growerId, 'bath')
+
+  const proposals = M.proposeGrowers(
+    ['Nick Meeks Schluntz', 'Nick Meeks Surfine', 'Bernie Hoogland 3T', 'Bath Home Sprinkler'],
+    [],
+    [{ name: 'Home Sprinkler' }],
+  )
+  assert.deepEqual(proposals.find((row) => row.name === 'Nick Meeks').customers, ['Nick Meeks Schluntz', 'Nick Meeks Surfine'])
+  assert.equal(proposals.find((row) => row.customers.includes('Bernie Hoogland 3T')).name, 'Bernie Hoogland')
+  assert.equal(proposals.find((row) => row.customers.includes('Bath Home Sprinkler')).name, 'Bath')
+})
+
 test('over-cap loads stay paid and hold only takes the grower off the check', () => {
   const out = M.presentHarvest({
     commodity: 'corn_silage',

@@ -552,7 +552,8 @@ function WordSection({ commodity, grower, contract }) {
 export function ContractPage({ commodity, lines }) {
   const growers = D.useStore((state) => state.growers)
   const addGrower = D.useStore((state) => state.addGrower)
-  const contracts = useCass().contracts.filter((row) => row.commodity === commodity)
+  const book = useCass()
+  const contracts = book.contracts.filter((row) => row.commodity === commodity)
   const [selectedGrower, setSelectedGrower] = R.useState('')
   const [selectedContract, setSelectedContract] = R.useState('')
   const [newName, setNewName] = R.useState('')
@@ -584,6 +585,19 @@ export function ContractPage({ commodity, lines }) {
   }
 
   const unmatched = [...new Set((lines || []).filter((line) => !line.contractId).map((line) => line.customer))]
+  const proposals = M.proposeGrowers(unmatched, growers, book.fields)
+  function addProposed() {
+    if (!proposals.length || !D.newGrower) return
+    const created = proposals.map((proposal) => ({ proposal, grower: D.newGrower(proposal.name) }))
+    created.forEach((item) => addGrower(item.grower))
+    updateCass((draft) => {
+      created.forEach((item, index) => {
+        draft.contracts.push(forms.blankSilageContract(item.grower.id, commodity, index, newId('sc')))
+      })
+    })
+    setSelectedGrower(created[0].grower.id)
+    setNewName('')
+  }
   return (
     <div className="split-layout grower-workspace">
       <section className="panel">
@@ -646,7 +660,9 @@ export function ContractPage({ commodity, lines }) {
         {unmatched.length ? (
           <section className="panel panel-pad">
             <h2 className="section-title">Scale customers without a contract</h2>
-            <p className="muted">{unmatched.slice(0, 40).join(' · ')}</p>
+            <p className="muted">These scale names did not match a grower closely enough. Adding them creates the grower and a contract, and later loads with that grower’s name in the scale customer go to that contract. A shared name such as Nick Meeks stays one grower when the field changes.</p>
+            <p className="muted">{proposals.map((proposal) => `${proposal.name} (${proposal.customers.join(', ')})`).join(' · ')}</p>
+            <button type="button" className="btn btn-primary" onClick={addProposed}>Add these growers</button>
           </section>
         ) : null}
       </div>

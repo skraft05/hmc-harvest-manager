@@ -77,6 +77,7 @@ export function CassScreen() {
   const [busy, setBusy] = R.useState('')
   const [picked, setPicked] = R.useState(() => new Set())
   const [placeId, setPlaceId] = R.useState('')
+  const [contractPick, setContractPick] = R.useState('')
   const [placeNote, setPlaceNote] = R.useState('')
   const totals = M.summarize(lines)
   const alfalfa = commodity === 'alfalfa_silage'
@@ -113,7 +114,9 @@ export function CassScreen() {
         : [ticket]
       for (const id of tickets.length ? tickets : [ticket]) {
         const next = { ...(hv.assign[id] || {}) }
-        if ((key === 'truckingCompanyId' || key === 'cutting') && !value) delete next[key]
+        if (key === 'contractId' && value === '__auto__') delete next.contractId
+        else if (key === 'contractId') next.contractId = value || 'none'
+        else if ((key === 'truckingCompanyId' || key === 'cutting') && !value) delete next[key]
         else next[key] = value
         hv.assign[id] = next
       }
@@ -189,6 +192,25 @@ export function CassScreen() {
     if (!destinationId) setPlaceNote(`Cleared the delivery location on ${ids.length} load${ids.length === 1 ? '' : 's'}.`)
     else if (!routed && missed) setPlaceNote(`Assigned ${placeLabel(place)} to ${ids.length} load${ids.length === 1 ? '' : 's'}. Road miles need the field entrance and a pin on that location.`)
     else setPlaceNote(`Assigned ${placeLabel(place)} to ${ids.length} load${ids.length === 1 ? '' : 's'}${routed ? `, with road miles on ${routed}` : ''}${missed ? `. ${missed} still need an entrance and a pin` : ''}.`)
+  }
+
+  function assignContracts(tickets, contractId) {
+    const ids = [...new Set(tickets.map((ticket) => String(ticket)).filter(Boolean))]
+    if (!ids.length) {
+      setPlaceNote('Select at least one load.')
+      return
+    }
+    if (!contractId) {
+      setPlaceNote('Choose a grower contract first.')
+      return
+    }
+    updateCass((d) => {
+      const hv = d.harvests[commodity]
+      if (!hv.assign) hv.assign = {}
+      for (const ticket of ids) hv.assign[ticket] = { ...(hv.assign[ticket] || {}), contractId }
+    })
+    const label = growerOptions.find(([id]) => id === contractId)?.[1] || 'that contract'
+    setPlaceNote(`Assigned ${label} to ${ids.length} load${ids.length === 1 ? '' : 's'}.`)
   }
 
   async function routeAssigned(tickets) {
@@ -341,7 +363,7 @@ export function CassScreen() {
               ['held', 'Held'],
               ['accepted', 'Paid'],
               ['unmatched', 'No sample'],
-              ['nocontract', 'No contract'],
+              ['nocontract', 'Unsure contract'],
               ['unsure', 'Unsure field / delivery'],
             ].map(([id, text]) => (
               <button key={id} type="button" className={`chip${filter === id ? ' is-active' : ''}`} onClick={() => setFilter(id)}>
@@ -362,7 +384,18 @@ export function CassScreen() {
               ))}
             </select>
           </div>
+          <div className="field" style={{ minWidth: 260 }}>
+            <label>Grower contract</label>
+            <select value={contractPick} onChange={(e) => setContractPick(e.target.value)}>
+              <option value="">Choose a grower contract</option>
+              {growerOptions.map(([id, text]) => (
+                <option key={id} value={id}>{text}</option>
+              ))}
+            </select>
+          </div>
           <div className="btn-row" style={{ marginTop: 0 }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => assignContracts([...picked], contractPick)}>Assign contract</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => assignContracts(visible.filter((line) => !line.contractId).map((line) => line.ticketNumber), contractPick)}>Assign unsure contracts</button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces([...picked], placeId) }}>Assign selected</button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces(visible.map((line) => line.ticketNumber), placeId) }}>Assign all shown</button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces(visible.filter((line) => !line.destinationId).map((line) => line.ticketNumber), placeId) }}>Assign unsure shown</button>
@@ -415,13 +448,17 @@ export function CassScreen() {
                   </td>
                   <td>{line.ticketNumber}</td>
                   <td>{fmtWhen(line.arrivedAt, line.arrivedWall)}</td>
-                  <td>{line.customer}</td>
+                  <td>
+                    <div>{line.customer}</div>
+                    {line.growerId ? <div className="muted">{growerName(line.growerId)}</div> : null}
+                  </td>
                   <td>
                     <div>{line.truckNumber || '—'}</div>
                     {line.haulerName ? <div className="muted">{line.haulerName}</div> : null}
                   </td>
                   <td>
-                    <select value={line.contractId} onChange={(e) => setAssign(line.ticketNumber, 'contractId', e.target.value)}>
+                    <select value={line.contractId || (line.contractPinned ? '' : '__auto__')} onChange={(e) => setAssign(line.ticketNumber, 'contractId', e.target.value)}>
+                      <option value="__auto__">Match grower name</option>
                       <option value="">No contract</option>
                       {growerOptions.map(([id, text]) => (
                         <option key={id} value={id}>
@@ -429,6 +466,7 @@ export function CassScreen() {
                         </option>
                       ))}
                     </select>
+                    {!line.contractPinned && line.contractId ? <div className="muted">Matched from the scale name</div> : null}
                   </td>
                   {alfalfa ? (
                     <td>
@@ -511,7 +549,7 @@ export function CassScreen() {
           {!visible.length ? <Empty>No loads on this filter.</Empty> : null}
         </div>
         <p className="muted cass-hint">
-          Truck numbers come from the scale file. A hauler fills in from a Hauler column on that file, or from the trucking company that owns the truck number. Choosing a hauler on one load sets it for every load on that truck. The chopper and contract still follow the scale customer and the field defaults below.
+          Truck numbers come from the scale file. A hauler fills in from a Hauler column on that file, or from the trucking company that owns the truck number. Choosing a hauler on one load sets it for every load on that truck. A scale customer that contains a grower’s name is matched to that grower, and the load goes on that grower’s contract when only one contract fits. Extra words on the scale customer are the field.
           {alfalfa ? ' On alfalfa, the cutting picks that cutting’s price and acres. If the contract has only one cutting selected, loads use it until you choose another.' : ''}
         </p>
       </section>

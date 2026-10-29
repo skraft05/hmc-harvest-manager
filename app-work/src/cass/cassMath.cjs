@@ -132,25 +132,140 @@ function mileageDeduct(wetTons, miles, pricing) {
   return money(extra * rate * num(wetTons))
 }
 
+function nameTokens(value) {
+  return String(value || '')
+    .toUpperCase()
+    .replace(/&/g, ' AND ')
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+}
+
+function tokenClose(left, right) {
+  if (left === right) return true
+  if (left.length < 6 || left.length !== right.length) return false
+  let diffs = 0
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) diffs += 1
+    if (diffs > 1) return false
+  }
+  return diffs === 1
+}
+
+function hasToken(tokens, token) {
+  return tokens.some((item) => tokenClose(item, token))
+}
+
+/**
+ * A scale customer is often the grower plus the field ("Bath Home Sprinkler",
+ * "Bernie Hoogland 3T"). The grower matches when that name is inside the
+ * customer, or when the customer starts with the grower's last name.
+ */
+function growerFit(name, customer) {
+  const known = nameTokens(name).filter((token) => token.length >= 2)
+  const have = nameTokens(customer)
+  if (!known.length || !have.length) return null
+  const found = known.filter((token) => hasToken(have, token))
+  if (!found.some((token) => token.length >= 4)) return null
+  const missing = known.filter((token) => !found.includes(token))
+  const startsWithGrower = hasToken(found, have[0])
+  if (missing.length && !(missing.length === 1 && missing[0] === known[0] && startsWithGrower)) return null
+  return { matched: found.length, score: found.length + (missing.length ? 0 : 0.25) }
+}
+
+function bestGrower(customer, growers) {
+  let best = null
+  let tied = false
+  for (const grower of growers || []) {
+    if (!grower || grower.active === false) continue
+    const fit = growerFit(grower.name, customer)
+    if (!fit) continue
+    if (!best || fit.score > best.fit.score) {
+      best = { grower, fit }
+      tied = false
+    } else if (fit.score === best.fit.score && grower.id !== best.grower.id) tied = true
+  }
+  return best && !tied ? best.grower : null
+}
+
+function aliasScore(alias, customer) {
+  const known = nameTokens(alias)
+  const have = nameTokens(customer)
+  if (!known.length || !have.length || !known.every((token) => hasToken(have, token))) return 0
+  return known.length
+}
+
 function contractFor(load, contracts, growers, commodity) {
   const pool = (contracts || []).filter((c) => c.commodity === commodity && c.active !== false)
   if (!pool.length) return null
   const year = yearOf(load)
-  const nameOf = (contract) => {
-    const grower = (growers || []).find((g) => g.id === contract.growerId)
-    return grower ? grower.name : ''
-  }
-  const matches = pool.filter((contract) => {
-    const names = String(contract.scaleNames || '')
+  const ranked = []
+  for (const contract of pool) {
+    const aliases = String(contract.scaleNames || '')
       .split(/[,;\n]/)
       .map((name) => name.trim())
       .filter(Boolean)
-    if (names.some((name) => F.namesMatch(name, load.customer))) return true
-    return !names.length && F.namesMatch(nameOf(contract), load.customer)
-  })
-  if (!matches.length) return null
-  const sameYear = matches.filter((c) => !c.harvestYear || String(c.harvestYear) === year)
-  return (sameYear.length ? sameYear : matches)[0]
+    const named = aliases.reduce((best, alias) => Math.max(best, aliasScore(alias, load.customer)), 0)
+    const grower = (growers || []).find((item) => item.id === contract.growerId)
+    const fit = named || !grower ? null : growerFit(grower.name, load.customer)
+    const score = named ? 10 + named : fit ? fit.score : 0
+    if (!score) continue
+    ranked.push({ contract, score, sameYear: !contract.harvestYear || String(contract.harvestYear) === year })
+  }
+  const usable = ranked.some((row) => row.sameYear) ? ranked.filter((row) => row.sameYear) : ranked
+  usable.sort((a, b) => b.score - a.score)
+  if (!usable.length || (usable.length > 1 && usable[0].score === usable[1].score)) return null
+  return usable[0].contract
+}
+
+function prettyName(customer, count) {
+  const parts = String(customer || '').trim().split(/[^A-Za-z0-9]+/).filter(Boolean)
+  return parts.slice(0, count).join(' ') || String(customer || '').trim()
+}
+
+function stripFieldSuffix(customer, fields) {
+  const tokens = nameTokens(customer)
+  let end = tokens.length
+  for (const field of fields || []) {
+    const known = nameTokens(field?.name)
+    if (!known.length || known.length >= tokens.length) continue
+    const start = tokens.length - known.length
+    if (known.every((token, index) => tokenClose(token, tokens[start + index]))) end = Math.min(end, start)
+  }
+  while (end > 1 && /\d/.test(tokens[end - 1])) end -= 1
+  return prettyName(customer, Math.max(1, end))
+}
+
+/** Group scale customers that still have no grower, keeping the shared grower words. */
+function proposeGrowers(customers, growers, fields) {
+  const pending = [...new Set((customers || []).map((customer) => String(customer || '').trim()).filter(Boolean))]
+    .filter((customer) => !bestGrower(customer, growers))
+  const rows = pending.map((customer) => ({ customer, tokens: nameTokens(customer) }))
+  const used = new Set()
+  const groups = []
+  for (const row of rows) {
+    if (used.has(row.customer) || !row.tokens.length || row.tokens[0].length < 4) continue
+    const share = rows.filter((other) => !used.has(other.customer) && other.tokens.length && tokenClose(other.tokens[0], row.tokens[0]))
+    if (share.length < 2) continue
+    let prefix = share[0].tokens.slice()
+    for (const other of share) {
+      const next = []
+      for (let i = 0; i < prefix.length && i < other.tokens.length; i++) {
+        if (!tokenClose(prefix[i], other.tokens[i])) break
+        next.push(other.tokens[i])
+      }
+      prefix = next
+    }
+    if (!prefix.some((token) => token.length >= 4)) continue
+    share.forEach((other) => used.add(other.customer))
+    groups.push({ name: prettyName(share[0].customer, prefix.length), customers: share.map((other) => other.customer) })
+  }
+  for (const row of rows) {
+    if (used.has(row.customer)) continue
+    groups.push({ name: stripFieldSuffix(row.customer, fields), customers: [row.customer] })
+  }
+  return groups
 }
 
 /** "03" and "3" are the same truck. Blank stays blank. */
@@ -277,8 +392,11 @@ function presentHarvest(ctx) {
     const assigned = assign[line.ticketNumber] || {}
     const field = F.matchField(fields, line.customer, yearOf(line))
     const mileage = lineMiles(line, fields, yearOf(line), assigned, ctx.pileScales)
-    const contract = assigned.contractId
-      ? (ctx.contracts || []).find((c) => c.id === assigned.contractId) || null
+    const contractPinned = Object.prototype.hasOwnProperty.call(assigned, 'contractId')
+    const contract = contractPinned
+      ? assigned.contractId && assigned.contractId !== 'none'
+        ? (ctx.contracts || []).find((c) => c.id === assigned.contractId) || null
+        : null
       : contractFor(line, ctx.contracts, ctx.growers, commodity)
     const cutting = commodity === 'alfalfa_silage' ? alfalfaCutting(assigned, contract) : ''
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
@@ -309,7 +427,8 @@ function presentHarvest(ctx) {
       acrePool: basis.pool,
       spreadAcres: basis.acres,
       contractId: contract ? contract.id : '',
-      growerId: contract ? contract.growerId : growerIdByName(line.customer, ctx.growers),
+      contractPinned,
+      growerId: contract ? contract.growerId : bestGrower(line.customer, ctx.growers)?.id || '',
       growerPrice: price,
       growerGross,
       mileageDeduct: deduct,
@@ -324,11 +443,6 @@ function presentHarvest(ctx) {
   })
   spreadAcreCharges(lines, fields, program)
   return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program) }
-}
-
-function growerIdByName(customer, growers) {
-  const hits = (growers || []).filter((g) => F.namesMatch(g.name, customer))
-  return hits.length === 1 ? hits[0].id : ''
 }
 
 /**
@@ -764,6 +878,8 @@ module.exports = {
   moistureStatus,
   mileageDeduct,
   contractFor,
+  bestGrower,
+  proposeGrowers,
   matchedLoads,
   presentHarvest,
   summarize,
