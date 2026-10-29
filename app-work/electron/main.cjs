@@ -27,6 +27,7 @@ const labMoisture = require('./labMoisture.cjs')
 const harvestProfiles = require('./harvestProfiles.cjs')
 const { buildHarvestDay } = require('./harvestDayBuild.cjs')
 const { parseScaleXls } = require('./scaleTickets.cjs')
+const { fillSilageContractDocx } = require('./silageContractDocx.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 
 security.enableAppSandbox()
@@ -2938,6 +2939,16 @@ ipcMain.handle('hmc:harvest-day-build', async (_e, payload) => {
       message: e instanceof Error ? e.message : 'Harvest Day build failed',
       lines: [],
     }
+  }
+})
+
+ipcMain.handle('hmc:silage-contract-docx', async (_event, model) => {
+  try {
+    const filled = await fillSilageContractDocx(model || {})
+    if (!filled.ok) return filled
+    return { ok: true, fileName: filled.fileName, base64: filled.base64 }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : 'Could not fill the Word contract.' }
   }
 })
 

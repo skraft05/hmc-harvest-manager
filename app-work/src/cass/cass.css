@@ -135,6 +135,31 @@
   border-top: 2px solid var(--line, #d5d0c4);
 }
 
+.contract-doc {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+
+.contract-doc h2 {
+  font-family: inherit;
+  font-size: 1.05rem;
+  margin: 1.1rem 0 0.4rem;
+}
+
+.contract-doc p {
+  margin: 0.35rem 0;
+}
+
+.cass-example {
+  white-space: pre-wrap;
+  font-family: Georgia, 'Times New Roman', serif;
+  background: var(--paper, #f7f4ec);
+  border: 1px solid var(--line, #d5d0c4);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
 .data-table input:not([type='checkbox']),
 .data-table select {
   border: 1px solid var(--line-strong, #b8b2a3);
