@@ -309,6 +309,10 @@ test('packing, cover, inoculant, and labour use the HMC formulas', () => {
   assert.equal(costs.labour, 120)
   assert.equal(costs.electricity, undefined)
   assert.equal(costs.chopping, 110)
+  assert.equal(costs.swathing, 0)
+  assert.equal(costs.merging, 0)
+  assert.equal(costs.other, 0)
+  assert.deepEqual(costs.extras, [])
   assert.equal(costs.trucking, 135)
   assert.equal(costs.fuelSurcharge, 13.5)
   assert.equal(costs.total, 843.5)
@@ -324,6 +328,47 @@ test('packing, cover, inoculant, and labour use the HMC formulas', () => {
   assert.equal(calculatePgcil({ adjustedTons: 30, straightTons: 25, miles: 10 }, program).trucking, 95)
   program.trucking = { mode: 'flat_load', flatPerLoad: 250 }
   assert.equal(calculatePgcil({ adjustedTons: 30, straightTons: 25, miles: 10 }, program).trucking, 250)
+
+  const priced = defaultSilageProgram()
+  priced.swathing = { basis: 'adjusted_ton', rate: 2 }
+  priced.merging = { basis: 'straight_ton', rate: 1 }
+  priced.trucking = { mode: 'flat_load', flatPerLoad: 100 }
+  priced.extras = [
+    { id: 'wait', name: 'Wait time', method: 'flat_load', rate: 20 },
+    { id: 'fuel', name: 'Extra fuel', method: 'percent_trucking', rate: 10 },
+    { id: 'road', name: 'Road', method: 'adjusted_ton_miles', rate: 1, perMile: 0.5 },
+  ]
+  const extraCosts = calculatePgcil({ adjustedTons: 10, straightTons: 8, acres: 2, miles: 5 }, priced)
+  assert.equal(extraCosts.swathing, 20)
+  assert.equal(extraCosts.merging, 8)
+  assert.equal(extraCosts.trucking, 100)
+  assert.equal(extraCosts.extras.find((row) => row.id === 'wait').amount, 20)
+  assert.equal(extraCosts.extras.find((row) => row.id === 'fuel').amount, 10)
+  assert.equal(extraCosts.extras.find((row) => row.id === 'road').amount, 12.5)
+  assert.equal(extraCosts.other, 42.5)
+  assert.equal(
+    extraCosts.total,
+    Math.round(
+      (extraCosts.packing +
+        extraCosts.chopping +
+        extraCosts.swathing +
+        extraCosts.merging +
+        extraCosts.trucking +
+        extraCosts.cover +
+        extraCosts.inoculant +
+        extraCosts.labour +
+        extraCosts.fuelSurcharge +
+        extraCosts.other) *
+        100,
+    ) / 100,
+  )
+  const kept = figuring.normalizeProgram({
+    extras: [{ id: 'blank', name: '', method: 'mile', rate: 0, perMile: 0 }],
+  })
+  assert.equal(kept.extras.length, 1)
+  assert.equal(kept.extras[0].method, 'mile')
+  assert.equal(kept.swathing.rate, 0)
+  assert.equal(kept.merging.basis, 'adjusted_ton')
 
   const owned = figuring.equipmentPerHour({
     costMode: 'owned',

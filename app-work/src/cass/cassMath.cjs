@@ -236,7 +236,7 @@ function presentHarvest(ctx) {
   const lines = settled.map((line) => {
     const assigned = assign[line.ticketNumber] || {}
     const field = F.matchField(fields, line.customer, yearOf(line))
-    const mileage = F.mileageForLoad(line, fields, yearOf(line))
+    const mileage = lineMiles(line, fields, yearOf(line), assigned, ctx.pileScales)
     const contract = assigned.contractId
       ? (ctx.contracts || []).find((c) => c.id === assigned.contractId) || null
       : contractFor(line, ctx.contracts, ctx.growers, commodity)
@@ -261,6 +261,8 @@ function presentHarvest(ctx) {
       fieldName: field ? field.name : '',
       miles: mileage.miles,
       mileSource: mileage.source,
+      destinationId: mileage.destinationId || '',
+      destinationName: placeName(ctx.pileScales, mileage.destinationId),
       contractId: contract ? contract.id : '',
       growerId: contract ? contract.growerId : growerIdByName(line.customer, ctx.growers),
       growerPrice: price,
@@ -275,7 +277,7 @@ function presentHarvest(ctx) {
       pgcil: costs,
     }
   })
-  if (program.chopping.basis === 'acre') spreadAcreChopping(lines, fields, program)
+  spreadAcreCharges(lines, fields, program)
   return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program) }
 }
 
@@ -284,8 +286,11 @@ function growerIdByName(customer, growers) {
   return hits.length === 1 ? hits[0].id : ''
 }
 
-/** Acre chopping is the field's acres × rate, split over that field's loads so the cents add up. */
-function spreadAcreChopping(lines, fields, program) {
+/**
+ * An acre charge is the field's acres × rate, once. The per-load share is adjusted
+ * so the cents on that field's loads add up to that total.
+ */
+function spreadAcreCharge(lines, fields, rate, read, write) {
   const groups = new Map()
   for (const line of lines) {
     const key = line.fieldId || ''
@@ -294,15 +299,46 @@ function spreadAcreChopping(lines, fields, program) {
   }
   for (const [key, group] of groups) {
     const field = fields.find((item) => item.id === key)
-    const target = field ? money(num(field.acres) * num(program.chopping.rate)) : 0
+    const target = field ? money(num(field.acres) * num(rate)) : 0
     let running = 0
     group.forEach((line, index) => {
-      const amount = index === group.length - 1 ? money(target - running) : line.pgcil.chopping
+      const current = read(line)
+      const amount = index === group.length - 1 ? money(target - running) : current
       if (index !== group.length - 1) running += amount
-      const delta = money(amount - line.pgcil.chopping)
-      line.pgcil.chopping = amount
-      line.pgcil.total = money(line.pgcil.total + delta)
+      write(line, amount, money(amount - current))
     })
+  }
+}
+
+function spreadAcreCharges(lines, fields, program) {
+  for (const key of ['chopping', 'swathing', 'merging']) {
+    const service = program[key]
+    if (service?.basis !== 'acre') continue
+    spreadAcreCharge(
+      lines,
+      fields,
+      service.rate,
+      (line) => line.pgcil[key] || 0,
+      (line, amount, delta) => {
+        line.pgcil[key] = amount
+        line.pgcil.total = money(line.pgcil.total + delta)
+      },
+    )
+  }
+  for (const extra of program.extras || []) {
+    if (extra.method !== 'acre') continue
+    spreadAcreCharge(
+      lines,
+      fields,
+      extra.rate,
+      (line) => line.pgcil.extras?.find((row) => row.id === extra.id)?.amount || 0,
+      (line, amount, delta) => {
+        const row = line.pgcil.extras?.find((item) => item.id === extra.id)
+        if (row) row.amount = amount
+        line.pgcil.other = money((line.pgcil.other || 0) + delta)
+        line.pgcil.total = money(line.pgcil.total + delta)
+      },
+    )
   }
 }
 
@@ -336,6 +372,9 @@ function summarize(lines) {
     growerOnCheck: sum(list, (l) => l.growerOnCheck),
     growerHeld: sum(list, (l) => l.growerHeld),
     chopping: sum(list, (l) => l.pgcil.chopping),
+    swathing: sum(list, (l) => l.pgcil.swathing),
+    merging: sum(list, (l) => l.pgcil.merging),
+    other: sum(list, (l) => l.pgcil.other),
     trucking: sum(list, (l) => l.pgcil.trucking),
     fuelSurcharge: sum(list, (l) => l.pgcil.fuelSurcharge),
     packing: sum(list, (l) => l.pgcil.packing),
@@ -530,6 +569,106 @@ function saleTotals(sale) {
   }
 }
 
+function fieldNameKey(name) {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function placeName(places, id) {
+  if (!id) return ''
+  const place = (places || []).find((item) => item.id === id)
+  return place ? place.name || '' : ''
+}
+
+/**
+ * Miles for one load. A destination chosen on the load wins over the field's
+ * default pile once those road miles have been calculated.
+ */
+function lineMiles(load, fields, year, assigned, places) {
+  const base = F.mileageForLoad(load, fields, year)
+  const destinationId = String(assigned?.destinationId || '').trim()
+  if (!destinationId) return { ...base, destinationId: '' }
+  const typed = assigned.destinationMiles
+  if (typed !== '' && typed != null && Number.isFinite(Number(typed))) {
+    return { miles: Number(typed), source: 'destination', field: base.field, destinationId }
+  }
+  if (base.field && base.field.pileScaleId === destinationId && base.miles != null) {
+    return { ...base, destinationId }
+  }
+  void places
+  return { miles: null, source: 'destination', field: base.field, destinationId }
+}
+
+function contractFieldIsBlank(field) {
+  const name = String(field?.name || '').trim()
+  if (!name) return true
+  const named = name !== 'Field 1'
+  const hasPlace = field.location || field.address || field.crossroads || field.latitude != null || field.longitude != null || field.lat != null || field.lng != null
+  const hasOwner = field.landownerName || field.landownerPhone || field.landownerAddress
+  return !named && !hasPlace && !(num(field.acres) > 0) && !hasOwner
+}
+
+/** Keep one record per grower and field name so next year's contract can recall it. */
+function rememberFields(book, growerId, contractFields, year, idFor) {
+  const next = (book || []).map((field) => ({ ...field }))
+  const makeId = idFor || ((name) => `field-${fieldNameKey(name) || 'field'}-${growerId || 'none'}`)
+  for (const field of contractFields || []) {
+    if (contractFieldIsBlank(field)) continue
+    const name = String(field.name || '').trim()
+    const key = fieldNameKey(name)
+    const hit = next.find((item) => item.growerId === growerId && fieldNameKey(item.name) === key)
+    const saved = {
+      growerId: growerId || '',
+      name,
+      acres: num(field.acres),
+      year: year || (hit && hit.year) || '',
+      lat: field.latitude ?? field.lat ?? null,
+      lng: field.longitude ?? field.lng ?? null,
+      address: field.location || field.address || '',
+      crossroads: field.crossroads || '',
+      landownerName: field.landownerName || '',
+      landownerPhone: field.landownerPhone || '',
+      landownerAddress: field.landownerAddress || '',
+      active: true,
+    }
+    if (hit) Object.assign(hit, saved)
+    else {
+      next.push({
+        ...saved,
+        id: makeId(name),
+        pileScaleId: '',
+        routeMiles: null,
+        milesManual: '',
+        truckingCompanyId: '',
+        chopperId: '',
+      })
+    }
+  }
+  return next
+}
+
+function bookFieldsForGrower(book, growerId) {
+  return (book || []).filter((field) => field && field.growerId === growerId && field.active !== false && fieldNameKey(field.name))
+}
+
+function contractFieldsFromBook(book, growerId, idFor) {
+  const makeId = idFor || ((field, index) => `${field.id}-contract-${index}`)
+  return bookFieldsForGrower(book, growerId).map((field, index) => ({
+    id: makeId(field, index),
+    name: field.name,
+    location: field.address || '',
+    crossroads: field.crossroads || '',
+    latitude: field.lat ?? null,
+    longitude: field.lng ?? null,
+    acres: field.acres || '',
+    varieties: field.varieties || '',
+    landownerName: field.landownerName || '',
+    landownerPhone: field.landownerPhone || '',
+    landownerAddress: field.landownerAddress || '',
+    active: true,
+    savedFieldId: field.id,
+  }))
+}
+
 function invoiceFor(sale, loadIds) {
   const pickedIds = new Set(loadIds)
   const loads = (sale.loads || []).filter((load) => pickedIds.has(load.id))
@@ -561,6 +700,11 @@ module.exports = {
   groupBy,
   truckKey,
   truckGroups,
+  fieldNameKey,
+  lineMiles,
+  rememberFields,
+  bookFieldsForGrower,
+  contractFieldsFromBook,
   settlementFor,
   settlementParties,
   netFromWeights,

@@ -484,6 +484,9 @@ const HmcFiguring = (function () {
       ...hmc,
       labourDetail: { ...hmc.labourDetail, roles: silageRoles() },
       chopping: { basis: 'adjusted_ton', rate: 0 },
+      swathing: { basis: 'adjusted_ton', rate: 0 },
+      merging: { basis: 'adjusted_ton', rate: 0 },
+      extras: [],
       trucking: {
         mode: 'adjusted_ton_miles',
         flatPerLoad: 0,
@@ -508,10 +511,10 @@ const HmcFiguring = (function () {
       program.loaderGrindRoller = blankBucket()
     }
     const choppingBases = ['adjusted_ton', 'straight_ton', 'acre']
-    program.chopping = {
-      basis: choppingBases.includes(src.chopping?.basis) ? src.chopping.basis : 'adjusted_ton',
-      rate: num(src.chopping?.rate),
-    }
+    program.chopping = fieldService(src.chopping, choppingBases)
+    program.swathing = fieldService(src.swathing, choppingBases)
+    program.merging = fieldService(src.merging, choppingBases)
+    program.extras = (Array.isArray(src.extras) ? src.extras : []).map(normalizeExtra)
     const truckModes = ['flat_load', 'adjusted_ton_miles', 'straight_ton_miles']
     program.trucking = {
       mode: truckModes.includes(src.trucking?.mode) ? src.trucking.mode : 'adjusted_ton_miles',
@@ -526,6 +529,35 @@ const HmcFiguring = (function () {
       rate: num(src.fuelSurcharge?.rate),
     }
     return program
+  }
+
+  const EXTRA_METHODS = [
+    'adjusted_ton',
+    'straight_ton',
+    'acre',
+    'flat_load',
+    'adjusted_ton_miles',
+    'straight_ton_miles',
+    'mile',
+    'percent_trucking',
+  ]
+
+  function fieldService(src, bases) {
+    return {
+      basis: bases.includes(src?.basis) ? src.basis : 'adjusted_ton',
+      rate: num(src?.rate),
+    }
+  }
+
+  function normalizeExtra(row, index) {
+    const source = row || {}
+    return {
+      id: String(source.id || `extra-${index}`),
+      name: String(source.name || '').trim(),
+      method: EXTRA_METHODS.includes(source.method) ? source.method : 'adjusted_ton',
+      rate: num(source.rate),
+      perMile: num(source.perMile),
+    }
   }
 
   function choppingCost(config, metrics) {
@@ -543,6 +575,18 @@ const HmcFiguring = (function () {
       return money(num(metrics.straightTons) * num(config.straightTonRate) + miles * num(config.perMile))
     }
     return money(config.flatPerLoad)
+  }
+
+  function extraCost(row, metrics, trucking) {
+    const tons = metrics || {}
+    if (row.method === 'straight_ton') return money(num(tons.straightTons) * num(row.rate))
+    if (row.method === 'acre') return money(num(tons.acres) * num(row.rate))
+    if (row.method === 'flat_load') return money(row.rate)
+    if (row.method === 'mile') return money(num(tons.miles) * num(row.rate))
+    if (row.method === 'percent_trucking') return money((num(trucking) * num(row.rate)) / 100)
+    if (row.method === 'adjusted_ton_miles') return money(num(tons.adjustedTons) * num(row.rate) + num(tons.miles) * num(row.perMile))
+    if (row.method === 'straight_ton_miles') return money(num(tons.straightTons) * num(row.rate) + num(tons.miles) * num(row.perMile))
+    return money(num(tons.adjustedTons) * num(row.rate))
   }
 
   function fuelCost(config, metrics, trucking) {
@@ -582,17 +626,30 @@ const HmcFiguring = (function () {
     const inoculant = money(adjusted * hmc.inoculantPerTon)
     const labour = money(adjusted * hmc.labourPerTon)
     const chopping = choppingCost(config.chopping, metrics || {})
+    const swathing = choppingCost(config.swathing, metrics || {})
+    const merging = choppingCost(config.merging, metrics || {})
     const trucking = truckingCost(config.trucking, metrics || {})
     const fuelSurcharge = fuelCost(config.fuelSurcharge, metrics || {}, trucking)
+    const extras = (config.extras || []).map((row) => ({
+      id: row.id,
+      name: row.name || 'Other',
+      method: row.method,
+      amount: extraCost(row, metrics || {}, trucking),
+    }))
+    const other = money(extras.reduce((sum, row) => sum + row.amount, 0))
     return {
       packing,
       chopping,
+      swathing,
+      merging,
       trucking,
       cover,
       inoculant,
       labour,
       fuelSurcharge,
-      total: money(packing + chopping + trucking + cover + inoculant + labour + fuelSurcharge),
+      extras,
+      other,
+      total: money(packing + chopping + swathing + merging + trucking + cover + inoculant + labour + fuelSurcharge + other),
       rates: hmc,
     }
   }
@@ -948,6 +1005,8 @@ const HmcFiguring = (function () {
     defaultSilageProgram,
     normalizeProgram,
     calculateSilagePgcil,
+    EXTRA_METHODS,
+    extraCost,
     contractRule,
     payTonsFor,
     moistureStop,

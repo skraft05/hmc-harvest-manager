@@ -256,6 +256,51 @@ test('hauler settlement and load sheets section each truck', async () => {
   assert.equal(truckSheet.includes('Truck 40'), false)
 })
 
+test('alfalfa swathing and merging and an other piece price the loads', () => {
+  const fields = [{ id: 'f1', name: 'North', acres: 10, year: '2026', milesManual: 4 }]
+  const out = M.presentHarvest({
+    commodity: 'alfalfa_silage',
+    harvest: harvest([load('1', 'North', 30, 40), load('2', 'North', 20, 40), load('3', 'North', 10, 40)]),
+    program: program({
+      chopping: { basis: 'acre', rate: 7 },
+      swathing: { basis: 'acre', rate: 55 },
+      merging: { basis: 'straight_ton', rate: 1 },
+      extras: [
+        { id: 'bag', name: 'Bagging', method: 'acre', rate: 3, perMile: 0 },
+        { id: 'flat', name: 'Wait', method: 'flat_load', rate: 25, perMile: 0 },
+      ],
+      trucking: { mode: 'flat_load', flatPerLoad: 100, adjustedTonRate: 0, straightTonRate: 0, perMile: 0 },
+      fuelSurcharge: { basis: 'none', rate: 0 },
+    }),
+    pricing: M.defaultPricing('alfalfa_silage'),
+    fields,
+  })
+  const totals = M.summarize(out.lines)
+  assert.equal(totals.chopping, 70)
+  assert.equal(totals.swathing, 550)
+  assert.equal(totals.merging, 60)
+  assert.equal(totals.other, 105)
+  assert.equal(out.lines[0].pgcil.merging, 30)
+  assert.equal(out.lines[2].pgcil.merging, 10)
+  assert.equal(
+    totals.pgcil,
+    Math.round(
+      (totals.packing + totals.cover + totals.inoculant + totals.labour + totals.chopping + totals.swathing + totals.merging + totals.trucking + totals.fuelSurcharge + totals.other) * 100,
+    ) / 100,
+  )
+  assert.equal(M.settlementFor('chopper', out.lines[0].chopperId, out.lines).net, 70)
+
+  const corn = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('9', 'A Farm', 10, 30)]),
+    program: program({ extras: [{ id: 'fee', name: 'Scale fee', method: 'flat_load', rate: 15, perMile: 0 }] }),
+    pricing: M.defaultPricing('corn_silage'),
+  })
+  assert.equal(corn.lines[0].pgcil.other, 15)
+  assert.equal(corn.lines[0].pgcil.swathing, 0)
+  assert.equal(M.summarize(corn.lines).other, 15)
+})
+
 test('bills of lading use scale weights and invoices total the picked loads', () => {
   const sale = {
     pricePerTon: 60,
