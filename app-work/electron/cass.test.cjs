@@ -97,6 +97,25 @@ test('over-cap loads stay paid and hold only takes the grower off the check', ()
   assert.ok(second.pgcil.chopping > 0)
 })
 
+test('2026 corn silage uses the 80 mile deduct and the $0.50 information premium', () => {
+  const fields = [{ id: 'f1', name: 'Far Field', acres: 10, year: '2026', milesManual: 100 }]
+  const pricing = M.defaultPricing('corn_silage')
+  assert.equal(pricing.includedMiles, 80)
+  assert.equal(pricing.extraMileDeductPerTon, 0.15)
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'Far Field', 20, 30)]),
+    program: program(),
+    pricing: { ...pricing, growerPerPayTon: 40 },
+    fields,
+    contracts: [{ id: 'c1', commodity: 'corn_silage', growerId: 'g1', active: true, pricePerPayTon: 40, infoPremiumAddon: true, scaleNames: 'Far Field', harvestYear: '2026' }],
+    growers: [{ id: 'g1', name: 'Far Field' }],
+  })
+  const line = out.lines[0]
+  assert.equal(line.mileageDeduct, Math.round(20 * 20 * 0.15 * 100) / 100)
+  assert.equal(line.growerPrice, 40.5)
+})
+
 test('small grains deduct comes off the grower check past 80 miles', () => {
   const fields = [{ id: 'f1', name: 'Far Field', acres: 10, year: '2026', milesManual: 100 }]
   const pricing = { ...M.defaultPricing('small_grains_silage'), growerPerPayTon: 80 }

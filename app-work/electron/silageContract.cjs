@@ -2,9 +2,11 @@
  * Pay and refusal rules taken from the Kraft silage Word contracts.
  * Quality targets on the harvest profiles are separate from these pay bases.
  *
- * Corn silage (2025 form) and sorghum (2026): $/ton standing at 30% dry matter.
+ * Corn silage (2026) and sorghum (2026): $/ton standing at 30% dry matter.
  * The form says refuse when moisture is over 68%. That cap is a harvest stop.
  * The load is still paid from the lab-adjusted tons.
+ * Corn silage also deducts $.15/ton/mile after 80 miles from the KFD yard,
+ * and adds $0.50/ton when the Information Premium CS Form is returned.
  *
  * Alfalfa haylage and small grains cereal silage (2026): priced from dry hay
  * at 12% moisture (88% DM). The form says refuse when moisture is higher than
@@ -32,13 +34,13 @@ const SILAGE_CONTRACTS = {
   corn_silage: {
     profileId: 'corn_silage',
     label: 'Corn Silage',
-    contractYear: 2025,
+    contractYear: 2026,
     maxMoisturePct: 68,
     pricing: 'standing_dm',
     payTargetDmPct: 30,
     hayMoisturePct: null,
-    includedMiles: null,
-    extraMileDeductPerTon: null,
+    includedMiles: 80,
+    extraMileDeductPerTon: 0.15,
   },
   small_grains_silage: {
     profileId: 'small_grains_silage',

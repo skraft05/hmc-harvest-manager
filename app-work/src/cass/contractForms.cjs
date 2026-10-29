@@ -16,7 +16,7 @@ const BODIES = {
 }
 
 const TEMPLATE_FILES = {
-  corn_silage: '2025_Corn_Silage_Contract.docx',
+  corn_silage: '2026_Corn_Silage_Contract.docx',
   sorghum_silage: '2026_Sorghum_Silage_Contract.docx',
   alfalfa_silage: '2026_Alfalfa_Haylage_Contract.docx',
   small_grains_silage: '2026_Small_Grains_Cereal_Silage_Contract.docx',
@@ -27,10 +27,31 @@ const PAYOUT_OPTIONS = {
   corn_silage: [
     {
       id: 'days_30',
-      label: '30 days from the last day of harvest',
+      label: '30 days after harvest completion',
       due: '',
       locked: false,
-      contractText: 'final settlement will not be made before 30 days from the last day of harvest',
+      contractText: '30 days after harvest completion',
+    },
+    {
+      id: 'dec_2026',
+      label: 'December 10th, 2026',
+      due: '2026-12-10',
+      locked: true,
+      contractText: 'December 10th, 2026',
+    },
+    {
+      id: 'jan_2027',
+      label: 'January 10th, 2027',
+      due: '2027-01-10',
+      locked: true,
+      contractText: 'January 10th, 2027',
+    },
+    {
+      id: 'feb_2027',
+      label: 'February 10th, 2027',
+      due: '2027-02-10',
+      locked: true,
+      contractText: 'February 10th, 2027',
     },
   ],
   sorghum_silage: [
@@ -166,7 +187,7 @@ function blankTranche(commodity) {
 }
 
 function blankSilageContract(growerId, commodity, count, id) {
-  const year = commodity === 'corn_silage' ? '2025' : String(new Date().getFullYear())
+  const year = '2026'
   return {
     id: id || `sc_${Math.random().toString(36).slice(2, 10)}`,
     growerId,
@@ -190,6 +211,7 @@ function blankSilageContract(growerId, commodity, count, id) {
     specialRecitals: '',
     contractAdditions: '',
     notes: '',
+    infoPremiumAddon: false,
     active: true,
   }
 }

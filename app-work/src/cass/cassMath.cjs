@@ -48,8 +48,8 @@ function defaultPricing(commodity) {
     growerPerPayTon: 0,
     payTargetDmPct: rule.payTargetDmPct || 30,
     maxMoisturePct: rule.maxMoisturePct || 68,
-    includedMiles: commodity === 'small_grains_silage' ? 80 : 0,
-    extraMileDeductPerTon: commodity === 'small_grains_silage' ? 0.15 : 0,
+    includedMiles: commodity === 'small_grains_silage' || commodity === 'corn_silage' ? 80 : 0,
+    extraMileDeductPerTon: commodity === 'small_grains_silage' || commodity === 'corn_silage' ? 0.15 : 0,
     defaultChopperId: '',
     defaultTruckingCompanyId: '',
   }
@@ -62,8 +62,8 @@ function normalizePricing(commodity, input) {
     growerPerPayTon: num(src.growerPerPayTon ?? base.growerPerPayTon),
     payTargetDmPct: num(src.payTargetDmPct) > 0 ? num(src.payTargetDmPct) : base.payTargetDmPct,
     maxMoisturePct: num(src.maxMoisturePct) > 0 ? num(src.maxMoisturePct) : base.maxMoisturePct,
-    includedMiles: src.includedMiles == null ? base.includedMiles : num(src.includedMiles),
-    extraMileDeductPerTon: src.extraMileDeductPerTon == null ? base.extraMileDeductPerTon : num(src.extraMileDeductPerTon),
+    includedMiles: src.includedMiles == null || (commodity === 'corn_silage' && num(src.includedMiles) === 0 && num(src.extraMileDeductPerTon) === 0) ? base.includedMiles : num(src.includedMiles),
+    extraMileDeductPerTon: src.extraMileDeductPerTon == null || (commodity === 'corn_silage' && num(src.includedMiles) === 0 && num(src.extraMileDeductPerTon) === 0) ? base.extraMileDeductPerTon : num(src.extraMileDeductPerTon),
     defaultChopperId: String(src.defaultChopperId || ''),
     defaultTruckingCompanyId: String(src.defaultTruckingCompanyId || ''),
   }
@@ -215,7 +215,8 @@ function presentHarvest(ctx) {
     const contract = assigned.contractId
       ? (ctx.contracts || []).find((c) => c.id === assigned.contractId) || null
       : contractFor(line, ctx.contracts, ctx.growers, commodity)
-    const price = contract && num(contract.pricePerPayTon) > 0 ? num(contract.pricePerPayTon) : pricing.growerPerPayTon
+    let price = contract && num(contract.pricePerPayTon) > 0 ? num(contract.pricePerPayTon) : pricing.growerPerPayTon
+    if (price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage') price += 0.5
     const growerGross = line.payTons != null && price > 0 ? money(line.payTons * price) : null
     const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing) : 0
     const growerAmount = growerGross == null ? null : money(growerGross - deduct)
