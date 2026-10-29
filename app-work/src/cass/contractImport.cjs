@@ -58,8 +58,33 @@ function varietyValue(text) {
 }
 
 function checked(text, label) {
-  const mark = '(?:☑|☒|✓|\\[x\\]|\\[X\\])'
+  const mark = '(?:☑|☒|✓|✔|\\[\\s*[xX]\\s*\\]|[xX]\\s*\\))'
   return new RegExp(`${mark}\\s*${label}|${label}\\s*${mark}`).test(text)
+}
+
+/** A person written in letters. A misread handwriting token such as "Ye Hh 3:44" is left blank. */
+function personName(value) {
+  const text = clean(value)
+  if (!/^[A-Za-z][A-Za-z .'\-]{1,60}$/.test(text)) return ''
+  const words = text.split(/\s+/).filter((word) => /[A-Za-z]{2}/.test(word))
+  if (!words.length) return ''
+  return text
+}
+
+/** A phone with a full 10-digit number. A partial misread is left blank. */
+function phoneNumber(value) {
+  const text = clean(value)
+  const digits = text.replace(/\D/g, '')
+  if (digits.length < 10 || digits.length > 11) return ''
+  return text
+}
+
+/** A line that is still readable. Odd symbols from a bad handwriting read are left blank. */
+function plainLine(value) {
+  const text = clean(value)
+  const odd = text.match(/[^A-Za-z0-9 .,#/&()\-':]/g) || []
+  if (odd.length > 1) return ''
+  return text
 }
 
 function parseContractText(text) {
@@ -71,32 +96,34 @@ function parseContractText(text) {
   let contractDate = ''
   if (date && months[date[2].toLowerCase()]) {
     contractDate = `${date[3]}-${months[date[2].toLowerCase()]}-${String(date[1]).padStart(2, '0')}`
-  } else notes.push('Could not find the contract date — enter it on the form.')
-  const growerName = named(flat, /Between\s+([^,(]{2,80}?)\s*,\s*(?:\(|“|"|Grower\b)/i) || named(flat, /Grower Name:\s*([A-Za-z0-9][^:\n]{1,80}?)(?:\s+Primary County|\s+Total Acres|$)/i)
-  if (!growerName) notes.push('Could not find the grower name — enter it on the form.')
+  } else if (/this\s+\S+\s+day of\s+\S+/i.test(flat)) notes.push('Could not read the handwritten date exactly — enter it on the form.')
+  else notes.push('Could not find the contract date — enter it on the form.')
+  const growerName = personName(named(flat, /Between\s+([^,(]{2,80}?)\s*,\s*(?:\(|“|"|Grower\b)/i)) || personName(named(flat, /Grower Name:\s*([A-Za-z0-9][^:\n]{1,80}?)(?:\s+Primary County|\s+Total Acres|$)/i))
+  if (!growerName && /Between\s+\S+/i.test(flat)) notes.push('Could not read the handwritten grower name exactly — type it on the form.')
+  else if (!growerName) notes.push('Could not find the grower name — enter it on the form.')
   const priceText = grab(flat, /Pricing:\s*\$\s*([0-9]+(?:\.[0-9]+)?)\s*\/\s*ton/i) || grab(flat, /Agreed dry (?:hay|Cereal hay) base Price:\s*\$\s*([0-9]+(?:\.[0-9]+)?)/i)
   const price = priceText ? Number(priceText) : 0
   if (!price) notes.push('Could not find the price — enter it on the form.')
   const acresText = grab(flat, /Number of Acres Contracted:\s*([0-9]+(?:\.[0-9]+)?)/i) || grab(flat, /Corn Acres:\s*([0-9]+(?:\.[0-9]+)?)/i)
   const acres = acresText ? Number(acresText) : 0
   if (!acres) notes.push('Could not find the acres — enter them on the form.')
-  const fieldLocation = lineValue(source, 'Field location\\(s\\)[^:\\n]*:')
+  const fieldLocation = plainLine(lineValue(source, 'Field location\\(s\\)[^:\\n]*:'))
   const varieties = varietyValue(source)
   const yearPlanted = grab(source, /Year Planted:\s*(\d{4})/i)
-  const crop = clean(lineValue(source, 'Crop Planted:').split(/Varieties/i)[0])
+  const crop = plainLine(lineValue(source, 'Crop Planted:').split(/Varieties/i)[0])
   const plantedSeason = /Spring or Fall Planted:\s*Fall/i.test(flat) ? 'Fall' : /Spring or Fall Planted:\s*Spring/i.test(flat) ? 'Spring' : ''
   const lienHolder = grab(flat, /Grower’s Lien holder\/Lender:?\s*([^:]{2,80}?)(?:\s+Telephone|$)/i)
-  const lienHolderPhone = grab(flat, /Lien holder\/Lender:?\s*[^:]*Telephone number:\s*([0-9() .\-]{7,})/i)
-  const lienHolderAddress = lineValue(source, 'Lien holder\\/Lender Address:')
-  const contactName = grab(flat, /Grower Contact:?\s*([^:]{2,80}?)(?:\s+Telephone|$)/i)
-  const phone = grab(flat, /Grower Contact:?\s*[^:]*Telephone number:\s*([0-9() .\-]{7,})/i)
-  const address = lineValue(source, 'Grower Address:')
+  const lienHolderPhone = phoneNumber(grab(flat, /Lien holder\/Lender:?\s*[^:]*Telephone number:\s*([0-9() .\-]{7,})/i))
+  const lienHolderAddress = plainLine(lineValue(source, 'Lien holder\\/Lender Address:'))
+  const contactName = personName(grab(flat, /Grower Contact:?\s*([^:]{2,80}?)(?:\s+Telephone|$)/i))
+  const phone = phoneNumber(grab(flat, /Grower Contact:?\s*[^:]*Telephone number:\s*([0-9() .\-]{7,})/i))
+  const address = plainLine(lineValue(source, 'Grower Address:'))
   const landownerSplit = /Landowner Split:\s*☑\s*Yes/i.test(flat)
-  const landownerName = grab(flat, /Landowner Contact:\s*([^:]{2,80}?)(?:\s+Telephone|$)/i)
-  const landownerPhone = grab(flat, /Landowner Contact:\s*[^:]*Telephone number:\s*([0-9() .\-]{7,})/i)
-  const landownerAddress = lineValue(source, 'Landowner Address:?')
+  const landownerName = personName(grab(flat, /Landowner Contact:\s*([^:]{2,80}?)(?:\s+Telephone|$)/i))
+  const landownerPhone = phoneNumber(grab(flat, /Landowner Contact:\s*[^:]*Telephone number:\s*([0-9() .\-]{7,})/i))
+  const landownerAddress = plainLine(lineValue(source, 'Landowner Address:?'))
   const payouts = []
-  const mark = '(?:☑|☒|✓|\\[x\\]|\\[X\\])'
+  const mark = '(?:☑|☒|✓|✔|\\[\\s*[xX]\\s*\\]|[xX]\\s*\\))'
   if (new RegExp(`30 days after harvest completion\\s*${mark}`).test(flat)) payouts.push('days_30')
   if (new RegExp(`December 10th, 2026,\\s*${mark}`).test(flat)) payouts.push('dec_2026')
   if (new RegExp(`January 10th, 2027,\\s*${mark}`).test(flat)) payouts.push('jan_2027')

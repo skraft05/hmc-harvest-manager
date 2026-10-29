@@ -405,7 +405,7 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
       {scan?.rawText ? (
         <details style={{ marginTop: 12 }}>
           <summary className="muted">Show extracted text</summary>
-          <pre className="cass-example">{scan.rawText.slice(0, 4000)}</pre>
+          <pre className="cass-example">{scan.rawText}</pre>
         </details>
       ) : null}
     </section>

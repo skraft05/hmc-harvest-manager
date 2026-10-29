@@ -287,25 +287,26 @@ function imageFromStream(dict, bytes) {
   return image
 }
 
-function streamBytes(data, raw, from, body) {
-  const streamAt = body.search(/stream\r?\n/)
-  if (streamAt < 0) return null
-  const nl = body[streamAt + 6] === '\r' ? 8 : 7
-  const direct = /\/Length\s+(\d+)(?!\s+\d+\s+R)/.exec(body.slice(0, streamAt))
-  let size = direct ? Number(direct[1]) : 0
-  if (!size) {
-    const ref = /\/Length\s+(\d+)\s+\d+\s+R/.exec(body.slice(0, streamAt))
-    if (ref) {
-      const id = ref[1]
-      const marker = new RegExp(`${id}\\s+\\d+\\s+obj[\\s\\S]{0,40}?(\\d+)`)
-      const hit = marker.exec(raw)
-      if (hit) size = Number(hit[1])
-    }
-  }
-  if (!size || size > 20000000) return null
-  const abs = from + streamAt + nl
-  if (abs + size > data.length) return null
-  return data.subarray(abs, abs + size)
+/** Integer objects such as `5 0 obj 3276 endobj`, used when a scan stores the page size by reference. */
+function indirectInts(raw) {
+  const values = new Map()
+  const re = /(?:^|[\r\n])(\d+)\s+\d+\s+obj\s+(\d+)\s+endobj/g
+  let match
+  while ((match = re.exec(raw))) values.set(match[1], Number(match[2]))
+  return values
+}
+
+function directDict(dict, ints) {
+  return dict.replace(/\/(Width|Height|Length|BitsPerComponent)\s+(\d+)\s+\d+\s+R/g, (full, name, id) => {
+    const value = ints.get(id)
+    return value ? `/${name} ${value}` : full
+  })
+}
+
+function streamSkip(raw, at) {
+  if (raw.startsWith('stream\r\n', at)) return 8
+  if (raw.startsWith('stream\n', at) || raw.startsWith('stream\r', at)) return 7
+  return 0
 }
 
 function jpegFallbacks(data) {
@@ -325,34 +326,50 @@ function jpegFallbacks(data) {
   return found
 }
 
-/** Pictures big enough to be a contract page, in file order. */
+/**
+ * Pictures big enough to be a contract page, in file order.
+ * A scan stores each page as a JPEG whose size is a separate object, and the
+ * picture itself can contain the letters "endobj", so the page is taken from
+ * the image dictionary and its length rather than from the next endobj.
+ */
 function pdfPageImages(buffer) {
   const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)
   const raw = new TextDecoder('latin1').decode(data)
+  const ints = indirectInts(raw)
   const images = []
-  const marker = /(\d+)\s+\d+\s+obj/g
-  let found
-  while ((found = marker.exec(raw))) {
-    const from = found.index + found[0].length
-    const end = raw.indexOf('endobj', from)
-    if (end < 0) break
-    const body = raw.slice(from, end)
-    const streamAt = body.search(/stream\r?\n/)
-    const dict = streamAt >= 0 ? body.slice(0, streamAt) : body
-    if (!/\/Subtype\s*\/Image/.test(dict)) continue
-    const bytes = streamBytes(data, raw, from, body)
-    if (!bytes) continue
+  let from = 0
+  while (from < raw.length) {
+    const at = raw.indexOf('/Subtype', from)
+    if (at < 0) break
+    if (!/\/Subtype\s*\/Image\b/.test(raw.slice(at, at + 24))) {
+      from = at + 8
+      continue
+    }
+    const dictStart = raw.lastIndexOf('<<', at)
+    const streamAt = raw.indexOf('stream', at)
+    if (dictStart < 0 || streamAt < 0 || streamAt - dictStart > 1200) {
+      from = at + 8
+      continue
+    }
+    const skip = streamSkip(raw, streamAt)
+    const dict = directDict(raw.slice(dictStart, streamAt), ints)
+    const length = numName(dict, 'Length')
+    const abs = streamAt + skip
+    if (!skip || !length || length > 20000000 || abs + length > data.length) {
+      from = at + 8
+      continue
+    }
     try {
-      const image = imageFromStream(dict, bytes)
+      const image = imageFromStream(dict, data.subarray(abs, abs + length))
       if (image?.bytes?.length) images.push(image)
     } catch {
       /* one bad picture should not hide the rest of the contract */
     }
+    from = abs + length
   }
   const pages = images.length ? images : jpegFallbacks(data)
-  const big = pages.filter((image) => !image.width || Math.min(image.width, image.height) >= 400)
-  const chosen = (big.length ? big : pages).slice(0, 6)
-  return chosen
+  const big = pages.filter((image) => !image.width || !image.height || Math.min(image.width, image.height) >= 400)
+  return (big.length ? big : pages).slice(0, 8)
 }
 
 module.exports = { pdfPageImages, encodePng }

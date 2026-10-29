@@ -147,6 +147,17 @@ test('the information premium CS form PDF and a filled copy extract the add-on',
   assert.equal(filled.fields[0].longitude, -103.812)
 })
 
+test('a checked January payout written as X is kept, and a misread name is not', () => {
+  const parsed = parseContractText('Between Ye Hh 3:44 (“Grower”)\nPricing: $37 / ton, standing at 30% dry matter\nNumber of Acres Contracted: 384\nPreferred Payment Date: (30 days after harvest completion [J ) (December 10th, 2026, [J) (January 10th, 2027, X) (February 10,2027 J)\nGrower Contact: clin 4 Telephone number: 920 28 133')
+  assert.equal(parsed.price, 37)
+  assert.equal(parsed.acres, 384)
+  assert.deepEqual(parsed.payouts, ['jan_2027'])
+  assert.equal(parsed.growerName, '')
+  assert.equal(parsed.contactName, '')
+  assert.equal(parsed.phone, '')
+  assert.match(parsed.notes.join(' '), /handwritten grower name/)
+})
+
 test('a printer scan of a corn contract is read from the page picture', async () => {
   const { pdfPageImages } = require('../src/cass/pdfImages.cjs')
   const { readScannedPdf, closeScanner } = require('./scanContract.cjs')
@@ -163,6 +174,38 @@ test('a printer scan of a corn contract is read from the page picture', async ()
     assert.equal(parsed.growerName, 'Bernie Hoogland')
     assert.equal(parsed.price, 42)
     assert.equal(parsed.acres, 90)
+  } finally {
+    await closeScanner()
+  }
+})
+
+test('a two-page printer scan is read all the way through, including Exhibit A', async () => {
+  const { pdfPageImages } = require('../src/cass/pdfImages.cjs')
+  const { readScannedPdf, closeScanner } = require('./scanContract.cjs')
+  const file = path.join(__dirname, 'fixtures', 'keith-bath-2026-scan.pdf')
+  const bytes = fs.readFileSync(file)
+  const images = pdfPageImages(bytes)
+  assert.equal(images.length, 2)
+  assert.equal(images[0].mime, 'image/jpeg')
+  assert.equal(images[1].mime, 'image/jpeg')
+  assert.equal(images[0].width, 2525)
+  assert.equal(images[0].height, 3276)
+  assert.ok(images[1].bytes.length > 500000)
+  try {
+    const scanned = await readScannedPdf(bytes)
+    assert.equal(scanned.ok, true, scanned.message)
+    assert.match(scanned.text, /4\(e\)/)
+    assert.match(scanned.text, /EXHIBIT A/i)
+    assert.ok(scanned.text.length > 5000)
+    const parsed = parseContractText(scanned.text)
+    assert.equal(parsed.price, 37)
+    assert.equal(parsed.acres, 384)
+    assert.deepEqual(parsed.payouts, ['jan_2027'])
+    if (parsed.contractDate) assert.equal(parsed.contractDate, '2026-03-02')
+    else assert.match(parsed.notes.join(' '), /date/i)
+    if (parsed.growerName) assert.equal(parsed.growerName, 'Keith Bath')
+    else assert.match(parsed.notes.join(' '), /grower/i)
+    if (parsed.phone) assert.equal(parsed.phone.replace(/\D/g, ''), '9707681331')
   } finally {
     await closeScanner()
   }
