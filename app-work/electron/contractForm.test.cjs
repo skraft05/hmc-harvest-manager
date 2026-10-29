@@ -206,6 +206,13 @@ test('a two-page printer scan is read all the way through, including Exhibit A',
     if (parsed.growerName) assert.equal(parsed.growerName, 'Keith Bath')
     else assert.match(parsed.notes.join(' '), /grower/i)
     if (parsed.phone) assert.equal(parsed.phone.replace(/\D/g, ''), '9707681331')
+    assert.ok(scanned.snippets.length >= 2, 'handwriting pictures')
+    assert.ok(scanned.snippets.some((shot) => /Between|day of/i.test(shot.title)))
+    assert.ok(scanned.snippets.some((shot) => /Acres|Contact|Address|Field location/i.test(shot.title)))
+    for (const shot of scanned.snippets) {
+      assert.match(shot.dataUrl, /^data:image\/png;base64,/)
+      assert.ok(shot.page === 1 || shot.page === 2)
+    }
   } finally {
     await closeScanner()
   }

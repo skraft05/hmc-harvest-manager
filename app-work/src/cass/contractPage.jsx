@@ -3,7 +3,7 @@ import { D } from './deps.js'
 import { updateCass, newId, useCass } from './store.js'
 import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
 import forms from './contractForms.cjs'
-import { parseContractText, fileToText } from './contractImport.cjs'
+import { parseContractText, fileToContract } from './contractImport.cjs'
 
 const OPS = {
   corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. Information Premium CS Form adds $0.50/ton standing at 30% dry matter when returned by April 15th, 2026.',
@@ -308,16 +308,19 @@ function PricingSection({ commodity, contract, patch }) {
 function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   const [reading, setReading] = R.useState(false)
   const [scan, setScan] = R.useState(null)
+  const [shots, setShots] = R.useState([])
   const [note, setNote] = R.useState('')
   const [paste, setPaste] = R.useState('')
   async function readFile(file) {
     if (!file) return
     setReading(true)
+    setShots([])
     setNote(/\.pdf$/i.test(file.name) || file.type === 'application/pdf' ? 'Reading the file. A scan from the printer takes a moment.' : '')
     try {
-      const text = await fileToText(file)
-      const parsed = parseContractText(text)
+      const loaded = await fileToContract(file)
+      const parsed = parseContractText(loaded.text)
       setScan(parsed)
+      setShots(loaded.snippets || [])
       setNote(parsed.notes.length ? `Read the file — check these: ${parsed.notes.join(' ')}` : 'Read the file. Review it, then apply.')
     } catch (error) {
       setNote(error instanceof Error ? error.message : 'Could not read that file.')
@@ -375,7 +378,7 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   return (
     <section className="panel panel-pad">
       <h2 className="section-title">Import signed / scanned contract</h2>
-      <p className="muted">Upload the contract as a Word file or a PDF, including a scan from the printer. Review what was read before it is applied. If the scan is too faint, paste the text below.</p>
+      <p className="muted">Upload the contract as a Word file or a PDF, including a scan from the printer. Printed words are copied onto the form. Handwritten blanks are shown as pictures, with the printed words still on the line, so you can type those in below.</p>
       <div className="btn-row">
         <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
           {reading ? 'Reading…' : 'Upload Word or PDF'}
@@ -402,6 +405,18 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
         Read pasted text
       </button>
       {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {shots.length ? (
+        <div className="scan-shots">
+          <h3 className="section-title">Handwritten parts</h3>
+          <p className="muted">Each picture is the handwritten blank and the printed words around it. Use it to type the name, date, phone, address, or field that was left blank. These stay up after you apply the printed values.</p>
+          {shots.map((shot, index) => (
+            <figure key={`${shot.page}-${index}`} className="scan-shot">
+              <figcaption>Page {shot.page}: {shot.title}</figcaption>
+              <img src={shot.dataUrl} alt={shot.title} />
+            </figure>
+          ))}
+        </div>
+      ) : null}
       {scan?.rawText ? (
         <details style={{ marginTop: 12 }}>
           <summary className="muted">Show extracted text</summary>
@@ -538,12 +553,12 @@ export function ContractPage({ commodity, lines }) {
                 </button>
               </div>
             </section>
+            <ImportSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <PartySection grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <ExhibitSection commodity={commodity} contract={contract} patch={patch} />
             <WriterSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <FieldsSection contract={contract} patch={patch} />
             <PricingSection commodity={commodity} contract={contract} patch={patch} />
-            <ImportSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <WordSection commodity={commodity} grower={grower} contract={contract} />
           </Fragment>
         ) : grower ? (
