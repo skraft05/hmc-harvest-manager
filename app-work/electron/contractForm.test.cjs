@@ -65,6 +65,25 @@ test('alfalfa and small grains keep every contract provision, including Exhibit 
   assert.equal(forms.dryHayPerLb(70), 0.03977)
   assert.equal(forms.wetTonFromDryHay(70, 36), 28.63)
   assert.match(forms.contractHtml('alfalfa_silage', { grower, contract: { cuttings: { first: true, second: false } } }), /☑1st/)
+  const cuttings = forms.contractHtml('alfalfa_silage', {
+    grower,
+    contract: {
+      cuttings: {
+        first: { on: true, acres: 120, price: 180 },
+        second: { on: true, acres: 80, price: 0 },
+        third: { on: true, acres: 40, price: 140 },
+        fourth: { on: false, acres: 10, price: 100 },
+      },
+    },
+  })
+  assert.match(cuttings, /☑1st/)
+  assert.match(cuttings, /☑2nd/)
+  assert.match(cuttings, /☑3rd/)
+  assert.match(cuttings, /☐4th/)
+  assert.match(cuttings, /1st cutting, 120 ac, \$180\.00 \/dry ton/)
+  assert.match(cuttings, /2nd cutting, 80 ac/)
+  assert.match(cuttings, /3rd cutting, 40 ac, \$140\.00 \/dry ton/)
+  assert.equal(cuttings.includes('4th cutting, 10 ac'), false)
   const corn = forms.contractHtml('corn_silage', {
     grower,
     contract: { pricePerPayTon: 55, acres: 80, contractDate: '2026-03-15', tranches: [{ option: 'jan_2027', percentOfTons: 1, payoutDueDate: '2027-01-10' }] },

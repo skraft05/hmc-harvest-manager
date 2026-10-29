@@ -1,6 +1,6 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { updateCass, newId, useCass } from './store.js'
+import { updateCass, newId, useCass, M } from './store.js'
 import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
 import forms from './contractForms.cjs'
 import { parseContractText, fileToContract } from './contractImport.cjs'
@@ -60,7 +60,13 @@ function PartySection({ grower, contract, patch, patchGrower }) {
 }
 
 function ExhibitSection({ commodity, contract, patch }) {
+  const cass = useCass()
   const acresOnFields = forms.fieldAcres(contract)
+  const pricing = commodity === 'alfalfa_silage' ? M.normalizePricing(commodity, cass.pricing[commodity]) : null
+  const cuttings = forms.contractCuttings(contract)
+  function setCutting(id, partial) {
+    patch({ cuttings: { ...cuttings, [id]: { ...cuttings[id], ...partial } } })
+  }
   return (
     <section className="panel panel-pad">
       <h2 className="section-title">Exhibit A — contracted acres</h2>
@@ -89,15 +95,29 @@ function ExhibitSection({ commodity, contract, patch }) {
         ) : null}
       </div>
       {commodity === 'alfalfa_silage' ? (
-        <div className="btn-row">
-          <label className="check-row">
-            <input type="checkbox" checked={Boolean(contract.cuttings?.first)} onChange={(event) => patch({ cuttings: { ...contract.cuttings, first: event.target.checked } })} />
-            1st cutting
-          </label>
-          <label className="check-row">
-            <input type="checkbox" checked={Boolean(contract.cuttings?.second)} onChange={(event) => patch({ cuttings: { ...contract.cuttings, second: event.target.checked } })} />
-            2nd cutting
-          </label>
+        <div style={{ marginTop: 12 }}>
+          <h3 className="section-title">Cuttings</h3>
+          <p className="muted">Select each cutting on this contract. Acres can differ by cutting. A price of 0 uses that cutting’s price from Pricing Rules, then the agreed dry hay price below.</p>
+          {forms.CUTTINGS.map((cutting) => {
+            const row = cuttings[cutting.id]
+            const rule = Number(pricing?.cuttings?.[cutting.id]) || 0
+            return (
+              <div key={cutting.id} className="field-grid cols-4" style={{ marginTop: 8 }}>
+                <label className="check-row">
+                  <input type="checkbox" checked={row.on} onChange={(event) => setCutting(cutting.id, { on: event.target.checked })} />
+                  {cutting.label}
+                </label>
+                <Num label="Acres this cutting" step="0.1" value={row.acres} onChange={(value) => setCutting(cutting.id, { acres: value })} />
+                <Num
+                  label="$ / dry ton"
+                  value={row.price}
+                  onChange={(value) => setCutting(cutting.id, { price: value })}
+                  hint={rule > 0 ? `Pricing rule ${fmtMoney(rule)} when this is 0.` : '0 uses the agreed dry hay price.'}
+                />
+              </div>
+            )
+          })}
+          <p className="muted cass-hint">Acres here cover the whole cutting. If one field is smaller on that cutting, put that field’s acres on the field below and harvest charges use the field.</p>
         </div>
       ) : null}
       {acresOnFields > 0 ? (
@@ -148,7 +168,7 @@ function WriterSection({ commodity, grower, contract, patch, patchGrower }) {
   )
 }
 
-function FieldsSection({ contract, patch }) {
+function FieldsSection({ commodity, contract, patch }) {
   const fields = contract.fields?.length ? contract.fields : [forms.blankField()]
   const MapView = D.FieldMap
   function setFields(next) {
@@ -179,6 +199,21 @@ function FieldsSection({ contract, patch }) {
             <Num label="Acres" step="0.1" value={field.acres} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, acres: value } : item)))} />
             <Text label="Varieties" value={field.varieties} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, varieties: value } : item)))} />
           </div>
+          {commodity === 'alfalfa_silage' ? (
+            <div className="field-grid cols-4" style={{ marginTop: 12 }}>
+              {forms.CUTTINGS.map((cutting) => (
+                <Num
+                  key={cutting.id}
+                  label={`${cutting.mark} cutting acres`}
+                  step="0.1"
+                  value={field.acresByCutting?.[cutting.id] ?? ''}
+                  onChange={(value) =>
+                    setFields(fields.map((item) => (item.id === field.id ? { ...item, acresByCutting: { ...(item.acresByCutting || {}), [cutting.id]: value } } : item)))
+                  }
+                />
+              ))}
+            </div>
+          ) : null}
           {index > 0 ? (
             <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={() => setFields(fields.filter((item) => item.id !== field.id))}>
               Remove field
@@ -355,7 +390,13 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
     if (scan.yearPlanted) next.yearPlanted = scan.yearPlanted
     if (scan.crop) next.crop = scan.crop
     if (scan.plantedSeason) next.plantedSeason = scan.plantedSeason
-    if (scan.cuttings?.first || scan.cuttings?.second) next.cuttings = scan.cuttings
+    if (scan.cuttings && forms.CUTTINGS.some((cutting) => scan.cuttings[cutting.id])) {
+      const current = forms.contractCuttings(contract)
+      next.cuttings = { ...current }
+      for (const cutting of forms.CUTTINGS) {
+        if (scan.cuttings[cutting.id]) next.cuttings[cutting.id] = { ...current[cutting.id], on: true }
+      }
+    }
     if (scan.fieldLocation) {
       const fields = contract.fields?.length ? contract.fields.map((field, index) => (index === 0 ? { ...field, location: scan.fieldLocation } : field)) : [{ ...forms.blankField(), location: scan.fieldLocation }]
       next.fields = fields
@@ -557,7 +598,7 @@ export function ContractPage({ commodity, lines }) {
             <PartySection grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <ExhibitSection commodity={commodity} contract={contract} patch={patch} />
             <WriterSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
-            <FieldsSection contract={contract} patch={patch} />
+            <FieldsSection commodity={commodity} contract={contract} patch={patch} />
             <PricingSection commodity={commodity} contract={contract} patch={patch} />
             <WordSection commodity={commodity} grower={grower} contract={contract} />
           </Fragment>

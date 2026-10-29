@@ -301,6 +301,68 @@ test('alfalfa swathing and merging and an other piece price the loads', () => {
   assert.equal(M.summarize(corn.lines).other, 15)
 })
 
+test('alfalfa cuttings keep their own price and acres', () => {
+  const fields = [{ id: 'f1', name: 'North', acres: 40, year: '2026' }]
+  const growers = [{ id: 'g1', name: 'North' }]
+  const contract = {
+    id: 'c1',
+    growerId: 'g1',
+    commodity: 'alfalfa_silage',
+    pricePerPayTon: 100,
+    scaleNames: 'North',
+    active: true,
+    cuttings: {
+      first: { on: true, acres: 40, price: 180 },
+      second: { on: true, acres: 25, price: '' },
+      third: { on: true, acres: 8, price: 0 },
+      fourth: { on: false, acres: 12, price: 175 },
+    },
+    fields: [{ name: 'North', acres: 40, acresByCutting: { first: 15 } }],
+  }
+  const pricing = {
+    ...M.defaultPricing('alfalfa_silage'),
+    growerPerPayTon: 90,
+    cuttings: { first: 200, second: 150, third: 160, fourth: 0 },
+  }
+  const out = M.presentHarvest({
+    commodity: 'alfalfa_silage',
+    harvest: harvest(
+      [load('1', 'North', 10, 40), load('2', 'North', 10, 40), load('3', 'North', 10, 40), load('4', 'North', 10, 40)],
+      { assign: { 1: { contractId: 'c1', cutting: 'first' }, 2: { contractId: 'c1', cutting: 'second' }, 3: { contractId: 'c1', cutting: 'third' }, 4: { contractId: 'c1' } } },
+    ),
+    program: program({ chopping: { basis: 'adjusted_ton', rate: 0 }, swathing: { basis: 'acre', rate: 10 } }),
+    pricing,
+    contracts: [contract],
+    growers,
+    fields,
+  })
+  assert.equal(out.lines[0].cutting, 'first')
+  assert.equal(out.lines[0].growerPrice, 180)
+  assert.equal(out.lines[1].cutting, 'second')
+  assert.equal(out.lines[1].growerPrice, 150)
+  assert.equal(out.lines[2].cutting, 'third')
+  assert.equal(out.lines[2].growerPrice, 160)
+  assert.equal(out.lines[3].cutting, '')
+  assert.equal(out.lines[3].growerPrice, 100)
+  const swath = (ticket) => out.lines.find((line) => line.ticketNumber === ticket).pgcil.swathing
+  assert.equal(swath('1'), 150)
+  assert.equal(swath('2'), 250)
+  assert.equal(swath('3'), 80)
+  assert.equal(swath('4'), 400)
+
+  const only = M.presentHarvest({
+    commodity: 'alfalfa_silage',
+    harvest: harvest([load('9', 'North', 10, 40)], { assign: { 9: { contractId: 'c1' } } }),
+    program: program(),
+    pricing,
+    contracts: [{ ...contract, cuttings: { first: true, second: false, third: { on: false }, fourth: { on: false } }, pricePerPayTon: 110, fields: [] }],
+    growers,
+    fields,
+  })
+  assert.equal(only.lines[0].cutting, 'first')
+  assert.equal(only.lines[0].growerPrice, 200)
+})
+
 test('bills of lading use scale weights and invoices total the picked loads', () => {
   const sale = {
     pricePerTon: 60,

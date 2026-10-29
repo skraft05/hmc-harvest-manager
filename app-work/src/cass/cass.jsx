@@ -103,7 +103,7 @@ export function CassScreen() {
         : [ticket]
       for (const id of tickets.length ? tickets : [ticket]) {
         const next = { ...(hv.assign[id] || {}) }
-        if (key === 'truckingCompanyId' && !value) delete next.truckingCompanyId
+        if ((key === 'truckingCompanyId' || key === 'cutting') && !value) delete next[key]
         else next[key] = value
         hv.assign[id] = next
       }
@@ -269,6 +269,7 @@ export function CassScreen() {
                 <th>Scale customer</th>
                 <th>Truck</th>
                 <th>Contract</th>
+                {alfalfa ? <th>Cutting</th> : null}
                 <th>Hauler</th>
                 <th>Chopper</th>
                 <th>Wet tons</th>
@@ -307,6 +308,18 @@ export function CassScreen() {
                       ))}
                     </select>
                   </td>
+                  {alfalfa ? (
+                    <td>
+                      <select value={line.cutting || ''} onChange={(e) => setAssign(line.ticketNumber, 'cutting', e.target.value)}>
+                        <option value="">—</option>
+                        {M.CUTTINGS.map((cutting) => (
+                          <option key={cutting.id} value={cutting.id}>
+                            {cutting.label}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  ) : null}
                   <td>
                     <select value={line.truckingCompanyId} onChange={(e) => setAssign(line.ticketNumber, 'truckingCompanyId', e.target.value)}>
                       <option value="">—</option>
@@ -368,6 +381,7 @@ export function CassScreen() {
         </div>
         <p className="muted cass-hint">
           Truck numbers come from the scale file. A hauler fills in from a Hauler column on that file, or from the trucking company that owns the truck number. Choosing a hauler on one load sets it for every load on that truck. The chopper and contract still follow the scale customer and the field defaults below.
+          {alfalfa ? ' On alfalfa, the cutting picks that cutting’s price and acres. If the contract has only one cutting selected, loads use it until you choose another.' : ''}
         </p>
       </section>
 

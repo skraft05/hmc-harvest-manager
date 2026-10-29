@@ -12,6 +12,7 @@
 'use strict'
 
 const F = require('../harvest-day/figuring.cjs')
+const forms = require('./contractForms.cjs')
 
 const COMMODITIES = [
   { id: 'hmc', label: 'High Moisture Corn', short: 'HMC', cass: false },
@@ -42,9 +43,15 @@ function money(value) {
   return Math.round(num(value) * 100) / 100
 }
 
+function cuttingPrices(src) {
+  const rows = {}
+  for (const cutting of forms.CUTTINGS) rows[cutting.id] = num(src?.cuttings?.[cutting.id])
+  return rows
+}
+
 function defaultPricing(commodity) {
   const rule = F.contractRule(commodity) || {}
-  return {
+  const pricing = {
     growerPerPayTon: 0,
     payTargetDmPct: rule.payTargetDmPct || 30,
     maxMoisturePct: rule.maxMoisturePct || 68,
@@ -53,12 +60,14 @@ function defaultPricing(commodity) {
     defaultChopperId: '',
     defaultTruckingCompanyId: '',
   }
+  if (commodity === 'alfalfa_silage') pricing.cuttings = cuttingPrices()
+  return pricing
 }
 
 function normalizePricing(commodity, input) {
   const base = defaultPricing(commodity)
   const src = input || {}
-  return {
+  const pricing = {
     growerPerPayTon: num(src.growerPerPayTon ?? base.growerPerPayTon),
     payTargetDmPct: num(src.payTargetDmPct) > 0 ? num(src.payTargetDmPct) : base.payTargetDmPct,
     maxMoisturePct: num(src.maxMoisturePct) > 0 ? num(src.maxMoisturePct) : base.maxMoisturePct,
@@ -67,6 +76,37 @@ function normalizePricing(commodity, input) {
     defaultChopperId: String(src.defaultChopperId || ''),
     defaultTruckingCompanyId: String(src.defaultTruckingCompanyId || ''),
   }
+  if (commodity === 'alfalfa_silage') pricing.cuttings = cuttingPrices(src)
+  return pricing
+}
+
+function alfalfaCutting(assigned, contract) {
+  const chosen = String(assigned?.cutting || '')
+  if (forms.CUTTINGS.some((cutting) => cutting.id === chosen)) return chosen
+  const selected = forms.selectedCuttingIds(contract)
+  return selected.length === 1 ? selected[0] : ''
+}
+
+function growerRate(contract, pricing, cutting) {
+  if (cutting) {
+    const row = forms.cuttingRecord(contract?.cuttings?.[cutting])
+    if (num(row.price) > 0) return num(row.price)
+    if (num(pricing.cuttings?.[cutting]) > 0) return num(pricing.cuttings[cutting])
+  }
+  if (contract && num(contract.pricePerPayTon) > 0) return num(contract.pricePerPayTon)
+  return num(pricing.growerPerPayTon)
+}
+
+function acreBasis(cutting, field, contract, customer) {
+  if (!cutting) return { pool: '', acres: null }
+  const listed = (contract?.fields || []).filter((item) => num(item.acresByCutting?.[cutting]) > 0)
+  const named = listed.find((item) => F.namesMatch(item.name, field?.name) || F.namesMatch(item.name, customer))
+  const chosen = named || (listed.length === 1 ? listed[0] : null)
+  if (chosen) return { pool: 'field', acres: num(chosen.acresByCutting[cutting]) }
+  if (listed.length) return { pool: 'field', acres: null }
+  const contracted = num(forms.cuttingRecord(contract?.cuttings?.[cutting]).acres)
+  if (contracted > 0) return { pool: 'contract', acres: contracted }
+  return { pool: 'field', acres: null }
 }
 
 function yearOf(load) {
@@ -240,7 +280,9 @@ function presentHarvest(ctx) {
     const contract = assigned.contractId
       ? (ctx.contracts || []).find((c) => c.id === assigned.contractId) || null
       : contractFor(line, ctx.contracts, ctx.growers, commodity)
-    let price = contract && num(contract.pricePerPayTon) > 0 ? num(contract.pricePerPayTon) : pricing.growerPerPayTon
+    const cutting = commodity === 'alfalfa_silage' ? alfalfaCutting(assigned, contract) : ''
+    const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
+    let price = commodity === 'alfalfa_silage' ? growerRate(contract, pricing, cutting) : contract && num(contract.pricePerPayTon) > 0 ? num(contract.pricePerPayTon) : pricing.growerPerPayTon
     if (price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage') price += 0.5
     const growerGross = line.payTons != null && price > 0 ? money(line.payTons * price) : null
     const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing) : 0
@@ -263,6 +305,9 @@ function presentHarvest(ctx) {
       mileSource: mileage.source,
       destinationId: mileage.destinationId || '',
       destinationName: placeName(ctx.pileScales, mileage.destinationId),
+      cutting,
+      acrePool: basis.pool,
+      spreadAcres: basis.acres,
       contractId: contract ? contract.id : '',
       growerId: contract ? contract.growerId : growerIdByName(line.customer, ctx.growers),
       growerPrice: price,
@@ -290,20 +335,35 @@ function growerIdByName(customer, growers) {
  * An acre charge is the field's acres × rate, once. The per-load share is adjusted
  * so the cents on that field's loads add up to that total.
  */
+function acreGroupKey(line) {
+  if (line.acrePool === 'contract' && line.cutting) return `contract:${line.contractId || ''}|${line.cutting}`
+  if (line.cutting) return `field:${line.fieldId || ''}|${line.cutting}`
+  return `field:${line.fieldId || ''}`
+}
+
+function acreTargetFor(group, fields) {
+  const line = group[0]
+  if (line.acrePool === 'contract') return num(line.spreadAcres)
+  if (line.cutting && line.spreadAcres != null) return num(line.spreadAcres)
+  const field = fields.find((item) => item.id === line.fieldId)
+  return field ? num(field.acres) : 0
+}
+
 function spreadAcreCharge(lines, fields, rate, read, write) {
   const groups = new Map()
   for (const line of lines) {
-    const key = line.fieldId || ''
+    const key = acreGroupKey(line)
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(line)
   }
-  for (const [key, group] of groups) {
-    const field = fields.find((item) => item.id === key)
-    const target = field ? money(num(field.acres) * num(rate)) : 0
+  for (const group of groups.values()) {
+    const target = money(acreTargetFor(group, fields) * num(rate))
+    const tons = group.reduce((sum, line) => sum + num(line.payTons), 0)
     let running = 0
     group.forEach((line, index) => {
+      const share = tons > 0 ? target * (num(line.payTons) / tons) : group.length ? target / group.length : 0
       const current = read(line)
-      const amount = index === group.length - 1 ? money(target - running) : current
+      const amount = index === group.length - 1 ? money(target - running) : money(share)
       if (index !== group.length - 1) running += amount
       write(line, amount, money(amount - current))
     })
@@ -700,6 +760,7 @@ module.exports = {
   groupBy,
   truckKey,
   truckGroups,
+  CUTTINGS: forms.CUTTINGS,
   fieldNameKey,
   lineMiles,
   rememberFields,
