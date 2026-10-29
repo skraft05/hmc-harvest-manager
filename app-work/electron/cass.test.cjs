@@ -379,6 +379,19 @@ test('a delivery location sets the miles, and a grower field is remembered by na
   assert.equal(out.lines[0].mileSource, 'destination')
   assert.equal(out.lines[0].pgcil.trucking, Math.round(18.5 * 2 * 100) / 100)
 
+  const inherited = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('2', 'North', 20, 30)]),
+    program: program(),
+    pricing: M.defaultPricing('corn_silage'),
+    fields,
+    pileScales: [{ id: 'scale1', name: 'Main scale', kind: 'scale' }],
+  })
+  assert.equal(inherited.lines[0].fieldId, 'f1')
+  assert.equal(inherited.lines[0].destinationId, 'scale1')
+  assert.equal(inherited.lines[0].destinationName, 'Main scale')
+  assert.equal(inherited.lines[0].miles, 12)
+
   const book = M.rememberFields(
     [],
     'g1',

@@ -92,6 +92,7 @@ export function CassScreen() {
     if (filter === 'accepted') return line.contractStatus === 'accepted' && !line.holdGrower
     if (filter === 'unmatched') return line.contractStatus === 'unmatched'
     if (filter === 'nocontract') return !line.contractId
+    if (filter === 'unsure') return !line.fieldId || !line.destinationId
     return true
   })
 
@@ -341,6 +342,7 @@ export function CassScreen() {
               ['accepted', 'Paid'],
               ['unmatched', 'No sample'],
               ['nocontract', 'No contract'],
+              ['unsure', 'Unsure field / delivery'],
             ].map(([id, text]) => (
               <button key={id} type="button" className={`chip${filter === id ? ' is-active' : ''}`} onClick={() => setFilter(id)}>
                 {text}
@@ -363,6 +365,7 @@ export function CassScreen() {
           <div className="btn-row" style={{ marginTop: 0 }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces([...picked], placeId) }}>Assign selected</button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces(visible.map((line) => line.ticketNumber), placeId) }}>Assign all shown</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces(visible.filter((line) => !line.destinationId).map((line) => line.ticketNumber), placeId) }}>Assign unsure shown</button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeAssigned([...picked].length ? [...picked] : visible.map((line) => line.ticketNumber))}>Road miles</button>
           </div>
         </div>

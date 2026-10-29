@@ -645,7 +645,7 @@ function placeName(places, id) {
  */
 function lineMiles(load, fields, year, assigned, places) {
   const base = F.mileageForLoad(load, fields, year)
-  const destinationId = String(assigned?.destinationId || '').trim()
+  const destinationId = String(assigned?.destinationId || base.field?.pileScaleId || '').trim()
   if (!destinationId) return { ...base, destinationId: '' }
   const typed = assigned.destinationMiles
   if (typed !== '' && typed != null && Number.isFinite(Number(typed))) {
