@@ -565,6 +565,66 @@ function summarize(lines) {
   return totals
 }
 
+function statementRate(value, payTons, dmPounds) {
+  return {
+    total: value,
+    perPayTon: payTons > 0 ? value / payTons : null,
+    perDmPound: dmPounds > 0 ? value / dmPounds : null,
+  }
+}
+
+/**
+ * One commodity statement. Shrink is the extra cost of the feed that remains
+ * after the dairy feed-shrink percent. Interest runs from the first load
+ * through the statement date at the annual rate.
+ */
+function commodityStatement(lines, options = {}) {
+  const list = lines || []
+  const totals = summarize(list)
+  const growers = new Set(list.map((line) => String(line.growerId || line.customer || '').trim()).filter(Boolean))
+  const trucks = new Set(list.map((line) => truckKey(line.truckNumber)).filter(Boolean))
+  const dates = list.map((line) => String(line.arrivedAt || '').slice(0, 10)).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day)).sort()
+  const shrinkPercent = Math.min(40, Math.max(0, num(options.shrinkPercent)))
+  const annualInterestPercent = num(options.annualInterestPercent)
+  const dayCountBasis = Number(options.dayCountBasis) === 360 ? 360 : 365
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(options.asOf || '')) ? String(options.asOf) : new Date().toISOString().slice(0, 10)
+  const start = dates[0] || asOf
+  const interestDays = Math.max(0, Math.round((Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000))
+  const dmPounds = totals.avgDryMatterPct != null && totals.wetTons > 0 ? totals.wetTons * (totals.avgDryMatterPct / 100) * 2000 : null
+  const facility = money(totals.packing + totals.cover + totals.inoculant + totals.labour)
+  const trucking = money(totals.trucking + totals.fuelSurcharge)
+  const other = money(totals.swathing + totals.merging + totals.other)
+  const base = money(totals.growerTotal + totals.chopping + trucking + facility + other)
+  const shrink = shrinkPercent > 0 && shrinkPercent < 100 ? money((base * shrinkPercent) / (100 - shrinkPercent)) : 0
+  const interest = money((base + shrink) * (annualInterestPercent / 100) * (interestDays / dayCountBasis))
+  return {
+    loads: totals.loads,
+    days: totals.days,
+    growers: growers.size,
+    trucks: trucks.size,
+    wetTons: totals.wetTons,
+    payTons: totals.payTons,
+    avgMoisturePct: totals.avgMoisturePct,
+    avgDryMatterPct: totals.avgDryMatterPct,
+    dmPounds,
+    first: dates[0] || '',
+    last: dates[dates.length - 1] || '',
+    asOf,
+    shrinkPercent,
+    annualInterestPercent,
+    interestDays,
+    dayCountBasis,
+    grower: statementRate(money(totals.growerTotal), totals.payTons, dmPounds),
+    chopping: statementRate(money(totals.chopping), totals.payTons, dmPounds),
+    trucking: statementRate(trucking, totals.payTons, dmPounds),
+    pgcil: statementRate(facility, totals.payTons, dmPounds),
+    other: statementRate(other, totals.payTons, dmPounds),
+    shrink: statementRate(shrink, totals.payTons, dmPounds),
+    interest: statementRate(interest, totals.payTons, dmPounds),
+    allIn: statementRate(money(base + shrink + interest), totals.payTons, dmPounds),
+  }
+}
+
 function groupBy(lines, keyOf) {
   const groups = new Map()
   for (const line of lines || []) {
@@ -883,6 +943,7 @@ module.exports = {
   matchedLoads,
   presentHarvest,
   summarize,
+  commodityStatement,
   groupBy,
   truckKey,
   truckGroups,

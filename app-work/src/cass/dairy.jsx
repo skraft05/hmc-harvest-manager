@@ -1,17 +1,123 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, programFor, M } from './store.js'
-import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, fmtPct, Empty } from './ui.jsx'
+import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, fmtPct, Empty, useDocument } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
+import { commodityStatementSheet, statementFile } from './docs.js'
 
 function perTon(value, tons) {
   return tons > 0 ? value / tons : null
 }
 
+function statementOptions(settings) {
+  return {
+    shrinkPercent: settings?.feedShrinkPercent,
+    annualInterestPercent: settings?.interest?.annualRatePercent,
+    dayCountBasis: settings?.interest?.dayCountBasis,
+    asOf: new Date().toISOString().slice(0, 10),
+  }
+}
+
+function recipientEmail(company) {
+  const office = String(company?.paymentOfficeEmails || '')
+    .split(/[,;\s]+/)
+    .map((item) => item.trim())
+    .find((item) => item.includes('@'))
+  return office || String(company?.email || '').trim()
+}
+
+function fileName(title) {
+  return `${title.replace(/[^\w]+/g, '_')}.html`
+}
+
+function saveStatement(title, html) {
+  const blob = new Blob([html], { type: 'text/html' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName(title)
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+function StatementActions({ sheets, company, dairySettings }) {
+  const [docView, openDoc] = useDocument()
+  const [note, setNote] = R.useState('')
+  const ready = sheets.filter((sheet) => sheet.lines.length)
+  function bodyFor(list) {
+    return list
+      .map((sheet) =>
+        commodityStatementSheet({
+          commodity: sheet.commodity,
+          company,
+          statement: M.commodityStatement(sheet.lines, statementOptions(dairySettings)),
+        }),
+      )
+      .join('')
+  }
+  async function send(title, list) {
+    const to = recipientEmail(company)
+    const html = statementFile(title, bodyFor(list))
+    const desk = window.hmcDesktop
+    if (!to) {
+      saveStatement(title, html)
+      setNote('Saved the statement. Add a company email under Company & access to send it.')
+      return
+    }
+    if (!desk?.emailHtml) {
+      saveStatement(title, html)
+      setNote(`Saved the statement. Send it from the desktop app to ${to}.`)
+      return
+    }
+    const result = await desk.emailHtml({ to, subject: title, bodyText: `${title} is attached.`, html, filename: fileName(title) })
+    setNote(result?.message || `Opened a mail draft to ${to}.`)
+  }
+  if (!ready.length) return null
+  const together = [{ commodity: ready.length > 1 ? 'all' : ready[0].commodity, lines: ready.flatMap((sheet) => sheet.lines) }]
+  const togetherTitle = ready.length > 1 ? 'Commodity statement — all commodities' : `Commodity statement — ${M.commodityLabel(ready[0].commodity)}`
+  const separateTitle = 'Commodity statements'
+  return (
+    <section className="panel panel-pad cass-section">
+      <h2 className="section-title">Commodity statement</h2>
+      <p className="muted">Same sheet layout as a grower settlement. Shrink and interest use the feed shrink and annual interest rate from Dairy settings. Print saves a PDF, Save downloads the sheet, and Send opens a mail draft.</p>
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" onClick={() => openDoc(togetherTitle, bodyFor(together), 'settlement')}>
+          {ready.length > 1 ? 'Print all together' : 'Print statement'}
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={() => saveStatement(togetherTitle, statementFile(togetherTitle, bodyFor(together)))}>
+          {ready.length > 1 ? 'Save all together' : 'Save'}
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={() => void send(togetherTitle, together)}>
+          {ready.length > 1 ? 'Send all together' : 'Send'}
+        </button>
+        {ready.length > 1 ? (
+          <button type="button" className="btn btn-primary" onClick={() => openDoc(separateTitle, bodyFor(ready), 'settlement')}>
+            Print each commodity
+          </button>
+        ) : null}
+        {ready.length > 1 ? (
+          <button type="button" className="btn btn-secondary" onClick={() => saveStatement(separateTitle, statementFile(separateTitle, bodyFor(ready)))}>
+            Save each commodity
+          </button>
+        ) : null}
+        {ready.length > 1 ? (
+          <button type="button" className="btn btn-secondary" onClick={() => void send(separateTitle, ready)}>
+            Send each commodity
+          </button>
+        ) : null}
+      </div>
+      {note ? <p className="muted">{note}</p> : null}
+      {docView}
+    </section>
+  )
+}
+
 function CommodityAnalytics({ commodity }) {
   const { lines, program } = useHarvestLines(commodity)
   const growers = D.useStore((st) => st.growers)
+  const company = D.useStore((st) => st.companyProfile)
+  const dairySettings = D.useStore((st) => st.dairySettings)
   const t = M.summarize(lines)
   const byGrower = [...M.groupBy(lines, (l) => l.growerId || `?${l.customer}`).entries()]
     .map(([key, list]) => ({
@@ -42,6 +148,7 @@ function CommodityAnalytics({ commodity }) {
   if (!lines.length) return <Empty>No {M.commodityLabel(commodity).toLowerCase()} loads on CASS yet.</Empty>
   return (
     <Fragment>
+      <StatementActions sheets={[{ commodity, lines }]} company={company} dairySettings={dairySettings} />
       <Results
         cells={[
           ['Loads', String(t.loads)],
@@ -170,6 +277,8 @@ function AllAnalytics() {
   const s = useCass()
   const hmcLoads = D.useStore((st) => st.loads)
   const growers = D.useStore((st) => st.growers)
+  const company = D.useStore((st) => st.companyProfile)
+  const dairySettings = D.useStore((st) => st.dairySettings)
   const truckUnits = D.useStore((st) => st.truckUnits)
   const rows = R.useMemo(
     () =>
@@ -184,7 +293,7 @@ function AllAnalytics() {
           fields: s.fields,
           truckUnits,
         })
-        return { id, t: M.summarize(lines) }
+        return { id, lines, t: M.summarize(lines) }
       }),
     [s, growers, truckUnits],
   )
@@ -218,6 +327,7 @@ function AllAnalytics() {
           ['Silage all-in $', fmtMoney(cassTotals.allIn)],
         ]}
       />
+      <StatementActions sheets={rows.map((row) => ({ commodity: row.id, lines: row.lines }))} company={company} dairySettings={dairySettings} />
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Every commodity together</h2>
         <div className="dairy-table-scroll">

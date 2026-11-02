@@ -220,6 +220,72 @@ function totalsRow(label, lines, kind) {
   return `<tr><td colspan="4"><strong>${esc(label)}</strong></td><td class="n"><strong>${tons(totals.wetTons)}</strong></td><td></td><td class="n"><strong>${tons(totals.payTons)}</strong></td><td class="n">${tons(totals.miles, 1)}</td><td></td><td class="n"><strong>${usd(total)}</strong></td></tr>`
 }
 
+function usd4(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  return Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 })
+}
+
+/**
+ * Commodity statement in the same sheet layout as a grower settlement.
+ * @param {{ commodity: string, statement: object, company?: object }} opts
+ */
+export function commodityStatementSheet(opts) {
+  const statement = opts.statement
+  const company = opts.company || {}
+  const label = opts.commodity === 'all' ? 'All commodities' : M.commodityLabel(opts.commodity)
+  const year = String(statement.first || statement.asOf || new Date().toISOString()).slice(0, 4)
+  const moneyLine = (name, row) => pair(name, usd(row.total), '$ / pay ton', usd(row.perPayTon))
+  return `
+  <div class="sheet settlement-sheet">
+    <table class="xl-sheet">
+      <colgroup><col class="col-b"/><col class="col-c"/><col class="col-d"/><col class="col-e"/><col class="col-f"/><col class="col-g"/><col class="col-h"/></colgroup>
+      <tr class="r-title">${cell(esc(`${year} ${label} Commodity Statement`), { colspan: 7, className: 'title' })}</tr>
+      ${gap}
+      ${parties(company, { name: label, address: 'Dairy analytics', contactName: 'Commodity statement' })}
+      ${gap}
+      <tr>
+        ${cell(dateText(statement.asOf), { className: 'party left' })}
+        ${cell('', { colspan: 2 })}
+        ${spacer()}
+        ${cell('Commodity statement', { colspan: 3, className: 'banner' })}
+      </tr>
+      <tr>${cell(`Harvest ${esc(statement.first ? dateText(statement.first) : '—')} – ${esc(statement.last ? dateText(statement.last) : '—')}`, { colspan: 3, className: 'party left' })}${spacer()}${cell(esc(`Shrink ${statement.shrinkPercent}% · Interest ${statement.annualInterestPercent}% for ${statement.interestDays} days`), { colspan: 3, className: 'party left' })}</tr>
+      ${gap}
+      ${pair('Loads', String(statement.loads), 'Harvest days', String(statement.days), 'top')}
+      ${pair('Growers', String(statement.growers), 'Trucks', String(statement.trucks))}
+      ${pair('Delivered wet tons', tons(statement.wetTons), 'Pay tons', tons(statement.payTons))}
+      ${pair('Avg moisture', pct(statement.avgMoisturePct), 'DM pounds', statement.dmPounds == null ? '—' : Math.round(statement.dmPounds).toLocaleString('en-US'), 'bot')}
+      ${gap}
+      ${moneyLine('Grower $', statement.grower)}
+      ${moneyLine('Chopping $', statement.chopping)}
+      ${moneyLine('Trucking $', statement.trucking)}
+      ${moneyLine('PGCIL $', statement.pgcil)}
+      ${moneyLine('Other $', statement.other)}
+      ${moneyLine('Shrink $', statement.shrink)}
+      ${moneyLine('Interest $', statement.interest)}
+      ${pair('All-in $', `<strong>${usd(statement.allIn.total)}</strong>`, 'All-in $ / pay ton', `<strong>${usd(statement.allIn.perPayTon)}</strong>`, 'top')}
+      ${pair('$ / DM pound', `<strong>${usd4(statement.allIn.perDmPound)}</strong>`, 'Pay tons', tons(statement.payTons), 'bot')}
+    </table>
+    ${company.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
+  </div>`
+}
+
+export function statementFile(title, bodyHtml) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
+<style>
+  body { font-family: Calibri, Arial, sans-serif; color: #111; margin: 24px; }
+  .sheet { page-break-after: always; margin: 0 0 28px; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 4px 6px; vertical-align: top; }
+  .title { font-size: 16pt; font-weight: 700; text-align: center; }
+  .val { text-align: right; font-variant-numeric: tabular-nums; }
+  .party, .banner { font-weight: 700; }
+  .bl, .br, .bt, .bb { border-color: #222; }
+  .bl { border-left: 1px solid #222; } .br { border-right: 1px solid #222; }
+  .bt { border-top: 1px solid #222; } .bb { border-bottom: 1px solid #222; }
+</style></head><body>${bodyHtml}</body></html>`
+}
+
 export function loadSheet(opts) {
   const { kind, commodity, settlement: s, party } = opts
   const groups = kind === 'trucking' ? (s.trucks?.length ? s.trucks : M.truckGroups(s.lines)) : null
