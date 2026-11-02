@@ -570,6 +570,108 @@ test('a commodity statement keeps shrink, interest, and the dry-matter pound', (
   assert.match(docs.statementFile('Commodity statement', html), /<!DOCTYPE html>/)
 })
 
+test('high moisture corn joins each commodity statement and the one-sheet total', () => {
+  const settings = {
+    feedShrinkPercent: 10,
+    pgcil: { packingPerTon: 6, grindingPerTon: 5, coveringPerTon: 4, inoculantPerTon: 5.94, labourPerTon: 5, electricityPerTon: 0 },
+    interest: { annualRatePercent: 8.5, dayCountBasis: 365, pgcilStartMode: 'first_load', carryThroughDate: '' },
+    fees: { padDockPerLoad: 25, pullOutPerLoad: 0 },
+  }
+  const contract = {
+    id: 'corn-a',
+    growerId: 'bath',
+    tranches: [{ id: 't1', option: 'opt1', cmePrice: 4, basis: 0.2, percentOfTons: 1, payoutDueDate: '2026-12-10' }],
+  }
+  const other = {
+    id: 'corn-b',
+    growerId: 'bath',
+    tranches: [{ id: 't2', option: 'opt1', cmePrice: 9, basis: 0, percentOfTons: 1, payoutDueDate: '2026-12-10' }],
+  }
+  const load = {
+    id: 'load-1',
+    growerId: 'bath',
+    contractId: 'corn-a',
+    date: '2026-09-01',
+    deliveredTons: 20,
+    testedMoisture: 0.28,
+    testedBushelWeight: 56,
+    padDockApplied: true,
+    truckNumber: '12',
+  }
+  const statement = M.hmcCommodityStatement({
+    loads: [load],
+    contracts: [contract, other],
+    settings,
+    asOf: '2026-10-01',
+  })
+  assert.equal(statement.loads, 1)
+  assert.equal(statement.days, 1)
+  assert.equal(statement.growers, 1)
+  assert.equal(statement.trucks, 1)
+  assert.equal(statement.wetTons, 20)
+  assert.equal(statement.payTons, 17.5)
+  assert.equal(statement.avgMoisturePct, 28)
+  assert.equal(statement.dmPounds, 28800)
+  assert.equal(statement.chopping.total, 0)
+  assert.equal(statement.trucking.total, 0)
+  assert.equal(statement.other.total, 0)
+  assert.equal(statement.pgcil.total, 453.95)
+  assert.equal(statement.grower.total, 2624.68)
+  assert.equal(statement.shrink.total, 615.79)
+  assert.equal(statement.interest.total, 3.17)
+  assert.equal(statement.allIn.total, M.money(2624.68 + 453.95 + 615.79 + 3.17))
+  const loose = M.hmcCommodityStatement({
+    loads: [{ ...load, contractId: '' }],
+    contracts: [other, contract],
+    settings,
+    asOf: '2026-10-01',
+  })
+  assert.equal(loose.loads, 1)
+  assert.ok(loose.grower.total > statement.grower.total)
+  const silage = M.commodityStatement(
+    [
+      {
+        ticketNumber: '9',
+        customer: 'Bath',
+        growerId: 'bath',
+        truckNumber: '12',
+        arrivedAt: '2026-09-01T12:00:00.000Z',
+        matched: true,
+        wetTons: 10,
+        payTons: 10,
+        moisturePct: 70,
+        growerOnCheck: 100,
+        growerHeld: 0,
+        pgcil: { chopping: 10, swathing: 0, merging: 0, other: 0, trucking: 5, fuelSurcharge: 0, packing: 4, cover: 0, inoculant: 0, labour: 0, total: 19 },
+      },
+    ],
+    { shrinkPercent: 0, annualInterestPercent: 0, asOf: '2026-10-01' },
+  )
+  const total = M.combineCommodityStatements([statement, silage])
+  assert.equal(total.loads, 2)
+  assert.equal(total.growers, 1)
+  assert.equal(total.trucks, 1)
+  assert.equal(total.days, 1)
+  assert.equal(total.wetTons, 30)
+  assert.equal(total.grower.total, M.money(statement.grower.total + silage.grower.total))
+  assert.equal(total.allIn.total, M.money(statement.allIn.total + silage.allIn.total))
+  assert.equal(total.allIn.perPayTon, total.allIn.total / total.payTons)
+  const docs = require('../src/cass/docs.js')
+  const html = docs.commodityStatementBoard({
+    company: { legalName: 'Kraft Family Dairies' },
+    rows: [
+      { commodity: 'corn_silage', statement: silage },
+      { commodity: 'hmc', statement },
+    ],
+  })
+  assert.match(html, /All Commodities Statement/)
+  assert.match(html, /High Moisture Corn/)
+  assert.match(html, /Corn Silage/)
+  assert.match(html, />Total</)
+  const hmcSheet = docs.commodityStatementSheet({ commodity: 'hmc', statement, company: { legalName: 'Kraft Family Dairies' } })
+  assert.match(hmcSheet, /High Moisture Corn Commodity Statement/)
+})
+
 test('the Badger corn silage download prices every matched load', () => {
   const loads = demo.lines.map((l) => ({ ...l }))
   const out = M.presentHarvest({

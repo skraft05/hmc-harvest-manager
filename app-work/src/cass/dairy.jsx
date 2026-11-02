@@ -4,7 +4,7 @@ import { useCass, programFor, M } from './store.js'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, fmtPct, Empty, useDocument } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
-import { commodityStatementSheet, statementFile } from './docs.js'
+import { commodityStatementSheet, commodityStatementBoard, statementFile } from './docs.js'
 
 function perTon(value, tons) {
   return tons > 0 ? value / tons : null
@@ -41,68 +41,90 @@ function saveStatement(title, html) {
   URL.revokeObjectURL(url)
 }
 
+function sheetCount(sheet) {
+  if (sheet.hmc) return (sheet.hmc.loads || []).length
+  return (sheet.lines || []).length
+}
+
+function statementFor(sheet, dairySettings) {
+  const options = statementOptions(dairySettings)
+  if (sheet.hmc) {
+    return M.hmcCommodityStatement({
+      loads: sheet.hmc.loads,
+      contracts: sheet.hmc.contracts,
+      growers: sheet.hmc.growers,
+      settings: dairySettings,
+      asOf: options.asOf,
+    })
+  }
+  return M.commodityStatement(sheet.lines || [], options)
+}
+
 function StatementActions({ sheets, company, dairySettings }) {
   const [docView, openDoc] = useDocument()
   const [note, setNote] = R.useState('')
-  const ready = sheets.filter((sheet) => sheet.lines.length)
-  function bodyFor(list) {
-    return list
-      .map((sheet) =>
-        commodityStatementSheet({
-          commodity: sheet.commodity,
-          company,
-          statement: M.commodityStatement(sheet.lines, statementOptions(dairySettings)),
-        }),
-      )
+  const filled = sheets.filter((sheet) => sheetCount(sheet) > 0)
+  const multiple = sheets.length > 1
+  function rowsFor(list) {
+    return list.map((sheet) => ({ commodity: sheet.commodity, statement: statementFor(sheet, dairySettings) }))
+  }
+  function eachBody(list) {
+    return rowsFor(list)
+      .map((row) => commodityStatementSheet({ commodity: row.commodity, company, statement: row.statement }))
       .join('')
   }
-  async function send(title, list) {
+  function boardBody(list) {
+    return commodityStatementBoard({ company, rows: rowsFor(list) })
+  }
+  async function send(title, html) {
     const to = recipientEmail(company)
-    const html = statementFile(title, bodyFor(list))
+    const file = statementFile(title, html)
     const desk = window.hmcDesktop
     if (!to) {
-      saveStatement(title, html)
+      saveStatement(title, file)
       setNote('Saved the statement. Add a company email under Company & access to send it.')
       return
     }
     if (!desk?.emailHtml) {
-      saveStatement(title, html)
+      saveStatement(title, file)
       setNote(`Saved the statement. Send it from the desktop app to ${to}.`)
       return
     }
-    const result = await desk.emailHtml({ to, subject: title, bodyText: `${title} is attached.`, html, filename: fileName(title) })
+    const result = await desk.emailHtml({ to, subject: title, bodyText: `${title} is attached.`, html: file, filename: fileName(title) })
     setNote(result?.message || `Opened a mail draft to ${to}.`)
   }
-  if (!ready.length) return null
-  const together = [{ commodity: ready.length > 1 ? 'all' : ready[0].commodity, lines: ready.flatMap((sheet) => sheet.lines) }]
-  const togetherTitle = ready.length > 1 ? 'Commodity statement — all commodities' : `Commodity statement — ${M.commodityLabel(ready[0].commodity)}`
+  if (!filled.length) return null
+  const togetherTitle = multiple ? 'Commodity statement — all commodities' : `Commodity statement — ${M.commodityLabel(filled[0].commodity)}`
   const separateTitle = 'Commodity statements'
+  const togetherHtml = () => (multiple ? boardBody(sheets) : eachBody(filled))
   return (
     <section className="panel panel-pad cass-section">
       <h2 className="section-title">Commodity statement</h2>
-      <p className="muted">Same sheet layout as a grower settlement. Shrink and interest use the feed shrink and annual interest rate from Dairy settings. Print saves a PDF, Save downloads the sheet, and Send opens a mail draft.</p>
+      <p className="muted">
+        Each commodity, including high moisture corn, prints on its own settlement sheet. All commodities also print on one sheet with a total row at the bottom. Shrink and interest come from Dairy settings. Print saves a PDF, Save downloads the sheet, and Send opens a mail draft.
+      </p>
       <div className="btn-row">
-        <button type="button" className="btn btn-primary" onClick={() => openDoc(togetherTitle, bodyFor(together), 'settlement')}>
-          {ready.length > 1 ? 'Print all together' : 'Print statement'}
+        <button type="button" className="btn btn-primary" onClick={() => openDoc(togetherTitle, togetherHtml(), 'settlement')}>
+          {multiple ? 'Print all on one sheet' : 'Print statement'}
         </button>
-        <button type="button" className="btn btn-secondary" onClick={() => saveStatement(togetherTitle, statementFile(togetherTitle, bodyFor(together)))}>
-          {ready.length > 1 ? 'Save all together' : 'Save'}
+        <button type="button" className="btn btn-secondary" onClick={() => saveStatement(togetherTitle, statementFile(togetherTitle, togetherHtml()))}>
+          {multiple ? 'Save all on one sheet' : 'Save'}
         </button>
-        <button type="button" className="btn btn-secondary" onClick={() => void send(togetherTitle, together)}>
-          {ready.length > 1 ? 'Send all together' : 'Send'}
+        <button type="button" className="btn btn-secondary" onClick={() => void send(togetherTitle, togetherHtml())}>
+          {multiple ? 'Send all on one sheet' : 'Send'}
         </button>
-        {ready.length > 1 ? (
-          <button type="button" className="btn btn-primary" onClick={() => openDoc(separateTitle, bodyFor(ready), 'settlement')}>
+        {filled.length > 1 ? (
+          <button type="button" className="btn btn-primary" onClick={() => openDoc(separateTitle, eachBody(filled), 'settlement')}>
             Print each commodity
           </button>
         ) : null}
-        {ready.length > 1 ? (
-          <button type="button" className="btn btn-secondary" onClick={() => saveStatement(separateTitle, statementFile(separateTitle, bodyFor(ready)))}>
+        {filled.length > 1 ? (
+          <button type="button" className="btn btn-secondary" onClick={() => saveStatement(separateTitle, statementFile(separateTitle, eachBody(filled)))}>
             Save each commodity
           </button>
         ) : null}
-        {ready.length > 1 ? (
-          <button type="button" className="btn btn-secondary" onClick={() => void send(separateTitle, ready)}>
+        {filled.length > 1 ? (
+          <button type="button" className="btn btn-secondary" onClick={() => void send(separateTitle, eachBody(filled))}>
             Send each commodity
           </button>
         ) : null}
@@ -263,23 +285,15 @@ function CommodityAnalytics({ commodity }) {
   )
 }
 
-function hmcSummary(loads) {
-  const list = loads || []
-  const tons = list.reduce((sum, l) => sum + M.num(l.deliveredTons), 0)
-  const withMoisture = list.filter((l) => Number.isFinite(Number(l.moisturePct ?? l.testedMoisture)) && M.num(l.deliveredTons) > 0)
-  const mTons = withMoisture.reduce((sum, l) => sum + M.num(l.deliveredTons), 0)
-  const moisture = mTons > 0 ? withMoisture.reduce((sum, l) => sum + Number(l.moisturePct ?? l.testedMoisture) * M.num(l.deliveredTons), 0) / mTons : null
-  const days = new Set(list.map((l) => String(l.date || l.receivedAt || '').slice(0, 10)).filter(Boolean))
-  return { loads: list.length, wetTons: tons, avgMoisturePct: moisture, days: days.size }
-}
-
 function AllAnalytics() {
   const s = useCass()
   const hmcLoads = D.useStore((st) => st.loads)
+  const contracts = D.useStore((st) => st.contracts)
   const growers = D.useStore((st) => st.growers)
   const company = D.useStore((st) => st.companyProfile)
   const dairySettings = D.useStore((st) => st.dairySettings)
   const truckUnits = D.useStore((st) => st.truckUnits)
+  const asOf = new Date().toISOString().slice(0, 10)
   const rows = R.useMemo(
     () =>
       M.CASS_IDS.map((id) => {
@@ -293,41 +307,35 @@ function AllAnalytics() {
           fields: s.fields,
           truckUnits,
         })
-        return { id, lines, t: M.summarize(lines) }
+        return { id, lines, statement: M.commodityStatement(lines, statementOptions(dairySettings)) }
       }),
-    [s, growers, truckUnits],
+    [s, growers, truckUnits, dairySettings],
   )
-  const hmc = hmcSummary(hmcLoads)
-  const cassTotals = rows.reduce(
-    (acc, r) => {
-      acc.loads += r.t.loads
-      acc.wetTons += r.t.wetTons
-      acc.payTons += r.t.payTons
-      acc.allIn += r.t.allIn
-      acc.grower += r.t.growerTotal
-      acc.chopping += r.t.chopping
-      acc.otherWork += r.t.swathing + r.t.merging + r.t.other
-      acc.trucking += r.t.trucking + r.t.fuelSurcharge
-      acc.pgcil += r.t.pgcil
-      return acc
-    },
-    { loads: 0, wetTons: 0, payTons: 0, allIn: 0, grower: 0, chopping: 0, otherWork: 0, trucking: 0, pgcil: 0 },
+  const hmc = R.useMemo(
+    () => M.hmcCommodityStatement({ loads: hmcLoads, contracts, growers, settings: dairySettings, asOf }),
+    [hmcLoads, contracts, growers, dairySettings, asOf],
   )
+  const total = M.combineCommodityStatements([hmc, ...rows.map((row) => row.statement)])
+  const sheets = [
+    { commodity: 'hmc', hmc: { loads: hmcLoads, contracts, growers } },
+    ...rows.map((row) => ({ commodity: row.id, lines: row.lines })),
+  ]
+  const tableRows = [{ id: 'hmc', statement: hmc }, ...rows.map((row) => ({ id: row.id, statement: row.statement }))]
   return (
     <Fragment>
       <Results
         cells={[
-          ['Loads, every commodity', String(cassTotals.loads + hmc.loads)],
-          ['Delivered tons', fmtTons(cassTotals.wetTons + hmc.wetTons)],
-          ['HMC delivered tons', fmtTons(hmc.wetTons)],
-          ['Silage pay tons', fmtTons(cassTotals.payTons)],
-          ['Silage grower $', fmtMoney(cassTotals.grower)],
-          ['Silage chopping $', fmtMoney(cassTotals.chopping)],
-          ['Silage trucking $', fmtMoney(cassTotals.trucking)],
-          ['Silage all-in $', fmtMoney(cassTotals.allIn)],
+          ['Loads, every commodity', String(total.loads)],
+          ['Delivered tons', fmtTons(total.wetTons)],
+          ['Pay tons', fmtTons(total.payTons)],
+          ['Grower $', fmtMoney(total.grower.total)],
+          ['Chopping $', fmtMoney(total.chopping.total)],
+          ['Trucking $', fmtMoney(total.trucking.total)],
+          ['PGCIL $', fmtMoney(total.pgcil.total)],
+          ['All-in $', fmtMoney(total.allIn.total)],
         ]}
       />
-      <StatementActions sheets={rows.map((row) => ({ commodity: row.id, lines: row.lines }))} company={company} dairySettings={dairySettings} />
+      <StatementActions sheets={sheets} company={company} dairySettings={dairySettings} />
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Every commodity together</h2>
         <div className="dairy-table-scroll">
@@ -337,64 +345,86 @@ function AllAnalytics() {
                 <th>Commodity</th>
                 <th>Loads</th>
                 <th>Days</th>
-                <th>Delivered (wet) tons</th>
+                <th>Growers</th>
+                <th>Trucks</th>
+                <th>Wet tons</th>
                 <th>Pay tons</th>
                 <th>Avg moisture</th>
                 <th>Grower $</th>
                 <th>Chopping $</th>
-                <th>Other work $</th>
                 <th>Trucking $</th>
                 <th>PGCIL $</th>
-                <th>All-in $ / pay ton</th>
+                <th>Other $</th>
+                <th>Shrink $</th>
+                <th>Interest $</th>
+                <th>All-in $</th>
+                <th>$ / pay ton</th>
+                <th>$ / DM lb</th>
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td>High Moisture Corn</td>
-                <td>{hmc.loads}</td>
-                <td>{hmc.days}</td>
-                <td>{fmtTons(hmc.wetTons)}</td>
-                <td className="muted">HMC view</td>
-                <td>{fmtPct(hmc.avgMoisturePct)}</td>
-                <td className="muted" colSpan={6}>
-                  Pick High Moisture Corn above for HMC pricing, PGCIL, and payouts.
-                </td>
-              </tr>
-              {rows.map(({ id, t }) => (
-                <tr key={id}>
-                  <td>{M.commodityLabel(id)}</td>
-                  <td>{t.loads}</td>
-                  <td>{t.days}</td>
-                  <td>{fmtTons(t.wetTons)}</td>
-                  <td>{fmtTons(t.payTons)}</td>
-                  <td>{fmtPct(t.avgMoisturePct)}</td>
-                  <td>{fmtMoney(t.growerTotal)}</td>
-                  <td>{fmtMoney(t.chopping)}</td>
-                  <td>{fmtMoney(t.swathing + t.merging + t.other)}</td>
-                  <td>{fmtMoney(t.trucking + t.fuelSurcharge)}</td>
-                  <td>{fmtMoney(t.pgcil)}</td>
-                  <td>{fmtMoney(t.perPayTon)}</td>
+              {tableRows.map((row) => (
+                <tr key={row.id}>
+                  <td>{M.commodityLabel(row.id)}</td>
+                  <td>{row.statement.loads}</td>
+                  <td>{row.statement.days}</td>
+                  <td>{row.statement.growers}</td>
+                  <td>{row.statement.trucks}</td>
+                  <td>{fmtTons(row.statement.wetTons)}</td>
+                  <td>{fmtTons(row.statement.payTons)}</td>
+                  <td>{fmtPct(row.statement.avgMoisturePct)}</td>
+                  <td>{fmtMoney(row.statement.grower.total)}</td>
+                  <td>{fmtMoney(row.statement.chopping.total)}</td>
+                  <td>{fmtMoney(row.statement.trucking.total)}</td>
+                  <td>{fmtMoney(row.statement.pgcil.total)}</td>
+                  <td>{fmtMoney(row.statement.other.total)}</td>
+                  <td>{fmtMoney(row.statement.shrink.total)}</td>
+                  <td>{fmtMoney(row.statement.interest.total)}</td>
+                  <td>{fmtMoney(row.statement.allIn.total)}</td>
+                  <td>{fmtMoney(row.statement.allIn.perPayTon)}</td>
+                  <td>{row.statement.allIn.perDmPound == null ? '—' : `$${row.statement.allIn.perDmPound.toFixed(4)}`}</td>
                 </tr>
               ))}
               <tr>
                 <td><strong>Total</strong></td>
-                <td><strong>{cassTotals.loads + hmc.loads}</strong></td>
-                <td />
-                <td><strong>{fmtTons(cassTotals.wetTons + hmc.wetTons)}</strong></td>
-                <td><strong>{fmtTons(cassTotals.payTons)}</strong></td>
-                <td />
-                <td><strong>{fmtMoney(cassTotals.grower)}</strong></td>
-                <td><strong>{fmtMoney(cassTotals.chopping)}</strong></td>
-                <td><strong>{fmtMoney(cassTotals.otherWork)}</strong></td>
-                <td><strong>{fmtMoney(cassTotals.trucking)}</strong></td>
-                <td><strong>{fmtMoney(cassTotals.pgcil)}</strong></td>
-                <td><strong>{fmtMoney(cassTotals.payTons > 0 ? cassTotals.allIn / cassTotals.payTons : null)}</strong></td>
+                <td><strong>{total.loads}</strong></td>
+                <td><strong>{total.days}</strong></td>
+                <td><strong>{total.growers}</strong></td>
+                <td><strong>{total.trucks}</strong></td>
+                <td><strong>{fmtTons(total.wetTons)}</strong></td>
+                <td><strong>{fmtTons(total.payTons)}</strong></td>
+                <td><strong>{fmtPct(total.avgMoisturePct)}</strong></td>
+                <td><strong>{fmtMoney(total.grower.total)}</strong></td>
+                <td><strong>{fmtMoney(total.chopping.total)}</strong></td>
+                <td><strong>{fmtMoney(total.trucking.total)}</strong></td>
+                <td><strong>{fmtMoney(total.pgcil.total)}</strong></td>
+                <td><strong>{fmtMoney(total.other.total)}</strong></td>
+                <td><strong>{fmtMoney(total.shrink.total)}</strong></td>
+                <td><strong>{fmtMoney(total.interest.total)}</strong></td>
+                <td><strong>{fmtMoney(total.allIn.total)}</strong></td>
+                <td><strong>{fmtMoney(total.allIn.perPayTon)}</strong></td>
+                <td><strong>{total.allIn.perDmPound == null ? '—' : `$${total.allIn.perDmPound.toFixed(4)}`}</strong></td>
               </tr>
             </tbody>
           </table>
         </div>
       </section>
     </Fragment>
+  )
+}
+
+function HmcStatementBar() {
+  const loads = D.useStore((st) => st.loads)
+  const contracts = D.useStore((st) => st.contracts)
+  const growers = D.useStore((st) => st.growers)
+  const company = D.useStore((st) => st.companyProfile)
+  const dairySettings = D.useStore((st) => st.dairySettings)
+  return (
+    <StatementActions
+      sheets={[{ commodity: 'hmc', hmc: { loads, contracts, growers } }]}
+      company={company}
+      dairySettings={dairySettings}
+    />
   )
 }
 
@@ -406,7 +436,10 @@ export function DairyScreen({ Hmc }) {
         <CommodityPicker value={commodity} onChange={setCommodity} allowAll label="Analyze" />
       </CommodityBar>
       {commodity === 'hmc' ? (
-        Hmc ? <Hmc /> : null
+        <Fragment>
+          <HmcStatementBar />
+          {Hmc ? <Hmc /> : null}
+        </Fragment>
       ) : (
         <Fragment>
           <Header kicker="Dairy analytics" title={commodity === 'all' ? 'Dairy Analytics — all commodities' : `Dairy Analytics — ${M.commodityLabel(commodity)}`} />
