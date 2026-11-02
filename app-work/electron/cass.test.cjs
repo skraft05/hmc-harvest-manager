@@ -509,6 +509,67 @@ test('bills of lading use scale weights and invoices total the picked loads', ()
   assert.equal(M.quoteEstimate({ tons: 100, pricePerTon: 60, freightMode: 'per_mile', freightRate: 3, miles: 20, estimatedLoads: 4 }).total, 6000 + 240)
 })
 
+test('a commodity statement keeps shrink, interest, and the dry-matter pound', () => {
+  const line = (ticket, day, grower, truck) => ({
+    ticketNumber: ticket,
+    customer: grower,
+    growerId: grower,
+    truckNumber: truck,
+    arrivedAt: day,
+    matched: true,
+    wetTons: 10,
+    payTons: 10,
+    moisturePct: 70,
+    growerOnCheck: 400,
+    growerHeld: 0,
+    pgcil: {
+      chopping: 100,
+      swathing: 0,
+      merging: 0,
+      other: 20,
+      trucking: 50,
+      fuelSurcharge: 5,
+      packing: 30,
+      cover: 10,
+      inoculant: 5,
+      labour: 15,
+      total: 235,
+    },
+  })
+  const statement = M.commodityStatement(
+    [line('1', '2026-09-01T12:00:00.000Z', 'Bath', '3'), line('2', '2026-09-11T12:00:00.000Z', 'Meeks', '7')],
+    { shrinkPercent: 10, annualInterestPercent: 8, dayCountBasis: 365, asOf: '2026-10-01' },
+  )
+  assert.equal(statement.loads, 2)
+  assert.equal(statement.days, 2)
+  assert.equal(statement.growers, 2)
+  assert.equal(statement.trucks, 2)
+  assert.equal(statement.wetTons, 20)
+  assert.equal(statement.payTons, 20)
+  assert.equal(statement.avgMoisturePct, 70)
+  assert.equal(statement.dmPounds, 12000)
+  assert.equal(statement.grower.total, 800)
+  assert.equal(statement.chopping.total, 200)
+  assert.equal(statement.trucking.total, 110)
+  assert.equal(statement.pgcil.total, 120)
+  assert.equal(statement.other.total, 40)
+  const shrink = M.money((1270 * 10) / 90)
+  const interest = M.money((1270 + shrink) * 0.08 * (30 / 365))
+  assert.equal(statement.shrink.total, shrink)
+  assert.equal(statement.interest.total, interest)
+  assert.equal(statement.interestDays, 30)
+  assert.equal(statement.allIn.total, M.money(1270 + shrink + interest))
+  assert.equal(statement.allIn.perPayTon, statement.allIn.total / 20)
+  assert.equal(statement.allIn.perDmPound, statement.allIn.total / 12000)
+  const docs = require('../src/cass/docs.js')
+  const html = docs.commodityStatementSheet({ commodity: 'corn_silage', statement, company: { legalName: 'Kraft Family Dairies' } })
+  assert.match(html, /Corn Silage Commodity Statement/)
+  assert.match(html, /Shrink \$/)
+  assert.match(html, /Interest \$/)
+  assert.match(html, /\$ \/ DM pound/)
+  assert.match(docs.statementFile('Commodity statement', html), /<!DOCTYPE html>/)
+})
+
 test('the Badger corn silage download prices every matched load', () => {
   const loads = demo.lines.map((l) => ({ ...l }))
   const out = M.presentHarvest({
