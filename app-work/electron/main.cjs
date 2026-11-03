@@ -25,7 +25,7 @@ const security = require('./security.cjs')
 const githubReleases = require('./githubReleases.cjs')
 const labMoisture = require('./labMoisture.cjs')
 const harvestProfiles = require('./harvestProfiles.cjs')
-const { buildHarvestDay } = require('./harvestDayBuild.cjs')
+const { buildHarvestDay, buildMixedHarvestDays } = require('./harvestDayBuild.cjs')
 const { parseScaleXls } = require('./scaleTickets.cjs')
 const { fillSilageContractDocx } = require('./silageContractDocx.cjs')
 const { readScannedPdf } = require('./scanContract.cjs')
@@ -2939,6 +2939,19 @@ ipcMain.handle('hmc:harvest-day-build', async (_e, payload) => {
       ok: false,
       message: e instanceof Error ? e.message : 'Harvest Day build failed',
       lines: [],
+    }
+  }
+})
+
+ipcMain.handle('hmc:harvest-day-build-mixed', async (_e, payload) => {
+  try {
+    return buildMixedHarvestDays(payload || {})
+  } catch (e) {
+    return {
+      ok: false,
+      message: e instanceof Error ? e.message : 'Mixed harvest import failed',
+      commodities: {},
+      warnings: [],
     }
   }
 })

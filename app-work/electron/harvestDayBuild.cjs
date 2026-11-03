@@ -9,28 +9,17 @@ const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
 const { parseScaleXls, matchScaleLoads, catalogLabSamples } = require('./scaleTickets.cjs')
 const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.cjs')
 
-/**
- * @param {object} opts
- * @param {string} opts.scalePath
- * @param {string | null} [opts.labPath]  Omit to load scale tickets without lab moisture
- * @param {string} [opts.profileId]
- * @param {Record<string, boolean>} [opts.holds]  Ticket numbers whose grower pay stays off the check
- * @param {string[]} [opts.excludedSampleIds]
- * @param {number} [opts.growerPerTon]
- * @param {number} [opts.truckPerTon]
- * @param {number} [opts.choppingPerTon]
- */
-function buildHarvestDay(opts) {
-  const profileId = opts?.profileId || 'corn_silage'
-  const scale = parseScaleXls(opts.scalePath, { genericSilageProfileId: profileId })
-  const lab = opts.labPath ? parseLabMoistureFile(opts.labPath) : { samples: [] }
-  const samples = lab.samples.filter((sample) => {
-    const profile = resolveHarvestProfile({ feedstuff: sample.feedstuff })
-    return profile && profile.id === profileId && sample.sampledAt
-  })
+const CASS_PROFILE_IDS = ['corn_silage', 'alfalfa_silage', 'sorghum_silage', 'small_grains_silage']
+
+function profileForSample(sample) {
+  return resolveHarvestProfile({ feedstuff: sample?.feedstuff })?.id || null
+}
+
+function buildProfile({ profileId, scaleLoads, labSamples, opts }) {
+  const samples = labSamples.filter((sample) => profileForSample(sample) === profileId && sample.sampledAt)
   const excludedSampleIds = Array.isArray(opts?.excludedSampleIds) ? opts.excludedSampleIds : []
   const matched = matchScaleLoads({
-    loads: scale.harvestLoads,
+    loads: scaleLoads,
     samples,
     mode: 'nearest',
     excludedSampleIds,
@@ -41,7 +30,7 @@ function buildHarvestDay(opts) {
     truckPerTon: opts?.truckPerTon,
     choppingPerTon: opts?.choppingPerTon,
   }
-  const loadByTicket = new Map(scale.harvestLoads.map((load) => [load.ticketNumber, load]))
+  const loadByTicket = new Map(scaleLoads.map((load) => [load.ticketNumber, load]))
   const lines = []
   for (const row of matched.assignments) {
     const load = loadByTicket.get(row.ticketNumber)
@@ -77,14 +66,15 @@ function buildHarvestDay(opts) {
   }
   lines.sort((a, b) => String(a.arrivedAt).localeCompare(String(b.arrivedAt)))
   return {
-    ok: true,
     profileId,
-    loads: scale.harvestLoads.length,
+    loads: scaleLoads.length,
     labSamples: samples.length,
+    matchedLoads: matched.assignments.length,
+    unmatchedLoads: matched.unmatched.length,
     lines,
     summary: summarizeSettlement(lines),
-    samples: catalogLabSamples(samples, scale.harvestLoads),
-    loads: scale.harvestLoads.map((load) => ({
+    samples: catalogLabSamples(samples, scaleLoads),
+    harvestLoads: scaleLoads.map((load) => ({
       ticketNumber: load.ticketNumber,
       customer: load.customer,
       arrivedAt: load.arrivedAt,
@@ -94,10 +84,87 @@ function buildHarvestDay(opts) {
       grossLb: load.grossLb,
       tareLb: load.tareLb,
       netLb: load.netLb,
+      product: load.product,
+      profileId,
     })),
   }
 }
 
+/**
+ * @param {object} opts
+ * @param {string} opts.scalePath
+ * @param {string | null} [opts.labPath]  Omit to load scale tickets without lab moisture
+ * @param {string} [opts.profileId]
+ * @param {Record<string, boolean>} [opts.holds]  Ticket numbers whose grower pay stays off the check
+ * @param {string[]} [opts.excludedSampleIds]
+ * @param {number} [opts.growerPerTon]
+ * @param {number} [opts.truckPerTon]
+ * @param {number} [opts.choppingPerTon]
+ */
+function buildHarvestDay(opts) {
+  const profileId = opts?.profileId || 'corn_silage'
+  const scale = parseScaleXls(opts.scalePath, { genericSilageProfileId: profileId })
+  const lab = opts.labPath ? parseLabMoistureFile(opts.labPath) : { samples: [] }
+  const scaleLoads = scale.harvestLoads.filter((load) => load.profileId === profileId)
+  const built = buildProfile({ profileId, scaleLoads, labSamples: lab.samples, opts })
+  return {
+    ok: true,
+    ...built,
+    loads: built.harvestLoads,
+    warnings: scale.harvestLoads
+      .filter((load) => load.profileId !== profileId)
+      .map((load) => `Skipped ticket ${load.ticketNumber || 'without a ticket'} (${load.product || 'unknown product'}): it belongs to another commodity.`),
+  }
+}
+
+/**
+ * Parse one mixed scale download and one mixed lab export. Explicit product
+ * and feedstuff names decide the commodity. Generic "Silage" rows go only to
+ * the operator-selected fallback commodity; all other unknown rows are left
+ * out rather than guessed.
+ */
+function buildMixedHarvestDaysFromParsed({ scale, lab, opts }) {
+  const commodities = {}
+  for (const profileId of CASS_PROFILE_IDS) {
+    const scaleLoads = scale.harvestLoads.filter((load) => load.profileId === profileId)
+    if (!scaleLoads.length) continue
+    const built = buildProfile({ profileId, scaleLoads, labSamples: lab.samples, opts })
+    commodities[profileId] = {
+      ...built,
+      loads: built.harvestLoads,
+    }
+  }
+  const unknownScale = scale.tickets.filter((ticket) => {
+    if (!ticket.harvest && ticket.profileId !== 'hmc') return false
+    return !CASS_PROFILE_IDS.includes(ticket.profileId)
+  })
+  const unknownLab = lab.samples.filter((sample) => {
+    const profileId = profileForSample(sample)
+    return !CASS_PROFILE_IDS.includes(profileId)
+  })
+  const warnings = [
+    ...unknownScale.map((ticket) => `Skipped ticket ${ticket.ticketNumber || 'without a ticket'} (${ticket.product || 'unknown product'}): no CASS commodity was identified.`),
+    ...unknownLab.map((sample) => `Skipped lab sample ${sample.sampleId || sample.labNumber || 'without an ID'} (${sample.feedstuff || 'unknown feedstuff'}): no CASS commodity was identified.`),
+  ]
+  return {
+    ok: true,
+    commodities,
+    warnings,
+    scaleLoads: scale.harvestLoads.length,
+    labSamples: lab.samples.length,
+  }
+}
+
+function buildMixedHarvestDays(opts) {
+  const genericSilageProfileId = opts?.genericSilageProfileId || opts?.profileId || 'corn_silage'
+  const scale = parseScaleXls(opts.scalePath, { genericSilageProfileId })
+  const lab = opts.labPath ? parseLabMoistureFile(opts.labPath) : { samples: [] }
+  return buildMixedHarvestDaysFromParsed({ scale, lab, opts })
+}
+
 module.exports = {
   buildHarvestDay,
+  buildMixedHarvestDays,
+  buildMixedHarvestDaysFromParsed,
+  CASS_PROFILE_IDS,
 }
