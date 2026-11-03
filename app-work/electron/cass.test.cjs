@@ -1148,3 +1148,80 @@ test('corn silage leaves off swathing and prices support vehicles by the flat ra
   })
   assert.equal(alfalfa.lines[0].pgcil.swathing, 20)
 })
+
+test('chopper company rates replace the commodity cards, and a private packer is added only when chosen', () => {
+  const saved = program({
+    chopping: { basis: 'adjusted_ton', rate: 5 },
+    swathing: { basis: 'adjusted_ton', rate: 9 },
+    supportVehicles: { rate: 20 },
+    choppingInhouse: { costMode: 'adjusted_ton', rate: 9 },
+  })
+  const owned = (hours) => ({
+    costMode: 'owned',
+    purchasePrice: 100000,
+    salvageValue: 20000,
+    expectedLifeYears: 10,
+    annualHoursOfUse: 1000,
+    hours,
+    unitCount: 1,
+    rate: 0,
+  })
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'Bath', 10, 30), load('2', 'Bath', 10, 30), load('3', 'Bath', 10, 30)], {
+      assign: { 1: { chopperId: 'house' }, 2: { chopperId: 'custom' }, 3: { chopperId: 'other' } },
+    }),
+    program: saved,
+    pricing: { ...M.defaultPricing('corn_silage'), defaultChopperId: 'house' },
+    choppers: [
+      {
+        id: 'house',
+        operatorType: 'inhouse',
+        rates: { corn_silage: { chopping: owned(10), support: { costMode: 'adjusted_ton', rate: 1.5 }, swathing: { basis: 'adjusted_ton', rate: 9 } } },
+      },
+      {
+        id: 'custom',
+        operatorType: 'custom',
+        rates: { corn_silage: { chopping: { basis: 'adjusted_ton', rate: 4 }, support: { rate: 7 }, swathing: { basis: 'adjusted_ton', rate: 9 } } },
+      },
+      { id: 'other', operatorType: 'inhouse', rates: { corn_silage: { chopping: owned(20), support: { costMode: 'adjusted_ton', rate: 0 } } } },
+    ],
+  })
+  assert.equal(saved.chopping.rate, 5)
+  assert.equal(saved.supportVehicles.rate, 20)
+  assert.equal(out.lines[0].pgcil.chopping, 80)
+  assert.equal(out.lines[0].pgcil.swathing, 0)
+  assert.equal(out.lines[0].pgcil.supportVehiclesInhouse, 15)
+  assert.equal(out.lines[0].pgcil.supportVehicles, 15)
+  assert.equal(out.lines[1].pgcil.chopping, 40)
+  assert.equal(out.lines[1].pgcil.swathing, 0)
+  assert.equal(out.lines[1].pgcil.supportVehicles, 7)
+  assert.equal(out.lines[2].pgcil.chopping, 160)
+  assert.equal(out.lines[2].pgcil.supportVehicles, 0)
+  assert.equal(M.settlementFor('chopper', 'house', out.lines).gross, 95)
+  const direct = M.presentHarvest({
+    commodity: 'alfalfa_silage',
+    harvest: harvest([load('4', 'North', 10, 40)], { assign: { 4: { chopperId: 'custom' } } }),
+    program: program({ chopping: { basis: 'adjusted_ton', rate: 5 }, swathing: { basis: 'adjusted_ton', rate: 1 } }),
+    pricing: M.defaultPricing('alfalfa_silage'),
+    choppers: [{ id: 'custom', operatorType: 'custom', rates: { alfalfa_silage: { chopping: { basis: 'straight_ton', rate: 3 }, swathing: { basis: 'straight_ton', rate: 2 }, merging: { basis: 'acre', rate: 0 }, support: { rate: 6 } } } }],
+  })
+  assert.equal(direct.lines[0].pgcil.chopping, 30)
+  assert.equal(direct.lines[0].pgcil.swathing, 20)
+  assert.equal(direct.lines[0].pgcil.supportVehicles, 6)
+  const packers = [
+    { id: 'p', name: 'South', operatorType: 'custom', service: { corn_silage: { payBasis: 'ton', rate: 2 } } },
+    { id: 'h', name: 'Dairy', operatorType: 'inhouse', service: { corn_silage: { payBasis: 'ton', rate: 9 } } },
+    { id: 'off', name: 'Skip', operatorType: 'custom', privatePacker: false, service: { corn_silage: { payBasis: 'ton', rate: 5 } } },
+  ]
+  assert.equal(M.campaignPackerBills(packers, 'corn_silage', 100, false).length, 0)
+  const yes = M.campaignPackerBills(packers, 'corn_silage', 100, true)
+  assert.equal(yes.length, 1)
+  assert.equal(yes[0].name, 'South')
+  assert.equal(yes[0].pay, 200)
+  assert.equal(M.campaignPackerBills([{ operatorType: 'custom', service: { corn_silage: { payBasis: 'ton', rate: 2, tonsOverride: 40 } } }], 'corn_silage', 100, true)[0].pay, 80)
+  assert.equal(M.campaignPackerBills([{ operatorType: 'custom', service: { corn_silage: { payBasis: 'hour', rate: 80, hours: 10 } } }], 'corn_silage', 100, true)[0].pay, 800)
+  assert.equal(M.packerBill({ privatePacker: false, operatorType: 'custom', service: { corn_silage: { payBasis: 'ton', rate: 2 } } }, 'corn_silage', 10).pay, 20)
+  assert.equal(M.normalizePricing('corn_silage', {}).privatePacker, false)
+  assert.equal(M.normalizePricing('corn_silage', { privatePacker: true }).privatePacker, true)
+})

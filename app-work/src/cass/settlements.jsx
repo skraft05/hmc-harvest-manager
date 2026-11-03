@@ -320,20 +320,26 @@ function PackerSettlements({ commodity }) {
   const { lines } = useHarvestLines(commodity === 'hmc' ? 'corn_silage' : commodity)
   const tonLabel = commodity === 'hmc' ? 'delivered ton' : 'pay ton'
   const tons = commodity === 'hmc' ? hmcLoads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0) : M.summarize(lines).payTons
+  const enabled = commodity === 'hmc' ? programFor(cass, 'hmc').privatePacker === true : M.normalizePricing(commodity, cass.pricing?.[commodity]).privatePacker
   const [selected, setSelected] = R.useState('')
   const [docView, openDoc] = useDocument()
-  const packers = (cass.packers || []).filter((packer) => packer.active !== false)
+  const bills = M.campaignPackerBills(cass.packers, commodity, tons, enabled)
+  const packers = bills.map((bill) => (cass.packers || []).find((packer) => packer.id === bill.companyId)).filter(Boolean)
   const current = packers.find((packer) => packer.id === selected) || packers[0]
-  const billFor = (packer) => M.packerBill(packer, commodity, tons)
+  const billFor = (packer) => bills.find((bill) => bill.companyId === packer.id) || M.packerBill(packer, commodity, tons)
   const sheetFor = (packer) => packerSettlementSheet({ commodity, bill: billFor(packer), party: packer, company, tonLabel })
   return (
     <section className="panel panel-pad" data-packer-settlements="1">
       <h2 className="section-title">Packer companies — {M.commodityLabel(commodity)}</h2>
       <p className="muted">
-        Each packer company gets a settlement sheet for this commodity. Operator pay is the hourly or per-ton rate from PGCIL. Come full, leave full leaves fuel and DEF off the sheet. Fuel purchased from the main company is deducted, and the mobilization fee is added.
+        A settlement sheet is included when Private packer is yes for this commodity. The rate, hours or tons, fuel, and mobilization come from the company on CPHT. Come full, leave full leaves fuel and DEF off the sheet.
       </p>
       {!packers.length ? (
-        <Empty>No packer companies yet. Add one on Haulers and trucks, or on CASS.</Empty>
+        <Empty>
+          {enabled
+            ? 'No private packer companies for this commodity. Add a custom packer on CPHT. An in-house packer stays in the dairy’s packing equipment cost.'
+            : 'Private packer is no for this commodity. Choose yes on Pricing Rules to add their rates for the campaign.'}
+        </Empty>
       ) : (
         <div className="split-layout grower-workspace">
           <section className="panel">

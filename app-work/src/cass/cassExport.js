@@ -256,10 +256,16 @@ export function buildCassExport(input = {}) {
   if (wanted.has('packerSettlements')) {
     const tons = input.packerTons != null ? input.packerTons : M.summarize(lines).payTons
     const tonLabel = input.packerTonLabel || 'pay ton'
-    const packers = (input.packers || []).filter((packer) => packer && packer.active !== false)
+    const packers =
+      input.privatePacker === false
+        ? []
+        : input.privatePacker === true
+          ? (input.packers || []).filter((packer) => packer && packer.active !== false && packer.operatorType !== 'inhouse' && packer.privatePacker !== false)
+          : (input.packers || []).filter((packer) => packer && packer.active !== false)
     const bodies = []
     for (const packer of packers) {
-      const bill = M.packerBill(packer, commodity, tons)
+      const bill =
+        input.privatePacker === true ? M.campaignPackerBills([packer], commodity, tons, true)[0] : M.packerBill(packer, commodity, tons)
       const body = packerSettlementSheet({ commodity, bill, party: packer, company: input.company || {}, tonLabel })
       const title = `Packer settlement — ${packer.name || 'Packer'}`
       if (

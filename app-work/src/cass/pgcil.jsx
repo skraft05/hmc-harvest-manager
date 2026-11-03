@@ -172,8 +172,10 @@ function Roll({ title, path, roll, edit }) {
 }
 
 function SilagePgcil({ commodity }) {
+  const cass = useCass()
   const [program, edit] = useProgramEditor(commodity)
   const { lines } = useHarvestLines(commodity)
+  const privatePacker = M.normalizePricing(commodity, cass.pricing[commodity]).privatePacker
   const setScreen = D.useStore((st) => st.setScreen)
   const live = F.normalizeProgram(program)
   if (live.labourDetail.useActualCampaign) live.campaign = { ...live.campaign, ...F.campaignFromLines(lines) }
@@ -209,7 +211,7 @@ function SilagePgcil({ commodity }) {
           ['Inoculant / ton', fmtMoney(rates.inoculantPerTon)],
           ['Labour / ton', fmtMoney(rates.labourPerTon)],
           ['Chopping (this harvest)', fmtMoney(totals.chopping)],
-          ['Support vehicles', fmtMoney(totals.supportVehicles)],
+          ['Support equipment', fmtMoney(totals.supportVehicles)],
           ...(commodity === 'alfalfa_silage'
             ? [
                 ['Swathing (this harvest)', fmtMoney(totals.swathing)],
@@ -334,15 +336,39 @@ function SilagePgcil({ commodity }) {
         </button>
         </div>
       </section>
-      <HiredPackers commodity={commodity} tons={totals.payTons} tonLabel="pay ton" />
+      <HiredPackers
+        commodity={commodity}
+        tons={totals.payTons}
+        tonLabel="pay ton"
+        enabled={privatePacker}
+        onEnabled={(value) =>
+          updateCass((d) => {
+            d.pricing[commodity] = { ...M.normalizePricing(commodity, d.pricing[commodity]), privatePacker: value }
+          })
+        }
+      />
     </Fragment>
   )
 }
 
 function HmcPackers() {
+  const cass = useCass()
   const loads = D.useStore((st) => st.loads) || []
   const tons = loads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0)
-  return <HiredPackers commodity="hmc" tons={tons} tonLabel="delivered ton" />
+  const enabled = programFor(cass, 'hmc').privatePacker === true
+  return (
+    <HiredPackers
+      commodity="hmc"
+      tons={tons}
+      tonLabel="delivered ton"
+      enabled={enabled}
+      onEnabled={(value) =>
+        updateCass((d) => {
+          ensureProgram(d, 'hmc').privatePacker = value
+        })
+      }
+    />
+  )
 }
 
 export function PgcilScreen({ Hmc }) {
@@ -421,29 +447,14 @@ function SilagePricing({ commodity }) {
           </div>
         ) : null}
       </section>
-      <section className="panel panel-pad cass-section">
-        <h2 className="section-title">{commodity === 'alfalfa_silage' ? 'Custom operator — chopping, swathing, merging' : 'Custom operator — chopping'}</h2>
-        <p className="muted">
-          These rates are used when the chopper company is marked Custom operator. An in-house company uses the chopping rates in the next section.
-          {commodity === 'alfalfa_silage' ? ' Swathing and merging are priced on alfalfa haylage only.' : ''}
-        </p>
-        <FieldWork title="Chopping" path="chopping" service={program.chopping} edit={edit} />
-        {commodity === 'alfalfa_silage' ? (
-          <Fragment>
-            <FieldWork title="Swathing" path="swathing" service={program.swathing} edit={edit} />
-            <FieldWork title="Merging" path="merging" service={program.merging} edit={edit} />
-          </Fragment>
-        ) : null}
-        <Select
-          label="Default chopper"
-          blank="None"
-          value={pricing.defaultChopperId}
-          onChange={(v) => setPricing('defaultChopperId', v)}
-          options={s.choppers.map((c) => [c.id, `${c.name}${c.operatorType === 'inhouse' ? ' (in-house)' : ''}`])}
-        />
-      </section>
-      <SupportVehicles commodity={commodity} program={program} edit={edit} />
-      <InhouseCompany commodity={commodity} program={program} edit={edit} />
+      <ChopperChoice
+        commodity={commodity}
+        program={program}
+        choppers={s.choppers || []}
+        chopperId={pricing.defaultChopperId}
+        onChange={(value) => setPricing('defaultChopperId', value)}
+      />
+      <PrivatePackerChoice value={pricing.privatePacker} onChange={(value) => setPricing('privatePacker', value)} />
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Trucking</h2>
         <p className="muted">Adjusted ton + miles is the price for the adjusted load plus the mileage: pay tons × $ / adjusted ton + loaded miles × $ / mile, per load.</p>
@@ -496,12 +507,6 @@ function SilagePricing({ commodity }) {
   )
 }
 
-const SERVICE_BASES = [
-  ['adjusted_ton', 'Adjusted (pay) ton'],
-  ['straight_ton', 'Straight (wet) ton'],
-  ['acre', 'Acre'],
-]
-
 const EXTRA_METHODS = [
   ['adjusted_ton', 'Adjusted (pay) ton'],
   ['straight_ton', 'Straight (wet) ton'],
@@ -513,12 +518,6 @@ const EXTRA_METHODS = [
   ['percent_trucking', '% of trucking'],
 ]
 
-function serviceRateLabel(basis) {
-  if (basis === 'acre') return '$ / acre'
-  if (basis === 'straight_ton') return '$ / straight ton'
-  return '$ / adjusted ton'
-}
-
 function extraRateLabel(method) {
   if (method === 'percent_trucking') return '%'
   if (method === 'flat_load') return 'Flat $ / load'
@@ -529,118 +528,84 @@ function extraRateLabel(method) {
   return '$ / adjusted ton'
 }
 
-function payTonsFor(commodity) {
-  const { lines } = useHarvestLines(commodity === 'hmc' ? 'corn_silage' : commodity)
-  const hmcLoads = D.useStore((st) => st.loads) || []
-  if (commodity === 'hmc') return { tons: hmcLoads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0), loads: hmcLoads.length, tonLabel: 'delivered ton' }
-  const totals = M.summarize(lines)
-  return { tons: totals.payTons, loads: totals.loads, tonLabel: 'adjusted ton' }
+function rateText(service, kind) {
+  if (kind === 'flat') return `${fmtMoney(service?.rate || 0)} / load`
+  if (service?.costMode === 'owned') return `Owned depreciation, ${fmtMoney(F.ownedCampaignCost(service))} this harvest`
+  const basis = service?.basis === 'acre' ? 'acre' : service?.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'
+  return `${fmtMoney(service?.rate || 0)} / ${basis}`
 }
 
-function SupportVehicles({ commodity, program, edit }) {
-  const { loads } = payTonsFor(commodity)
-  const rate = program.supportVehicles?.rate || 0
+function ChopperChoice({ commodity, program, choppers, chopperId, onChange }) {
+  const selected = (choppers || []).find((item) => item.id === chopperId) || null
+  const described = selected ? M.describeChopperRates(program, selected, commodity) : null
   return (
-    <section className="panel panel-pad cass-section" data-support-vehicles="1">
-      <h2 className="section-title">Support vehicles</h2>
-      <p className="muted">A flat rate on every load of this commodity. It is the same on corn silage, alfalfa haylage, sorghum, small grains, and high moisture corn.</p>
-      <div className="field-grid cols-4">
-        <Num label="Flat rate $ / load" value={rate} onChange={(value) => edit('supportVehicles.rate', value)} />
-        <Num label="Loads this harvest" readOnly value={loads} />
-        <Num label="Support vehicles this harvest" readOnly value={(rate * loads).toFixed(2)} />
-      </div>
-    </section>
-  )
-}
-
-function InhouseCompany({ commodity, program, edit }) {
-  const { tons, tonLabel } = payTonsFor(commodity)
-  return (
-    <section className="panel panel-pad cass-section" data-inhouse-costs="1">
-      <h2 className="section-title">In-house company — chopping and support vehicles</h2>
+    <section className="panel panel-pad cass-section" data-chopper-choice="1">
+      <h2 className="section-title">Chopper company</h2>
       <p className="muted">
-        Used when the chopper company is marked In-house. Choose adjusted ton or owned depreciation, the same kind of choice as hired packer pay. Owned depreciation is (purchase − salvage) ÷ (life years × annual hours), then that hourly amount × machines × hours used this harvest.
-        {commodity === 'alfalfa_silage' ? ' Alfalfa haylage still prices in-house swathing and merging below.' : ''}
+        Choose the chopper company for this commodity, or an in-house company. Chopping, swathing, merging, and support equipment are entered on that company under CPHT. A load can still name a different chopper.
       </p>
-      <InhouseCost title="Chopping" path="choppingInhouse" service={program.choppingInhouse} edit={edit} tons={tons} tonLabel={tonLabel} />
-      <InhouseCost title="Support vehicles" path="supportVehiclesInhouse" service={program.supportVehiclesInhouse} edit={edit} tons={tons} tonLabel={tonLabel} />
-      {commodity === 'alfalfa_silage' ? (
-        <Fragment>
-          <FieldWork title="Swathing" path="swathingInhouse" service={program.swathingInhouse} edit={edit} />
-          <FieldWork title="Merging" path="mergingInhouse" service={program.mergingInhouse} edit={edit} />
-        </Fragment>
-      ) : null}
+      <Select
+        label="Chopper company"
+        blank="None"
+        value={chopperId || ''}
+        onChange={onChange}
+        options={(choppers || []).map((company) => [company.id, `${company.name || 'Chopper'}${company.operatorType === 'inhouse' ? ' (in-house)' : ' (custom)'}`])}
+      />
+      {selected && described ? (
+        <div className="cass-role" style={{ marginTop: 12 }}>
+          <p className="muted">
+            {described.source === 'company'
+              ? `${selected.name || 'This company'} uses the rates saved on its CPHT profile.`
+              : `${selected.name || 'This company'} is still using the rates saved on this commodity. Enter the breakout on the company under CPHT to replace them.`}
+          </p>
+          <div className="field-grid cols-4">
+            <div className="field"><label>Chopping</label><p>{rateText(described.chopping, described.inhouse ? 'inhouse' : 'field')}</p></div>
+            {described.swathing ? <div className="field"><label>Swathing</label><p>{rateText(described.swathing, 'field')}</p></div> : null}
+            {described.merging ? <div className="field"><label>Merging</label><p>{rateText(described.merging, 'field')}</p></div> : null}
+            <div className="field"><label>Support equipment</label><p>{rateText(described.support, described.supportKind)}</p></div>
+          </div>
+        </div>
+      ) : (
+        <p className="muted">No company selected. Loads without their own chopper keep the rates still saved on this commodity.</p>
+      )}
     </section>
   )
 }
 
-function InhouseCost({ title, path, service, edit, tons, tonLabel }) {
-  const row = service || F.blankOwnedCost()
-  const owned = row.costMode === 'owned'
-  const perHour = F.depreciationPerHour({
-    costMode: 'owned',
-    purchasePrice: row.purchasePrice,
-    salvageValue: row.salvageValue,
-    expectedLifeYears: row.expectedLifeYears,
-    annualHoursOfUse: row.annualHoursOfUse,
-  })
-  const campaign = owned ? F.ownedCampaignCost(row) : (Number(tons) || 0) * (Number(row.rate) || 0)
+function PrivatePackerChoice({ value, onChange }) {
   return (
-    <div className="cass-role" style={{ marginTop: 12 }} data-inhouse-cost={path}>
-      <h3 className="cass-subhead">{title}</h3>
-      <div className="field-grid cols-4">
-        <Select
-          label="Cost mode"
-          value={owned ? 'owned' : 'adjusted_ton'}
-          onChange={(value) => edit(`${path}.costMode`, value)}
-          options={[
-            ['adjusted_ton', 'Adjusted ton'],
-            ['owned', 'Owned depreciation'],
-          ]}
-        />
-        {owned ? (
-          <Fragment>
-            <Num label="Purchase price $" step="1" value={row.purchasePrice || 0} onChange={(value) => edit(`${path}.purchasePrice`, value)} />
-            <Num label="Salvage value $" step="1" value={row.salvageValue || 0} onChange={(value) => edit(`${path}.salvageValue`, value)} />
-            <Num label="Expected life (years)" step="0.1" value={row.expectedLifeYears || 0} onChange={(value) => edit(`${path}.expectedLifeYears`, value)} />
-            <Num label="Annual hours of use" step="1" value={row.annualHoursOfUse || 0} onChange={(value) => edit(`${path}.annualHoursOfUse`, value)} />
-            <Num label="How many machines" step="1" value={row.unitCount || 1} onChange={(value) => edit(`${path}.unitCount`, value)} />
-            <Num label="Hours used this harvest" step="0.1" value={row.hours || 0} onChange={(value) => edit(`${path}.hours`, value)} />
-            <Num label="Depreciation $ / hour" readOnly value={perHour.toFixed(2)} />
-          </Fragment>
-        ) : (
-          <Fragment>
-            <Num label="$ / adjusted ton" value={row.rate || 0} onChange={(value) => edit(`${path}.rate`, value)} />
-            <Num label={tonLabel} readOnly value={Number(tons || 0).toFixed(1)} />
-          </Fragment>
-        )}
-        <Num label="Cost this harvest" readOnly value={campaign.toFixed(2)} />
-      </div>
-    </div>
+    <section className="panel panel-pad cass-section" data-private-packer="1">
+      <h2 className="section-title">Private packer</h2>
+      <p className="muted">
+        Yes adds each private packer company’s rates for the whole campaign. Paid by the ton uses every ton unless a ton amount is entered on the company. Paid by the hour uses the hours entered on the company. No leaves those rates off. In-house packing stays in the dairy’s packing equipment cost.
+      </p>
+      <Select
+        label="Private packer"
+        value={value ? 'yes' : 'no'}
+        onChange={(next) => onChange(next === 'yes')}
+        options={[
+          ['no', 'No'],
+          ['yes', 'Yes'],
+        ]}
+      />
+    </section>
   )
 }
 
-function HmcOwnedRules() {
+function HmcCompanyChoices() {
+  const cass = useCass()
   const [program, edit] = useProgramEditor('hmc')
   return (
     <Fragment>
-      <SupportVehicles commodity="hmc" program={program} edit={edit} />
-      <InhouseCompany commodity="hmc" program={program} edit={edit} />
+      <ChopperChoice
+        commodity="hmc"
+        program={program}
+        choppers={cass.choppers || []}
+        chopperId={program.defaultChopperId || ''}
+        onChange={(value) => edit('defaultChopperId', value)}
+      />
+      <PrivatePackerChoice value={program.privatePacker === true} onChange={(value) => edit('privatePacker', value)} />
     </Fragment>
-  )
-}
-
-function FieldWork({ title, path, service, edit }) {
-  const basis = service?.basis || 'adjusted_ton'
-  return (
-    <section className="panel panel-pad cass-section">
-      <h2 className="section-title">{title}</h2>
-      <div className="field-grid cols-4">
-        <Select label="Basis" value={basis} onChange={(v) => edit(`${path}.basis`, v)} options={SERVICE_BASES} />
-        <Num label={serviceRateLabel(basis)} value={service?.rate || 0} onChange={(v) => edit(`${path}.rate`, v)} />
-      </div>
-      <p className="muted cass-hint">Same bases as chopping. Acre uses the field size from CASS, split across that field’s loads by pay tons.</p>
-    </section>
   )
 }
 
@@ -698,18 +663,18 @@ export function PricingScreen({ Hmc }) {
   const [commodity, setCommodity] = useView('pricing', 'hmc')
   return (
     <div className="page cass-page">
-      <CommodityBar note={commodity === 'hmc' ? 'HMC pricing rules below. Support vehicles are a flat rate, and in-house chopping can be priced by the adjusted ton or by owned depreciation.' : commodity === 'alfalfa_silage' ? 'Alfalfa haylage prices swathing and merging. Every commodity has a flat support-vehicle rate.' : `These rules apply to every ${M.commodityLabel(commodity)} load. Swathing and merging are on alfalfa haylage only.`}>
+      <CommodityBar note="Choose the chopper company and whether a private packer is used. Chopping, swathing, merging, support equipment, and packer rates are entered on CPHT.">
         <CommodityPicker value={commodity} onChange={setCommodity} label="Pricing for commodity" />
       </CommodityBar>
       {commodity === 'hmc' ? (
         <Fragment>
           {Hmc ? <Hmc /> : null}
-          <HmcOwnedRules />
+          <HmcCompanyChoices />
           <OtherCharges commodity="hmc" />
         </Fragment>
       ) : (
         <Fragment>
-          <Header kicker="Pricing rules" title={`Pricing Rules — ${M.commodityLabel(commodity)}`} lead="What the grower, chopper, and hauler are paid on each load. Swathing and merging are on alfalfa haylage only. Support vehicles are a flat rate on every commodity. An in-house company prices chopping and its support vehicles by the adjusted ton or by owned depreciation." />
+          <Header kicker="Pricing rules" title={`Pricing Rules — ${M.commodityLabel(commodity)}`} lead="Choose the chopper company for this commodity, and choose whether a private packer’s rates are added for the campaign. The rate breakout is on each company under CPHT." />
           <SilagePricing commodity={commodity} />
         </Fragment>
       )}
