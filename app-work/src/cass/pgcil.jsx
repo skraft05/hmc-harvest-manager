@@ -209,6 +209,7 @@ function SilagePgcil({ commodity }) {
           ['Inoculant / ton', fmtMoney(rates.inoculantPerTon)],
           ['Labour / ton', fmtMoney(rates.labourPerTon)],
           ['Chopping (this harvest)', fmtMoney(totals.chopping)],
+          ['Support vehicles', fmtMoney(totals.supportVehicles)],
           ...(commodity === 'alfalfa_silage'
             ? [
                 ['Swathing (this harvest)', fmtMoney(totals.swathing)],
@@ -421,11 +422,18 @@ function SilagePricing({ commodity }) {
         ) : null}
       </section>
       <section className="panel panel-pad cass-section">
-        <h2 className="section-title">Custom operator — chopping, swathing, merging</h2>
-        <p className="muted">These rates are used when the chopper company is marked Custom operator. An in-house company uses the rates in the next section.</p>
+        <h2 className="section-title">{commodity === 'alfalfa_silage' ? 'Custom operator — chopping, swathing, merging' : 'Custom operator — chopping'}</h2>
+        <p className="muted">
+          These rates are used when the chopper company is marked Custom operator. An in-house company uses the chopping rates in the next section.
+          {commodity === 'alfalfa_silage' ? ' Swathing and merging are priced on alfalfa haylage only.' : ''}
+        </p>
         <FieldWork title="Chopping" path="chopping" service={program.chopping} edit={edit} />
-        <FieldWork title="Swathing" path="swathing" service={program.swathing} edit={edit} />
-        <FieldWork title="Merging" path="merging" service={program.merging} edit={edit} />
+        {commodity === 'alfalfa_silage' ? (
+          <Fragment>
+            <FieldWork title="Swathing" path="swathing" service={program.swathing} edit={edit} />
+            <FieldWork title="Merging" path="merging" service={program.merging} edit={edit} />
+          </Fragment>
+        ) : null}
         <Select
           label="Default chopper"
           blank="None"
@@ -434,13 +442,8 @@ function SilagePricing({ commodity }) {
           options={s.choppers.map((c) => [c.id, `${c.name}${c.operatorType === 'inhouse' ? ' (in-house)' : ''}`])}
         />
       </section>
-      <section className="panel panel-pad cass-section">
-        <h2 className="section-title">In-house company — chopping, swathing, merging</h2>
-        <p className="muted">These rates are used only for a chopper company marked In-house. They do not change the custom operator rates above.</p>
-        <FieldWork title="Chopping" path="choppingInhouse" service={program.choppingInhouse} edit={edit} />
-        <FieldWork title="Swathing" path="swathingInhouse" service={program.swathingInhouse} edit={edit} />
-        <FieldWork title="Merging" path="mergingInhouse" service={program.mergingInhouse} edit={edit} />
-      </section>
+      <SupportVehicles commodity={commodity} program={program} edit={edit} />
+      <InhouseCompany commodity={commodity} program={program} edit={edit} />
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Trucking</h2>
         <p className="muted">Adjusted ton + miles is the price for the adjusted load plus the mileage: pay tons × $ / adjusted ton + loaded miles × $ / mile, per load.</p>
@@ -526,6 +529,107 @@ function extraRateLabel(method) {
   return '$ / adjusted ton'
 }
 
+function payTonsFor(commodity) {
+  const { lines } = useHarvestLines(commodity === 'hmc' ? 'corn_silage' : commodity)
+  const hmcLoads = D.useStore((st) => st.loads) || []
+  if (commodity === 'hmc') return { tons: hmcLoads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0), loads: hmcLoads.length, tonLabel: 'delivered ton' }
+  const totals = M.summarize(lines)
+  return { tons: totals.payTons, loads: totals.loads, tonLabel: 'adjusted ton' }
+}
+
+function SupportVehicles({ commodity, program, edit }) {
+  const { loads } = payTonsFor(commodity)
+  const rate = program.supportVehicles?.rate || 0
+  return (
+    <section className="panel panel-pad cass-section" data-support-vehicles="1">
+      <h2 className="section-title">Support vehicles</h2>
+      <p className="muted">A flat rate on every load of this commodity. It is the same on corn silage, alfalfa haylage, sorghum, small grains, and high moisture corn.</p>
+      <div className="field-grid cols-4">
+        <Num label="Flat rate $ / load" value={rate} onChange={(value) => edit('supportVehicles.rate', value)} />
+        <Num label="Loads this harvest" readOnly value={loads} />
+        <Num label="Support vehicles this harvest" readOnly value={(rate * loads).toFixed(2)} />
+      </div>
+    </section>
+  )
+}
+
+function InhouseCompany({ commodity, program, edit }) {
+  const { tons, tonLabel } = payTonsFor(commodity)
+  return (
+    <section className="panel panel-pad cass-section" data-inhouse-costs="1">
+      <h2 className="section-title">In-house company — chopping and support vehicles</h2>
+      <p className="muted">
+        Used when the chopper company is marked In-house. Choose adjusted ton or owned depreciation, the same kind of choice as hired packer pay. Owned depreciation is (purchase − salvage) ÷ (life years × annual hours), then that hourly amount × machines × hours used this harvest.
+        {commodity === 'alfalfa_silage' ? ' Alfalfa haylage still prices in-house swathing and merging below.' : ''}
+      </p>
+      <InhouseCost title="Chopping" path="choppingInhouse" service={program.choppingInhouse} edit={edit} tons={tons} tonLabel={tonLabel} />
+      <InhouseCost title="Support vehicles" path="supportVehiclesInhouse" service={program.supportVehiclesInhouse} edit={edit} tons={tons} tonLabel={tonLabel} />
+      {commodity === 'alfalfa_silage' ? (
+        <Fragment>
+          <FieldWork title="Swathing" path="swathingInhouse" service={program.swathingInhouse} edit={edit} />
+          <FieldWork title="Merging" path="mergingInhouse" service={program.mergingInhouse} edit={edit} />
+        </Fragment>
+      ) : null}
+    </section>
+  )
+}
+
+function InhouseCost({ title, path, service, edit, tons, tonLabel }) {
+  const row = service || F.blankOwnedCost()
+  const owned = row.costMode === 'owned'
+  const perHour = F.depreciationPerHour({
+    costMode: 'owned',
+    purchasePrice: row.purchasePrice,
+    salvageValue: row.salvageValue,
+    expectedLifeYears: row.expectedLifeYears,
+    annualHoursOfUse: row.annualHoursOfUse,
+  })
+  const campaign = owned ? F.ownedCampaignCost(row) : (Number(tons) || 0) * (Number(row.rate) || 0)
+  return (
+    <div className="cass-role" style={{ marginTop: 12 }} data-inhouse-cost={path}>
+      <h3 className="cass-subhead">{title}</h3>
+      <div className="field-grid cols-4">
+        <Select
+          label="Cost mode"
+          value={owned ? 'owned' : 'adjusted_ton'}
+          onChange={(value) => edit(`${path}.costMode`, value)}
+          options={[
+            ['adjusted_ton', 'Adjusted ton'],
+            ['owned', 'Owned depreciation'],
+          ]}
+        />
+        {owned ? (
+          <Fragment>
+            <Num label="Purchase price $" step="1" value={row.purchasePrice || 0} onChange={(value) => edit(`${path}.purchasePrice`, value)} />
+            <Num label="Salvage value $" step="1" value={row.salvageValue || 0} onChange={(value) => edit(`${path}.salvageValue`, value)} />
+            <Num label="Expected life (years)" step="0.1" value={row.expectedLifeYears || 0} onChange={(value) => edit(`${path}.expectedLifeYears`, value)} />
+            <Num label="Annual hours of use" step="1" value={row.annualHoursOfUse || 0} onChange={(value) => edit(`${path}.annualHoursOfUse`, value)} />
+            <Num label="How many machines" step="1" value={row.unitCount || 1} onChange={(value) => edit(`${path}.unitCount`, value)} />
+            <Num label="Hours used this harvest" step="0.1" value={row.hours || 0} onChange={(value) => edit(`${path}.hours`, value)} />
+            <Num label="Depreciation $ / hour" readOnly value={perHour.toFixed(2)} />
+          </Fragment>
+        ) : (
+          <Fragment>
+            <Num label="$ / adjusted ton" value={row.rate || 0} onChange={(value) => edit(`${path}.rate`, value)} />
+            <Num label={tonLabel} readOnly value={Number(tons || 0).toFixed(1)} />
+          </Fragment>
+        )}
+        <Num label="Cost this harvest" readOnly value={campaign.toFixed(2)} />
+      </div>
+    </div>
+  )
+}
+
+function HmcOwnedRules() {
+  const [program, edit] = useProgramEditor('hmc')
+  return (
+    <Fragment>
+      <SupportVehicles commodity="hmc" program={program} edit={edit} />
+      <InhouseCompany commodity="hmc" program={program} edit={edit} />
+    </Fragment>
+  )
+}
+
 function FieldWork({ title, path, service, edit }) {
   const basis = service?.basis || 'adjusted_ton'
   return (
@@ -594,17 +698,18 @@ export function PricingScreen({ Hmc }) {
   const [commodity, setCommodity] = useView('pricing', 'hmc')
   return (
     <div className="page cass-page">
-      <CommodityBar note={commodity === 'hmc' ? 'HMC pricing rules below, plus any other piece you want to price the same ways as silage.' : `These rules apply to every ${M.commodityLabel(commodity)} load. Alfalfa also prices swathing and merging.`}>
+      <CommodityBar note={commodity === 'hmc' ? 'HMC pricing rules below. Support vehicles are a flat rate, and in-house chopping can be priced by the adjusted ton or by owned depreciation.' : commodity === 'alfalfa_silage' ? 'Alfalfa haylage prices swathing and merging. Every commodity has a flat support-vehicle rate.' : `These rules apply to every ${M.commodityLabel(commodity)} load. Swathing and merging are on alfalfa haylage only.`}>
         <CommodityPicker value={commodity} onChange={setCommodity} label="Pricing for commodity" />
       </CommodityBar>
       {commodity === 'hmc' ? (
         <Fragment>
           {Hmc ? <Hmc /> : null}
+          <HmcOwnedRules />
           <OtherCharges commodity="hmc" />
         </Fragment>
       ) : (
         <Fragment>
-          <Header kicker="Pricing rules" title={`Pricing Rules — ${M.commodityLabel(commodity)}`} lead="What the grower, chopper, and hauler are paid on each load. Alfalfa haylage also prices swathing and merging. Any commodity can add another piece, priced by the ton, the acre, the load, or the mile." />
+          <Header kicker="Pricing rules" title={`Pricing Rules — ${M.commodityLabel(commodity)}`} lead="What the grower, chopper, and hauler are paid on each load. Swathing and merging are on alfalfa haylage only. Support vehicles are a flat rate on every commodity. An in-house company prices chopping and its support vehicles by the adjusted ton or by owned depreciation." />
           <SilagePricing commodity={commodity} />
         </Fragment>
       )}
