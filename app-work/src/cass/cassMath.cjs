@@ -1244,6 +1244,250 @@ function contractFieldsFromBook(book, growerId, idFor) {
   }))
 }
 
+function filled(value) {
+  return String(value || '').trim().length > 0
+}
+
+/** A hauler company is finished when the scale name has a contact, phone, and address. */
+function companyProfileReady(company) {
+  return Boolean(
+    company &&
+      company.active !== false &&
+      filled(company.name) &&
+      filled(company.contactName) &&
+      filled(company.phone) &&
+      filled(company.address) &&
+      filled(company.cityStateZip),
+  )
+}
+
+/** A driver is finished when the name, phone, and hauler company are saved. */
+function driverProfileReady(driver) {
+  return Boolean(driver && driver.active !== false && filled(driver.name) && filled(driver.phone) && filled(driver.companyId))
+}
+
+function silageContractAcres(contract) {
+  const cuttings = contract?.cuttings
+  if (cuttings && typeof cuttings === 'object') {
+    let total = 0
+    let used = false
+    for (const value of Object.values(cuttings)) {
+      if (!value || typeof value !== 'object') continue
+      const acres = num(value.acres)
+      if (value.on || acres > 0) {
+        used = true
+        total += acres
+      }
+    }
+    if (used && total > 0) return total
+  }
+  const fieldAcres = (contract?.fields || []).reduce((sum, field) => sum + num(field?.acres), 0)
+  if (fieldAcres > 0) return fieldAcres
+  return num(contract?.acres)
+}
+
+function progressTone(delivered, contracted) {
+  if (!(delivered > 0)) return 'empty'
+  if (!(contracted > 0)) return 'active'
+  const ratio = delivered / contracted
+  if (ratio >= 1.001) return 'over'
+  if (ratio >= 0.98) return 'done'
+  return 'active'
+}
+
+/**
+ * Grower delivery progress for one commodity or every commodity together.
+ * HMC progress is corrected bushels against the contract. Silage shows
+ * contracted acres and delivered tons; those are different units, so there
+ * is no blended percent.
+ */
+function growerProgress(input = {}) {
+  const growers = (input.growers || []).filter((grower) => grower && grower.active !== false)
+  const filter = input.commodity && input.commodity !== 'all' ? input.commodity : ''
+  const rows = []
+  for (const grower of growers) {
+    if (!filter || filter === 'hmc') {
+      const contracts = (input.hmcContracts || []).filter((contract) => contract && contract.growerId === grower.id && contract.active !== false)
+      const loads = (input.hmcLoads || []).filter((load) => load && load.growerId === grower.id)
+      if (contracts.length || loads.length) {
+        const contractedBushels = contracts.reduce((sum, contract) => sum + num(contract.contractedBushels), 0)
+        const contractedTons = contracts.reduce((sum, contract) => sum + num(contract.contractedTons), 0)
+        const acres = contracts.reduce((sum, contract) => sum + num(contract.acres), 0)
+        let correctedBushels = 0
+        let deliveredTons = 0
+        for (const load of loads) {
+          const moisture = asFraction(load.testedMoisture ?? load.moisturePct)
+          const corrected = num(load.deliveredTons) * (1 - (moisture - 0.155))
+          correctedBushels += corrected * 35.71
+          deliveredTons += num(load.deliveredTons)
+        }
+        rows.push({
+          growerId: grower.id,
+          growerName: grower.name || '',
+          commodity: 'hmc',
+          acres,
+          contractedBushels,
+          contractedTons,
+          deliveredTons,
+          correctedBushels,
+          payTons: null,
+          wetTons: deliveredTons,
+          loadCount: loads.length,
+          contractCount: contracts.length,
+          progress: contractedBushels > 0 ? correctedBushels / contractedBushels : null,
+          tone: progressTone(correctedBushels, contractedBushels),
+        })
+      }
+    }
+    for (const commodity of CASS_IDS) {
+      if (filter && filter !== commodity) continue
+      const contracts = (input.cassContracts || []).filter(
+        (contract) => contract && contract.growerId === grower.id && contract.commodity === commodity && contract.active !== false,
+      )
+      const lines = (input.linesByCommodity?.[commodity] || []).filter((line) => line && line.growerId === grower.id)
+      if (!contracts.length && !lines.length) continue
+      const wetTons = lines.reduce((sum, line) => sum + num(line.wetTons), 0)
+      const payTons = lines.reduce((sum, line) => sum + num(line.payTons), 0)
+      rows.push({
+        growerId: grower.id,
+        growerName: grower.name || '',
+        commodity,
+        acres: contracts.reduce((sum, contract) => sum + silageContractAcres(contract), 0),
+        contractedBushels: null,
+        contractedTons: null,
+        deliveredTons: wetTons,
+        correctedBushels: null,
+        payTons,
+        wetTons,
+        loadCount: lines.length,
+        contractCount: contracts.length,
+        progress: null,
+        tone: wetTons > 0 || payTons > 0 ? 'active' : 'empty',
+      })
+    }
+  }
+  rows.sort((a, b) => a.growerName.localeCompare(b.growerName) || String(a.commodity).localeCompare(String(b.commodity)))
+  return rows
+}
+
+function rememberName(map, key, build) {
+  const id = String(key || '').trim().toLowerCase()
+  if (!id) return null
+  if (!map.has(id)) map.set(id, build())
+  return map.get(id)
+}
+
+/**
+ * Scale rows whose grower, hauler, truck, or driver still needs a profile.
+ * Known names and truck numbers are returned so the form can start from them.
+ * Address, phone, and contact are never guessed.
+ */
+function profileGaps(input = {}) {
+  const growers = input.growers || []
+  const companies = input.truckingCompanies || []
+  const units = input.truckUnits || []
+  const drivers = input.drivers || []
+  const dismissed = new Set(input.dismissed || [])
+  const customers = []
+  const haulers = new Map()
+  const trucks = new Map()
+  const namedDrivers = new Map()
+
+  for (const load of input.loads || []) {
+    const customer = String(load?.customer || '').trim()
+    const hauler = String(load?.haulerName || load?.truckingCompanyName || '').trim()
+    const truck = String(load?.truckNumber || '').trim()
+    const driver = String(load?.driverName || '').trim()
+    if (customer) customers.push(customer)
+    if (hauler) {
+      const row = rememberName(haulers, hauler, () => ({ name: hauler, trucks: new Set(), drivers: new Set() }))
+      if (truck) row.trucks.add(truck)
+      if (driver) row.drivers.add(driver)
+    }
+    if (truck) {
+      const row = rememberName(trucks, truckKey(truck), () => ({ number: truck, haulers: new Set(), drivers: new Set() }))
+      if (hauler) row.haulers.add(hauler)
+      if (driver) row.drivers.add(driver)
+    }
+    if (driver) {
+      const row = rememberName(namedDrivers, driver, () => ({ name: driver, haulers: new Set(), trucks: new Set() }))
+      if (hauler) row.haulers.add(hauler)
+      if (truck) row.trucks.add(truck)
+    }
+  }
+
+  const growerFlags = proposeGrowers(customers, growers, input.fields || []).map((group) => ({
+    kind: 'grower',
+    key: `grower:${group.name.toLowerCase()}`,
+    name: group.name,
+    customers: group.customers,
+    message: `${group.name} does not have a grower profile built. Please complete all of the information needed.`,
+  }))
+
+  const haulerFlags = []
+  for (const row of haulers.values()) {
+    const company = companies.find((item) => item && item.active !== false && sameName(item.name, row.name))
+    if (companyProfileReady(company)) continue
+    haulerFlags.push({
+      kind: 'hauler',
+      key: `hauler:${row.name.toLowerCase()}`,
+      name: row.name,
+      companyId: company?.id || '',
+      trucks: [...row.trucks],
+      drivers: [...row.drivers],
+      started: Boolean(company),
+      message: `${row.name} does not have a hauler company profile built. Please complete all of the information needed.`,
+    })
+  }
+
+  const truckFlags = []
+  for (const row of trucks.values()) {
+    const key = truckKey(row.number)
+    const matches = units.filter((unit) => unit && unit.active !== false && unit.companyId && truckKey(unit.truckNumber) === key)
+    const named = row.haulers.size
+      ? matches.find((unit) => {
+          const company = companies.find((item) => item.id === unit.companyId)
+          return company && [...row.haulers].some((name) => sameName(company.name, name))
+        })
+      : matches[0]
+    if (named) continue
+    truckFlags.push({
+      kind: 'truck',
+      key: `truck:${key}`,
+      truckNumber: row.number,
+      haulers: [...row.haulers],
+      drivers: [...row.drivers],
+      message: `Truck ${row.number} does not have a profile built. Please complete all of the information needed.`,
+    })
+  }
+
+  const driverFlags = []
+  for (const row of namedDrivers.values()) {
+    const driver = drivers.find((item) => item && item.active !== false && sameName(item.name, row.name))
+    if (driverProfileReady(driver)) continue
+    driverFlags.push({
+      kind: 'driver',
+      key: `driver:${row.name.toLowerCase()}`,
+      name: row.name,
+      driverId: driver?.id || '',
+      companyId: driver?.companyId || '',
+      truckUnitId: driver?.truckUnitId || '',
+      haulers: [...row.haulers],
+      trucks: [...row.trucks],
+      started: Boolean(driver),
+      message: `${row.name} does not have a driver profile built. Please complete all of the information needed.`,
+    })
+  }
+
+  const keep = (row) => !dismissed.has(row.key)
+  return {
+    growers: growerFlags.filter(keep),
+    haulers: haulerFlags.filter(keep),
+    trucks: truckFlags.filter(keep),
+    drivers: driverFlags.filter(keep),
+  }
+}
+
 function invoiceFor(sale, loadIds) {
   const pickedIds = new Set(loadIds)
   const loads = (sale.loads || []).filter((load) => pickedIds.has(load.id))
@@ -1271,6 +1515,11 @@ module.exports = {
   contractFor,
   bestGrower,
   proposeGrowers,
+  companyProfileReady,
+  driverProfileReady,
+  silageContractAcres,
+  growerProgress,
+  profileGaps,
   matchedLoads,
   presentHarvest,
   summarize,

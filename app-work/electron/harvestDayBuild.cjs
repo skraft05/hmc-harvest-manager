@@ -81,6 +81,7 @@ function buildProfile({ profileId, scaleLoads, labSamples, opts }) {
       wetTons: load.tons,
       truckNumber: load.truckNumber,
       haulerName: load.haulerName || '',
+      driverName: load.driverName || '',
       grossLb: load.grossLb,
       tareLb: load.tareLb,
       netLb: load.netLb,

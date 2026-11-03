@@ -2,6 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
+import { ProfileFlags } from './haulers.jsx'
 
 /** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
 function linkScaleHaulers(loads) {
@@ -245,6 +246,7 @@ export function CassScreen() {
       wetTons: load.wetTons,
       truckNumber: load.truckNumber || '',
       haulerName: load.haulerName || '',
+      driverName: load.driverName || '',
       grossLb: load.grossLb ?? null,
       tareLb: load.tareLb ?? null,
       netLb: load.netLb ?? null,
@@ -354,6 +356,7 @@ export function CassScreen() {
       <CommodityBar note={ruleNote(commodity, pricing)}>
         <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_IDS} label="Working commodity" />
       </CommodityBar>
+      <ProfileFlags />
 
       <section className="panel panel-pad">
         <div className="btn-row" style={{ marginTop: 0 }}>

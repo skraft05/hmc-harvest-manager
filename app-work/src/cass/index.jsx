@@ -4,6 +4,8 @@ import { seedDemo, getCass, updateCass, M } from './store.js'
 import { pdfToText } from './contractImport.cjs'
 import demo from '../harvest-day/demo-lines.json'
 import { CassScreen, Facilities } from './cass.jsx'
+import { HaulersScreen, ScaleImportScreen } from './haulers.jsx'
+import { DashboardScreen } from './dashboard.jsx'
 import { PgcilScreen, PricingScreen } from './pgcil.jsx'
 import { GrowersScreen } from './growers.jsx'
 import { DairyScreen } from './dairy.jsx'
@@ -23,6 +25,9 @@ function install(deps) {
   seedDemo(demo)
   installed = {
     Cass: CassScreen,
+    Dashboard: DashboardScreen,
+    Haulers: HaulersScreen,
+    ScaleImport: ScaleImportScreen,
     Pgcil: PgcilScreen,
     Pricing: PricingScreen,
     Growers: GrowersScreen,

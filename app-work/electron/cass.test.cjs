@@ -690,3 +690,127 @@ test('the Badger corn silage download prices every matched load', () => {
   const t = M.summarize(out.lines)
   assert.ok(Math.abs(t.growerOnCheck - matched.reduce((s, l) => s + l.growerAmount, 0)) < 0.01)
 })
+
+test('scale names without a finished profile are flagged and known fields are kept', () => {
+  const loads = [
+    { customer: 'Bath Home Sprinkler', truckNumber: '57', haulerName: 'Badger Trucking', driverName: 'Sam Jones' },
+    { customer: 'Nutrien', truckNumber: '03', haulerName: 'Badger Trucking' },
+    { customer: 'Keith Bath', truckNumber: '12' },
+  ]
+  const gaps = M.profileGaps({
+    loads,
+    growers: [],
+    fields: [{ name: 'Home Sprinkler' }],
+    truckingCompanies: [],
+    truckUnits: [],
+    drivers: [],
+  })
+  assert.equal(gaps.growers.find((row) => row.customers.includes('Bath Home Sprinkler')).name, 'Bath')
+  assert.ok(gaps.growers.some((row) => row.name === 'Nutrien'))
+  const matchedGrower = M.profileGaps({
+    loads,
+    growers: [{ id: 'bath', name: 'Keith Bath', active: true }],
+    fields: [{ name: 'Home Sprinkler' }],
+    dismissed: ['grower:nutrien'],
+  })
+  assert.equal(matchedGrower.growers.find((row) => row.customers.includes('Bath Home Sprinkler')), undefined)
+  assert.equal(matchedGrower.growers.find((row) => row.name === 'Nutrien'), undefined)
+  assert.equal(gaps.haulers.length, 1)
+  assert.equal(gaps.haulers[0].name, 'Badger Trucking')
+  assert.deepEqual(gaps.haulers[0].trucks.sort(), ['03', '57'])
+  assert.deepEqual(gaps.haulers[0].drivers, ['Sam Jones'])
+  assert.equal(gaps.trucks.map((row) => row.truckNumber).sort().join(','), '03,12,57')
+  assert.equal(gaps.drivers[0].name, 'Sam Jones')
+  assert.equal(gaps.drivers[0].phone, undefined)
+  assert.match(gaps.haulers[0].message, /does not have a hauler company profile built/)
+
+  const started = M.profileGaps({
+    loads,
+    growers: [{ id: 'bath', name: 'Keith Bath', active: true }, { id: 'nutrien', name: 'Nutrien', active: true }],
+    fields: [{ name: 'Home Sprinkler' }],
+    truckingCompanies: [{ id: 'badger', name: 'Badger Trucking', phone: '', address: '', contactName: '', cityStateZip: '', active: true }],
+    truckUnits: [{ id: 't3', companyId: 'badger', truckNumber: '3', active: true }],
+    drivers: [{ id: 'sam', name: 'Sam Jones', phone: '', companyId: '', active: true }],
+    dismissed: ['grower:bath'],
+  })
+  assert.equal(started.growers.find((row) => row.name === 'Nutrien'), undefined)
+  assert.equal(started.growers.find((row) => row.name === 'Bath'), undefined)
+  assert.equal(started.haulers[0].companyId, 'badger')
+  assert.equal(started.haulers[0].started, true)
+  assert.equal(started.trucks.map((row) => row.truckNumber).sort().join(','), '12,57')
+  assert.equal(started.drivers[0].driverId, 'sam')
+
+  const ready = M.profileGaps({
+    loads: [{ customer: 'Keith Bath', truckNumber: '57', haulerName: 'Badger Trucking', driverName: 'Sam Jones' }],
+    growers: [{ id: 'bath', name: 'Keith Bath', active: true }],
+    truckingCompanies: [{ id: 'badger', name: 'Badger Trucking', contactName: 'Pat', phone: '555-0100', address: '1 Yard Rd', cityStateZip: 'Yuma, CO 80759', active: true }],
+    truckUnits: [{ id: 't57', companyId: 'badger', truckNumber: '57', active: true }],
+    drivers: [{ id: 'sam', name: 'Sam Jones', phone: '555-0199', companyId: 'badger', active: true }],
+  })
+  assert.deepEqual(ready, { growers: [], haulers: [], trucks: [], drivers: [] })
+
+  const otherCompany = M.profileGaps({
+    loads: [{ truckNumber: '57', haulerName: 'Other Hauling' }],
+    truckingCompanies: [
+      { id: 'badger', name: 'Badger Trucking', contactName: 'Pat', phone: '555-0100', address: '1 Yard Rd', cityStateZip: 'Yuma, CO 80759', active: true },
+      { id: 'other', name: 'Other Hauling', phone: '', active: true },
+    ],
+    truckUnits: [{ id: 't57', companyId: 'badger', truckNumber: '57', active: true }],
+  })
+  assert.equal(otherCompany.trucks.length, 1)
+  assert.equal(otherCompany.haulers[0].name, 'Other Hauling')
+
+  const { parseScaleRow } = require('./scaleTickets.cjs')
+  const ticket = parseScaleRow({
+    'Ticket Number': '10',
+    Customer: 'Bath Home',
+    Product: 'Corn Silage',
+    'Truck Number': '57',
+    Hauler: 'Badger Trucking',
+    Driver: 'Sam Jones',
+    Quantity: 20,
+    Units: 'Tons',
+  })
+  assert.equal(ticket.driverName, 'Sam Jones')
+  assert.equal(ticket.haulerName, 'Badger Trucking')
+  assert.equal(ticket.truckNumber, '57')
+  assert.equal(parseScaleRow({ 'Ticket Number': '11', Customer: 'Bath', Product: 'Corn Silage', Quantity: 1 }).driverName, '')
+})
+
+test('dashboard progress keeps every commodity and uses corrected bushels for high moisture corn', () => {
+  assert.equal(M.silageContractAcres({ cuttings: { first: { on: true, acres: 100 }, second: { on: true, acres: 80 } }, acres: 10 }), 180)
+  assert.equal(M.silageContractAcres({ fields: [{ acres: 384 }], acres: 10 }), 384)
+  const rows = M.growerProgress({
+    commodity: 'all',
+    growers: [{ id: 'bath', name: 'Keith Bath', active: true }],
+    hmcContracts: [{ id: 'h1', growerId: 'bath', acres: 50, contractedBushels: 1000, contractedTons: 28, active: true }],
+    hmcLoads: [{ growerId: 'bath', deliveredTons: 20, testedMoisture: 0.28 }],
+    cassContracts: [{ id: 'c1', growerId: 'bath', commodity: 'corn_silage', acres: 384, active: true }],
+    linesByCommodity: {
+      corn_silage: [{ growerId: 'bath', wetTons: 20, payTons: 18 }],
+    },
+  })
+  const hmc = rows.find((row) => row.commodity === 'hmc')
+  const silage = rows.find((row) => row.commodity === 'corn_silage')
+  assert.equal(hmc.correctedBushels, 20 * (1 - (0.28 - 0.155)) * 35.71)
+  assert.equal(hmc.progress, hmc.correctedBushels / 1000)
+  assert.equal(hmc.tone, 'active')
+  assert.equal(silage.acres, 384)
+  assert.equal(silage.payTons, 18)
+  assert.equal(silage.progress, null)
+  const onlyCorn = M.growerProgress({
+    commodity: 'corn_silage',
+    growers: [{ id: 'bath', name: 'Keith Bath', active: true }],
+    hmcContracts: [{ id: 'h1', growerId: 'bath', contractedBushels: 1000, active: true }],
+    hmcLoads: [{ growerId: 'bath', deliveredTons: 20, testedMoisture: 28 }],
+    cassContracts: [],
+    linesByCommodity: { corn_silage: [{ growerId: 'bath', wetTons: 5, payTons: 4 }] },
+  })
+  assert.deepEqual(onlyCorn.map((row) => row.commodity), ['corn_silage'])
+  assert.equal(M.growerProgress({
+    commodity: 'hmc',
+    growers: [{ id: 'bath', name: 'Keith Bath', active: true }],
+    hmcLoads: [{ growerId: 'bath', deliveredTons: 20, testedMoisture: 28 }],
+    hmcContracts: [{ id: 'h1', growerId: 'bath', contractedBushels: 1000, active: true }],
+  }).find((row) => row.commodity === 'hmc').correctedBushels, 20 * (1 - (0.28 - 0.155)) * 35.71)
+})
