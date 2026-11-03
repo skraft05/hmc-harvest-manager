@@ -11,6 +11,7 @@ import { GrowersScreen } from './growers.jsx'
 import { DairyScreen } from './dairy.jsx'
 import { ResellScreen } from './resell.jsx'
 import { SettlementsScreen } from './settlements.jsx'
+import { ExportScreen } from './exportScreen.jsx'
 
 let installed = null
 
@@ -34,6 +35,7 @@ function install(deps) {
     Dairy: DairyScreen,
     Resell: ResellScreen,
     Settlements: SettlementsScreen,
+    Export: ExportScreen,
     Facilities,
   }
   return installed

@@ -814,3 +814,137 @@ test('dashboard progress keeps every commodity and uses corrected bushels for hi
     hmcContracts: [{ id: 'h1', growerId: 'bath', contractedBushels: 1000, active: true }],
   }).find((row) => row.commodity === 'hmc').correctedBushels, 20 * (1 - (0.28 - 0.155)) * 35.71)
 })
+
+test('each CASS commodity exports its own folder of contracts, settlements, load sheets, and dairy analytics', async () => {
+  const { buildCassExport, buildCassExports, storeZip, CASS_EXPORT_KINDS } = await import('../src/cass/cassExport.js')
+  assert.deepEqual(
+    CASS_EXPORT_KINDS.map((kind) => kind.label),
+    [
+      'Contracts',
+      'Settlement sheets',
+      'Grower load sheets',
+      'Chopper settlement sheet',
+      'Hauler settlement sheet',
+      'Hauler load sheets',
+      'Truck settlement sheets',
+      'Truck load sheets',
+      'Dairy analytics',
+    ],
+  )
+  const growers = [{ id: 'bath', name: 'Keith Bath' }]
+  const choppers = [{ id: 'ch1', name: 'Valley Chopping' }]
+  const truckingCompanies = [{ id: 'badger', name: 'Badger Trucking', phone: '3085550100', active: true }]
+  const truckUnits = [{ id: 'u57', companyId: 'badger', truckNumber: '57', active: true }]
+  const fields = [{ id: 'f1', name: 'Home Sprinkler', acres: 40, chopperId: 'ch1', year: '2026' }]
+  const contracts = [
+    { id: 'corn-c', growerId: 'bath', commodity: 'corn_silage', name: 'Bath corn', pricePerPayTon: 37, active: true, harvestYear: '2026' },
+    { id: 'alf-c', growerId: 'bath', commodity: 'alfalfa_silage', name: 'Bath alfalfa', pricePerPayTon: 70, active: true, harvestYear: '2026' },
+  ]
+  const corn = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([
+      load('10632', 'Keith Bath Home Sprinkler', 30, 33, { truckNumber: '57' }),
+      load('10633', 'Somebody Else', 10, 30, { truckNumber: '' }),
+    ]),
+    program: program(),
+    pricing: { ...M.defaultPricing('corn_silage'), defaultChopperId: 'ch1' },
+    contracts,
+    growers,
+    fields,
+    truckUnits,
+    truckingCompanies,
+  })
+  const packet = buildCassExport({
+    commodity: 'corn_silage',
+    lines: corn.lines,
+    contracts,
+    growers,
+    choppers,
+    truckingCompanies,
+    company: { legalName: 'Kraft Family Dairies' },
+    program: corn.program,
+    pricing: corn.pricing,
+    fields,
+    dairySettings: { feedShrinkPercent: 10, interest: { annualRatePercent: 8.5, dayCountBasis: 365 } },
+    asOf: '2026-10-01',
+  })
+  const paths = packet.files.map((file) => file.relativePath)
+  assert.ok(paths.every((path) => path.startsWith('Corn Silage/')))
+  assert.ok(paths.some((path) => path.includes('01 Contracts') && path.includes('Keith Bath') && path.includes('Bath corn')))
+  assert.ok(!paths.some((path) => path.includes('Bath alfalfa') || path.startsWith('Alfalfa')))
+  assert.ok(paths.some((path) => path.includes('02 Settlement sheets') && path.includes('Keith Bath')))
+  assert.ok(paths.some((path) => path.includes('03 Grower load sheets')))
+  assert.ok(paths.some((path) => path.includes('04 Chopper settlement') && path.includes('Valley Chopping')))
+  assert.ok(paths.some((path) => path.includes('05 Hauler settlement') && path.includes('Badger Trucking')))
+  const haulerLoads = packet.files.find((file) => file.relativePath.includes('06 Hauler load sheets') && file.relativePath.includes('Badger Trucking'))
+  assert.ok(haulerLoads)
+  assert.match(haulerLoads.content, /Truck 57/)
+  assert.ok(paths.some((path) => path.includes('07 Truck settlement sheets') && path.includes('Truck 57')))
+  assert.ok(paths.some((path) => path.includes('08 Truck load sheets') && path.includes('Truck 57')))
+  const dairy = packet.files.find((file) => file.relativePath.includes('09 Dairy analytics'))
+  assert.match(dairy.content, /Commodity Statement/)
+  assert.equal(packet.counts.contracts, 1)
+  assert.ok(packet.counts.settlements >= 1)
+  assert.ok(packet.counts.haulerSettlements >= 1)
+  assert.ok(packet.counts.truckSettlements >= 1)
+  assert.equal(packet.counts.dairyAnalytics, 1)
+  assert.ok(paths.some((path) => path.includes('Unassigned grower')))
+  assert.ok(paths.some((path) => path.includes('No truck number')))
+
+  const alfalfa = M.presentHarvest({
+    commodity: 'alfalfa_silage',
+    harvest: harvest([load('200', 'Keith Bath', 12, 40, { truckNumber: '57' })]),
+    program: program(),
+    pricing: M.defaultPricing('alfalfa_silage'),
+    contracts,
+    growers,
+    truckUnits,
+    truckingCompanies,
+  })
+  const both = buildCassExports([
+    {
+      commodity: 'corn_silage',
+      lines: corn.lines,
+      contracts,
+      growers,
+      choppers,
+      truckingCompanies,
+      program: corn.program,
+      pricing: corn.pricing,
+      fields,
+      company: { legalName: 'Kraft Family Dairies' },
+      dairySettings: { feedShrinkPercent: 10, interest: { annualRatePercent: 8.5, dayCountBasis: 365 } },
+      asOf: '2026-10-01',
+    },
+    {
+      commodity: 'alfalfa_silage',
+      lines: alfalfa.lines,
+      contracts,
+      growers,
+      choppers,
+      truckingCompanies,
+      program: alfalfa.program,
+      pricing: alfalfa.pricing,
+      company: { legalName: 'Kraft Family Dairies' },
+    },
+  ])
+  assert.ok(both.files.some((file) => file.relativePath.startsWith('Corn Silage/')))
+  assert.ok(both.files.some((file) => file.relativePath.startsWith('Alfalfa Haylage/')))
+  assert.equal(both.files.filter((file) => file.relativePath.endsWith('READ ME — How to open these files.txt')).length, 1)
+  assert.ok(both.files.some((file) => file.relativePath.startsWith('Alfalfa Haylage/') && file.relativePath.includes('Bath alfalfa')))
+  assert.ok(!both.files.some((file) => file.relativePath.startsWith('Corn Silage/') && file.relativePath.includes('Bath alfalfa')))
+
+  const zip = storeZip(packet.files.slice(0, 2))
+  assert.equal(zip[0], 0x50)
+  assert.equal(zip[1], 0x4b)
+  assert.equal(zip[2], 0x03)
+  assert.equal(zip[3], 0x04)
+  assert.equal(zip[8], 0)
+  assert.equal(zip[9], 0)
+  const nameLen = zip[26] | (zip[27] << 8)
+  const name = new TextDecoder().decode(zip.slice(30, 30 + nameLen))
+  assert.equal(name, packet.files[0].relativePath)
+  const dataLen = zip[22] | (zip[23] << 8) | (zip[24] << 16) | (zip[25] << 24)
+  const data = new TextDecoder().decode(zip.slice(30 + nameLen, 30 + nameLen + dataLen))
+  assert.equal(data, packet.files[0].content)
+})

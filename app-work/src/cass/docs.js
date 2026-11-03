@@ -1,4 +1,4 @@
-import { M } from './store.js'
+import M from './cassMath.cjs'
 
 function esc(value) {
   return String(value ?? '')
