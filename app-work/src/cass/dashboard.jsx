@@ -63,6 +63,7 @@ export function DashboardScreen() {
         fields: cass.fields,
         truckUnits,
         truckingCompanies,
+        choppers: cass.choppers,
         pileScales: cass.pileScales,
       }).lines
     }

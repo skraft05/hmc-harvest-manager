@@ -101,7 +101,8 @@ export function settlementSheet(opts) {
       ${pair('Loads over moisture cap', `${t.overCap} (cap ${pricing.maxMoisturePct}%)`, 'Price $ / pay ton', prices.length === 1 ? usd(prices[0]) : prices.length ? 'See loads' : '—', 'bot')}
       ${gap}
       ${pair('Gross grower payout', usd(s.gross), 'Mileage deduct', usd(-s.deductions), 'top')}
-      ${pair('Held off this check', usd(s.held), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}`
+      ${pair('Held off this check', usd(s.held), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}
+      ${lienNote(party)}`
   } else if (kind === 'chopper') {
     const basisText =
       program.chopping.basis === 'acre' ? 'acre' : program.chopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'
@@ -113,7 +114,11 @@ export function settlementSheet(opts) {
       ${pair('Wet tons', tons(t.wetTons), 'Adjusted (pay) tons', tons(t.payTons))}
       ${pair('Acres on these fields', tons(acres, 1), `Rate $ / ${basisText}`, usd(program.chopping.rate), 'bot')}
       ${gap}
-      ${pair('Chopping total', usd(s.gross), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'both')}`
+      ${pair('Chopping', usd(t.chopping), 'Swathing', usd(t.swathing), 'top')}
+      ${pair('Merging', usd(t.merging), 'Mobilization fee', usd(s.mobilization || 0))}
+      ${pair('Red diesel charged back', usd(-(s.fuel?.red || 0)), 'DEF charged back', usd(-(s.fuel?.def || 0)), 'bot')}
+      ${gap}
+      ${pair('Services', usd(s.gross), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'both')}`
   } else {
     const tr = program.trucking
     const rateText =
@@ -128,7 +133,8 @@ export function settlementSheet(opts) {
       ${pair('Loaded miles', tons(t.miles, 1), 'Rate', esc(rateText), 'bot')}
       ${gap}
       ${pair('Trucking', usd(t.trucking), 'Fuel surcharge', usd(t.fuelSurcharge), 'top')}
-      ${pair('Total hauling', usd(s.gross), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}`
+      ${pair('Mobilization fee', usd(s.mobilization || 0), 'Clear fuel charged back', usd(-(s.fuel?.clear || 0)))}
+      ${pair('DEF charged back', usd(-(s.fuel?.def || 0)), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}`
   }
   return `
   <div class="sheet settlement-sheet">
@@ -151,6 +157,19 @@ export function settlementSheet(opts) {
     ${truckSummary(kind, s)}
     ${company?.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
   </div>`
+}
+
+function lienNote(party) {
+  const lien = String(party?.lienHolder || '').trim()
+  const owner = party?.landownerSplit ? String(party.landownerName || 'Landowner').trim() : ''
+  if (!lien && !owner) return ''
+  const lienText = lien
+    ? `Lien holder / lender: ${esc(lien)}${party.lienHolderPhone ? `, ${esc(party.lienHolderPhone)}` : ''}${party.lienHolderAddress ? `, ${esc(party.lienHolderAddress)}` : ''}. The grower check is payable to the grower and this lien holder.`
+    : ''
+  const ownerText = owner
+    ? `Landowner split: separate check to ${esc(owner)}${Number(party.landownerSplitPercent) > 0 ? ` for ${esc(Number(party.landownerSplitPercent))}% of each payout` : ''}.`
+    : ''
+  return `<tr>${cell(`${lienText}${lienText && ownerText ? '<br/>' : ''}${ownerText}`, { colspan: 7, className: 'party left' })}</tr>`
 }
 
 function truckSummary(kind, settlement) {
@@ -516,5 +535,66 @@ export function quoteDoc({ sale, company, buyer }) {
       ${sale.notes ? `<tr><th style="text-align:left;padding:4px">Notes</th><td style="padding:4px">${esc(sale.notes)}</td></tr>` : ''}
     </table>
     <p style="margin-top:12px">Final billing is by net scale weight on each bill of lading.</p>
+  </div>`
+}
+
+export function payoutCalendarSheet({ commodity, calendar }) {
+  const dates = calendar?.dates || []
+  const header = dates.map((date) => `<th>${esc(date.label)}</th>`).join('')
+  const cell = (cells, key) => `<td class="n">${usd(cells?.[key] || 0)}</td>`
+  const body = (calendar?.rows || [])
+    .map((row) => {
+      const main = `<tr><td>${esc(row.growerName)}</td>${dates.map((date) => cell(row.cells, date.key)).join('')}<td class="n"><strong>${usd(row.total)}</strong></td></tr>`
+      const owner = row.landowner
+        ? `<tr><td>Landowner split — ${esc(row.landowner.name)}${row.landowner.percent ? ` (${row.landowner.percent}%)` : ''}</td>${dates.map((date) => cell(row.landowner.cells, date.key)).join('')}<td class="n">${usd(row.landowner.total)}</td></tr>`
+        : ''
+      const lien = row.lien
+        ? `<tr><td>Lien holder — ${esc(row.lien.name)} (on the grower check)</td>${dates.map((date) => cell(row.lien.cells, date.key)).join('')}<td class="n">${usd(row.lien.total)}</td></tr>`
+        : ''
+      return main + owner + lien
+    })
+    .join('')
+  const totals = dates.map((date) => {
+    const amount = (calendar?.rows || []).reduce((sum, row) => sum + M.num(row.cells?.[date.key]) + M.num(row.landowner?.cells?.[date.key]), 0)
+    return `<td class="n"><strong>${usd(amount)}</strong></td>`
+  })
+  const grand = (calendar?.rows || []).reduce((sum, row) => sum + M.num(row.total) + M.num(row.landowner?.total), 0)
+  return `
+  <div class="sheet settlement-sheet">
+    <table class="xl-sheet">
+      <tr class="r-title">${cellTitle(`${esc(M.commodityLabel(commodity))} payout calendar`)}</tr>
+    </table>
+    <table class="load-grid" style="margin-top:12px">
+      <thead>
+        <tr><th>Grower</th>${header}<th>Total</th></tr>
+      </thead>
+      <tbody>${body || '<tr><td colspan="2">No grower payouts yet.</td></tr>'}</tbody>
+      <tfoot><tr><td>Total paid out</td>${totals.join('')}<td class="n"><strong>${usd(grand)}</strong></td></tr></tfoot>
+    </table>
+    <p style="margin-top:8px;font-size:9pt">Landowner rows are a separate check when the contract says so. Lien holder rows are the same grower check, payable jointly. They are not added again in the total.</p>
+  </div>`
+}
+
+function cellTitle(text) {
+  return `<td class="title" colspan="7">${text}</td>`
+}
+
+export function packerSettlementSheet({ commodity, bill, party, company }) {
+  const service = bill.service || {}
+  const basis = service.payBasis === 'hour' ? `${tons(service.hours, 1)} hours × ${usd(service.rate)}` : `${usd(service.rate)} per ton`
+  return `
+  <div class="sheet settlement-sheet">
+    <table class="xl-sheet">
+      <colgroup><col class="col-b"/><col class="col-c"/><col class="col-d"/><col class="col-e"/><col class="col-f"/><col class="col-g"/><col class="col-h"/></colgroup>
+      <tr class="r-title">${cell(esc(`${M.commodityLabel(commodity)} Packing Settlement`), { colspan: 7, className: 'title' })}</tr>
+      ${gap}
+      ${parties(company, party)}
+      ${gap}
+      ${pair('Operator', bill.operatorType === 'inhouse' ? 'In-house company' : 'Custom operator', 'Pay', esc(basis), 'top')}
+      ${pair('Operator pay', usd(bill.pay), 'Mobilization fee', usd(bill.mobilization))}
+      ${pair('Fuel', service.comeFullLeaveFull ? 'Come full, leave full — main company supplies fuel and DEF' : 'Fuel purchased from the main company', 'Red diesel charged back', usd(-(bill.red || 0)))}
+      ${pair('DEF charged back', usd(-(bill.def || 0)), 'Net payment due', `<strong>${usd(bill.net)}</strong>`, 'bot')}
+    </table>
+    ${company?.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
   </div>`
 }

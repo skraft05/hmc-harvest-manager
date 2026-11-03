@@ -2,6 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, M } from './store.js'
 import { Header, Text, Select, Empty } from './ui.jsx'
+import { ChopperCompanies, PackerCompanies, FuelBlock, blankFuelUse } from './operators.jsx'
 
 function namesMatch(a, b) {
   const left = String(a || '').trim().toLowerCase().replace(/\s+/g, ' ')
@@ -20,6 +21,7 @@ function companyDraft(company, name = '') {
     cityStateZip: company?.cityStateZip || '',
     notes: company?.notes || '',
     active: company ? company.active !== false : true,
+    fuelUse: company?.fuelUse || {},
   }
 }
 
@@ -77,6 +79,7 @@ function saveCompany(draft) {
     address: String(draft.address || '').trim(),
     cityStateZip: String(draft.cityStateZip || '').trim(),
     active: draft.active !== false,
+    fuelUse: draft.fuelUse || {},
   }
   let id = draft.id || ''
   if (!id) {
@@ -494,6 +497,7 @@ function CompanyEditor({ company, initialName = '', units, drivers, onNotice, on
   const [draft, setDraft] = R.useState(() => companyDraft(company, initialName))
   const [truckDraft, setTruckDraft] = R.useState(null)
   const [driverDraft, setDriverDraft] = R.useState(null)
+  const [fuelCommodity, setFuelCommodity] = R.useState('corn_silage')
   R.useEffect(() => {
     setDraft(companyDraft(company, initialName))
     setTruckDraft(null)
@@ -510,6 +514,17 @@ function CompanyEditor({ company, initialName = '', units, drivers, onNotice, on
       {!M.companyProfileReady(draft) ? <p className="banner warn">This hauler company does not have a profile built. Please complete all of the information needed.</p> : null}
       <CompanyFields draft={draft} set={set} />
       <ActiveRow checked={draft.active !== false} onChange={(value) => set('active', value)} label="Active" />
+      <Select
+        label="Fuel and mobilization for"
+        value={fuelCommodity}
+        onChange={setFuelCommodity}
+        options={M.COMMODITIES.map((item) => [item.id, item.label])}
+      />
+      <FuelBlock
+        fuel="clear"
+        usage={{ ...blankFuelUse(), ...(draft.fuelUse?.[fuelCommodity] || {}) }}
+        onChange={(next) => set('fuelUse', { ...(draft.fuelUse || {}), [fuelCommodity]: next })}
+      />
       <div className="btn-row">
         <button
           type="button"
@@ -808,6 +823,8 @@ export function HaulersScreen() {
           ) : null}
         </div>
       </div>
+      <ChopperCompanies />
+      <PackerCompanies />
     </div>
   )
 }

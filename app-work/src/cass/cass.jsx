@@ -3,6 +3,7 @@ import { D } from './deps.js'
 import { useCass, updateCass, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
 import { ProfileFlags } from './haulers.jsx'
+import { ChopperCompanies, PackerCompanies } from './operators.jsx'
 
 /** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
 function linkScaleHaulers(loads) {
@@ -39,6 +40,7 @@ export function useHarvestLines(commodity) {
       fields: s.fields,
       truckUnits,
       truckingCompanies,
+      choppers: s.choppers,
       pileScales: s.pileScales,
     })
   }, [s, commodity, growers, truckUnits, truckingCompanies])
@@ -618,7 +620,8 @@ export function CassScreen() {
 
       <ExcludedTests commodity={commodity} />
       <FieldsPanel />
-      <ChoppersPanel />
+      <ChopperCompanies />
+      <PackerCompanies />
     </div>
   )
 }
@@ -919,68 +922,6 @@ export function Facilities() {
       <div className="btn-row">
         <button type="button" className="btn btn-primary" onClick={() => add('scale')}>Add scale</button>
         <button type="button" className="btn btn-secondary" onClick={() => add('pit')}>Add pit</button>
-      </div>
-    </section>
-  )
-}
-
-export function ChoppersPanel() {
-  const s = useCass()
-  const [name, setName] = R.useState('')
-  const set = (id, key, value) =>
-    updateCass((d) => {
-      const c = d.choppers.find((x) => x.id === id)
-      if (c) c[key] = value
-    })
-  return (
-    <section className="panel panel-pad cass-section">
-      <h2 className="section-title">Chopper companies</h2>
-      <p className="muted">Each chopper gets its own settlement sheet per commodity. Hauling companies are the trucking companies already on HMC Harvest.</p>
-      <div className="dairy-table-scroll">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Company</th>
-              <th>Contact</th>
-              <th>Phone</th>
-              <th>Email</th>
-              <th>Address</th>
-              <th>City, state ZIP</th>
-              <th>Active</th>
-            </tr>
-          </thead>
-          <tbody>
-            {s.choppers.map((c) => (
-              <tr key={c.id}>
-                <td><input value={c.name || ''} onChange={(e) => set(c.id, 'name', e.target.value)} /></td>
-                <td><input value={c.contactName || ''} onChange={(e) => set(c.id, 'contactName', e.target.value)} /></td>
-                <td><input value={c.phone || ''} onChange={(e) => set(c.id, 'phone', e.target.value)} /></td>
-                <td><input value={c.email || ''} onChange={(e) => set(c.id, 'email', e.target.value)} /></td>
-                <td><input value={c.address || ''} onChange={(e) => set(c.id, 'address', e.target.value)} /></td>
-                <td><input value={c.cityStateZip || ''} onChange={(e) => set(c.id, 'cityStateZip', e.target.value)} /></td>
-                <td><input type="checkbox" checked={c.active !== false} onChange={(e) => set(c.id, 'active', e.target.checked)} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="field-grid cols-3" style={{ alignItems: 'end', marginTop: 12 }}>
-        <Text label="New chopper company" value={name} onChange={setName} placeholder="Company name" />
-        <div className="field">
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!name.trim()}
-            onClick={() => {
-              updateCass((d) => {
-                d.choppers.push({ id: newId('chop'), name: name.trim(), contactName: '', phone: '', email: '', address: '', cityStateZip: '', active: true })
-              })
-              setName('')
-            }}
-          >
-            Add chopper
-          </button>
-        </div>
       </div>
     </section>
   )

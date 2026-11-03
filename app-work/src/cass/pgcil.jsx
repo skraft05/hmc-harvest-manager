@@ -3,6 +3,7 @@ import { D } from './deps.js'
 import { useCass, updateCass, ensureProgram, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Header, fmtMoney, fmtTons, Num, Text, Select, Results } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
+import { HiredPackers } from './operators.jsx'
 import forms from './contractForms.cjs'
 
 function setPath(root, path, value) {
@@ -328,12 +329,19 @@ function SilagePgcil({ commodity }) {
               })
             }
           >
-            Add position
-          </button>
+          Add position
+        </button>
         </div>
       </section>
+      <HiredPackers commodity={commodity} tons={totals.payTons} tonLabel="pay ton" />
     </Fragment>
   )
+}
+
+function HmcPackers() {
+  const loads = D.useStore((st) => st.loads) || []
+  const tons = loads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0)
+  return <HiredPackers commodity="hmc" tons={tons} tonLabel="delivered ton" />
 }
 
 export function PgcilScreen({ Hmc }) {
@@ -347,6 +355,7 @@ export function PgcilScreen({ Hmc }) {
         <Fragment>
           <HmcPartsBar />
           {Hmc ? <Hmc /> : null}
+          <HmcPackers />
         </Fragment>
       ) : (
         <Fragment>
@@ -412,30 +421,26 @@ function SilagePricing({ commodity }) {
         ) : null}
       </section>
       <section className="panel panel-pad cass-section">
-        <h2 className="section-title">Chopping</h2>
-        <div className="field-grid cols-4">
-          <Select label="Basis" value={program.chopping.basis} onChange={(v) => edit('chopping.basis', v)} options={[['adjusted_ton', 'Adjusted (pay) ton'], ['straight_ton', 'Straight (wet) ton'], ['acre', 'Acre']]} />
-          <Num
-            label={`$ / ${program.chopping.basis === 'acre' ? 'acre' : program.chopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'}`}
-            value={program.chopping.rate}
-            onChange={(v) => edit('chopping.rate', v)}
-          />
-          <Select
-            label="Default chopper"
-            blank="None"
-            value={pricing.defaultChopperId}
-            onChange={(v) => setPricing('defaultChopperId', v)}
-            options={s.choppers.map((c) => [c.id, c.name])}
-          />
-        </div>
-        <p className="muted cass-hint">Acre uses the field size from CASS, split across that field’s loads by pay tons.</p>
+        <h2 className="section-title">Custom operator — chopping, swathing, merging</h2>
+        <p className="muted">These rates are used when the chopper company is marked Custom operator. An in-house company uses the rates in the next section.</p>
+        <FieldWork title="Chopping" path="chopping" service={program.chopping} edit={edit} />
+        <FieldWork title="Swathing" path="swathing" service={program.swathing} edit={edit} />
+        <FieldWork title="Merging" path="merging" service={program.merging} edit={edit} />
+        <Select
+          label="Default chopper"
+          blank="None"
+          value={pricing.defaultChopperId}
+          onChange={(v) => setPricing('defaultChopperId', v)}
+          options={s.choppers.map((c) => [c.id, `${c.name}${c.operatorType === 'inhouse' ? ' (in-house)' : ''}`])}
+        />
       </section>
-      {commodity === 'alfalfa_silage' ? (
-        <Fragment>
-          <FieldWork title="Swathing" path="swathing" service={program.swathing} edit={edit} />
-          <FieldWork title="Merging" path="merging" service={program.merging} edit={edit} />
-        </Fragment>
-      ) : null}
+      <section className="panel panel-pad cass-section">
+        <h2 className="section-title">In-house company — chopping, swathing, merging</h2>
+        <p className="muted">These rates are used only for a chopper company marked In-house. They do not change the custom operator rates above.</p>
+        <FieldWork title="Chopping" path="choppingInhouse" service={program.choppingInhouse} edit={edit} />
+        <FieldWork title="Swathing" path="swathingInhouse" service={program.swathingInhouse} edit={edit} />
+        <FieldWork title="Merging" path="mergingInhouse" service={program.mergingInhouse} edit={edit} />
+      </section>
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Trucking</h2>
         <p className="muted">Adjusted ton + miles is the price for the adjusted load plus the mileage: pay tons × $ / adjusted ton + loaded miles × $ / mile, per load.</p>

@@ -406,6 +406,9 @@ function presentHarvest(ctx) {
     const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing) : 0
     const growerAmount = growerGross == null ? null : money(growerGross - deduct)
     const holdGrower = Boolean(holds[line.ticketNumber])
+    const chopperId = chopperFor(full, field, assigned)
+    const chopper = (ctx.choppers || []).find((item) => item.id === chopperId)
+    const rateCard = rateCardFor(program, chopper)
     const costs = F.calculateSilagePgcil(
       {
         adjustedTons: line.payTons || 0,
@@ -413,7 +416,7 @@ function presentHarvest(ctx) {
         acres: shares.get(line.ticketNumber) || 0,
         miles: mileage.miles || 0,
       },
-      program,
+      { ...program, chopping: rateCard.chopping, swathing: rateCard.swathing, merging: rateCard.merging },
     )
     return {
       ...line,
@@ -436,7 +439,8 @@ function presentHarvest(ctx) {
       holdGrower,
       growerOnCheck: !holdGrower && growerAmount != null ? growerAmount : null,
       growerHeld: holdGrower ? growerAmount : null,
-      chopperId: chopperFor(full, field, assigned),
+      chopperId,
+      rateCard,
       truckingCompanyId: truckingCompanyFor(line, full, field, assigned),
       pgcil: costs,
     }
@@ -484,20 +488,43 @@ function spreadAcreCharge(lines, fields, rate, read, write) {
   }
 }
 
+function rateCardFor(program, chopper) {
+  if (chopper && chopper.operatorType === 'inhouse') {
+    return {
+      chopping: program.choppingInhouse || program.chopping,
+      swathing: program.swathingInhouse || program.swathing,
+      merging: program.mergingInhouse || program.merging,
+    }
+  }
+  return {
+    chopping: program.chopping,
+    swathing: program.swathing,
+    merging: program.merging,
+  }
+}
+
 function spreadAcreCharges(lines, fields, program) {
   for (const key of ['chopping', 'swathing', 'merging']) {
-    const service = program[key]
-    if (service?.basis !== 'acre') continue
-    spreadAcreCharge(
-      lines,
-      fields,
-      service.rate,
-      (line) => line.pgcil[key] || 0,
-      (line, amount, delta) => {
-        line.pgcil[key] = amount
-        line.pgcil.total = money(line.pgcil.total + delta)
-      },
-    )
+    const buckets = new Map()
+    for (const line of lines) {
+      const service = line.rateCard?.[key] || program[key]
+      if (service?.basis !== 'acre') continue
+      const id = `${key}|${num(service.rate)}|${acreGroupKey(line)}`
+      if (!buckets.has(id)) buckets.set(id, { rate: service.rate, lines: [] })
+      buckets.get(id).lines.push(line)
+    }
+    for (const bucket of buckets.values()) {
+      spreadAcreCharge(
+        bucket.lines,
+        fields,
+        bucket.rate,
+        (line) => line.pgcil[key] || 0,
+        (line, amount, delta) => {
+          line.pgcil[key] = amount
+          line.pgcil.total = money(line.pgcil.total + delta)
+        },
+      )
+    }
   }
   for (const extra of program.extras || []) {
     if (extra.method !== 'acre') continue
@@ -1026,7 +1053,101 @@ function haulSettlement(kind, id, mine, extra = {}) {
   }
 }
 
-function settlementFor(kind, id, lines) {
+function blankFuelUse() {
+  return {
+    redGallons: 0,
+    redPricePerGallon: 0,
+    clearGallons: 0,
+    clearPricePerGallon: 0,
+    defGallons: 0,
+    defPricePerGallon: 0,
+    mobilizationFee: 0,
+  }
+}
+
+function readFuelUse(record, commodity) {
+  const row = (record && record.fuelUse && record.fuelUse[commodity]) || {}
+  const blank = blankFuelUse()
+  const out = { ...blank }
+  for (const key of Object.keys(blank)) out[key] = num(row[key])
+  return out
+}
+
+/** Gallons × the entered price, plus the mobilization fee for the trip to and from the job. */
+function fuelCharges(usage, fuelKind) {
+  const row = usage || blankFuelUse()
+  const red = money(num(row.redGallons) * num(row.redPricePerGallon))
+  const clear = money(num(row.clearGallons) * num(row.clearPricePerGallon))
+  const def = money(num(row.defGallons) * num(row.defPricePerGallon))
+  const mobilization = money(row.mobilizationFee)
+  const deduct = money((fuelKind === 'clear' ? clear : red) + def)
+  return { red, clear, def, mobilization, deduct }
+}
+
+function blankPackerService() {
+  return {
+    payBasis: 'ton',
+    rate: 0,
+    hours: 0,
+    comeFullLeaveFull: true,
+    redGallons: 0,
+    redPricePerGallon: 0,
+    defGallons: 0,
+    defPricePerGallon: 0,
+    mobilizationFee: 0,
+  }
+}
+
+function readPackerService(company, commodity) {
+  const row = (company && company.service && company.service[commodity]) || {}
+  return {
+    payBasis: row.payBasis === 'hour' ? 'hour' : 'ton',
+    rate: num(row.rate),
+    hours: num(row.hours),
+    comeFullLeaveFull: row.comeFullLeaveFull !== false,
+    redGallons: num(row.redGallons),
+    redPricePerGallon: num(row.redPricePerGallon),
+    defGallons: num(row.defGallons),
+    defPricePerGallon: num(row.defPricePerGallon),
+    mobilizationFee: num(row.mobilizationFee),
+  }
+}
+
+/**
+ * Hired packer bill. Come Full Leave Full means the main company supplies fuel
+ * and DEF, so those gallons are not deducted. Otherwise red diesel and DEF
+ * bought from the main company come off the packing check.
+ */
+function packerBill(company, commodity, tons) {
+  const service = readPackerService(company, commodity)
+  const pay = service.payBasis === 'hour' ? money(service.hours * service.rate) : money(num(tons) * service.rate)
+  const fuel = service.comeFullLeaveFull ? { ...fuelCharges({}, 'red'), mobilization: money(service.mobilizationFee) } : fuelCharges(service, 'red')
+  return {
+    companyId: company?.id || '',
+    name: company?.name || 'Packer',
+    operatorType: company?.operatorType === 'inhouse' ? 'inhouse' : 'custom',
+    service,
+    pay,
+    mobilization: fuel.mobilization,
+    red: service.comeFullLeaveFull ? 0 : fuel.red,
+    def: service.comeFullLeaveFull ? 0 : fuel.def,
+    fuelDeduct: service.comeFullLeaveFull ? 0 : fuel.deduct,
+    net: money(pay + fuel.mobilization - (service.comeFullLeaveFull ? 0 : fuel.deduct)),
+  }
+}
+
+function applyFuel(settlement, usage, fuelKind) {
+  const fuel = fuelCharges(usage, fuelKind)
+  return {
+    ...settlement,
+    fuel,
+    mobilization: fuel.mobilization,
+    deductions: fuel.deduct,
+    net: money(settlement.gross + fuel.mobilization - fuel.deduct),
+  }
+}
+
+function settlementFor(kind, id, lines, extras = {}) {
   if (kind === 'truck') {
     const key = truckKey(id)
     const mine = (lines || []).filter((line) => truckKey(line.truckNumber) === key)
@@ -1049,9 +1170,14 @@ function settlementFor(kind, id, lines) {
     }
   }
   if (kind === 'chopper') {
-    return { kind, id, lines: mine, totals, gross: money(totals.chopping), deductions: 0, held: 0, net: money(totals.chopping) }
+    const gross = money(totals.chopping + totals.swathing + totals.merging)
+    return applyFuel(
+      { kind, id, lines: mine, totals, gross, deductions: 0, held: 0, net: gross },
+      extras.fuelUse || readFuelUse(extras.company, extras.commodity),
+      'red',
+    )
   }
-  return haulSettlement(kind, id, mine)
+  return applyFuel(haulSettlement(kind, id, mine), extras.fuelUse || readFuelUse(extras.company, extras.commodity), 'clear')
 }
 
 function settlementParties(kind, lines) {
@@ -1059,6 +1185,190 @@ function settlementParties(kind, lines) {
   const pick =
     kind === 'grower' ? (l) => l.growerId : kind === 'chopper' ? (l) => l.chopperId : (l) => l.truckingCompanyId
   return [...groupBy(lines, pick).keys()]
+}
+
+function addCell(cells, key, amount) {
+  const id = key || 'unscheduled'
+  cells[id] = money(num(cells[id]) + num(amount))
+}
+
+function landownerOf(grower, contracts) {
+  if (grower?.landownerName) return grower.landownerName
+  for (const contract of contracts || []) {
+    const field = (contract.fields || []).find((item) => item && item.landownerName)
+    if (field) return field.landownerName
+  }
+  return ''
+}
+
+function splitShare(amount, grower) {
+  const on = Boolean(grower && grower.landownerSplit)
+  const percent = on ? Math.min(100, Math.max(0, num(grower.landownerSplitPercent))) : 0
+  const landowner = money((num(amount) * percent) / 100)
+  return { percent, landowner, growerAmount: money(num(amount) - landowner), percentMissing: on && !(percent > 0) }
+}
+
+/**
+ * One row per grower. Columns are payout dates from the contract tranches.
+ * A landowner split, when the contract asks for separate checks, is a sub row.
+ * The lien holder is a sub row on the grower's check, not a second payment.
+ */
+function payoutCalendar(input = {}) {
+  const growers = input.growers || []
+  const commodity = input.commodity
+  const columns = new Map()
+  const rows = []
+  const remember = (key, label) => {
+    if (!columns.has(key)) columns.set(key, label || key)
+  }
+  remember('unscheduled', 'Not scheduled')
+
+  function pushRow(grower, contracts, payments) {
+    const growerCells = {}
+    const ownerCells = {}
+    let percent = 0
+    let percentMissing = false
+    for (const payment of payments) {
+      const share = splitShare(payment.amount, grower)
+      percent = share.percent
+      percentMissing = percentMissing || share.percentMissing
+      const key = payment.date || 'unscheduled'
+      remember(key, key === 'unscheduled' ? 'Not scheduled' : payment.label || payment.date)
+      addCell(growerCells, key, share.growerAmount)
+      if (grower?.landownerSplit) addCell(ownerCells, key, share.landowner)
+    }
+    const lienName = String(grower?.lienHolder || '').trim()
+    rows.push({
+      growerId: grower?.id || '',
+      growerName: grower?.name || 'Grower',
+      cells: growerCells,
+      total: money(Object.values(growerCells).reduce((sum, value) => sum + num(value), 0)),
+      landowner: grower?.landownerSplit
+        ? {
+            name: landownerOf(grower, contracts) || 'Landowner',
+            percent,
+            percentMissing,
+            phone: grower?.landownerPhone || '',
+            address: grower?.landownerAddress || '',
+            cells: ownerCells,
+            total: money(Object.values(ownerCells).reduce((sum, value) => sum + num(value), 0)),
+          }
+        : null,
+      lien: lienName
+        ? {
+            name: lienName,
+            phone: grower?.lienHolderPhone || '',
+            address: grower?.lienHolderAddress || '',
+            joint: true,
+            cells: { ...growerCells },
+            total: money(Object.values(growerCells).reduce((sum, value) => sum + num(value), 0)),
+          }
+        : null,
+    })
+  }
+
+  if (commodity === 'hmc') {
+    const loads = input.loads || []
+    const contracts = (input.contracts || []).filter((contract) => contract && contract.active !== false)
+    const settings = input.settings || {}
+    const bands = settings.moistureBands
+    const fees = settings.fees || {}
+    const byGrower = new Map()
+    for (const load of loads) {
+      const id = load.growerId || ''
+      if (!byGrower.has(id)) byGrower.set(id, [])
+      byGrower.get(id).push(load)
+    }
+    const growerIds = [...byGrower.keys()].filter(Boolean)
+    for (const contract of contracts) {
+      if (contract.growerId && !growerIds.includes(contract.growerId)) growerIds.push(contract.growerId)
+    }
+    for (const growerId of growerIds) {
+      const grower = growers.find((item) => item.id === growerId) || { id: growerId, name: 'Grower' }
+      const mine = contracts.filter((contract) => contract.growerId === growerId)
+      const growerLoads = byGrower.get(growerId) || []
+      const payments = []
+      const used = new Set()
+      for (const contract of mine) {
+        const priced = growerLoads.filter((load) => load.contractId === contract.id || (!load.contractId && mine[0] === contract))
+        if (!priced.length) continue
+        priced.forEach((load) => used.add(load))
+        const pool = hmcPool(priced, bands, fees)
+        const tranches = contract.tranches && contract.tranches.length ? contract.tranches : [{ percentOfTons: 1, payoutDueDate: '2026-12-10', label: 'Option 2' }]
+        for (const tranche of tranches) {
+          const share = num(tranche.percentOfTons)
+          const price = hmcTranchePrice(tranche)
+          const bushels = pool.correctedBushels * share
+          const netAfter = price * bushels + pool.premium * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
+          const date = String(tranche.payoutDueDate || '').slice(0, 10)
+          payments.push({ date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', amount: netAfter })
+        }
+      }
+      const loose = growerLoads.filter((load) => !used.has(load))
+      if (loose.length) {
+        const pool = hmcPool(loose, bands, fees)
+        payments.push({ date: '', label: 'Not scheduled', amount: 0, tons: pool.deliveredTons })
+      }
+      if (payments.length || mine.length) pushRow(grower, mine, payments.filter((payment) => payment.date || payment.amount))
+    }
+  } else {
+    const lines = input.lines || []
+    const contracts = (input.contracts || []).filter((contract) => contract && contract.commodity === commodity && contract.active !== false)
+    const byGrower = new Map()
+    for (const line of lines) {
+      const id = line.growerId || ''
+      if (!id) continue
+      if (!byGrower.has(id)) byGrower.set(id, [])
+      byGrower.get(id).push(line)
+    }
+    const growerIds = [...byGrower.keys()]
+    for (const contract of contracts) {
+      if (contract.growerId && !growerIds.includes(contract.growerId)) growerIds.push(contract.growerId)
+    }
+    for (const growerId of growerIds) {
+      const grower = growers.find((item) => item.id === growerId) || { id: growerId, name: 'Grower' }
+      const mine = contracts.filter((contract) => contract.growerId === growerId)
+      const growerLines = byGrower.get(growerId) || []
+      const payments = []
+      const used = new Set()
+      for (const contract of mine) {
+        const priced = growerLines.filter((line) => line.contractId === contract.id)
+        priced.forEach((line) => used.add(line))
+        const net = priced.reduce((sum, line) => sum + num(line.growerOnCheck), 0)
+        const tranches = contract.tranches && contract.tranches.length ? contract.tranches : [forms.blankTranche(commodity)]
+        for (const tranche of tranches) {
+          const date = forms.trancheDue(contract, tranche, commodity)
+          payments.push({
+            date,
+            label: date ? forms.formatLong(date) : tranche.label || 'Payout',
+            amount: net * num(tranche.percentOfTons),
+          })
+        }
+      }
+      const loose = growerLines.filter((line) => !used.has(line))
+      if (loose.length) {
+        payments.push({
+          date: '',
+          label: 'Not scheduled',
+          amount: loose.reduce((sum, line) => sum + num(line.growerOnCheck), 0),
+        })
+      }
+      if (payments.length) pushRow(grower, mine, payments)
+    }
+  }
+
+  const dates = [...columns.entries()]
+    .filter(([key]) => key === 'unscheduled' || rows.some((row) => num(row.cells[key]) || num(row.landowner?.cells?.[key])))
+    .map(([key, label]) => ({ key, label: key === 'unscheduled' ? 'Not scheduled' : label }))
+    .sort((a, b) => {
+      if (a.key === 'unscheduled') return 1
+      if (b.key === 'unscheduled') return -1
+      return String(a.key).localeCompare(String(b.key))
+    })
+  if (dates.length && dates[dates.length - 1].key === 'unscheduled' && !rows.some((row) => num(row.cells.unscheduled) || num(row.landowner?.cells?.unscheduled))) {
+    dates.pop()
+  }
+  return { dates, rows }
 }
 
 /* ---------- resell: quotes, sales, bills of lading, invoices ---------- */
@@ -1537,6 +1847,10 @@ module.exports = {
   contractFieldsFromBook,
   settlementFor,
   settlementParties,
+  readFuelUse,
+  fuelCharges,
+  packerBill,
+  payoutCalendar,
   netFromWeights,
   loadTons,
   freightFor,

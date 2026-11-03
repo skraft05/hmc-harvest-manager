@@ -349,7 +349,7 @@ test('alfalfa swathing and merging and an other piece price the loads', () => {
       (totals.packing + totals.cover + totals.inoculant + totals.labour + totals.chopping + totals.swathing + totals.merging + totals.trucking + totals.fuelSurcharge + totals.other) * 100,
     ) / 100,
   )
-  assert.equal(M.settlementFor('chopper', out.lines[0].chopperId, out.lines).net, 70)
+  assert.equal(M.settlementFor('chopper', out.lines[0].chopperId, out.lines).net, 70 + 550 + 60)
 
   const corn = M.presentHarvest({
     commodity: 'corn_silage',
@@ -813,6 +813,148 @@ test('dashboard progress keeps every commodity and uses corrected bushels for hi
     hmcLoads: [{ growerId: 'bath', deliveredTons: 20, testedMoisture: 28 }],
     hmcContracts: [{ id: 'h1', growerId: 'bath', contractedBushels: 1000, active: true }],
   }).find((row) => row.commodity === 'hmc').correctedBushels, 20 * (1 - (0.28 - 0.155)) * 35.71)
+})
+
+test('in-house choppers, packers, and haulers keep their own rates, fuel, and mobilization', () => {
+  const pay = 10 * (40 / 88)
+  const out = M.presentHarvest({
+    commodity: 'alfalfa_silage',
+    harvest: harvest([
+      load('1', 'Keith Bath', 10, 40),
+      load('2', 'Keith Bath', 10, 40, { truckNumber: '57' }),
+    ], { assign: { 2: { chopperId: 'custom' } } }),
+    program: program({
+      chopping: { basis: 'adjusted_ton', rate: 5 },
+      swathing: { basis: 'adjusted_ton', rate: 1 },
+      merging: { basis: 'adjusted_ton', rate: 1 },
+      choppingInhouse: { basis: 'adjusted_ton', rate: 2 },
+      swathingInhouse: { basis: 'adjusted_ton', rate: 3 },
+      mergingInhouse: { basis: 'adjusted_ton', rate: 4 },
+    }),
+    pricing: { ...M.defaultPricing('alfalfa_silage'), defaultChopperId: 'house' },
+    choppers: [
+      { id: 'house', name: 'Kraft Chopping', operatorType: 'inhouse' },
+      { id: 'custom', name: 'Valley Chopping', operatorType: 'custom' },
+    ],
+    growers: [{ id: 'g1', name: 'Keith Bath' }],
+    contracts: [{ id: 'alf', growerId: 'g1', commodity: 'alfalfa_silage', pricePerPayTon: 70, active: true }],
+    truckingCompanies: [{ id: 'badger', name: 'Badger Trucking' }],
+    truckUnits: [{ id: 'u57', companyId: 'badger', truckNumber: '57', active: true }],
+  })
+  const house = out.lines[0]
+  const custom = out.lines[1]
+  assert.equal(house.chopperId, 'house')
+  assert.equal(custom.chopperId, 'custom')
+  assert.equal(house.pgcil.chopping, M.money(pay * 2))
+  assert.equal(house.pgcil.swathing, M.money(pay * 3))
+  assert.equal(house.pgcil.merging, M.money(pay * 4))
+  assert.equal(custom.pgcil.chopping, M.money(pay * 5))
+  assert.equal(custom.pgcil.swathing, M.money(pay * 1))
+  const chopper = M.settlementFor('chopper', 'house', out.lines, {
+    commodity: 'alfalfa_silage',
+    company: { fuelUse: { alfalfa_silage: { redGallons: 10, redPricePerGallon: 4, defGallons: 2, defPricePerGallon: 3, mobilizationFee: 500 } } },
+  })
+  assert.equal(chopper.fuel.deduct, 46)
+  assert.equal(chopper.mobilization, 500)
+  assert.equal(chopper.net, M.money(chopper.gross + 500 - 46))
+  const hauler = M.settlementFor('trucking', 'badger', out.lines, {
+    commodity: 'alfalfa_silage',
+    company: { fuelUse: { alfalfa_silage: { clearGallons: 20, clearPricePerGallon: 3.5, defGallons: 1, defPricePerGallon: 4, mobilizationFee: 150 } } },
+  })
+  assert.equal(hauler.fuel.deduct, M.money(20 * 3.5 + 4))
+  assert.equal(hauler.net, M.money(hauler.gross + 150 - hauler.fuel.deduct))
+  const supplied = M.packerBill(
+    { name: 'Pile Packing', operatorType: 'custom', service: { alfalfa_silage: { payBasis: 'hour', rate: 80, hours: 10, comeFullLeaveFull: true, redGallons: 50, redPricePerGallon: 4, mobilizationFee: 200 } } },
+    'alfalfa_silage',
+    100,
+  )
+  assert.equal(supplied.pay, 800)
+  assert.equal(supplied.fuelDeduct, 0)
+  assert.equal(supplied.net, 1000)
+  const purchased = M.packerBill(
+    { name: 'Private Packing', operatorType: 'custom', service: { alfalfa_silage: { payBasis: 'ton', rate: 1.5, comeFullLeaveFull: false, redGallons: 10, redPricePerGallon: 3, defGallons: 1, defPricePerGallon: 4, mobilizationFee: 25 } } },
+    'alfalfa_silage',
+    100,
+  )
+  assert.equal(purchased.pay, 150)
+  assert.equal(purchased.fuelDeduct, 34)
+  assert.equal(purchased.net, M.money(150 + 25 - 34))
+})
+
+test('the payout calendar splits landowner checks and lists the lien holder on the grower check', () => {
+  const docs = require('../src/cass/docs.js')
+  const growers = [{
+    id: 'g1',
+    name: 'Keith Bath',
+    landownerSplit: true,
+    landownerSplitPercent: 25,
+    landownerName: 'Owner Ranch',
+    lienHolder: 'Farm Credit',
+    lienHolderPhone: '9705550100',
+    lienHolderAddress: '100 Main',
+  }]
+  const lines = [{
+    growerId: 'g1',
+    contractId: 'c1',
+    growerOnCheck: 1000,
+    growerGross: 1000,
+    mileageDeduct: 0,
+    growerHeld: 0,
+    matched: true,
+    wetTons: 10,
+    payTons: 10,
+    moisturePct: 70,
+    arrivedAt: '2026-09-25T15:00:00.000Z',
+    pgcil: { chopping: 0, swathing: 0, merging: 0, trucking: 0, fuelSurcharge: 0, packing: 0, cover: 0, inoculant: 0, labour: 0, other: 0 },
+  }]
+  const calendar = M.payoutCalendar({
+    commodity: 'corn_silage',
+    growers,
+    contracts: [{
+      id: 'c1',
+      growerId: 'g1',
+      commodity: 'corn_silage',
+      active: true,
+      tranches: [
+        { option: 'dec_2026', percentOfTons: 0.5, payoutDueDate: '2026-12-10' },
+        { option: 'jan_2027', percentOfTons: 0.5, payoutDueDate: '2027-01-10' },
+      ],
+    }],
+    lines,
+  })
+  const row = calendar.rows[0]
+  assert.equal(row.cells['2026-12-10'], 375)
+  assert.equal(row.landowner.cells['2026-12-10'], 125)
+  assert.equal(row.landowner.name, 'Owner Ranch')
+  assert.equal(row.lien.name, 'Farm Credit')
+  assert.equal(row.lien.cells['2026-12-10'], 375)
+  assert.equal(row.lien.joint, true)
+  assert.equal(row.total + row.landowner.total, 1000)
+  const sheet = docs.settlementSheet({
+    kind: 'grower',
+    commodity: 'corn_silage',
+    settlement: M.settlementFor('grower', 'g1', lines),
+    party: growers[0],
+    company: { legalName: 'Kraft Family Dairies' },
+    program: program(),
+    pricing: M.defaultPricing('corn_silage'),
+  })
+  assert.match(sheet, /Farm Credit/)
+  assert.match(sheet, /9705550100/)
+  assert.match(sheet, /Owner Ranch/)
+  assert.match(sheet, /25% of each payout/)
+  const hmc = M.payoutCalendar({
+    commodity: 'hmc',
+    growers,
+    contracts: [{ id: 'h1', growerId: 'g1', active: true, tranches: [{ percentOfTons: 1, payoutDueDate: '2026-12-10', cmePrice: 4.2, basis: 0 }] }],
+    loads: [{ id: 'l1', growerId: 'g1', contractId: 'h1', deliveredTons: 20, testedMoisture: 0.28 }],
+    settings: {},
+  })
+  const bushels = 20 * (1 - (0.28 - 0.155)) * 35.71
+  const net = bushels * 4.24
+  assert.equal(hmc.rows[0].landowner.cells['2026-12-10'], M.money(net * 0.25))
+  assert.equal(hmc.rows[0].cells['2026-12-10'], M.money(net - M.money(net * 0.25)))
+  assert.equal(hmc.rows[0].lien.name, 'Farm Credit')
 })
 
 test('each CASS commodity exports its own folder of contracts, settlements, load sheets, and dairy analytics', async () => {
