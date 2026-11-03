@@ -179,6 +179,9 @@ function parseScaleRow(row, genericSilageProfileId) {
       'Hauling Company',
     ]),
   ).replace(/\s+/g, ' ')
+  const driverName = text(
+    rowValue(row, ['Driver', 'Driver Name', 'Truck Driver', 'Trucker', 'Trucker Name']),
+  ).replace(/\s+/g, ' ')
   const gross = num(row['Gross'] ?? row.gross)
   const tare = num(row['Tare'] ?? row.tare)
   const net = num(row['Net'] ?? row.net)
@@ -195,6 +198,7 @@ function parseScaleRow(row, genericSilageProfileId) {
     ticketNumber,
     truckNumber,
     haulerName,
+    driverName,
     customer,
     product,
     grossLb: gross,

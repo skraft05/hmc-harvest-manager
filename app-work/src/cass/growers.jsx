@@ -5,6 +5,7 @@ import { CommodityPicker, CommodityBar, Header, Empty } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
 import { ContractPage } from './contractPage.jsx'
+import { ProfileFlags } from './haulers.jsx'
 
 function AllCommodities() {
   const s = useCass()
@@ -75,6 +76,7 @@ export function GrowersScreen({ Hmc }) {
       >
         <CommodityPicker value={commodity} onChange={setCommodity} allowAll label="Contracts for commodity" />
       </CommodityBar>
+      <ProfileFlags kinds={['grower']} />
       {commodity === 'hmc' ? (
         Hmc ? <Hmc /> : null
       ) : commodity === 'all' ? (

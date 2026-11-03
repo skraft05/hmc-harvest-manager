@@ -30,6 +30,8 @@ function blankState() {
     contracts: [],
     harvests,
     sales: [],
+    profileDismissals: [],
+    profileFocus: null,
     nextQuoteNumber: 1001,
     nextSaleNumber: 1001,
     seededDemo: false,
@@ -74,6 +76,8 @@ function load() {
   }
   next.pileScales = (saved.pileScales || []).map(normalizePlace)
   next.fields = Array.isArray(saved.fields) ? saved.fields : []
+  next.profileDismissals = Array.isArray(saved.profileDismissals) ? saved.profileDismissals : []
+  next.profileFocus = null
   return next
 }
 

@@ -186,6 +186,56 @@
   background: #fff;
 }
 
+.profile-flags {
+  margin-bottom: var(--space-4, 16px);
+}
+
+.profile-flag {
+  padding: 12px 0;
+  border-top: 1px solid var(--line, #d5d0c4);
+}
+
+.profile-flag-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.profile-flag-list {
+  max-height: 560px;
+  overflow: auto;
+}
+
+.hauler-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.hauler-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hauler-list .nav-btn {
+  width: 100%;
+  text-align: left;
+}
+
+.dash-commodity-line + .dash-commodity-line {
+  margin-top: 10px;
+}
+
+@media (max-width: 800px) {
+  .hauler-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 .data-table input:not([type='checkbox']),
 .data-table select {
   border: 1px solid var(--line-strong, #b8b2a3);
