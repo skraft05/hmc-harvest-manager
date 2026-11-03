@@ -584,6 +584,10 @@ function commodityStatement(lines, options = {}) {
   const growers = new Set(list.map((line) => String(line.growerId || line.customer || '').trim()).filter(Boolean))
   const trucks = new Set(list.map((line) => truckKey(line.truckNumber)).filter(Boolean))
   const dates = list.map((line) => String(line.arrivedAt || '').slice(0, 10)).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day)).sort()
+  const dateKeys = [...new Set(dates)]
+  const growerKeys = [...growers]
+  const truckKeys = [...trucks]
+  const moistureWeight = totals.avgMoisturePct == null ? 0 : sum(list.filter((line) => line.matched), (line) => line.wetTons)
   const shrinkPercent = Math.min(40, Math.max(0, num(options.shrinkPercent)))
   const annualInterestPercent = num(options.annualInterestPercent)
   const dayCountBasis = Number(options.dayCountBasis) === 360 ? 360 : 365
@@ -599,16 +603,20 @@ function commodityStatement(lines, options = {}) {
   const interest = money((base + shrink) * (annualInterestPercent / 100) * (interestDays / dayCountBasis))
   return {
     loads: totals.loads,
-    days: totals.days,
-    growers: growers.size,
-    trucks: trucks.size,
+    days: dateKeys.length,
+    growers: growerKeys.length,
+    trucks: truckKeys.length,
+    growerKeys,
+    truckKeys,
+    dateKeys,
+    moistureWeight,
     wetTons: totals.wetTons,
     payTons: totals.payTons,
     avgMoisturePct: totals.avgMoisturePct,
     avgDryMatterPct: totals.avgDryMatterPct,
     dmPounds,
-    first: dates[0] || '',
-    last: dates[dates.length - 1] || '',
+    first: dateKeys[0] || '',
+    last: dateKeys[dateKeys.length - 1] || '',
     asOf,
     shrinkPercent,
     annualInterestPercent,
@@ -623,6 +631,329 @@ function commodityStatement(lines, options = {}) {
     interest: statementRate(interest, totals.payTons, dmPounds),
     allIn: statementRate(money(base + shrink + interest), totals.payTons, dmPounds),
   }
+}
+
+const HMC_BANDS = [
+  { minMoisture: 0, maxMoisture: 0.2399, payoutPerBu: -0.15 },
+  { minMoisture: 0.24, maxMoisture: 0.2499, payoutPerBu: -0.05 },
+  { minMoisture: 0.25, maxMoisture: 0.2799, payoutPerBu: 0 },
+  { minMoisture: 0.28, maxMoisture: 0.2999, payoutPerBu: 0.05 },
+  { minMoisture: 0.3, maxMoisture: 0.35, payoutPerBu: 0.1 },
+  { minMoisture: 0.3501, maxMoisture: 1, payoutPerBu: -0.05 },
+]
+
+function asFraction(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n === 0) return 0
+  return n > 1 ? n / 100 : n
+}
+
+function hmcBandPayout(moisture, bands) {
+  if (!Number.isFinite(moisture) || moisture === 0) return 0
+  const rounded = Math.round(moisture * 10000) / 10000
+  const list = bands && bands.length ? bands : HMC_BANDS
+  for (const band of list) {
+    if (rounded >= num(band.minMoisture) && rounded <= num(band.maxMoisture)) return num(band.payoutPerBu)
+  }
+  return -0.05
+}
+
+function hmcDaySpan(start, end) {
+  const from = Date.parse(String(start || '').slice(0, 10))
+  const to = Date.parse(String(end || '').slice(0, 10))
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return 0
+  return Math.max(0, Math.round((to - from) / 86400000))
+}
+
+function hmcCarry(principal, start, end, interest) {
+  const rate = num(interest?.annualRatePercent) / 100
+  const basis = Number(interest?.dayCountBasis) === 360 ? 360 : 365
+  return Math.max(0, num(principal)) * rate * (hmcDaySpan(start, end) / basis)
+}
+
+function hmcPgcilPerTon(pgcil) {
+  const row = pgcil || {}
+  return (
+    num(row.packingPerTon) +
+    num(row.grindingPerTon) +
+    num(row.coveringPerTon) +
+    num(row.inoculantPerTon) +
+    num(row.labourPerTon) +
+    num(row.electricityPerTon)
+  )
+}
+
+function hmcTranchePrice(tranche) {
+  if (tranche?.option === 'opt7_set_offer') return num(tranche.setPricePerBu)
+  return num(tranche?.cmePrice) + num(tranche?.basis)
+}
+
+function hmcLoadFee(applied, stored, rate) {
+  if (!applied) return 0
+  const raw = num(rate)
+  if (!(raw > 0)) return num(stored)
+  return Math.round(Math.max(0, raw) * 100) / 100
+}
+
+function hmcPool(loads, bands, fees) {
+  const pool = {
+    deliveredTons: 0,
+    correctedTons: 0,
+    correctedBushels: 0,
+    premium: 0,
+    padDock: 0,
+    pullOut: 0,
+    moistureWeighted: 0,
+    moistureW: 0,
+    dmPounds: 0,
+  }
+  for (const load of loads) {
+    const moisture = asFraction(load.testedMoisture ?? load.moisturePct)
+    const premiumMoisture = load.nightBefore ? Math.max(0, moisture - 0.02) : moisture
+    const corrected = num(load.deliveredTons) * (1 - (moisture - 0.155))
+    const bushels = corrected * 35.71
+    pool.deliveredTons += num(load.deliveredTons)
+    pool.correctedTons += corrected
+    pool.correctedBushels += bushels
+    pool.premium += bushels * hmcBandPayout(premiumMoisture, bands)
+    pool.padDock += hmcLoadFee(
+      load.padDockApplied ?? num(load.padDockFee) > 0,
+      load.padDockFee,
+      num(fees?.padDockPerLoad) || num(fees?.padDockPerTon),
+    )
+    pool.pullOut += hmcLoadFee(load.pullOutApplied ?? num(load.pullOutFee) > 0, load.pullOutFee, fees?.pullOutPerLoad)
+    if (moisture > 0 && corrected > 0) {
+      pool.moistureWeighted += moisture * corrected
+      pool.moistureW += corrected
+    }
+    if (moisture > 0 && num(load.deliveredTons) > 0) pool.dmPounds += num(load.deliveredTons) * (1 - moisture) * 2000
+  }
+  return pool
+}
+
+function hmcFirstDate(loads) {
+  let first = ''
+  for (const load of loads || []) {
+    const day = String(load.date || load.receivedAt || '').slice(0, 10)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(day) && (!first || day < first)) first = day
+  }
+  return first
+}
+
+function statementFromParts(parts) {
+  const pay = Math.round(num(parts.payTons) * 1000) / 1000
+  const dm = parts.dmPounds == null ? null : Math.round(num(parts.dmPounds) * 1000) / 1000
+  const moisture = parts.avgMoisturePct == null ? null : Math.round(parts.avgMoisturePct * 10000) / 10000
+  const grower = money(parts.grower)
+  const chopping = money(parts.chopping)
+  const trucking = money(parts.trucking)
+  const pgcil = money(parts.pgcil)
+  const other = money(parts.other)
+  const shrink = money(parts.shrink)
+  const interest = money(parts.interest)
+  const dates = [...(parts.dateKeys || [])].sort()
+  return {
+    loads: parts.loads,
+    days: dates.length,
+    growers: (parts.growerKeys || []).length,
+    trucks: (parts.truckKeys || []).length,
+    growerKeys: [...(parts.growerKeys || [])],
+    truckKeys: [...(parts.truckKeys || [])],
+    dateKeys: dates,
+    moistureWeight: num(parts.moistureWeight),
+    wetTons: Math.round(num(parts.wetTons) * 1000) / 1000,
+    payTons: pay,
+    avgMoisturePct: moisture,
+    avgDryMatterPct: moisture == null ? null : Math.round((100 - moisture) * 10000) / 10000,
+    dmPounds: dm,
+    first: dates[0] || '',
+    last: dates[dates.length - 1] || '',
+    asOf: parts.asOf,
+    shrinkPercent: parts.shrinkPercent,
+    annualInterestPercent: parts.annualInterestPercent,
+    interestDays: parts.interestDays,
+    dayCountBasis: parts.dayCountBasis,
+    carryNote: parts.carryNote || '',
+    grower: statementRate(grower, pay, dm),
+    chopping: statementRate(chopping, pay, dm),
+    trucking: statementRate(trucking, pay, dm),
+    pgcil: statementRate(pgcil, pay, dm),
+    other: statementRate(other, pay, dm),
+    shrink: statementRate(shrink, pay, dm),
+    interest: statementRate(interest, pay, dm),
+    allIn: statementRate(money(grower + chopping + trucking + pgcil + other + shrink + interest), pay, dm),
+  }
+}
+
+/**
+ * High moisture corn statement using the same shrink, PGCIL, and interest
+ * as Dairy Analytics. A load is priced on its contract. A load with no
+ * contract is priced once, on that grower's first contract.
+ */
+function hmcCommodityStatement(input = {}) {
+  const loads = input.loads || []
+  const contracts = input.contracts || []
+  const settings = input.settings || {}
+  const interest = settings.interest || {}
+  const fees = settings.fees || {}
+  const bands = settings.moistureBands
+  const shrinkPercent = Math.min(40, Math.max(0, num(settings.feedShrinkPercent)))
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(input.asOf || '')) ? String(input.asOf) : new Date().toISOString().slice(0, 10)
+  const through = /^\d{4}-\d{2}-\d{2}$/.test(String(interest.carryThroughDate || '').slice(0, 10))
+    ? String(interest.carryThroughDate).slice(0, 10)
+    : asOf
+  const buckets = new Map()
+  const loose = []
+  for (const load of loads) {
+    const mine = contracts.filter((contract) => contract && contract.growerId && contract.growerId === load.growerId)
+    let contract = mine.find((item) => item.id && item.id === load.contractId)
+    if (!contract && !load.contractId) contract = mine[0]
+    if (!contract) {
+      loose.push(load)
+      continue
+    }
+    if (!buckets.has(contract.id)) buckets.set(contract.id, { contract, loads: [] })
+    buckets.get(contract.id).loads.push(load)
+  }
+  const growerKeys = new Set()
+  const truckKeys = new Set()
+  const dateKeys = new Set()
+  const seen = new Set()
+  let wetTons = 0
+  let payTons = 0
+  let dmPounds = 0
+  let moistureWeight = 0
+  let moistureSum = 0
+  let grower = 0
+  let pgcil = 0
+  let shrink = 0
+  let interestTotal = 0
+  const remember = (load) => {
+    const id = load.id || `${load.ticketNumber || ''}|${load.date || ''}|${load.growerId || ''}`
+    seen.add(id)
+    const day = String(load.date || load.receivedAt || '').slice(0, 10)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(day)) dateKeys.add(day)
+    const growerId = String(load.growerId || '').trim()
+    if (growerId) growerKeys.add(growerId)
+    const truck = truckKey(load.truckNumber)
+    if (truck) truckKeys.add(truck)
+  }
+  for (const bucket of buckets.values()) {
+    const pool = hmcPool(bucket.loads, bands, fees)
+    const start =
+      interest.pgcilStartMode === 'fixed'
+        ? String(interest.carryStartDate || '').slice(0, 10)
+        : hmcFirstDate(bucket.loads) || String(interest.carryStartDate || '').slice(0, 10)
+    const tranches = bucket.contract.tranches && bucket.contract.tranches.length
+      ? bucket.contract.tranches
+      : [{ option: 'opt2_dec_2026', cmePrice: 0, basis: 0, setPricePerBu: 0, percentOfTons: 1, payoutDueDate: '2026-12-10' }]
+    const average = pool.moistureW > 0 ? pool.moistureWeighted / pool.moistureW : null
+    for (const load of bucket.loads) remember(load)
+    for (const tranche of tranches) {
+      const share = num(tranche.percentOfTons)
+      const price = hmcTranchePrice(tranche)
+      const delivered = pool.deliveredTons * share
+      const corrected = pool.correctedTons * share
+      const bushels = pool.correctedBushels * share
+      const netAfter = price * bushels + pool.premium * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
+      const rate = hmcPgcilPerTon(settings.pgcil)
+      const finish = Math.max(0, (price / 56) * 2000 + rate)
+      const remain = 1 - shrinkPercent / 100
+      const grossUp = 1 + shrinkPercent / 100
+      const before = Math.max(0, corrected * remain) * finish
+      const after = Math.max(0, corrected) * finish * grossUp
+      const pgcilCost = corrected * rate
+      const due = String(tranche.payoutDueDate || '').slice(0, 10)
+      grower += netAfter
+      pgcil += pgcilCost
+      shrink += Math.max(0, after - before)
+      interestTotal += hmcCarry(pgcilCost, start, through, interest) + hmcCarry(netAfter, due, through, interest)
+      wetTons += delivered
+      payTons += corrected
+      dmPounds += pool.dmPounds * share
+      if (average != null && corrected > 0) {
+        moistureSum += average * corrected
+        moistureWeight += corrected
+      }
+    }
+  }
+  for (const load of loose) {
+    remember(load)
+    const moisture = asFraction(load.testedMoisture ?? load.moisturePct)
+    const delivered = num(load.deliveredTons)
+    const corrected = delivered * (1 - (moisture - 0.155))
+    wetTons += delivered
+    payTons += corrected
+    if (moisture > 0 && corrected > 0) {
+      moistureSum += moisture * corrected
+      moistureWeight += corrected
+      dmPounds += delivered * (1 - moisture) * 2000
+    }
+  }
+  const dates = [...dateKeys].sort()
+  return statementFromParts({
+    loads: seen.size,
+    growerKeys: [...growerKeys],
+    truckKeys: [...truckKeys],
+    dateKeys: dates,
+    moistureWeight,
+    wetTons,
+    payTons,
+    avgMoisturePct: moistureWeight > 0 ? (moistureSum / moistureWeight) * 100 : null,
+    dmPounds: dmPounds > 0 ? dmPounds : null,
+    asOf,
+    shrinkPercent,
+    annualInterestPercent: num(interest.annualRatePercent),
+    interestDays: hmcDaySpan(dates[0] || asOf, through),
+    dayCountBasis: Number(interest.dayCountBasis) === 360 ? 360 : 365,
+    carryNote: `Shrink ${shrinkPercent}% · HMC shrink extra, PGCIL interest, and payout interest at ${num(interest.annualRatePercent)}%`,
+    grower,
+    chopping: 0,
+    trucking: 0,
+    pgcil,
+    other: 0,
+    shrink,
+    interest: interestTotal,
+  })
+}
+
+/** One total row. Days, growers, and trucks are counted once across commodities. */
+function combineCommodityStatements(statements) {
+  const list = (statements || []).filter(Boolean)
+  const growerKeys = [...new Set(list.flatMap((statement) => statement.growerKeys || []))]
+  const truckKeys = [...new Set(list.flatMap((statement) => statement.truckKeys || []))]
+  const dateKeys = [...new Set(list.flatMap((statement) => statement.dateKeys || []))].sort()
+  const moistureWeight = list.reduce((sum, statement) => sum + num(statement.moistureWeight), 0)
+  const moistureSum = list.reduce(
+    (sum, statement) => sum + (statement.avgMoisturePct == null ? 0 : statement.avgMoisturePct * num(statement.moistureWeight)),
+    0,
+  )
+  const dmKnown = list.some((statement) => statement.dmPounds != null)
+  const first = list.find((statement) => statement.asOf) || {}
+  return statementFromParts({
+    loads: list.reduce((sum, statement) => sum + num(statement.loads), 0),
+    growerKeys,
+    truckKeys,
+    dateKeys,
+    moistureWeight,
+    wetTons: list.reduce((sum, statement) => sum + num(statement.wetTons), 0),
+    payTons: list.reduce((sum, statement) => sum + num(statement.payTons), 0),
+    avgMoisturePct: moistureWeight > 0 ? moistureSum / moistureWeight : null,
+    dmPounds: dmKnown ? list.reduce((sum, statement) => sum + num(statement.dmPounds), 0) : null,
+    asOf: first.asOf || '',
+    shrinkPercent: first.shrinkPercent || 0,
+    annualInterestPercent: first.annualInterestPercent || 0,
+    interestDays: hmcDaySpan(dateKeys[0] || first.asOf, first.asOf),
+    dayCountBasis: first.dayCountBasis || 365,
+    carryNote: 'Each commodity keeps its own shrink and interest. The total adds those dollars.',
+    grower: list.reduce((sum, statement) => sum + num(statement.grower?.total), 0),
+    chopping: list.reduce((sum, statement) => sum + num(statement.chopping?.total), 0),
+    trucking: list.reduce((sum, statement) => sum + num(statement.trucking?.total), 0),
+    pgcil: list.reduce((sum, statement) => sum + num(statement.pgcil?.total), 0),
+    other: list.reduce((sum, statement) => sum + num(statement.other?.total), 0),
+    shrink: list.reduce((sum, statement) => sum + num(statement.shrink?.total), 0),
+    interest: list.reduce((sum, statement) => sum + num(statement.interest?.total), 0),
+  })
 }
 
 function groupBy(lines, keyOf) {
@@ -944,6 +1275,8 @@ module.exports = {
   presentHarvest,
   summarize,
   commodityStatement,
+  hmcCommodityStatement,
+  combineCommodityStatements,
   groupBy,
   truckKey,
   truckGroups,

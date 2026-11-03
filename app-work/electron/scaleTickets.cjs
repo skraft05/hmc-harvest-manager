@@ -204,7 +204,10 @@ function parseScaleRow(row, genericSilageProfileId) {
     units,
     arrivedAt,
     harvest: kind.harvest,
-    profileId: kind.harvest ? kind.profileId : null,
+    // Keep the detected profile even when this intake path does not accept it.
+    // The mixed importer can then report HMC/other rows instead of silently
+    // treating them as an unknown product.
+    profileId: kind.profileId,
     genericSilage: kind.genericSilage,
   }
 }
@@ -268,12 +271,33 @@ function matchScaleLoads(opts) {
   })
   const assignments = []
   const unmatched = []
+  const maxGapMinutes = Number.isFinite(Number(opts?.maxGapMinutes))
+    ? Math.max(0, Number(opts.maxGapMinutes))
+    : 24 * 60
 
   for (const load of loads) {
     const pool = usable.filter((sample) =>
       customerMatchesSample(load.customer, sample.parsedId),
     )
     if (!pool.length || !load.arrivedAt) {
+      unmatched.push(load)
+      continue
+    }
+    const targetMs = Date.parse(load.arrivedAt)
+    const distances = pool
+      .map((sample) => ({
+        sample,
+        gapMs: Math.abs(targetMs - Date.parse(sample.sampledAt || '')),
+      }))
+      .filter((item) => Number.isFinite(item.gapMs))
+      .sort((a, b) => a.gapMs - b.gapMs)
+    // A sample must be from the same day (24 hours) and have a single closest
+    // result. Do not silently break an equal-time tie between two lab tests.
+    if (
+      !distances.length ||
+      distances[0].gapMs > maxGapMinutes * 60000 ||
+      (distances[1] && distances[1].gapMs === distances[0].gapMs)
+    ) {
       unmatched.push(load)
       continue
     }

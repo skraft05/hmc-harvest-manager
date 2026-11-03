@@ -23,7 +23,8 @@ function pct(value) {
 }
 
 function dateText(iso) {
-  const date = iso ? new Date(iso) : new Date()
+  const raw = String(iso || '')
+  const date = raw.length === 10 ? new Date(`${raw}T12:00:00`) : iso ? new Date(iso) : new Date()
   if (Number.isNaN(date.getTime())) return esc(iso)
   return date.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' })
 }
@@ -249,7 +250,7 @@ export function commodityStatementSheet(opts) {
         ${spacer()}
         ${cell('Commodity statement', { colspan: 3, className: 'banner' })}
       </tr>
-      <tr>${cell(`Harvest ${esc(statement.first ? dateText(statement.first) : '—')} – ${esc(statement.last ? dateText(statement.last) : '—')}`, { colspan: 3, className: 'party left' })}${spacer()}${cell(esc(`Shrink ${statement.shrinkPercent}% · Interest ${statement.annualInterestPercent}% for ${statement.interestDays} days`), { colspan: 3, className: 'party left' })}</tr>
+      <tr>${cell(`Harvest ${esc(statement.first ? dateText(statement.first) : '—')} – ${esc(statement.last ? dateText(statement.last) : '—')}`, { colspan: 3, className: 'party left' })}${spacer()}${cell(esc(statement.carryNote || `Shrink ${statement.shrinkPercent}% · Interest ${statement.annualInterestPercent}% for ${statement.interestDays} days`), { colspan: 3, className: 'party left' })}</tr>
       ${gap}
       ${pair('Loads', String(statement.loads), 'Harvest days', String(statement.days), 'top')}
       ${pair('Growers', String(statement.growers), 'Trucks', String(statement.trucks))}
@@ -266,6 +267,100 @@ export function commodityStatementSheet(opts) {
       ${pair('All-in $', `<strong>${usd(statement.allIn.total)}</strong>`, 'All-in $ / pay ton', `<strong>${usd(statement.allIn.perPayTon)}</strong>`, 'top')}
       ${pair('$ / DM pound', `<strong>${usd4(statement.allIn.perDmPound)}</strong>`, 'Pay tons', tons(statement.payTons), 'bot')}
     </table>
+    ${company.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
+  </div>`
+}
+
+function boardMoney(value) {
+  return usd(value == null ? null : value)
+}
+
+function boardCell(text, opts = {}) {
+  const weight = opts.strong ? 'font-weight:700;' : ''
+  const align = opts.left ? 'text-align:left;' : 'text-align:right;font-variant-numeric:tabular-nums;'
+  return `<td style="border:1px solid #222;padding:3px 4px;${align}${weight}">${opts.raw ? text : esc(text)}</td>`
+}
+
+/**
+ * Every commodity on one sheet, with the sum on the last row.
+ * @param {{ company?: object, rows: { commodity: string, statement: object }[] }} opts
+ */
+export function commodityStatementBoard(opts) {
+  const company = opts.company || {}
+  const rows = [...(opts.rows || [])].sort((a, b) => {
+    const left = M.COMMODITIES.findIndex((item) => item.id === a.commodity)
+    const right = M.COMMODITIES.findIndex((item) => item.id === b.commodity)
+    return (left < 0 ? 99 : left) - (right < 0 ? 99 : right)
+  })
+  const total = M.combineCommodityStatements(rows.map((row) => row.statement))
+  const year = String(total.first || total.asOf || new Date().toISOString()).slice(0, 4)
+  const heads = [
+    'Commodity',
+    'Loads',
+    'Days',
+    'Growers',
+    'Trucks',
+    'Wet tons',
+    'Pay tons',
+    'Avg moisture',
+    'Grower $',
+    'Chopping $',
+    'Trucking $',
+    'PGCIL $',
+    'Other $',
+    'Shrink $',
+    'Interest $',
+    'All-in $',
+    'All-in $ / pay ton',
+    '$ / DM lb',
+  ]
+  const line = (statement, label, strong) => {
+    const cells = [
+      [label, { left: true }],
+      [String(statement.loads)],
+      [String(statement.days)],
+      [String(statement.growers)],
+      [String(statement.trucks)],
+      [tons(statement.wetTons)],
+      [tons(statement.payTons)],
+      [pct(statement.avgMoisturePct)],
+      [boardMoney(statement.grower.total)],
+      [boardMoney(statement.chopping.total)],
+      [boardMoney(statement.trucking.total)],
+      [boardMoney(statement.pgcil.total)],
+      [boardMoney(statement.other.total)],
+      [boardMoney(statement.shrink.total)],
+      [boardMoney(statement.interest.total)],
+      [boardMoney(statement.allIn.total)],
+      [boardMoney(statement.allIn.perPayTon)],
+      [usd4(statement.allIn.perDmPound)],
+    ]
+    return `<tr>${cells.map(([text, extra]) => boardCell(text, { strong, ...(extra || {}) })).join('')}</tr>`
+  }
+  return `
+  <div class="sheet settlement-sheet">
+    <table class="xl-sheet">
+      <colgroup><col class="col-b"/><col class="col-c"/><col class="col-d"/><col class="col-e"/><col class="col-f"/><col class="col-g"/><col class="col-h"/></colgroup>
+      <tr class="r-title">${cell(esc(`${year} All Commodities Statement`), { colspan: 7, className: 'title' })}</tr>
+      ${gap}
+      ${parties(company, { name: 'All commodities', address: 'Dairy analytics', contactName: 'Commodity statement' })}
+      ${gap}
+      <tr>
+        ${cell(dateText(total.asOf), { className: 'party left' })}
+        ${cell('', { colspan: 2 })}
+        ${spacer()}
+        ${cell('All commodities', { colspan: 3, className: 'banner' })}
+      </tr>
+      <tr>${cell(esc(total.carryNote || 'Totalized at the bottom'), { colspan: 7, className: 'party left' })}</tr>
+    </table>
+    <table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:8pt">
+      <thead><tr>${heads.map((head) => boardCell(head, { strong: true, left: head === 'Commodity' })).join('')}</tr></thead>
+      <tbody>
+        ${rows.map((row) => line(row.statement, M.commodityLabel(row.commodity))).join('')}
+        ${line(total, 'Total', true)}
+      </tbody>
+    </table>
+    <p style="margin-top:8px;font-size:8pt">High Moisture Corn grower dollars are the net payout after the moisture schedule, corn assessment, pad dock, and pull-out. Its PGCIL is packing, grinding, covering, inoculant, labour, and electricity. Its shrink and interest are the same figures as Dairy Analytics. Silage shrink and interest use the feed shrink and the annual rate from the first load through this statement. Days, growers, and trucks on the total are counted once.</p>
     ${company.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
   </div>`
 }

@@ -236,9 +236,58 @@ export function CassScreen() {
     })
   }
 
-  async function importFiles(withLab) {
+  function importedLoads(built) {
+    return (built.loads || []).map((load) => ({
+      ticketNumber: load.ticketNumber,
+      customer: load.customer,
+      arrivedAt: load.arrivedAt,
+      arrivedWall: fmtWhen(load.arrivedAt),
+      wetTons: load.wetTons,
+      truckNumber: load.truckNumber || '',
+      haulerName: load.haulerName || '',
+      grossLb: load.grossLb ?? null,
+      tareLb: load.tareLb ?? null,
+      netLb: load.netLb ?? null,
+      product: load.product || '',
+      importCommodity: load.profileId || '',
+    }))
+  }
+
+  function mergeImported(existing, incoming, keyOf) {
+    const keyed = new Map()
+    const unkeyed = []
+    for (const row of existing || []) {
+      const key = keyOf(row)
+      if (key) keyed.set(key, row)
+      else unkeyed.push(row)
+    }
+    for (const row of incoming || []) {
+      const key = keyOf(row)
+      if (key) keyed.set(key, row)
+      else unkeyed.push(row)
+    }
+    return [...keyed.values(), ...unkeyed]
+  }
+
+  function applyImportedHarvest(draft, id, built, paths, extraNote = '') {
+    const imported = importedLoads(built)
+    const hv = draft.harvests[id]
+    hv.loads = mergeImported(hv.loads, imported, (load) => String(load.ticketNumber || '').trim())
+    hv.samples = mergeImported(
+      hv.samples,
+      built.samples || [],
+      (sample) => String(sample.sampleId || sample.labNumber || '').trim(),
+    )
+    hv.paths = paths
+    const truckCount = new Set(hv.loads.map((load) => load.truckNumber).filter(Boolean)).size
+    const haulerCount = new Set(hv.loads.map((load) => load.haulerName).filter(Boolean)).size
+    hv.fileNote = `${imported.length} imported or updated; ${hv.loads.length} scale loads, ${hv.samples.length} lab samples, ${built.matchedLoads || 0} newly lab-matched, ${built.unmatchedLoads || 0} needing a sample, ${truckCount} truck numbers${haulerCount ? `, ${haulerCount} haulers` : ''} for ${M.commodityLabel(id)}.${extraNote ? ` ${extraNote}` : ''}`
+    return imported
+  }
+
+  async function importFiles(withLab, mixed = false) {
     const desk = window.hmcDesktop
-    if (!desk || !desk.buildHarvestDay) {
+    if (!desk || !desk.buildHarvestDay || (mixed && !desk.buildMixedHarvestDays)) {
       updateCass((d) => {
         d.harvests[commodity].fileNote = 'Scale and lab files can be picked in the desktop app.'
       })
@@ -254,30 +303,34 @@ export function CassScreen() {
     }
     setBusy('Reading files…')
     try {
-      const built = await desk.buildHarvestDay({ scalePath: scale.path, labPath, scaleOnly: !withLab, profileId: commodity })
+      const built = mixed
+        ? await desk.buildMixedHarvestDays({
+            scalePath: scale.path,
+            labPath,
+            scaleOnly: !withLab,
+            genericSilageProfileId: commodity,
+          })
+        : await desk.buildHarvestDay({ scalePath: scale.path, labPath, scaleOnly: !withLab, profileId: commodity })
       if (!built || !built.ok) throw new Error(built?.message || 'Could not read those files.')
-      const loads = (built.loads || []).map((load) => ({
-        ticketNumber: load.ticketNumber,
-        customer: load.customer,
-        arrivedAt: load.arrivedAt,
-        arrivedWall: fmtWhen(load.arrivedAt),
-        wetTons: load.wetTons,
-        truckNumber: load.truckNumber || '',
-        haulerName: load.haulerName || '',
-        grossLb: load.grossLb ?? null,
-        tareLb: load.tareLb ?? null,
-        netLb: load.netLb ?? null,
-      }))
-      linkScaleHaulers(loads)
-      const truckCount = new Set(loads.map((load) => load.truckNumber).filter(Boolean)).size
-      const haulerCount = new Set(loads.map((load) => load.haulerName).filter(Boolean)).size
+      const paths = { scalePath: scale.path, labPath }
+      const warnings = built.warnings || []
+      const allLoads = []
       updateCass((d) => {
-        const hv = d.harvests[commodity]
-        hv.loads = loads
-        hv.samples = built.samples || []
-        hv.paths = { scalePath: scale.path, labPath }
-        hv.fileNote = `${loads.length} scale loads, ${(built.samples || []).length} lab samples, ${truckCount} truck numbers${haulerCount ? `, ${haulerCount} haulers` : ''} for ${M.commodityLabel(commodity)}.`
+        if (mixed) {
+          for (const [id, result] of Object.entries(built.commodities || {})) {
+            allLoads.push(...applyImportedHarvest(d, id, result, paths))
+          }
+          const loaded = Object.keys(built.commodities || {})
+          const review = warnings.length ? ` ${warnings.length} row${warnings.length === 1 ? '' : 's'} left out for review.` : ''
+          d.harvests[commodity].fileNote = loaded.length
+            ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${review}`
+            : `No CASS commodity loads were found.${review}`
+        } else {
+          allLoads.push(...applyImportedHarvest(d, commodity, built, paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out.` : ''))
+        }
       })
+      linkScaleHaulers(allLoads)
+      setPlaceNote(warnings.length ? warnings.join(' ') : '')
     } catch (error) {
       updateCass((d) => {
         d.harvests[commodity].fileNote = error.message
@@ -305,10 +358,13 @@ export function CassScreen() {
       <section className="panel panel-pad">
         <div className="btn-row" style={{ marginTop: 0 }}>
           <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(true)}>
-            Import scale + lab
+            Import this commodity
           </button>
           <button type="button" className="btn btn-secondary" disabled={Boolean(busy)} onClick={() => void importFiles(false)}>
-            Import scale only
+            Import this commodity — scale only
+          </button>
+          <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(true, true)}>
+            Import mixed scale + lab
           </button>
           <button
             type="button"
@@ -332,6 +388,9 @@ export function CassScreen() {
           </button>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>{busy || harvest.fileNote || 'No scale file loaded for this commodity yet.'}</p>
+        <p className="muted" style={{ marginBottom: 0 }}>
+          A mixed import sorts only rows with an explicit commodity/product or lab feedstuff. “Silage” rows use the commodity selected above. It updates only commodities found in that import and leaves other commodities already in progress alone. A lab sample must match one scale customer inside the same commodity; ambiguous or unidentified rows are left out for review instead of guessed.
+        </p>
       </section>
 
       <Results
