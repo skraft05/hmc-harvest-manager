@@ -32,6 +32,7 @@ function packetInputs(cass, commodity, extras) {
       contracts: cass.contracts || [],
       growers: extras.growers,
       choppers: cass.choppers || [],
+      packers: cass.packers || [],
       truckingCompanies: extras.truckingCompanies,
       company: extras.company || {},
       program: presented.program,
@@ -104,7 +105,7 @@ function CassExportPanel({ commodity }) {
         downloadZip(storeZip(built.files), name)
         const counts = built.counts
         setNote(
-          `Downloaded ZIP with ${built.files.length} files (${counts.contracts} contracts, ${counts.settlements} grower settlements, ${counts.growerLoads} grower load sheets, ${counts.chopperSettlements} chopper settlements, ${counts.haulerSettlements} hauler settlements, ${counts.haulerLoads} hauler load sheets, ${counts.truckSettlements} truck settlements, ${counts.truckLoads} truck load sheets, ${counts.dairyAnalytics} dairy analytics). Unzip anywhere outside the app.`,
+          `Downloaded ZIP with ${built.files.length} files (${counts.contracts} contracts, ${counts.settlements} grower settlements, ${counts.growerLoads} grower load sheets, ${counts.chopperSettlements} chopper settlements, ${counts.haulerSettlements} hauler settlements, ${counts.haulerLoads} hauler load sheets, ${counts.truckSettlements} truck settlements, ${counts.truckLoads} truck load sheets, ${counts.packerSettlements} packer settlements, ${counts.dairyAnalytics} dairy analytics). Unzip anywhere outside the app.`,
         )
       }
     } catch (err) {
@@ -123,6 +124,7 @@ function CassExportPanel({ commodity }) {
     ['Hauler loads', built.counts.haulerLoads],
     ['Truck settlements', built.counts.truckSettlements],
     ['Truck loads', built.counts.truckLoads],
+    ['Packer settlements', built.counts.packerSettlements],
     ['Dairy', built.counts.dairyAnalytics],
     ['Files total', Math.max(0, built.files.length - 1)],
   ]
@@ -200,11 +202,65 @@ function CassExportPanel({ commodity }) {
             <strong>Truck settlement and load sheets</strong> — one file per truck number
           </li>
           <li>
+            <strong>Packer settlement</strong> — one sheet per packer company, with operator pay, mobilization, and any fuel deduct
+          </li>
+          <li>
             <strong>Dairy analytics</strong> — the commodity statement, with shrink and interest from Dairy settings
           </li>
         </ul>
       </section>
     </div>
+  )
+}
+
+function HmcPackerExport() {
+  const cass = useCass()
+  const loads = D.useStore((st) => st.loads) || []
+  const company = D.useStore((st) => st.companyProfile)
+  const [busy, setBusy] = R.useState(false)
+  const [note, setNote] = R.useState('')
+  const tons = loads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0)
+  const built = R.useMemo(
+    () =>
+      buildCassExport({
+        commodity: 'hmc',
+        kinds: ['packerSettlements'],
+        packers: cass.packers || [],
+        packerTons: tons,
+        packerTonLabel: 'delivered ton',
+        company: company || {},
+        lines: [],
+      }),
+    [cass.packers, tons, company],
+  )
+  return (
+    <section className="panel panel-pad" style={{ margin: 16 }} data-hmc-packer-export="1">
+      <h2 className="section-title">Packer settlement sheets</h2>
+      <p className="muted">
+        One packing settlement for each packer company on high moisture corn. Operator pay uses delivered tons unless the packer is paid by the hour. Come full, leave full leaves fuel off the sheet.
+      </p>
+      <p className="muted">{built.counts.packerSettlements} packer settlement {built.counts.packerSettlements === 1 ? 'sheet' : 'sheets'}.</p>
+      <div className="btn-row">
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy || built.counts.packerSettlements < 1}
+          onClick={() => {
+            setBusy(true)
+            setNote('')
+            try {
+              downloadZip(storeZip(built.files), `HMC_Packer_Settlements_${todayStamp()}.zip`)
+              setNote('Downloaded the high moisture corn packer settlement sheets. Open an HTML file and use Print → Save as PDF.')
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          {busy ? 'Preparing…' : 'Download packer settlement sheets'}
+        </button>
+      </div>
+      {note ? <div className="banner ok" style={{ marginTop: 16 }}>{note}</div> : null}
+    </section>
   )
 }
 
@@ -228,7 +284,14 @@ export function ExportScreen({ Hmc }) {
           </div>
         </CommodityBar>
       </div>
-      {commodity === 'hmc' ? Hmc ? <Hmc /> : null : <CassExportPanel commodity={commodity} />}
+      {commodity === 'hmc' ? (
+        <Fragment>
+          {Hmc ? <Hmc /> : null}
+          <HmcPackerExport />
+        </Fragment>
+      ) : (
+        <CassExportPanel commodity={commodity} />
+      )}
     </div>
   )
 }

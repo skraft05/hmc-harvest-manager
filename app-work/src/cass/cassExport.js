@@ -1,6 +1,6 @@
 import M from './cassMath.cjs'
 import forms from './contractForms.cjs'
-import { settlementSheet, loadSheet, commodityStatementSheet } from './docs.js'
+import { settlementSheet, loadSheet, commodityStatementSheet, packerSettlementSheet } from './docs.js'
 
 export const CASS_EXPORT_KINDS = [
   { id: 'contracts', label: 'Contracts', hint: 'Filled contract for each grower on this commodity' },
@@ -11,6 +11,7 @@ export const CASS_EXPORT_KINDS = [
   { id: 'haulerLoads', label: 'Hauler load sheets', hint: 'Load sheet for each hauler, trucks in their own sections' },
   { id: 'truckSettlements', label: 'Truck settlement sheets', hint: 'Settlement for each truck number' },
   { id: 'truckLoads', label: 'Truck load sheets', hint: 'Load sheet for each truck number' },
+  { id: 'packerSettlements', label: 'Packer settlement sheet', hint: 'Packing settlement for each packer company, with operator pay, mobilization, and fuel deduct' },
   { id: 'dairyAnalytics', label: 'Dairy analytics', hint: 'Commodity statement: tons, grower, chopping, trucking, PGCIL, shrink, and interest' },
 ]
 
@@ -23,6 +24,7 @@ const FOLDERS = {
   haulerLoads: '06 Hauler load sheets',
   truckSettlements: '07 Truck settlement sheets',
   truckLoads: '08 Truck load sheets',
+  packerSettlements: '10 Packer settlement',
   dairyAnalytics: '09 Dairy analytics',
 }
 
@@ -36,6 +38,7 @@ function emptyCounts() {
     haulerLoads: 0,
     truckSettlements: 0,
     truckLoads: 0,
+    packerSettlements: 0,
     dairyAnalytics: 0,
   }
 }
@@ -250,6 +253,34 @@ export function buildCassExport(input = {}) {
     writePartySet(files, used, counts, key, folder, kind, rows, sheetKind, label)
   }
 
+  if (wanted.has('packerSettlements')) {
+    const tons = input.packerTons != null ? input.packerTons : M.summarize(lines).payTons
+    const tonLabel = input.packerTonLabel || 'pay ton'
+    const packers = (input.packers || []).filter((packer) => packer && packer.active !== false)
+    const bodies = []
+    for (const packer of packers) {
+      const bill = M.packerBill(packer, commodity, tons)
+      const body = packerSettlementSheet({ commodity, bill, party: packer, company: input.company || {}, tonLabel })
+      const title = `Packer settlement — ${packer.name || 'Packer'}`
+      if (
+        addFile(
+          files,
+          used,
+          `${folder}/${FOLDERS.packerSettlements}/${safeName(packer.name || 'Packer')} — Settlement.html`,
+          title,
+          body,
+          'settlement',
+        )
+      ) {
+        counts.packerSettlements += 1
+        bodies.push(body)
+      }
+    }
+    if (bodies.length) {
+      addFile(files, used, `${folder}/${FOLDERS.packerSettlements}/All packer settlements.html`, 'All packer settlements', bodies.join(''), 'settlement')
+    }
+  }
+
   if (wanted.has('dairyAnalytics')) {
     const statement = M.commodityStatement(lines, {
       shrinkPercent: input.dairySettings?.feedShrinkPercent,
@@ -286,6 +317,7 @@ export function buildCassExport(input = {}) {
     `Hauler load sheets: ${counts.haulerLoads}`,
     `Truck settlement sheets: ${counts.truckSettlements}`,
     `Truck load sheets: ${counts.truckLoads}`,
+    `Packer settlement sheets: ${counts.packerSettlements}`,
     `Dairy analytics: ${counts.dairyAnalytics}`,
   ].join('\n')
   files.unshift({ relativePath: `${folder}/READ ME — How to open these files.txt`, content: readme })

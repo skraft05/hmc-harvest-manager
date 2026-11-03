@@ -970,11 +970,13 @@ test('each CASS commodity exports its own folder of contracts, settlements, load
       'Hauler load sheets',
       'Truck settlement sheets',
       'Truck load sheets',
+      'Packer settlement sheet',
       'Dairy analytics',
     ],
   )
   const growers = [{ id: 'bath', name: 'Keith Bath' }]
   const choppers = [{ id: 'ch1', name: 'Valley Chopping' }]
+  const packers = [{ id: 'pk1', name: 'Yard Packing', operatorType: 'custom', active: true, address: '400 Pit Road', phone: '9705550140', service: { corn_silage: { payBasis: 'ton', rate: 1.5, comeFullLeaveFull: false, redGallons: 10, redPricePerGallon: 3, defGallons: 1, defPricePerGallon: 4, mobilizationFee: 25 } } }]
   const truckingCompanies = [{ id: 'badger', name: 'Badger Trucking', phone: '3085550100', active: true }]
   const truckUnits = [{ id: 'u57', companyId: 'badger', truckNumber: '57', active: true }]
   const fields = [{ id: 'f1', name: 'Home Sprinkler', acres: 40, chopperId: 'ch1', year: '2026' }]
@@ -1002,6 +1004,7 @@ test('each CASS commodity exports its own folder of contracts, settlements, load
     contracts,
     growers,
     choppers,
+    packers,
     truckingCompanies,
     company: { legalName: 'Kraft Family Dairies' },
     program: corn.program,
@@ -1023,6 +1026,12 @@ test('each CASS commodity exports its own folder of contracts, settlements, load
   assert.match(haulerLoads.content, /Truck 57/)
   assert.ok(paths.some((path) => path.includes('07 Truck settlement sheets') && path.includes('Truck 57')))
   assert.ok(paths.some((path) => path.includes('08 Truck load sheets') && path.includes('Truck 57')))
+  const packerSheet = packet.files.find((file) => file.relativePath.includes('10 Packer settlement') && file.relativePath.includes('Yard Packing'))
+  assert.ok(packerSheet)
+  assert.match(packerSheet.content, /Packing Settlement Sheet/)
+  assert.match(packerSheet.content, /Yard Packing/)
+  assert.match(packerSheet.content, /Fuel purchased from the main company/)
+  assert.equal(packet.counts.packerSettlements, 1)
   const dairy = packet.files.find((file) => file.relativePath.includes('09 Dairy analytics'))
   assert.match(dairy.content, /Commodity Statement/)
   assert.equal(packet.counts.contracts, 1)
