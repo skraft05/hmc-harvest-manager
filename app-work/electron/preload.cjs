@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
     ipcRenderer.invoke('hmc:lab-moisture-parse', pathOrPayload),
   pickHarvestFile: (kind) => ipcRenderer.invoke('hmc:harvest-day-pick', kind),
   buildHarvestDay: (payload) => ipcRenderer.invoke('hmc:harvest-day-build', payload),
+  buildMixedHarvestDays: (payload) => ipcRenderer.invoke('hmc:harvest-day-build-mixed', payload),
   routeMiles: (from, to) => ipcRenderer.invoke('hmc:route-miles', { from, to }),
   readScaleTickets: () => ipcRenderer.invoke('hmc:scale-tickets-read'),
   fillSilageContract: (model) => ipcRenderer.invoke('hmc:silage-contract-docx', model),

@@ -26,6 +26,7 @@ const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
 const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.cjs')
 const { calculatePgcil, defaultSilageProgram } = require('./silagePgcil.cjs')
 const figuring = require('../src/harvest-day/figuring.cjs')
+const { buildMixedHarvestDaysFromParsed } = require('./harvestDayBuild.cjs')
 
 test('excel ticket time keeps the scale wall clock', () => {
   const iso = excelSerialToLocalIso(46290.01526079861)
@@ -115,6 +116,92 @@ test('generic Silage is not corn until the file says so', () => {
   assert.equal(corn.harvestLoads[0].profileId, 'corn_silage')
   assert.equal(corn.harvestLoads[0].ticketNumber, '10')
   assert.equal(corn.harvestLoads[0].tons, 20)
+})
+
+test('one mixed scale and lab import keeps named commodities separate', () => {
+  const parsed = parseScaleRows(
+    [
+      {
+        'Ticket Time': 46290.5,
+        'Ticket Number': 101,
+        Customer: 'Bath Corn',
+        Product: 'Corn Silage',
+        Quantity: 20,
+        Units: 'Tons',
+      },
+      {
+        'Ticket Time': 46290.5,
+        'Ticket Number': 102,
+        Customer: 'Bath Hay',
+        Product: 'Alfalfa Haylage',
+        Quantity: 15,
+        Units: 'Tons',
+      },
+      {
+        'Ticket Time': 46290.5,
+        'Ticket Number': 103,
+        Customer: 'Bath HMC',
+        Product: 'High Moisture Corn',
+        Quantity: 10,
+        Units: 'Tons',
+      },
+    ],
+    { genericSilageProfileId: 'corn_silage' },
+  )
+  const at = parsed.harvestLoads[0].arrivedAt
+  const built = buildMixedHarvestDaysFromParsed({
+    scale: parsed,
+    lab: {
+      samples: [
+        {
+          sampleId: 'BATH CORN 12:00 PM',
+          labNumber: '1',
+          feedstuff: 'CORN SILAGE',
+          moisturePct: 70,
+          dryMatterPct: 30,
+          sampledAt: at,
+          parsedId: { growerHint: 'BATH CORN', fieldHint: '', time: '12:00 PM', raw: '' },
+        },
+        {
+          sampleId: 'BATH HAY 12:00 PM',
+          labNumber: '2',
+          feedstuff: 'ALFALFA HAYLAGE',
+          moisturePct: 60,
+          dryMatterPct: 40,
+          sampledAt: at,
+          parsedId: { growerHint: 'BATH HAY', fieldHint: '', time: '12:00 PM', raw: '' },
+        },
+      ],
+    },
+    opts: {},
+  })
+  assert.equal(built.commodities.corn_silage.loads.length, 1)
+  assert.equal(built.commodities.corn_silage.loads[0].ticketNumber, '101')
+  assert.equal(built.commodities.corn_silage.samples.length, 1)
+  assert.equal(built.commodities.alfalfa_silage.loads.length, 1)
+  assert.equal(built.commodities.alfalfa_silage.loads[0].ticketNumber, '102')
+  assert.equal(built.commodities.alfalfa_silage.samples.length, 1)
+  assert.equal(built.commodities.corn_silage.samples[0].customer, 'Bath Corn')
+  assert.match(built.warnings.join(' '), /High Moisture Corn/)
+})
+
+test('equal-time lab tests and old tests stay unmatched instead of being guessed', () => {
+  const arrived = excelSerialToLocalIso(46290.5)
+  const load = { id: '1', ticketNumber: '1', customer: 'Bath Home', tons: 20, arrivedAt: arrived }
+  const sample = (id, sampledAt) => ({
+    sampleId: id,
+    moisturePct: 70,
+    dryMatterPct: 30,
+    sampledAt,
+    parsedId: { growerHint: 'BATH HOME', fieldHint: '', time: null, raw: '' },
+  })
+  const tied = matchScaleLoads({ loads: [load], samples: [sample('a', arrived), sample('b', arrived)] })
+  assert.equal(tied.assignments.length, 0)
+  assert.equal(tied.unmatched.length, 1)
+  const old = new Date(Date.parse(arrived) - 24 * 60 * 60 * 1000 - 1).toISOString()
+  const stale = matchScaleLoads({ loads: [load], samples: [sample('old', old)] })
+  assert.equal(stale.assignments.length, 0)
+  assert.equal(stale.unmatched.length, 1)
 })
 
 test('scale rows keep the truck number and a hauler column when the file has one', () => {
