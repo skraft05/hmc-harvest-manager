@@ -408,7 +408,14 @@ function presentHarvest(ctx) {
     const holdGrower = Boolean(holds[line.ticketNumber])
     const chopperId = chopperFor(full, field, assigned)
     const chopper = (ctx.choppers || []).find((item) => item.id === chopperId)
-    const rateCard = rateCardFor(program, chopper)
+    const inhouse = chopper?.operatorType === 'inhouse'
+    const card = rateCardFor(program, chopper)
+    const rateCard = {
+      chopping: card.chopping,
+      swathing: commodity === 'alfalfa_silage' ? card.swathing : { basis: 'adjusted_ton', rate: 0 },
+      merging: commodity === 'alfalfa_silage' ? card.merging : { basis: 'adjusted_ton', rate: 0 },
+    }
+    const ownedChop = inhouse && rateCard.chopping?.costMode === 'owned'
     const costs = F.calculateSilagePgcil(
       {
         adjustedTons: line.payTons || 0,
@@ -416,8 +423,20 @@ function presentHarvest(ctx) {
         acres: shares.get(line.ticketNumber) || 0,
         miles: mileage.miles || 0,
       },
-      { ...program, chopping: rateCard.chopping, swathing: rateCard.swathing, merging: rateCard.merging },
+      {
+        ...program,
+        chopping: ownedChop ? { basis: 'adjusted_ton', rate: 0 } : rateCard.chopping,
+        swathing: rateCard.swathing,
+        merging: rateCard.merging,
+      },
     )
+    const inhouseSupport = program.supportVehiclesInhouse || {}
+    const supportInhouse = inhouse && inhouseSupport.costMode !== 'owned' ? money((line.payTons || 0) * num(inhouseSupport.rate)) : 0
+    if (supportInhouse) {
+      costs.supportVehiclesInhouse = supportInhouse
+      costs.supportVehicles = money(num(costs.supportVehicles) + supportInhouse)
+      costs.total = money(costs.total + supportInhouse)
+    }
     return {
       ...line,
       fieldId: field ? field.id : '',
@@ -440,13 +459,34 @@ function presentHarvest(ctx) {
       growerOnCheck: !holdGrower && growerAmount != null ? growerAmount : null,
       growerHeld: holdGrower ? growerAmount : null,
       chopperId,
+      inhouse,
       rateCard,
       truckingCompanyId: truckingCompanyFor(line, full, field, assigned),
       pgcil: costs,
     }
   })
   spreadAcreCharges(lines, fields, program)
+  spreadOwnedCost(lines, (line) => line.inhouse, program.choppingInhouse, 'chopping')
+  spreadOwnedCost(lines, (line) => line.inhouse, program.supportVehiclesInhouse, 'supportVehiclesInhouse', 'supportVehicles')
   return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program) }
+}
+
+function spreadOwnedCost(lines, predicate, config, field, also) {
+  if (!config || config.costMode !== 'owned') return
+  const cost = F.ownedCampaignCost(config)
+  if (!(cost > 0)) return
+  const group = (lines || []).filter(predicate)
+  if (!group.length) return
+  const tons = group.reduce((sum, line) => sum + num(line.payTons), 0)
+  let running = 0
+  group.forEach((line, index) => {
+    const share = tons > 0 ? cost * (num(line.payTons) / tons) : cost / group.length
+    const amount = index === group.length - 1 ? money(cost - running) : money(share)
+    if (index !== group.length - 1) running += amount
+    line.pgcil[field] = money(num(line.pgcil[field]) + amount)
+    if (also) line.pgcil[also] = money(num(line.pgcil[also]) + amount)
+    line.pgcil.total = money(line.pgcil.total + amount)
+  })
 }
 
 /**
@@ -576,6 +616,8 @@ function summarize(lines) {
     swathing: sum(list, (l) => l.pgcil.swathing),
     merging: sum(list, (l) => l.pgcil.merging),
     other: sum(list, (l) => l.pgcil.other),
+    supportVehicles: sum(list, (l) => l.pgcil.supportVehicles),
+    supportVehiclesInhouse: sum(list, (l) => l.pgcil.supportVehiclesInhouse),
     trucking: sum(list, (l) => l.pgcil.trucking),
     fuelSurcharge: sum(list, (l) => l.pgcil.fuelSurcharge),
     packing: sum(list, (l) => l.pgcil.packing),
@@ -624,7 +666,7 @@ function commodityStatement(lines, options = {}) {
   const dmPounds = totals.avgDryMatterPct != null && totals.wetTons > 0 ? totals.wetTons * (totals.avgDryMatterPct / 100) * 2000 : null
   const facility = money(totals.packing + totals.cover + totals.inoculant + totals.labour)
   const trucking = money(totals.trucking + totals.fuelSurcharge)
-  const other = money(totals.swathing + totals.merging + totals.other)
+  const other = money(totals.swathing + totals.merging + totals.other + totals.supportVehicles)
   const base = money(totals.growerTotal + totals.chopping + trucking + facility + other)
   const shrink = shrinkPercent > 0 && shrinkPercent < 100 ? money((base * shrinkPercent) / (100 - shrinkPercent)) : 0
   const interest = money((base + shrink) * (annualInterestPercent / 100) * (interestDays / dayCountBasis))
@@ -1171,7 +1213,7 @@ function settlementFor(kind, id, lines, extras = {}) {
     }
   }
   if (kind === 'chopper') {
-    const gross = money(totals.chopping + totals.swathing + totals.merging)
+    const gross = money(totals.chopping + totals.swathing + totals.merging + totals.supportVehiclesInhouse)
     return applyFuel(
       { kind, id, lines: mine, totals, gross, deductions: 0, held: 0, net: gross },
       extras.fuelUse || readFuelUse(extras.company, extras.commodity),

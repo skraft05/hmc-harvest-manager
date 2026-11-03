@@ -1099,3 +1099,52 @@ test('each CASS commodity exports its own folder of contracts, settlements, load
   const data = new TextDecoder().decode(zip.slice(30 + nameLen, 30 + nameLen + dataLen))
   assert.equal(data, packet.files[0].content)
 })
+
+test('corn silage leaves off swathing and prices support vehicles by the flat rate or owned depreciation', () => {
+  const out = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest([load('1', 'Bath', 10, 30), load('2', 'Bath', 10, 30)], { assign: { 2: { chopperId: 'custom' } } }),
+    program: program({
+      chopping: { basis: 'adjusted_ton', rate: 5 },
+      swathing: { basis: 'adjusted_ton', rate: 9 },
+      merging: { basis: 'acre', rate: 40 },
+      supportVehicles: { rate: 20 },
+      choppingInhouse: {
+        costMode: 'owned',
+        purchasePrice: 100000,
+        salvageValue: 20000,
+        expectedLifeYears: 10,
+        annualHoursOfUse: 1000,
+        hours: 100,
+        unitCount: 1,
+        rate: 50,
+      },
+      supportVehiclesInhouse: { costMode: 'adjusted_ton', rate: 1.5 },
+    }),
+    pricing: { ...M.defaultPricing('corn_silage'), defaultChopperId: 'house' },
+    choppers: [
+      { id: 'house', name: 'Kraft Chopping', operatorType: 'inhouse' },
+      { id: 'custom', name: 'Valley', operatorType: 'custom' },
+    ],
+  })
+  const house = out.lines[0]
+  const custom = out.lines[1]
+  assert.equal(house.payTons, 10)
+  assert.equal(house.pgcil.swathing, 0)
+  assert.equal(house.pgcil.merging, 0)
+  assert.equal(custom.pgcil.swathing, 0)
+  assert.equal(custom.pgcil.chopping, 50)
+  assert.equal(house.pgcil.chopping, 800)
+  assert.equal(house.pgcil.supportVehiclesInhouse, 15)
+  assert.equal(house.pgcil.supportVehicles, 35)
+  assert.equal(custom.pgcil.supportVehicles, 20)
+  assert.equal(custom.pgcil.supportVehiclesInhouse || 0, 0)
+  assert.equal(M.settlementFor('chopper', 'house', out.lines).gross, 815)
+  const alfalfa = M.presentHarvest({
+    commodity: 'alfalfa_silage',
+    harvest: harvest([load('3', 'North', 10, 40)]),
+    program: program({ swathing: { basis: 'straight_ton', rate: 2 } }),
+    pricing: M.defaultPricing('alfalfa_silage'),
+  })
+  assert.equal(alfalfa.lines[0].pgcil.swathing, 20)
+})

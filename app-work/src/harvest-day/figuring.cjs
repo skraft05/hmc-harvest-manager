@@ -486,9 +486,11 @@ const HmcFiguring = (function () {
       chopping: { basis: 'adjusted_ton', rate: 0 },
       swathing: { basis: 'adjusted_ton', rate: 0 },
       merging: { basis: 'adjusted_ton', rate: 0 },
-      choppingInhouse: { basis: 'adjusted_ton', rate: 0 },
+      choppingInhouse: blankOwnedCost(),
       swathingInhouse: { basis: 'adjusted_ton', rate: 0 },
       mergingInhouse: { basis: 'adjusted_ton', rate: 0 },
+      supportVehicles: { rate: 0 },
+      supportVehiclesInhouse: blankOwnedCost(),
       extras: [],
       trucking: {
         mode: 'adjusted_ton_miles',
@@ -517,9 +519,11 @@ const HmcFiguring = (function () {
     program.chopping = fieldService(src.chopping, choppingBases)
     program.swathing = fieldService(src.swathing, choppingBases)
     program.merging = fieldService(src.merging, choppingBases)
-    program.choppingInhouse = fieldService(src.choppingInhouse, choppingBases)
+    program.choppingInhouse = normalizeOwnedCost(src.choppingInhouse)
     program.swathingInhouse = fieldService(src.swathingInhouse, choppingBases)
     program.mergingInhouse = fieldService(src.mergingInhouse, choppingBases)
+    program.supportVehicles = { rate: Math.max(0, num(src.supportVehicles?.rate)) }
+    program.supportVehiclesInhouse = normalizeOwnedCost(src.supportVehiclesInhouse)
     program.extras = (Array.isArray(src.extras) ? src.extras : []).map(normalizeExtra)
     const truckModes = ['flat_load', 'adjusted_ton_miles', 'straight_ton_miles']
     program.trucking = {
@@ -553,6 +557,47 @@ const HmcFiguring = (function () {
       basis: bases.includes(src?.basis) ? src.basis : 'adjusted_ton',
       rate: num(src?.rate),
     }
+  }
+
+  function blankOwnedCost() {
+    return {
+      costMode: 'adjusted_ton',
+      basis: 'adjusted_ton',
+      rate: 0,
+      purchasePrice: 0,
+      salvageValue: 0,
+      expectedLifeYears: 0,
+      annualHoursOfUse: 0,
+      hours: 0,
+      unitCount: 1,
+    }
+  }
+
+  function normalizeOwnedCost(src) {
+    const row = src || {}
+    return {
+      costMode: row.costMode === 'owned' ? 'owned' : 'adjusted_ton',
+      basis: 'adjusted_ton',
+      rate: Math.max(0, num(row.rate)),
+      purchasePrice: Math.max(0, num(row.purchasePrice)),
+      salvageValue: Math.max(0, num(row.salvageValue)),
+      expectedLifeYears: Math.max(0, num(row.expectedLifeYears)),
+      annualHoursOfUse: Math.max(0, num(row.annualHoursOfUse)),
+      hours: Math.max(0, num(row.hours)),
+      unitCount: Math.max(1, Math.round(num(row.unitCount) || 1)),
+    }
+  }
+
+  function ownedCampaignCost(config) {
+    const row = normalizeOwnedCost(config)
+    const perHour = depreciationPerHour({
+      costMode: 'owned',
+      purchasePrice: row.purchasePrice,
+      salvageValue: row.salvageValue,
+      expectedLifeYears: row.expectedLifeYears,
+      annualHoursOfUse: row.annualHoursOfUse,
+    })
+    return money(perHour * row.unitCount * row.hours)
   }
 
   function normalizeExtra(row, index) {
@@ -634,6 +679,7 @@ const HmcFiguring = (function () {
     const chopping = choppingCost(config.chopping, metrics || {})
     const swathing = choppingCost(config.swathing, metrics || {})
     const merging = choppingCost(config.merging, metrics || {})
+    const supportVehicles = money(config.supportVehicles?.rate)
     const trucking = truckingCost(config.trucking, metrics || {})
     const fuelSurcharge = fuelCost(config.fuelSurcharge, metrics || {}, trucking)
     const extras = (config.extras || []).map((row) => ({
@@ -648,6 +694,8 @@ const HmcFiguring = (function () {
       chopping,
       swathing,
       merging,
+      supportVehicles,
+      supportVehiclesInhouse: 0,
       trucking,
       cover,
       inoculant,
@@ -655,7 +703,7 @@ const HmcFiguring = (function () {
       fuelSurcharge,
       extras,
       other,
-      total: money(packing + chopping + swathing + merging + trucking + cover + inoculant + labour + fuelSurcharge + other),
+      total: money(packing + chopping + swathing + merging + supportVehicles + trucking + cover + inoculant + labour + fuelSurcharge + other),
       rates: hmc,
     }
   }
@@ -1013,6 +1061,9 @@ const HmcFiguring = (function () {
     defaultHmcPgcil,
     normalizeHmc,
     depreciationPerHour,
+    blankOwnedCost,
+    normalizeOwnedCost,
+    ownedCampaignCost,
     equipmentPerHour,
     equipmentPerTon,
     plasticCost,

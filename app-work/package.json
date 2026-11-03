@@ -1,7 +1,7 @@
 {
   "name": "hmc-harvest-manager",
   "private": true,
-  "version": "1.20.58",
+  "version": "1.20.59",
   "description": "Kraft Family Dairies HMC Harvest Manager",
   "author": "Stratton Roy Kraft",
   "type": "module",
