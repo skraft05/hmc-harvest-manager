@@ -579,21 +579,36 @@ function cellTitle(text) {
   return `<td class="title" colspan="7">${text}</td>`
 }
 
-export function packerSettlementSheet({ commodity, bill, party, company }) {
+export function packerSettlementSheet({ commodity, bill, party, company, tonLabel = 'ton' }) {
   const service = bill.service || {}
-  const basis = service.payBasis === 'hour' ? `${tons(service.hours, 1)} hours × ${usd(service.rate)}` : `${usd(service.rate)} per ton`
+  const hour = service.payBasis === 'hour'
+  const year = new Date().getFullYear()
+  const label = M.commodityLabel(commodity)
+  const fuelText = service.comeFullLeaveFull
+    ? 'Come full, leave full — main company supplies fuel and DEF'
+    : 'Fuel purchased from the main company'
+  const quantity = hour ? tons(service.hours, 1) : tons(bill.tons, 1)
   return `
   <div class="sheet settlement-sheet">
     <table class="xl-sheet">
       <colgroup><col class="col-b"/><col class="col-c"/><col class="col-d"/><col class="col-e"/><col class="col-f"/><col class="col-g"/><col class="col-h"/></colgroup>
-      <tr class="r-title">${cell(esc(`${M.commodityLabel(commodity)} Packing Settlement`), { colspan: 7, className: 'title' })}</tr>
+      <tr class="r-title">${cell(esc(`${year} ${label} Packing Settlement Sheet`), { colspan: 7, className: 'title' })}</tr>
       ${gap}
       ${parties(company, party)}
       ${gap}
-      ${pair('Operator', bill.operatorType === 'inhouse' ? 'In-house company' : 'Custom operator', 'Pay', esc(basis), 'top')}
+      <tr>
+        ${cell(dateText(), { className: 'party left' })}
+        ${cell('', { colspan: 2 })}
+        ${spacer()}
+        ${cell(esc(`${label} packing`), { colspan: 3, className: 'banner' })}
+      </tr>
+      ${gap}
+      ${pair('Operator', bill.operatorType === 'inhouse' ? 'In-house company' : 'Custom operator company', 'Pay basis', hour ? 'Flat rate per hour' : `Price per ${tonLabel}`, 'top')}
+      ${pair(hour ? 'Hours' : 'Tons packed', quantity, 'Rate', usd(service.rate))}
       ${pair('Operator pay', usd(bill.pay), 'Mobilization fee', usd(bill.mobilization))}
-      ${pair('Fuel', service.comeFullLeaveFull ? 'Come full, leave full — main company supplies fuel and DEF' : 'Fuel purchased from the main company', 'Red diesel charged back', usd(-(bill.red || 0)))}
-      ${pair('DEF charged back', usd(-(bill.def || 0)), 'Net payment due', `<strong>${usd(bill.net)}</strong>`, 'bot')}
+      ${pair('Red diesel charged back', usd(-(bill.red || 0)), 'DEF charged back', usd(-(bill.def || 0)), 'bot')}
+      ${gap}
+      ${pair('Fuel', fuelText, 'Net payment due', `<strong>${usd(bill.net)}</strong>`, 'both')}
     </table>
     ${company?.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
   </div>`

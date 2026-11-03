@@ -248,9 +248,6 @@ function PayoutCalendar({ commodity }) {
     if (commodity === 'hmc') return M.payoutCalendar({ commodity: 'hmc', growers, contracts: hmcContracts, loads: hmcLoads, settings })
     return M.payoutCalendar({ commodity, growers, contracts: cass.contracts, lines })
   }, [commodity, growers, hmcContracts, hmcLoads, settings, cass.contracts, lines])
-  const packers = (cass.packers || []).filter((packer) => packer.active !== false)
-  const tons = commodity === 'hmc' ? hmcLoads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0) : M.summarize(lines).payTons
-  const company = D.useStore((st) => st.companyProfile)
   return (
     <section className="panel panel-pad" data-payout-calendar="1">
       <h2 className="section-title">Payout calendar — {M.commodityLabel(commodity)}</h2>
@@ -311,46 +308,82 @@ function PayoutCalendar({ commodity }) {
           Print payout calendar
         </button>
       </div>
-      {packers.length ? (
-        <Fragment>
-          <h3 className="cass-subhead">Packer settlements</h3>
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Packer</th>
-                <th>Pay</th>
-                <th>Mobilization</th>
-                <th>Fuel deduct</th>
-                <th>Net</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {packers.map((packer) => {
-                const bill = M.packerBill(packer, commodity, tons)
-                return (
-                  <tr key={packer.id}>
-                    <td>{packer.name}</td>
-                    <td>{fmtMoney(bill.pay)}</td>
-                    <td>{fmtMoney(bill.mobilization)}</td>
-                    <td>{fmtMoney(bill.fuelDeduct)}</td>
-                    <td>{fmtMoney(bill.net)}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => openDoc(`Packing settlement — ${packer.name}`, packerSettlementSheet({ commodity, bill, party: packer, company }), 'settlement')}
-                      >
-                        Settlement
-                      </button>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </Fragment>
-      ) : null}
+      {docView}
+    </section>
+  )
+}
+
+function PackerSettlements({ commodity }) {
+  const cass = useCass()
+  const company = D.useStore((st) => st.companyProfile)
+  const hmcLoads = D.useStore((st) => st.loads) || []
+  const { lines } = useHarvestLines(commodity === 'hmc' ? 'corn_silage' : commodity)
+  const tonLabel = commodity === 'hmc' ? 'delivered ton' : 'pay ton'
+  const tons = commodity === 'hmc' ? hmcLoads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0) : M.summarize(lines).payTons
+  const [selected, setSelected] = R.useState('')
+  const [docView, openDoc] = useDocument()
+  const packers = (cass.packers || []).filter((packer) => packer.active !== false)
+  const current = packers.find((packer) => packer.id === selected) || packers[0]
+  const billFor = (packer) => M.packerBill(packer, commodity, tons)
+  const sheetFor = (packer) => packerSettlementSheet({ commodity, bill: billFor(packer), party: packer, company, tonLabel })
+  return (
+    <section className="panel panel-pad" data-packer-settlements="1">
+      <h2 className="section-title">Packer companies — {M.commodityLabel(commodity)}</h2>
+      <p className="muted">
+        Each packer company gets a settlement sheet for this commodity. Operator pay is the hourly or per-ton rate from PGCIL. Come full, leave full leaves fuel and DEF off the sheet. Fuel purchased from the main company is deducted, and the mobilization fee is added.
+      </p>
+      {!packers.length ? (
+        <Empty>No packer companies yet. Add one on Haulers and trucks, or on CASS.</Empty>
+      ) : (
+        <div className="split-layout grower-workspace">
+          <section className="panel">
+            {packers.map((packer) => {
+              const bill = billFor(packer)
+              return (
+                <button key={packer.id} type="button" className={`list-item${current && packer.id === current.id ? ' is-active' : ''}`} onClick={() => setSelected(packer.id)}>
+                  <div className="list-title">{packer.name || 'Packer'}</div>
+                  <div className="list-meta">
+                    {packer.operatorType === 'inhouse' ? 'In-house' : 'Custom operator'} · {fmtMoney(bill.net)}
+                  </div>
+                </button>
+              )
+            })}
+            <div className="panel-pad">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => openDoc(`All ${M.commodityLabel(commodity)} packer settlements`, packers.map(sheetFor).join(''), 'settlement')}
+              >
+                Print all settlement sheets
+              </button>
+            </div>
+          </section>
+          {current ? (
+            <section className="panel panel-pad">
+              <h2 className="section-title" style={{ marginTop: 0 }}>
+                {current.name || 'Packer'}
+              </h2>
+              <table className="data-table">
+                <tbody>
+                  <tr><td>Company type</td><td>{current.operatorType === 'inhouse' ? 'In-house company' : 'Custom operator company'}</td></tr>
+                  <tr><td>{billFor(current).service.payBasis === 'hour' ? 'Hours' : tonLabel}</td><td>{billFor(current).service.payBasis === 'hour' ? fmtTons(billFor(current).service.hours, 1) : fmtTons(billFor(current).tons, 1)}</td></tr>
+                  <tr><td>Operator pay</td><td>{fmtMoney(billFor(current).pay)}</td></tr>
+                  <tr><td>Mobilization fee</td><td>{fmtMoney(billFor(current).mobilization)}</td></tr>
+                  <tr><td>Red diesel charged back</td><td>{fmtMoney(-billFor(current).red)}</td></tr>
+                  <tr><td>DEF charged back</td><td>{fmtMoney(-billFor(current).def)}</td></tr>
+                  <tr><td>Fuel</td><td>{billFor(current).service.comeFullLeaveFull ? 'Come full, leave full' : 'Purchased from the main company'}</td></tr>
+                  <tr><td><strong>Net payment due</strong></td><td><strong>{fmtMoney(billFor(current).net)}</strong></td></tr>
+                </tbody>
+              </table>
+              <div className="btn-row">
+                <button type="button" className="btn btn-primary" onClick={() => openDoc(`Settlement — ${current.name || 'Packer'}`, sheetFor(current), 'settlement')}>
+                  Settlement sheet
+                </button>
+              </div>
+            </section>
+          ) : null}
+        </div>
+      )}
       {docView}
     </section>
   )
@@ -364,6 +397,7 @@ export function SettlementsScreen({ Hmc }) {
         <CommodityPicker value={commodity} onChange={setCommodity} label="Settlements for commodity" />
       </CommodityBar>
       <PayoutCalendar commodity={commodity} />
+      <PackerSettlements commodity={commodity} />
       {commodity === 'hmc' ? (
         Hmc ? <Hmc /> : null
       ) : (

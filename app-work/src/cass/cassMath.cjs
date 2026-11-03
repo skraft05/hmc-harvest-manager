@@ -1127,6 +1127,7 @@ function packerBill(company, commodity, tons) {
     name: company?.name || 'Packer',
     operatorType: company?.operatorType === 'inhouse' ? 'inhouse' : 'custom',
     service,
+    tons: num(tons),
     pay,
     mobilization: fuel.mobilization,
     red: service.comeFullLeaveFull ? 0 : fuel.red,
