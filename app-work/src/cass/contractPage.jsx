@@ -50,6 +50,11 @@ function PartySection({ grower, contract, patch, patchGrower }) {
         <input type="checkbox" checked={Boolean(grower.landownerSplit)} onChange={(event) => patchGrower({ landownerSplit: event.target.checked })} />
         Landowner split — separate checks
       </label>
+      {grower.landownerSplit ? (
+        <div className="field-grid cols-3" style={{ marginTop: 12 }}>
+          <Num label="Landowner percent of each payout" step="0.1" value={grower.landownerSplitPercent || 0} onChange={(value) => patchGrower({ landownerSplitPercent: value })} />
+        </div>
+      ) : null}
       <div className="field-grid cols-3" style={{ marginTop: 12 }}>
         <Text label="Landowner contact" value={grower.landownerName} onChange={set('landownerName')} />
         <Text label="Telephone number" value={grower.landownerPhone} onChange={set('landownerPhone')} />

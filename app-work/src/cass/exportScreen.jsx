@@ -23,6 +23,7 @@ function packetInputs(cass, commodity, extras) {
       fields: cass.fields,
       truckUnits: extras.truckUnits,
       truckingCompanies: extras.truckingCompanies,
+      choppers: cass.choppers,
       pileScales: cass.pileScales,
     })
     return {

@@ -140,7 +140,13 @@ function partyFor(kind, id, settlement, ctx) {
 
 function parties(kind, lines, ctx) {
   return M.settlementParties(kind, lines).map((id) => {
-    const settlement = M.settlementFor(kind, id, lines)
+    const company =
+      kind === 'chopper'
+        ? (ctx.choppers || []).find((item) => item.id === id)
+        : kind === 'trucking'
+          ? (ctx.truckingCompanies || []).find((item) => item.id === id)
+          : null
+    const settlement = M.settlementFor(kind, id, lines, { company, commodity: ctx.commodity })
     return { id, settlement, party: partyFor(kind, id, settlement, ctx) }
   })
 }

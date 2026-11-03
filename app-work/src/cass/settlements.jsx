@@ -4,7 +4,7 @@ import { useCass, programFor, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
-import { settlementSheet, loadSheet } from './docs.js'
+import { settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
 
 const KINDS = [
   ['grower', 'Growers'],
@@ -43,7 +43,8 @@ function CommoditySettlements({ commodity }) {
   const ids = M.settlementParties(kind, lines)
   const parties = ids
     .map((id) => {
-      const settlement = M.settlementFor(kind, id, lines)
+      const companyRecord = kind === 'chopper' ? s.choppers.find((chopper) => chopper.id === id) : kind === 'trucking' ? truckingCompanies.find((item) => item.id === id) : null
+      const settlement = M.settlementFor(kind, id, lines, { company: companyRecord, commodity })
       return { id, party: partyOf(id, settlement), s: settlement }
     })
     .sort((a, b) => (a.id ? 0 : 1) - (b.id ? 0 : 1) || String(a.party?.name || '').localeCompare(String(b.party?.name || ''), undefined, { numeric: true }))
@@ -173,6 +174,8 @@ function CommoditySettlements({ commodity }) {
                     {kind === 'trucking' || kind === 'truck' ? <tr><td>Fuel surcharge</td><td>{fmtMoney(current.s.totals.fuelSurcharge)}</td></tr> : null}
                     {kind === 'truck' && current.party?.contactName ? <tr><td>Hauler</td><td>{current.party.contactName}</td></tr> : null}
                     <tr><td>Gross</td><td>{fmtMoney(current.s.gross)}</td></tr>
+                    {current.s.mobilization ? <tr><td>Mobilization fee</td><td>{fmtMoney(current.s.mobilization)}</td></tr> : null}
+                    {current.s.fuel?.deduct ? <tr><td>Fuel and DEF charged back</td><td>{fmtMoney(-current.s.fuel.deduct)}</td></tr> : null}
                     {kind === 'grower' ? <tr><td>Mileage deduct</td><td>{fmtMoney(-current.s.deductions)}</td></tr> : null}
                     {kind === 'grower' ? <tr><td>Held off this check</td><td>{fmtMoney(current.s.held)}</td></tr> : null}
                     <tr><td><strong>Net payment due</strong></td><td><strong>{fmtMoney(current.s.net)}</strong></td></tr>
@@ -233,13 +236,134 @@ function CommoditySettlements({ commodity }) {
   )
 }
 
+function PayoutCalendar({ commodity }) {
+  const growers = D.useStore((st) => st.growers) || []
+  const hmcContracts = D.useStore((st) => st.contracts) || []
+  const hmcLoads = D.useStore((st) => st.loads) || []
+  const settings = D.useStore((st) => st.dairySettings) || {}
+  const cass = useCass()
+  const { lines } = useHarvestLines(commodity === 'hmc' ? 'corn_silage' : commodity)
+  const [docView, openDoc] = useDocument()
+  const calendar = R.useMemo(() => {
+    if (commodity === 'hmc') return M.payoutCalendar({ commodity: 'hmc', growers, contracts: hmcContracts, loads: hmcLoads, settings })
+    return M.payoutCalendar({ commodity, growers, contracts: cass.contracts, lines })
+  }, [commodity, growers, hmcContracts, hmcLoads, settings, cass.contracts, lines])
+  const packers = (cass.packers || []).filter((packer) => packer.active !== false)
+  const tons = commodity === 'hmc' ? hmcLoads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0) : M.summarize(lines).payTons
+  const company = D.useStore((st) => st.companyProfile)
+  return (
+    <section className="panel panel-pad" data-payout-calendar="1">
+      <h2 className="section-title">Payout calendar — {M.commodityLabel(commodity)}</h2>
+      <p className="muted">Each grower is a row. Each payout date from the contract is a column. A landowner split is the next row when the contract calls for a separate check. A lien holder is listed on the grower’s check and is not paid a second time.</p>
+      {calendar.rows.length ? (
+        <div className="dairy-table-scroll">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Grower</th>
+                {calendar.dates.map((date) => (
+                  <th key={date.key}>{date.label}</th>
+                ))}
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {calendar.rows.map((row) => (
+                <Fragment key={row.growerId || row.growerName}>
+                  <tr>
+                    <td>{row.growerName}</td>
+                    {calendar.dates.map((date) => (
+                      <td key={date.key}>{fmtMoney(row.cells[date.key] || 0)}</td>
+                    ))}
+                    <td>{fmtMoney(row.total)}</td>
+                  </tr>
+                  {row.landowner ? (
+                    <tr>
+                      <td>
+                        Landowner split — {row.landowner.name}
+                        {row.landowner.percent ? ` (${row.landowner.percent}%)` : row.landowner.percentMissing ? ' (percent not set on the contract)' : ''}
+                      </td>
+                      {calendar.dates.map((date) => (
+                        <td key={date.key}>{fmtMoney(row.landowner.cells[date.key] || 0)}</td>
+                      ))}
+                      <td>{fmtMoney(row.landowner.total)}</td>
+                    </tr>
+                  ) : null}
+                  {row.lien ? (
+                    <tr>
+                      <td>Lien holder — {row.lien.name} (on the grower check)</td>
+                      {calendar.dates.map((date) => (
+                        <td key={date.key}>{fmtMoney(row.lien.cells[date.key] || 0)}</td>
+                      ))}
+                      <td>{fmtMoney(row.lien.total)}</td>
+                    </tr>
+                  ) : null}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <Empty>No grower payouts for this commodity yet.</Empty>
+      )}
+      <div className="btn-row">
+        <button type="button" className="btn btn-secondary" onClick={() => openDoc(`${M.commodityLabel(commodity)} payout calendar`, payoutCalendarSheet({ commodity, calendar }), 'settlement')}>
+          Print payout calendar
+        </button>
+      </div>
+      {packers.length ? (
+        <Fragment>
+          <h3 className="cass-subhead">Packer settlements</h3>
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Packer</th>
+                <th>Pay</th>
+                <th>Mobilization</th>
+                <th>Fuel deduct</th>
+                <th>Net</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {packers.map((packer) => {
+                const bill = M.packerBill(packer, commodity, tons)
+                return (
+                  <tr key={packer.id}>
+                    <td>{packer.name}</td>
+                    <td>{fmtMoney(bill.pay)}</td>
+                    <td>{fmtMoney(bill.mobilization)}</td>
+                    <td>{fmtMoney(bill.fuelDeduct)}</td>
+                    <td>{fmtMoney(bill.net)}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => openDoc(`Packing settlement — ${packer.name}`, packerSettlementSheet({ commodity, bill, party: packer, company }), 'settlement')}
+                      >
+                        Settlement
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </Fragment>
+      ) : null}
+      {docView}
+    </section>
+  )
+}
+
 export function SettlementsScreen({ Hmc }) {
   const [commodity, setCommodity] = useView('settlements', 'hmc')
   return (
     <div className="page cass-page">
-      <CommodityBar note={commodity === 'hmc' ? 'HMC grower settlements below.' : 'Settlement and load sheets for each grower, chopper, hauler, and truck. A hauler sheet splits that hauler’s trucks into their own sections.'}>
+      <CommodityBar note="The payout calendar lists every grower, the contract payout dates, a landowner split when the contract asks for separate checks, and the lien holder on the grower’s check.">
         <CommodityPicker value={commodity} onChange={setCommodity} label="Settlements for commodity" />
       </CommodityBar>
+      <PayoutCalendar commodity={commodity} />
       {commodity === 'hmc' ? (
         Hmc ? <Hmc /> : null
       ) : (

@@ -486,6 +486,9 @@ const HmcFiguring = (function () {
       chopping: { basis: 'adjusted_ton', rate: 0 },
       swathing: { basis: 'adjusted_ton', rate: 0 },
       merging: { basis: 'adjusted_ton', rate: 0 },
+      choppingInhouse: { basis: 'adjusted_ton', rate: 0 },
+      swathingInhouse: { basis: 'adjusted_ton', rate: 0 },
+      mergingInhouse: { basis: 'adjusted_ton', rate: 0 },
       extras: [],
       trucking: {
         mode: 'adjusted_ton_miles',
@@ -514,6 +517,9 @@ const HmcFiguring = (function () {
     program.chopping = fieldService(src.chopping, choppingBases)
     program.swathing = fieldService(src.swathing, choppingBases)
     program.merging = fieldService(src.merging, choppingBases)
+    program.choppingInhouse = fieldService(src.choppingInhouse, choppingBases)
+    program.swathingInhouse = fieldService(src.swathingInhouse, choppingBases)
+    program.mergingInhouse = fieldService(src.mergingInhouse, choppingBases)
     program.extras = (Array.isArray(src.extras) ? src.extras : []).map(normalizeExtra)
     const truckModes = ['flat_load', 'adjusted_ton_miles', 'straight_ton_miles']
     program.trucking = {

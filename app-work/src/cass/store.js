@@ -27,6 +27,7 @@ function blankState() {
     fields: [],
     pileScales: [],
     choppers: [],
+    packers: [],
     contracts: [],
     harvests,
     sales: [],
