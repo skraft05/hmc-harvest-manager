@@ -33,6 +33,7 @@ function packetInputs(cass, commodity, extras) {
       growers: extras.growers,
       choppers: cass.choppers || [],
       packers: cass.packers || [],
+      privatePacker: presented.pricing.privatePacker === true,
       truckingCompanies: extras.truckingCompanies,
       company: extras.company || {},
       program: presented.program,
@@ -202,7 +203,7 @@ function CassExportPanel({ commodity }) {
             <strong>Truck settlement and load sheets</strong> — one file per truck number
           </li>
           <li>
-            <strong>Packer settlement</strong> — one sheet per packer company, with operator pay, mobilization, and any fuel deduct
+            <strong>Packer settlement</strong> — one sheet per private packer when Private packer is yes, with operator pay, mobilization, and any fuel deduct
           </li>
           <li>
             <strong>Dairy analytics</strong> — the commodity statement, with shrink and interest from Dairy settings
@@ -226,6 +227,7 @@ function HmcPackerExport() {
         commodity: 'hmc',
         kinds: ['packerSettlements'],
         packers: cass.packers || [],
+        privatePacker: programFor(cass, 'hmc').privatePacker === true,
         packerTons: tons,
         packerTonLabel: 'delivered ton',
         company: company || {},

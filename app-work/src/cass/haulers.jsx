@@ -474,7 +474,7 @@ export function ProfileFlags({ kinds }) {
                 </button>
                 {flag.kind !== 'grower' ? (
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => openHaulers(flag)}>
-                    Open in Haulers and trucks
+                    Open in CPHT
                   </button>
                 ) : null}
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => dismissFlag(flag.key)}>
@@ -714,9 +714,9 @@ export function HaulersScreen() {
   return (
     <div className="page cass-page" data-cass-screen="haulers">
       <Header
-        kicker="Hauling"
-        title="Haulers and trucks"
-        lead="Enter, edit, and save each hauler company, the trucks that belong to it, and the drivers. A scale import that names someone without a finished profile is flagged until the rest of the information is filled in."
+        kicker="CPHT"
+        title="Choppers, packers, haulers, and trucks"
+        lead="Chopper and packer rates live on each company. Hauler companies, trucks, and drivers are entered here too. A scale import that names someone without a finished profile is flagged until the rest of the information is filled in."
       />
       {notice ? <div className={`banner ${notice.ok ? 'ok' : 'warn'}`}>{notice.message}</div> : null}
       <div className="hauler-layout">

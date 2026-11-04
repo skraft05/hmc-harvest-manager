@@ -115,7 +115,7 @@ export function settlementSheet(opts) {
       ${pair('Acres on these fields', tons(acres, 1), `Rate $ / ${basisText}`, usd(program.chopping.rate), 'bot')}
       ${gap}
       ${pair('Chopping', usd(t.chopping), 'Swathing', usd(t.swathing), 'top')}
-      ${pair('Merging', usd(t.merging), 'Support vehicles', usd(t.supportVehiclesInhouse || 0))}
+      ${pair('Merging', usd(t.merging), 'Support equipment', usd(t.supportVehiclesInhouse || 0))}
       ${pair('Mobilization fee', usd(s.mobilization || 0), 'Red diesel charged back', usd(-(s.fuel?.red || 0)))}
       ${pair('DEF charged back', usd(-(s.fuel?.def || 0)), '', '', 'bot')}
       ${gap}

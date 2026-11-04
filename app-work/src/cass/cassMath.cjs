@@ -59,6 +59,7 @@ function defaultPricing(commodity) {
     extraMileDeductPerTon: commodity === 'small_grains_silage' || commodity === 'corn_silage' ? 0.15 : 0,
     defaultChopperId: '',
     defaultTruckingCompanyId: '',
+    privatePacker: false,
   }
   if (commodity === 'alfalfa_silage') pricing.cuttings = cuttingPrices()
   return pricing
@@ -75,6 +76,7 @@ function normalizePricing(commodity, input) {
     extraMileDeductPerTon: src.extraMileDeductPerTon == null || (commodity === 'corn_silage' && num(src.includedMiles) === 0 && num(src.extraMileDeductPerTon) === 0) ? base.extraMileDeductPerTon : num(src.extraMileDeductPerTon),
     defaultChopperId: String(src.defaultChopperId || ''),
     defaultTruckingCompanyId: String(src.defaultTruckingCompanyId || ''),
+    privatePacker: src.privatePacker === true,
   }
   if (commodity === 'alfalfa_silage') pricing.cuttings = cuttingPrices(src)
   return pricing
@@ -409,7 +411,7 @@ function presentHarvest(ctx) {
     const chopperId = chopperFor(full, field, assigned)
     const chopper = (ctx.choppers || []).find((item) => item.id === chopperId)
     const inhouse = chopper?.operatorType === 'inhouse'
-    const card = rateCardFor(program, chopper)
+    const card = rateCardFor(program, chopper, commodity)
     const rateCard = {
       chopping: card.chopping,
       swathing: commodity === 'alfalfa_silage' ? card.swathing : { basis: 'adjusted_ton', rate: 0 },
@@ -425,17 +427,23 @@ function presentHarvest(ctx) {
       },
       {
         ...program,
-        chopping: ownedChop ? { basis: 'adjusted_ton', rate: 0 } : rateCard.chopping,
+        chopping: ownedChop ? { basis: 'adjusted_ton', rate: 0 } : { basis: rateCard.chopping?.basis || 'adjusted_ton', rate: num(rateCard.chopping?.rate) },
         swathing: rateCard.swathing,
         merging: rateCard.merging,
+        supportVehicles: card.own ? { rate: 0 } : program.supportVehicles,
       },
     )
-    const inhouseSupport = program.supportVehiclesInhouse || {}
-    const supportInhouse = inhouse && inhouseSupport.costMode !== 'owned' ? money((line.payTons || 0) * num(inhouseSupport.rate)) : 0
+    const supportConfig = card.own ? card.support : inhouse ? program.supportVehiclesInhouse || {} : null
+    const supportInhouse = inhouse && supportConfig && supportConfig.costMode !== 'owned' ? money((line.payTons || 0) * num(supportConfig.rate)) : 0
+    const customSupport = !inhouse && card.own ? money(num(card.support?.rate)) : 0
     if (supportInhouse) {
       costs.supportVehiclesInhouse = supportInhouse
       costs.supportVehicles = money(num(costs.supportVehicles) + supportInhouse)
       costs.total = money(costs.total + supportInhouse)
+    }
+    if (customSupport) {
+      costs.supportVehicles = money(num(costs.supportVehicles) + customSupport)
+      costs.total = money(costs.total + customSupport)
     }
     return {
       ...line,
@@ -460,14 +468,29 @@ function presentHarvest(ctx) {
       growerHeld: holdGrower ? growerAmount : null,
       chopperId,
       inhouse,
+      ownRates: card.own,
+      ownedChopConfig: card.own && inhouse ? card.chopping : null,
+      ownedSupportConfig: card.own && inhouse ? card.support : null,
       rateCard,
       truckingCompanyId: truckingCompanyFor(line, full, field, assigned),
       pgcil: costs,
     }
   })
   spreadAcreCharges(lines, fields, program)
-  spreadOwnedCost(lines, (line) => line.inhouse, program.choppingInhouse, 'chopping')
-  spreadOwnedCost(lines, (line) => line.inhouse, program.supportVehiclesInhouse, 'supportVehiclesInhouse', 'supportVehicles')
+  const sharedInhouse = lines.filter((line) => line.inhouse && !line.ownRates)
+  spreadOwnedCost(sharedInhouse, () => true, program.choppingInhouse, 'chopping')
+  spreadOwnedCost(sharedInhouse, () => true, program.supportVehiclesInhouse, 'supportVehiclesInhouse', 'supportVehicles')
+  const ownedByChopper = new Map()
+  for (const line of lines) {
+    if (!line.ownRates || !line.inhouse) continue
+    const key = line.chopperId || ''
+    if (!ownedByChopper.has(key)) ownedByChopper.set(key, [])
+    ownedByChopper.get(key).push(line)
+  }
+  for (const group of ownedByChopper.values()) {
+    spreadOwnedCost(group, () => true, group[0].ownedChopConfig, 'chopping')
+    spreadOwnedCost(group, () => true, group[0].ownedSupportConfig, 'supportVehiclesInhouse', 'supportVehicles')
+  }
   return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program) }
 }
 
@@ -528,18 +551,64 @@ function spreadAcreCharge(lines, fields, rate, read, write) {
   }
 }
 
-function rateCardFor(program, chopper) {
-  if (chopper && chopper.operatorType === 'inhouse') {
+function cloneService(src) {
+  return { ...(src || { basis: 'adjusted_ton', rate: 0 }) }
+}
+
+function fieldServiceCopy(src) {
+  const bases = ['adjusted_ton', 'straight_ton', 'acre']
+  return {
+    basis: bases.includes(src?.basis) ? src.basis : 'adjusted_ton',
+    rate: num(src?.rate),
+  }
+}
+
+function ownRateRow(chopper, commodity) {
+  const row = chopper && chopper.rates && chopper.rates[commodity]
+  return row && typeof row === 'object' ? row : null
+}
+
+function rateCardFor(program, chopper, commodity) {
+  const own = ownRateRow(chopper, commodity)
+  const inhouse = chopper?.operatorType === 'inhouse'
+  if (own) {
     return {
-      chopping: program.choppingInhouse || program.chopping,
-      swathing: program.swathingInhouse || program.swathing,
-      merging: program.mergingInhouse || program.merging,
+      own: true,
+      chopping: inhouse ? F.normalizeOwnedCost(own.chopping) : fieldServiceCopy(own.chopping),
+      swathing: fieldServiceCopy(own.swathing),
+      merging: fieldServiceCopy(own.merging),
+      support: inhouse ? F.normalizeOwnedCost(own.support) : { rate: Math.max(0, num(own.support?.rate)) },
+    }
+  }
+  if (inhouse) {
+    return {
+      own: false,
+      chopping: cloneService(program.choppingInhouse || program.chopping),
+      swathing: cloneService(program.swathingInhouse || program.swathing),
+      merging: cloneService(program.mergingInhouse || program.merging),
+      support: null,
     }
   }
   return {
-    chopping: program.chopping,
-    swathing: program.swathing,
-    merging: program.merging,
+    own: false,
+    chopping: cloneService(program.chopping),
+    swathing: cloneService(program.swathing),
+    merging: cloneService(program.merging),
+    support: null,
+  }
+}
+
+function describeChopperRates(program, chopper, commodity) {
+  const card = rateCardFor(program, chopper, commodity)
+  const inhouse = chopper?.operatorType === 'inhouse'
+  return {
+    source: card.own ? 'company' : 'program',
+    inhouse,
+    chopping: card.chopping,
+    swathing: commodity === 'alfalfa_silage' ? card.swathing : null,
+    merging: commodity === 'alfalfa_silage' ? card.merging : null,
+    support: card.own ? card.support : inhouse ? program.supportVehiclesInhouse || F.blankOwnedCost() : program.supportVehicles || { rate: 0 },
+    supportKind: inhouse ? 'inhouse' : 'flat',
   }
 }
 
@@ -1131,6 +1200,7 @@ function blankPackerService() {
     payBasis: 'ton',
     rate: 0,
     hours: 0,
+    tonsOverride: 0,
     comeFullLeaveFull: true,
     redGallons: 0,
     redPricePerGallon: 0,
@@ -1146,6 +1216,7 @@ function readPackerService(company, commodity) {
     payBasis: row.payBasis === 'hour' ? 'hour' : 'ton',
     rate: num(row.rate),
     hours: num(row.hours),
+    tonsOverride: num(row.tonsOverride),
     comeFullLeaveFull: row.comeFullLeaveFull !== false,
     redGallons: num(row.redGallons),
     redPricePerGallon: num(row.redPricePerGallon),
@@ -1177,6 +1248,28 @@ function packerBill(company, commodity, tons) {
     fuelDeduct: service.comeFullLeaveFull ? 0 : fuel.deduct,
     net: money(pay + fuel.mobilization - (service.comeFullLeaveFull ? 0 : fuel.deduct)),
   }
+}
+
+function privatePackerCompany(company) {
+  if (!company || company.active === false) return false
+  if (company.operatorType === 'inhouse') return false
+  if (company.privatePacker === false) return false
+  return true
+}
+
+function campaignPackerTons(service, campaignTons) {
+  if (service.payBasis === 'hour') return 0
+  if (num(service.tonsOverride) > 0) return num(service.tonsOverride)
+  return num(campaignTons)
+}
+
+/** Private packer bills for one commodity. Off until the commodity says yes. */
+function campaignPackerBills(packers, commodity, campaignTons, enabled) {
+  if (enabled !== true) return []
+  return (packers || []).filter(privatePackerCompany).map((company) => {
+    const service = readPackerService(company, commodity)
+    return packerBill(company, commodity, campaignPackerTons(service, campaignTons))
+  })
 }
 
 function applyFuel(settlement, usage, fuelKind) {
@@ -1893,6 +1986,9 @@ module.exports = {
   readFuelUse,
   fuelCharges,
   packerBill,
+  campaignPackerBills,
+  rateCardFor,
+  describeChopperRates,
   payoutCalendar,
   netFromWeights,
   loadTons,
