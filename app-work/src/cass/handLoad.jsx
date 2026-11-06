@@ -1,0 +1,223 @@
+import { h, R } from './react.js'
+import { D } from './deps.js'
+import { useCass, updateCass, newId, M } from './store.js'
+import { Text, Select } from './ui.jsx'
+
+function today() {
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+function nowClock() {
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(now.getHours())}:${pad(now.getMinutes())}`
+}
+
+function arrivedFrom(date, time) {
+  const day = date || today()
+  const clockTime = time || '12:00'
+  const stamp = new Date(`${day}T${clockTime}`)
+  const when = Number.isNaN(stamp.getTime()) ? new Date() : stamp
+  return {
+    arrivedAt: when.toISOString(),
+    arrivedWall: when.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+  }
+}
+
+function fieldChoices(contract, book, growerId) {
+  const rows = []
+  const seen = new Set()
+  const add = (field, id) => {
+    const name = String(field?.name || '').trim()
+    const key = name.toLowerCase()
+    if (!name || seen.has(key)) return
+    seen.add(key)
+    rows.push({ id, name, field })
+  }
+  for (const field of contract?.fields || []) {
+    if (field.active === false) continue
+    add(field, `contract:${field.id}`)
+  }
+  for (const field of book || []) {
+    if (field.growerId === growerId && field.active !== false) add(field, field.id)
+  }
+  return rows
+}
+
+export function HandLoad({ commodity }) {
+  const cass = useCass()
+  const growers = (D.useStore((state) => state.growers) || []).filter((grower) => grower.active !== false)
+  const companies = (D.useStore((state) => state.truckingCompanies) || []).filter((company) => company.active !== false)
+  const harvest = cass.harvests[commodity]
+  const contracts = (cass.contracts || []).filter((contract) => contract.commodity === commodity && contract.active !== false)
+  const [growerId, setGrowerId] = R.useState('')
+  const growerContracts = contracts.filter((contract) => contract.growerId === growerId)
+  const [contractId, setContractId] = R.useState('')
+  const contract = growerContracts.find((item) => item.id === contractId) || (growerContracts.length === 1 ? growerContracts[0] : null)
+  const fields = fieldChoices(contract, cass.fields, growerId)
+  const [fieldId, setFieldId] = R.useState('')
+  const field = fields.find((item) => item.id === fieldId) || null
+  const [ticket, setTicket] = R.useState('')
+  const [date, setDate] = R.useState(today)
+  const [time, setTime] = R.useState(nowClock)
+  const [gross, setGross] = R.useState('')
+  const [tare, setTare] = R.useState('')
+  const [net, setNet] = R.useState('')
+  const [haulerId, setHaulerId] = R.useState('')
+  const [truck, setTruck] = R.useState('')
+  const [driver, setDriver] = R.useState('')
+  const [chopperId, setChopperId] = R.useState('')
+  const [note, setNote] = R.useState('')
+  const weights = M.scaleTicket({ grossLb: gross, tareLb: tare, netLb: net })
+  const existing = (harvest.loads || []).find((load) => String(load.ticketNumber).trim() === ticket.trim())
+  const grower = growers.find((item) => item.id === growerId) || null
+  const choppers = (cass.choppers || []).filter((chopper) => chopper.active !== false)
+
+  function chooseGrower(id) {
+    setGrowerId(id)
+    const next = contracts.filter((item) => item.growerId === id)
+    setContractId(next[0]?.id || '')
+    setFieldId('')
+  }
+
+  function save() {
+    const number = ticket.trim()
+    if (!number) {
+      setNote('Enter the ticket number.')
+      return
+    }
+    if (!grower) {
+      setNote('Choose the grower.')
+      return
+    }
+    if (growerContracts.length > 1 && !contract) {
+      setNote('Choose which contract this load belongs to.')
+      return
+    }
+    if (!(weights.wetTons > 0)) {
+      setNote('Enter gross and tare, or the net weight. Tons are the net pounds divided by 2,000.')
+      return
+    }
+    const when = arrivedFrom(date, time)
+    const customer = [grower.name, field?.name].filter(Boolean).join(' ')
+    const hauler = companies.find((company) => company.id === haulerId)
+    updateCass((draft) => {
+      const hv = draft.harvests[commodity]
+      if (!hv.assign) hv.assign = {}
+      let bookId = field && !String(field.id).startsWith('contract:') ? field.id : ''
+      if (field && String(field.id).startsWith('contract:')) {
+        draft.fields = M.rememberFields(draft.fields, grower.id, [field.field], String(date).slice(0, 4), () => newId('field'))
+        bookId = (draft.fields || []).find((item) => item.growerId === grower.id && M.fieldNameKey(item.name) === M.fieldNameKey(field.name))?.id || ''
+      }
+      const row = {
+        ticketNumber: number,
+        customer,
+        arrivedAt: when.arrivedAt,
+        arrivedWall: when.arrivedWall,
+        wetTons: weights.wetTons,
+        grossLb: weights.grossLb,
+        tareLb: weights.tareLb,
+        netLb: weights.netLb,
+        truckNumber: truck.trim(),
+        haulerName: hauler?.name || '',
+        driverName: driver.trim(),
+        handEntered: true,
+      }
+      const loads = hv.loads || []
+      const index = loads.findIndex((load) => String(load.ticketNumber).trim() === number)
+      hv.loads = index >= 0 ? loads.map((load, at) => (at === index ? { ...load, ...row } : load)) : [...loads, row]
+      hv.assign[number] = {
+        ...(hv.assign[number] || {}),
+        contractId: contract?.id || '',
+        fieldId: bookId,
+        truckingCompanyId: haulerId,
+        chopperId,
+      }
+    })
+    const replaced = Boolean(existing)
+    setTicket('')
+    setGross('')
+    setTare('')
+    setNet('')
+    setNote(
+      `${replaced ? 'Updated' : 'Saved'} ticket ${number}: ${weights.wetTons} tons from ${Number(weights.netLb).toLocaleString()} lb net.${weights.netMismatch ? ' The typed net did not match gross minus tare, so the calculated net was used.' : ''}${contract ? '' : ' No contract is on this commodity for that grower yet.'}`,
+    )
+  }
+
+  function removeTicket() {
+    const number = ticket.trim()
+    if (!existing) return
+    updateCass((draft) => {
+      const hv = draft.harvests[commodity]
+      hv.loads = (hv.loads || []).filter((load) => String(load.ticketNumber).trim() !== number)
+      if (hv.assign) delete hv.assign[number]
+      if (hv.holds) delete hv.holds[number]
+    })
+    setTicket('')
+    setNote(`Removed ticket ${number}.`)
+  }
+
+  return (
+    <section className="panel panel-pad" data-hand-load="1">
+      <h2 className="section-title">New load</h2>
+      <p className="muted">
+        For a scale that is not automatic. Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. The grower, field, truck, and hauler are saved with the load. Moisture still comes from the lab file, not from a GAC import.
+      </p>
+      <div className="field-grid cols-4">
+        <Select label="Grower" blank="Choose a grower" value={growerId} onChange={chooseGrower} options={growers.map((item) => [item.id, item.name])} />
+        {growerContracts.length > 1 ? (
+          <Select label="Contract" blank="Choose a contract" value={contract?.id || ''} onChange={setContractId} options={growerContracts.map((item) => [item.id, item.name || M.commodityLabel(commodity)])} />
+        ) : null}
+        <Select label="Field" blank="No field yet" value={field?.id || ''} onChange={setFieldId} options={fields.map((item) => [item.id, item.name])} />
+        <Text label="Ticket number" value={ticket} onChange={setTicket} />
+        <Text label="Date" type="date" value={date} onChange={setDate} />
+        <Text label="Time arrived" type="time" value={time} onChange={setTime} />
+        <Text label="Gross weight (lb)" type="number" value={gross} onChange={setGross} />
+        <Text label="Tare weight (lb)" type="number" value={tare} onChange={setTare} />
+        {weights.fromScale ? (
+          <div className="field">
+            <label>Net weight (lb)</label>
+            <input readOnly value={weights.netLb} />
+            <p className="muted cass-hint">Net is gross minus tare.</p>
+          </div>
+        ) : (
+          <Text label="Net weight (lb)" type="number" value={net} onChange={setNet} />
+        )}
+        <div className="field">
+          <label>Tons</label>
+          <div className="value" data-hand-tons="1">{weights.wetTons ? weights.wetTons.toLocaleString(undefined, { maximumFractionDigits: 3 }) : '—'}</div>
+        </div>
+        <Select label="Hauler" blank="No hauler yet" value={haulerId} onChange={setHaulerId} options={companies.map((company) => [company.id, company.name])} />
+        <Text label="Truck number" value={truck} onChange={setTruck} />
+        <Text label="Driver" value={driver} onChange={setDriver} />
+        <Select label="Chopper" blank="No chopper yet" value={chopperId} onChange={setChopperId} options={choppers.map((chopper) => [chopper.id, chopper.name])} />
+      </div>
+      {existing ? <p className="muted">Ticket {ticket.trim()} is already saved. Save replaces the weights and the assignments.</p> : null}
+      {weights.netMismatch ? <div className="banner warn">The typed net does not match gross minus tare. Save uses the calculated net.</div> : null}
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" data-save-load="1" onClick={save}>Save load</button>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => {
+            setTicket('')
+            setGross('')
+            setTare('')
+            setNet('')
+            setNote('')
+          }}
+        >
+          Clear weights
+        </button>
+        {existing ? (
+          <button type="button" className="btn btn-secondary" onClick={removeTicket}>
+            Remove this ticket
+          </button>
+        ) : null}
+      </div>
+      {note ? <p className="muted" data-hand-note="1">{note}</p> : null}
+    </section>
+  )
+}
