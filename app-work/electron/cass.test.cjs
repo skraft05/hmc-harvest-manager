@@ -1225,3 +1225,87 @@ test('chopper company rates replace the commodity cards, and a private packer is
   assert.equal(M.normalizePricing('corn_silage', {}).privatePacker, false)
   assert.equal(M.normalizePricing('corn_silage', { privatePacker: true }).privatePacker, true)
 })
+
+test('the same legal piece cannot be contracted twice, and a second crop has to fit', () => {
+  assert.equal(M.legalKey({ township: 'T8N', range: 'R60W', section: 'section 14', piece: 'NE 1/4' }), '8N|60W|14|NE')
+  assert.equal(M.legalLabel({ township: '8N', range: '60W', section: '14', piece: 'NE' }), '8N 60W Sec 14 NE 1/4')
+  const growers = [{ id: 'dad', name: 'Dad Kraft' }, { id: 'son', name: 'Son Kraft' }]
+  const dad = { id: 'f-dad', name: 'Home', acres: 80, township: '8N', range: '60W', section: '14', piece: 'NE', pieceAcres: 160, latitude: 40.5, longitude: -103.2 }
+  const son = { id: 'f-son', name: 'Home quarter', acres: 80, township: '8 N', range: '60 W', section: '14', piece: 'NE', latitude: 40.51, longitude: -103.21 }
+  const report = (sonField, extra = {}) => M.fieldGroundReport({
+    growers,
+    hmcContracts: [{ id: 'hmc', growerId: 'dad', harvestYear: '2026', fields: [dad] }],
+    silageContracts: [{ id: 'corn', growerId: 'son', commodity: 'corn_silage', harvestYear: '2026', fields: [sonField] }],
+    ...extra,
+  })
+  const reasons = (result) => result.findings.filter((item) => item.level === 'block').map((item) => item.reason)
+  assert.ok(reasons(report(son)).includes('needs-split'))
+  assert.ok(reasons(report({ ...son, commodity: undefined, splitCrop: false, acres: 80 })).includes('needs-split'))
+  const sameCrop = report({ ...son, acres: 40 })
+  const cornOnly = {
+    growers,
+    silageContracts: [
+      { id: 'a', growerId: 'dad', commodity: 'corn_silage', harvestYear: '2026', fields: [dad] },
+      { id: 'b', growerId: 'son', commodity: 'corn_silage', harvestYear: '2026', fields: [son] },
+    ],
+  }
+  assert.ok(reasons(M.fieldGroundReport(cornOnly)).includes('same-crop'))
+  assert.ok(reasons(M.fieldGroundReport({
+    growers,
+    silageContracts: [
+      { id: 'a', growerId: 'dad', commodity: 'corn_silage', harvestYear: '2026', fields: [{ ...dad, splitCrop: true }] },
+      { id: 'b', growerId: 'son', commodity: 'corn_silage', harvestYear: '2026', fields: [{ ...son, splitCrop: true }] },
+    ],
+  })).includes('same-crop'))
+  const nextYear = M.fieldGroundReport({
+    growers,
+    hmcContracts: [{ id: 'hmc', growerId: 'dad', harvestYear: '2025', fields: [dad] }],
+    silageContracts: [{ id: 'corn', growerId: 'son', commodity: 'corn_silage', harvestYear: '2026', fields: [son] }],
+  })
+  assert.equal(reasons(nextYear).length, 0)
+  assert.equal(reasons(report({ ...son, piece: 'SW' })).length, 0)
+  const split = report({ ...son, splitCrop: true, pieceAcres: 160, acres: 80 })
+  assert.equal(reasons(split).length, 0)
+  assert.ok(split.findings.some((item) => item.reason === 'split'))
+  assert.ok(reasons(report({ ...son, splitCrop: true, pieceAcres: 160, acres: 90 })).includes('acres'))
+  const closePin = M.fieldGroundReport({
+    growers,
+    hmcContracts: [{ id: 'hmc', growerId: 'dad', harvestYear: '2026', fields: [{ id: 'a', name: 'Dad field', acres: 80, latitude: 40.5, longitude: -103.2 }] }],
+    silageContracts: [{ id: 'corn', growerId: 'son', commodity: 'corn_silage', harvestYear: '2026', fields: [{ id: 'b', name: 'Son field', acres: 40, latitude: 40.5004, longitude: -103.2 }] }],
+  })
+  assert.ok(reasons(closePin).includes('needs-split'))
+  const farPin = M.fieldGroundReport({
+    growers,
+    hmcContracts: [{ id: 'hmc', growerId: 'dad', harvestYear: '2026', fields: [{ id: 'a', name: 'Dad field', acres: 80, latitude: 40.5, longitude: -103.2 }] }],
+    silageContracts: [{ id: 'corn', growerId: 'son', commodity: 'corn_silage', harvestYear: '2026', fields: [{ id: 'b', name: 'Son field', acres: 40, latitude: 40.52, longitude: -103.2 }] }],
+  })
+  assert.equal(reasons(farPin).length, 0)
+  const named = M.fieldGroundReport({
+    growers,
+    silageContracts: [
+      { id: 'a', growerId: 'dad', commodity: 'corn_silage', harvestYear: '2026', fields: [{ id: 'a', name: 'Home quarter', acres: 10 }] },
+      { id: 'b', growerId: 'dad', commodity: 'corn_silage', harvestYear: '2026', fields: [{ id: 'b', name: 'Home quarter', acres: 12 }] },
+    ],
+  })
+  assert.ok(reasons(named).includes('duplicate-name'))
+  const crops = ['corn_silage', 'sorghum_silage', 'alfalfa_silage', 'small_grains_silage'].map((commodity, index) => ({
+    id: commodity,
+    growerId: 'son',
+    commodity,
+    harvestYear: '2026',
+    fields: [{ id: `c${index}`, name: commodity, acres: 20, township: '8N', range: '60W', section: '14', piece: 'NE', pieceAcres: 160, splitCrop: true }],
+  }))
+  const four = M.fieldGroundReport({ growers, hmcContracts: [{ id: 'hmc', growerId: 'dad', harvestYear: '2026', fields: [{ ...dad, acres: 20 }] }], silageContracts: crops.slice(0, 3) })
+  assert.equal(reasons(four).length, 0)
+  const five = M.fieldGroundReport({ growers, hmcContracts: [{ id: 'hmc', growerId: 'dad', harvestYear: '2026', fields: [{ ...dad, acres: 20 }] }], silageContracts: crops })
+  assert.ok(reasons(five).includes('too-many'))
+  const book = M.rememberFields([], 'dad', [{ name: 'Home', township: '8N', range: '60W', section: '14', piece: 'NE', pieceAcres: 160, splitCrop: true, acres: 80, latitude: 40.5, longitude: -103.2 }], '2026', () => 'saved')
+  assert.equal(book[0].township, '8N')
+  assert.equal(book[0].piece, 'NE')
+  assert.equal(book[0].pieceAcres, 160)
+  assert.equal(book[0].splitCrop, true)
+  const recalled = M.contractFieldsFromBook(book, 'dad', () => 'back')
+  assert.equal(recalled[0].section, '14')
+  assert.equal(recalled[0].splitCrop, true)
+  assert.equal(sameCrop.findings.length > 0, true)
+})

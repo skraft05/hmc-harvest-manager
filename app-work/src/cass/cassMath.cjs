@@ -1584,6 +1584,204 @@ function fieldNameKey(name) {
   return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
+const FIELD_PIECES = [
+  ['NE', 'NE 1/4'],
+  ['NW', 'NW 1/4'],
+  ['SE', 'SE 1/4'],
+  ['SW', 'SW 1/4'],
+  ['N2', 'N 1/2'],
+  ['S2', 'S 1/2'],
+  ['E2', 'E 1/2'],
+  ['W2', 'W 1/2'],
+  ['ALL', 'Whole section'],
+  ['NENE', 'NE of the NE'],
+  ['NENW', 'NW of the NE'],
+  ['NESW', 'SW of the NE'],
+  ['NESE', 'SE of the NE'],
+  ['NWNE', 'NE of the NW'],
+  ['NWNW', 'NW of the NW'],
+  ['NWSW', 'SW of the NW'],
+  ['NWSE', 'SE of the NW'],
+  ['SENE', 'NE of the SE'],
+  ['SENW', 'NW of the SE'],
+  ['SESW', 'SW of the SE'],
+  ['SESE', 'SE of the SE'],
+  ['SWNE', 'NE of the SW'],
+  ['SWNW', 'NW of the SW'],
+  ['SWSW', 'SW of the SW'],
+  ['SWSE', 'SE of the SW'],
+]
+
+const PIECE_LABEL = Object.fromEntries(FIELD_PIECES)
+
+function normPlssDirection(value, directions) {
+  const raw = String(value || '').toUpperCase().replace(/[^0-9NSEW]/g, '')
+  const match = raw.match(new RegExp(`(\\d{1,3})([${directions}])`))
+  return match ? `${Number(match[1])}${match[2]}` : ''
+}
+
+function normSection(value) {
+  const section = parseInt(String(value || '').replace(/\D/g, ''), 10)
+  if (!section || section < 1 || section > 36) return ''
+  return String(section)
+}
+
+function normPiece(value) {
+  const raw = String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+  const aliases = {
+    NE14: 'NE', NORTHEAST: 'NE', NW14: 'NW', NORTHWEST: 'NW', SE14: 'SE', SOUTHEAST: 'SE', SW14: 'SW', SOUTHWEST: 'SW',
+    N12: 'N2', NORTHHALF: 'N2', S12: 'S2', SOUTHHALF: 'S2', E12: 'E2', EASTHALF: 'E2', W12: 'W2', WESTHALF: 'W2',
+    SECTION: 'ALL', WHOLE: 'ALL', WHOLESECTION: 'ALL',
+  }
+  const piece = aliases[raw] || raw
+  return PIECE_LABEL[piece] ? piece : ''
+}
+
+function legalKey(field) {
+  const township = normPlssDirection(field?.township, 'NS')
+  const range = normPlssDirection(field?.range, 'EW')
+  const section = normSection(field?.section)
+  const piece = normPiece(field?.piece)
+  if (!township || !range || !section || !piece) return ''
+  return `${township}|${range}|${section}|${piece}`
+}
+
+function legalLabel(field) {
+  const township = normPlssDirection(field?.township, 'NS')
+  const range = normPlssDirection(field?.range, 'EW')
+  const section = normSection(field?.section)
+  const piece = normPiece(field?.piece)
+  if (!township && !range && !section && !piece) return ''
+  return [township, range, section ? `Sec ${section}` : '', piece ? PIECE_LABEL[piece] : ''].filter(Boolean).join(' ')
+}
+
+function pinNumber(value) {
+  if (value === null || value === undefined || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+}
+
+function pinMiles(a, b) {
+  const lat1 = pinNumber(a?.lat)
+  const lng1 = pinNumber(a?.lng)
+  const lat2 = pinNumber(b?.lat)
+  const lng2 = pinNumber(b?.lng)
+  if ([lat1, lng1, lat2, lng2].some((value) => value == null)) return null
+  const radius = 3958.8
+  const dLat = ((lat2 - lat1) * Math.PI) / 180
+  const dLng = ((lng2 - lng1) * Math.PI) / 180
+  const north = (lat1 * Math.PI) / 180
+  const south = (lat2 * Math.PI) / 180
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(north) * Math.cos(south) * Math.sin(dLng / 2) ** 2
+  return 2 * radius * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+function genericFieldName(name) {
+  return /^field\s*\d*$/i.test(String(name || '').trim())
+}
+
+function sameHarvestYear(a, b) {
+  if (!a?.year || !b?.year) return true
+  return String(a.year) === String(b.year)
+}
+
+function claimFromField(contract, field, commodity, growers) {
+  const grower = (growers || []).find((item) => item.id === contract.growerId)
+  return {
+    contractId: contract.id || '',
+    fieldId: field.id || '',
+    growerId: contract.growerId || '',
+    growerName: grower?.name || 'Unknown grower',
+    commodity: commodity || contract.commodity || '',
+    year: String(contract.harvestYear || ''),
+    name: String(field.name || '').trim(),
+    acres: num(field.acres),
+    pieceAcres: num(field.pieceAcres),
+    splitCrop: field.splitCrop === true,
+    legalKey: legalKey(field),
+    legalLabel: legalLabel(field),
+    lat: field.latitude ?? field.lat ?? null,
+    lng: field.longitude ?? field.lng ?? null,
+  }
+}
+
+function collectFieldClaims({ silageContracts, hmcContracts, growers } = {}) {
+  const claims = []
+  const take = (contract, commodity) => {
+    if (!contract || contract.active === false) return
+    for (const field of contract.fields || []) {
+      if (!field) continue
+      const claim = claimFromField(contract, field, commodity, growers)
+      const named = claim.name && !genericFieldName(claim.name)
+      if (!claim.legalKey && !named && !(claim.acres > 0) && claim.lat == null) continue
+      claims.push(claim)
+    }
+  }
+  for (const contract of silageContracts || []) take(contract, contract.commodity)
+  for (const contract of hmcContracts || []) take(contract, 'hmc')
+  return claims
+}
+
+function sameGround(a, b) {
+  if (!sameHarvestYear(a, b)) return ''
+  if (a.legalKey && b.legalKey) return a.legalKey === b.legalKey ? 'legal' : ''
+  const miles = pinMiles(a, b)
+  if (miles != null && miles <= 400 / 5280) return 'pin'
+  return ''
+}
+
+function duplicateFieldName(a, b) {
+  if (!sameHarvestYear(a, b)) return false
+  if (!a.growerId || a.growerId !== b.growerId) return false
+  if (a.commodity !== b.commodity) return false
+  if (!a.name || genericFieldName(a.name) || fieldNameKey(a.name) !== fieldNameKey(b.name)) return false
+  return a.contractId !== b.contractId || a.fieldId !== b.fieldId
+}
+
+function fieldGroundReport(input = {}) {
+  const claims = collectFieldClaims(input)
+  const focus = input.focus ? claimFromField(
+    { id: input.focus.contractId, growerId: input.focus.growerId, harvestYear: input.focus.harvestYear, commodity: input.focus.commodity },
+    input.focus.field || {},
+    input.focus.commodity,
+    input.growers,
+  ) : null
+  const rows = focus
+    ? claims.filter((claim) => !(claim.contractId === focus.contractId && claim.fieldId === focus.fieldId)).concat(focus)
+    : claims
+  const findings = []
+  for (const claim of focus ? [focus] : rows) {
+    const group = rows.filter((other) => other === claim || sameGround(claim, other))
+    const seen = new Set()
+    for (const other of group) {
+      if (other === claim || other.commodity !== claim.commodity) continue
+      const id = `${other.contractId}|${other.fieldId}|same-crop`
+      if (seen.has(id)) continue
+      seen.add(id)
+      findings.push({ level: 'block', reason: 'same-crop', claim, other })
+    }
+    for (const other of rows) {
+      if (!duplicateFieldName(claim, other) || sameGround(claim, other)) continue
+      findings.push({ level: 'block', reason: 'duplicate-name', claim, other })
+    }
+    const crops = new Set(group.map((item) => item.commodity).filter(Boolean))
+    const others = group.filter((other) => other !== claim && other.commodity !== claim.commodity)
+    const unmarkedCrops = new Set(group.filter((item) => !item.splitCrop).map((item) => item.commodity).filter(Boolean))
+    const sameCrop = findings.some((item) => item.claim === claim && item.reason === 'same-crop')
+    if (crops.size > 4) findings.push({ level: 'block', reason: 'too-many', claim, other: others[0] || claim })
+    else if (others.length && !sameCrop) {
+      if (!claim.splitCrop && unmarkedCrops.size > 1) findings.push({ level: 'block', reason: 'needs-split', claim, other: others[0] })
+      else if (claim.splitCrop) {
+        const piece = Math.max(...group.map((item) => item.pieceAcres))
+        const used = group.reduce((sum, item) => sum + item.acres, 0)
+        if (!(piece > 0) || used > piece + 0.049) findings.push({ level: 'block', reason: 'acres', claim, other: others[0], used, piece })
+        else findings.push({ level: 'ok', reason: 'split', claim, other: others[0], used, piece })
+      }
+    }
+  }
+  return { claims: rows, findings }
+}
+
 function placeName(places, id) {
   if (!id) return ''
   const place = (places || []).find((item) => item.id === id)
@@ -1623,7 +1821,7 @@ function contractFieldIsBlank(field) {
   const name = String(field?.name || '').trim()
   if (!name) return true
   const named = name !== 'Field 1'
-  const hasPlace = field.location || field.address || field.crossroads || field.latitude != null || field.longitude != null || field.lat != null || field.lng != null
+  const hasPlace = field.location || field.address || field.crossroads || field.latitude != null || field.longitude != null || field.lat != null || field.lng != null || legalKey(field)
   const hasOwner = field.landownerName || field.landownerPhone || field.landownerAddress
   return !named && !hasPlace && !(num(field.acres) > 0) && !hasOwner
 }
@@ -1649,6 +1847,12 @@ function rememberFields(book, growerId, contractFields, year, idFor) {
       landownerName: textOrKeep(field.landownerName, hit && hit.landownerName),
       landownerPhone: textOrKeep(field.landownerPhone, hit && hit.landownerPhone),
       landownerAddress: textOrKeep(field.landownerAddress, hit && hit.landownerAddress),
+      township: textOrKeep(field.township, hit && hit.township),
+      range: textOrKeep(field.range, hit && hit.range),
+      section: textOrKeep(field.section, hit && hit.section),
+      piece: textOrKeep(field.piece, hit && hit.piece),
+      pieceAcres: field.pieceAcres === '' || field.pieceAcres == null ? (hit ? hit.pieceAcres : 0) : num(field.pieceAcres),
+      splitCrop: field.splitCrop === true,
       active: true,
     }
     if (hit) Object.assign(hit, saved)
@@ -1685,6 +1889,12 @@ function contractFieldsFromBook(book, growerId, idFor) {
     landownerName: field.landownerName || '',
     landownerPhone: field.landownerPhone || '',
     landownerAddress: field.landownerAddress || '',
+    township: field.township || '',
+    range: field.range || '',
+    section: field.section || '',
+    piece: field.piece || '',
+    pieceAcres: field.pieceAcres || '',
+    splitCrop: field.splitCrop === true,
     active: true,
     savedFieldId: field.id,
   }))
@@ -1977,6 +2187,11 @@ module.exports = {
   truckGroups,
   CUTTINGS: forms.CUTTINGS,
   fieldNameKey,
+  FIELD_PIECES,
+  legalKey,
+  legalLabel,
+  collectFieldClaims,
+  fieldGroundReport,
   lineMiles,
   rememberFields,
   bookFieldsForGrower,
