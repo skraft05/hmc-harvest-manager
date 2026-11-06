@@ -392,8 +392,8 @@ function presentHarvest(ctx) {
   const shares = F.acreShares(settled, fields, yearOf)
   const lines = settled.map((line) => {
     const assigned = assign[line.ticketNumber] || {}
-    const field = F.matchField(fields, line.customer, yearOf(line))
     const mileage = lineMiles(line, fields, yearOf(line), assigned, ctx.pileScales)
+    const field = mileage.field
     const contractPinned = Object.prototype.hasOwnProperty.call(assigned, 'contractId')
     const contract = contractPinned
       ? assigned.contractId && assigned.contractId !== 'none'
@@ -1509,6 +1509,29 @@ function payoutCalendar(input = {}) {
 
 /* ---------- resell: quotes, sales, bills of lading, invoices ---------- */
 
+function weightNumber(value) {
+  if (value === '' || value == null) return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+/** Gross and tare are pounds. Net is gross minus tare, or the net that was typed. Tons are net pounds divided by 2,000. */
+function scaleTicket(weights = {}) {
+  const gross = weightNumber(weights.grossLb)
+  const tare = weightNumber(weights.tareLb)
+  const enteredNet = weightNumber(weights.netLb)
+  const fromScale = gross != null && tare != null && gross > tare
+  const net = fromScale ? gross - tare : enteredNet != null && enteredNet > 0 ? enteredNet : 0
+  return {
+    grossLb: gross,
+    tareLb: tare,
+    netLb: net > 0 ? net : null,
+    wetTons: net > 0 ? Math.round((net / 2000) * 1000) / 1000 : 0,
+    fromScale,
+    netMismatch: Boolean(fromScale && enteredNet != null && enteredNet > 0 && Math.abs(enteredNet - (gross - tare)) > 1),
+  }
+}
+
 function netFromWeights(load) {
   const gross = num(load.grossLb)
   const tare = num(load.tareLb)
@@ -1792,8 +1815,20 @@ function placeName(places, id) {
  * Miles for one load. A destination chosen on the load wins over the field's
  * default pile once those road miles have been calculated.
  */
+function milesOnField(field) {
+  if (!field) return { miles: null, source: 'unmapped', field: null }
+  if (field.milesManual !== '' && field.milesManual != null && Number.isFinite(Number(field.milesManual))) {
+    return { miles: Number(field.milesManual), source: 'manual', field }
+  }
+  if (field.routeMiles != null && Number.isFinite(Number(field.routeMiles))) {
+    return { miles: Number(field.routeMiles), source: 'route', field }
+  }
+  return { miles: null, source: 'unset', field }
+}
+
 function lineMiles(load, fields, year, assigned, places) {
-  const base = F.mileageForLoad(load, fields, year)
+  const pinned = assigned?.fieldId ? (fields || []).find((field) => field.id === assigned.fieldId && field.active !== false) : null
+  const base = pinned ? milesOnField(pinned) : F.mileageForLoad(load, fields, year)
   const destinationId = String(assigned?.destinationId || base.field?.pileScaleId || '').trim()
   if (!destinationId) return { ...base, destinationId: '' }
   const typed = assigned.destinationMiles
@@ -2205,6 +2240,7 @@ module.exports = {
   rateCardFor,
   describeChopperRates,
   payoutCalendar,
+  scaleTicket,
   netFromWeights,
   loadTons,
   freightFor,

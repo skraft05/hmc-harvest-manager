@@ -3,6 +3,7 @@ import { D } from './deps.js'
 import { useCass, updateCass, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
 import { ProfileFlags } from './haulers.jsx'
+import { HandLoad } from './handLoad.jsx'
 
 /** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
 function linkScaleHaulers(loads) {
@@ -358,6 +359,7 @@ export function CassScreen() {
         <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_IDS} label="Working commodity" />
       </CommodityBar>
       <ProfileFlags />
+      <HandLoad commodity={commodity} />
 
       <section className="panel panel-pad">
         <div className="btn-row" style={{ marginTop: 0 }}>
@@ -565,7 +567,10 @@ export function CassScreen() {
                       ))}
                     </select>
                   </td>
-                  <td>{fmtTons(line.wetTons)}</td>
+                  <td>
+                    <div>{fmtTons(line.wetTons)}</div>
+                    {line.netLb ? <div className="muted">{Number(line.netLb).toLocaleString()} lb net</div> : null}
+                  </td>
                   <td>
                     <div>{fmtPct(line.moisturePct)}</div>
                     {line.matched && (line.sampleId || line.labNumber) && (harvest.samples || []).length ? (

@@ -1305,6 +1305,29 @@ test('the same legal piece cannot be contracted twice, and a second crop has to 
   assert.equal(book[0].pieceAcres, 160)
   assert.equal(book[0].splitCrop, true)
   const recalled = M.contractFieldsFromBook(book, 'dad', () => 'back')
+  assert.equal(M.scaleTicket({ grossLb: '80000', tareLb: '28000' }).netLb, 52000)
+  assert.equal(M.scaleTicket({ grossLb: '80000', tareLb: '28000' }).wetTons, 26)
+  assert.equal(M.scaleTicket({ netLb: '40000' }).wetTons, 20)
+  assert.equal(M.scaleTicket({ grossLb: '80000', tareLb: '28000', netLb: '50000' }).netMismatch, true)
+  assert.equal(M.scaleTicket({ grossLb: '80000', tareLb: '28000', netLb: '50000' }).wetTons, 26)
+  assert.equal(M.scaleTicket({ grossLb: '10000', tareLb: '12000', netLb: '4000' }).wetTons, 2)
+  assert.equal(M.scaleTicket({}).wetTons, 0)
+  const hand = M.presentHarvest({
+    commodity: 'corn_silage',
+    harvest: harvest(
+      [load('55', 'Someone Else', 26, 30, { grossLb: 80000, tareLb: 28000, netLb: 52000 })],
+      { assign: { 55: { fieldId: 'home', contractId: 'c1' } } },
+    ),
+    program: program(),
+    pricing: M.defaultPricing('corn_silage'),
+    fields: [{ id: 'home', name: 'Home', growerId: 'g1', year: '2026', routeMiles: 14, active: true }],
+    contracts: [{ id: 'c1', growerId: 'g1', commodity: 'corn_silage', harvestYear: '2026', pricePerPayTon: 40, active: true }],
+    growers: [{ id: 'g1', name: 'Keith Bath' }],
+  })
+  assert.equal(hand.lines[0].fieldId, 'home')
+  assert.equal(hand.lines[0].miles, 14)
+  assert.equal(hand.lines[0].contractId, 'c1')
+  assert.equal(hand.lines[0].wetTons, 26)
   assert.equal(recalled[0].section, '14')
   assert.equal(recalled[0].splitCrop, true)
   assert.equal(sameCrop.findings.length > 0, true)
