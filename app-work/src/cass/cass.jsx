@@ -397,6 +397,8 @@ export function CassScreen() {
         </p>
       </section>
 
+      <LabSamples commodity={commodity} />
+
       <Results
         cells={[
           ['Loads', String(totals.loads)],
@@ -564,7 +566,14 @@ export function CassScreen() {
                     </select>
                   </td>
                   <td>{fmtTons(line.wetTons)}</td>
-                  <td>{fmtPct(line.moisturePct)}</td>
+                  <td>
+                    <div>{fmtPct(line.moisturePct)}</div>
+                    {line.matched && (line.sampleId || line.labNumber) && (harvest.samples || []).length ? (
+                      <button type="button" className="btn btn-secondary btn-sm" data-drop-test={line.sampleId || line.labNumber} onClick={() => dropLabTest(commodity, line.sampleId || line.labNumber)}>
+                        Drop test
+                      </button>
+                    ) : null}
+                  </td>
                   <td>{fmtTons(line.payTons)}</td>
                   <td>{line.miles == null ? '—' : fmtTons(line.miles)}</td>
                   <td>
@@ -589,22 +598,7 @@ export function CassScreen() {
                   {showOther ? <td>{fmtMoney(line.pgcil.other)}</td> : null}
                   <td>{fmtMoney(line.pgcil.trucking + line.pgcil.fuelSurcharge)}</td>
                   <td>{fmtMoney(line.pgcil.total)}</td>
-                  <td>
-                    {line.sampleId || '—'}
-                    {line.sampleId && harvest.samples.length ? (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm cass-mini"
-                        onClick={() =>
-                          updateCass((d) => {
-                            d.harvests[commodity].excluded[line.sampleId] = true
-                          })
-                        }
-                      >
-                        Drop test
-                      </button>
-                    ) : null}
-                  </td>
+                  <td>{line.sampleId || line.labNumber || '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -617,39 +611,97 @@ export function CassScreen() {
         </p>
       </section>
 
-      <ExcludedTests commodity={commodity} />
       <FieldsPanel />
     </div>
   )
 }
 
-function ExcludedTests({ commodity }) {
+function sampleKey(sample) {
+  return String(sample?.sampleId || sample?.labNumber || '').trim()
+}
+
+function sampleIsAside(sample, excluded) {
+  const id = sampleKey(sample)
+  if (id && excluded[id]) return true
+  const lab = String(sample?.labNumber || '').trim()
+  return Boolean(lab && excluded[lab])
+}
+
+function dropLabTest(commodity, id) {
+  const key = String(id || '').trim()
+  if (!key) return
+  updateCass((d) => {
+    if (!d.harvests[commodity].excluded) d.harvests[commodity].excluded = {}
+    d.harvests[commodity].excluded[key] = true
+  })
+}
+
+function restoreLabTest(commodity, id) {
+  updateCass((d) => {
+    delete d.harvests[commodity].excluded[id]
+  })
+}
+
+function LabSamples({ commodity }) {
   const s = useCass()
-  const ids = Object.keys(s.harvests[commodity].excluded || {}).filter((id) => s.harvests[commodity].excluded[id])
+  const harvest = s.harvests[commodity]
+  const excluded = harvest.excluded || {}
+  const samples = (harvest.samples || []).filter((sample) => sampleKey(sample))
+  const active = samples.filter((sample) => !sampleIsAside(sample, excluded))
+  const aside = samples.filter((sample) => sampleIsAside(sample, excluded))
   return (
-    <section className="panel panel-pad cass-section">
-      <h2 className="section-title">Lab tests set aside</h2>
-      <p className="muted">Drop a test that is out of line. The other samples for that field cover those loads.</p>
-      {ids.length ? (
-        <div className="btn-row">
-          {ids.map((id) => (
-            <button
-              key={id}
-              type="button"
-              className="chip"
-              onClick={() =>
-                updateCass((d) => {
-                  delete d.harvests[commodity].excluded[id]
-                })
-              }
-            >
-              Restore {id}
-            </button>
-          ))}
+    <section className="panel panel-pad cass-section" data-lab-samples="1">
+      <h2 className="section-title">Lab samples</h2>
+      <p className="muted">Drop a moisture or dry-matter test after it has been matched. The other samples for that scale customer cover those loads. Restore puts the test back.</p>
+      {active.length ? (
+        <div className="dairy-table-scroll">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Test</th>
+                <th>Scale customer</th>
+                <th>When</th>
+                <th>Moisture</th>
+                <th>Dry matter</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {active.map((sample) => {
+                const id = sampleKey(sample)
+                return (
+                  <tr key={id}>
+                    <td>{id}</td>
+                    <td>{sample.customer || '—'}</td>
+                    <td>{fmtWhen(sample.sampledAt)}</td>
+                    <td>{fmtPct(sample.moisturePct)}</td>
+                    <td>{fmtPct(sample.dryMatterPct)}</td>
+                    <td>
+                      <button type="button" className="btn btn-secondary btn-sm" data-drop-test={id} onClick={() => dropLabTest(commodity, id)}>
+                        Drop test
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         </div>
       ) : (
-        <p className="muted">No tests are set aside.</p>
+        <p className="muted">{samples.length ? 'Every lab test for this commodity is set aside.' : 'No lab file is loaded for this commodity yet. Import the lab file above, and each matched test is listed here.'}</p>
       )}
+      {aside.length ? (
+        <div className="btn-row">
+          {aside.map((sample) => {
+            const id = sampleKey(sample)
+            return (
+              <button key={id} type="button" className="chip" onClick={() => restoreLabTest(commodity, id)}>
+                Restore {id}
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
     </section>
   )
 }
