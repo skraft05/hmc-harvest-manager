@@ -8,6 +8,7 @@ import { HaulersScreen, ScaleImportScreen } from './haulers.jsx'
 import { DashboardScreen } from './dashboard.jsx'
 import { PgcilScreen, PricingScreen } from './pgcil.jsx'
 import { GrowersScreen } from './growers.jsx'
+import { FieldGround } from './fieldGround.jsx'
 import { DairyScreen } from './dairy.jsx'
 import { ResellScreen } from './resell.jsx'
 import { SettlementsScreen } from './settlements.jsx'
@@ -41,4 +42,4 @@ function install(deps) {
   return installed
 }
 
-window.HmcCass = { install, getCass, updateCass, math: M, pdfToText }
+window.HmcCass = { install, getCass, updateCass, math: M, pdfToText, FieldGround }

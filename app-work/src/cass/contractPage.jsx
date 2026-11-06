@@ -3,6 +3,7 @@ import { D } from './deps.js'
 import { updateCass, newId, useCass, M } from './store.js'
 import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
 import forms from './contractForms.cjs'
+import { FieldGround } from './fieldGround.jsx'
 import { parseContractText, fileToContract } from './contractImport.cjs'
 
 const OPS = {
@@ -205,7 +206,7 @@ function FieldsSection({ commodity, contract, patch }) {
   return (
     <section className="panel panel-pad">
       <h2 className="section-title">Field location(s)</h2>
-      <p className="muted">Pin each field on the satellite map, or enter the crossroads, GPS lat/long, or physical address. Acres on each field print on Exhibit A.</p>
+      <p className="muted">Pin each field on the satellite map, or enter the crossroads, GPS lat/long, or physical address. The field identifier below is what stops the same ground from being contracted twice. Acres on each field print on Exhibit A.</p>
       {fields.map((field, index) => (
         <div key={field.id} style={{ marginBottom: 20, paddingBottom: 16, borderBottom: index < fields.length - 1 ? '1px solid var(--line, #d4cdc0)' : undefined }}>
           {MapView ? (
@@ -214,7 +215,16 @@ function FieldsSection({ commodity, contract, patch }) {
               value={{ label: field.name || '', address: field.location || '', crossroads: field.crossroads || '', latitude: field.latitude ?? null, longitude: field.longitude ?? null }}
               onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, name: value.label || item.name, location: value.address, crossroads: value.crossroads, latitude: value.latitude, longitude: value.longitude } : item)))}
             />
-          ) : (
+          ) : null}
+          <FieldGround
+            field={field}
+            commodity={commodity}
+            contractId={contract.id}
+            growerId={contract.growerId}
+            harvestYear={contract.harvestYear}
+            onChange={(partial) => setFields(fields.map((item) => (item.id === field.id ? { ...item, ...partial } : item)))}
+          />
+          {!MapView ? (
             <div className="field-grid cols-2">
               <Text label="Field name" value={field.name} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, name: value } : item)))} />
               <Text label="Address or directions" value={field.location} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, location: value } : item)))} />
@@ -222,7 +232,7 @@ function FieldsSection({ commodity, contract, patch }) {
               <Num label="Latitude" step="0.000001" min="-90" value={field.latitude ?? ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, latitude: value || null } : item)))} />
               <Num label="Longitude" step="0.000001" min="-180" value={field.longitude ?? ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, longitude: value || null } : item)))} />
             </div>
-          )}
+          ) : null}
           <div className="field-grid cols-3" style={{ marginTop: 12 }}>
             <Num label="Acres" step="0.1" value={field.acres} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, acres: value } : item)))} />
             <Text label="Varieties" value={field.varieties} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, varieties: value } : item)))} />
@@ -260,7 +270,7 @@ function FieldsSection({ commodity, contract, patch }) {
         <button type="button" className="btn btn-secondary" onClick={recall}>Add from saved fields</button>
       </div>
       {note ? <p className="muted">{note}</p> : null}
-      <p className="muted cass-hint">The pin is the field entrance. Saved fields stay with this grower and come back on a later contract under the same field name, with the entrance and the landowner.</p>
+      <p className="muted cass-hint">The pin is the field entrance. The legal piece is what locks the ground. Saved fields stay with this grower and come back on a later contract under the same field name, with the entrance, the legal piece, and the landowner.</p>
     </section>
   )
 }
