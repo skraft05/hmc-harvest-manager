@@ -593,7 +593,7 @@ test('high moisture corn joins each commodity statement and the one-sheet total'
     contractId: 'corn-a',
     date: '2026-09-01',
     deliveredTons: 20,
-    testedMoisture: 0.28,
+    testedMoisture: 28,
     testedBushelWeight: 56,
     padDockApplied: true,
     truckNumber: '12',
@@ -784,7 +784,7 @@ test('dashboard progress keeps every commodity and uses corrected bushels for hi
     commodity: 'all',
     growers: [{ id: 'bath', name: 'Keith Bath', active: true }],
     hmcContracts: [{ id: 'h1', growerId: 'bath', acres: 50, contractedBushels: 1000, contractedTons: 28, active: true }],
-    hmcLoads: [{ growerId: 'bath', deliveredTons: 20, testedMoisture: 0.28 }],
+    hmcLoads: [{ growerId: 'bath', deliveredTons: 20, testedMoisture: 28 }],
     cassContracts: [{ id: 'c1', growerId: 'bath', commodity: 'corn_silage', acres: 384, active: true }],
     linesByCommodity: {
       corn_silage: [{ growerId: 'bath', wetTons: 20, payTons: 18 }],
@@ -947,7 +947,7 @@ test('the payout calendar splits landowner checks and lists the lien holder on t
     commodity: 'hmc',
     growers,
     contracts: [{ id: 'h1', growerId: 'g1', active: true, tranches: [{ percentOfTons: 1, payoutDueDate: '2026-12-10', cmePrice: 4.2, basis: 0 }] }],
-    loads: [{ id: 'l1', growerId: 'g1', contractId: 'h1', deliveredTons: 20, testedMoisture: 0.28 }],
+    loads: [{ id: 'l1', growerId: 'g1', contractId: 'h1', deliveredTons: 20, testedMoisture: 28 }],
     settings: {},
   })
   const bushels = 20 * (1 - (0.28 - 0.155)) * 35.71
