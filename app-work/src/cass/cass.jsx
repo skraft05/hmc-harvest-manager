@@ -78,6 +78,11 @@ export function CassScreen() {
   const setScreen = D.useStore((st) => st.setScreen)
   const [filter, setFilter] = R.useState('all')
   const [search, setSearch] = R.useState(() => takeCassFocus(commodity))
+  const searchBox = R.useRef(null)
+  const openedOnTicket = R.useRef(search !== '')
+  R.useEffect(() => {
+    if (openedOnTicket.current) searchBox.current?.scrollIntoView({ block: 'center' })
+  }, [])
   const [busy, setBusy] = R.useState('')
   const [picked, setPicked] = R.useState(() => new Set())
   const [placeId, setPlaceId] = R.useState('')
@@ -441,7 +446,7 @@ export function CassScreen() {
           </div>
           <div className="field" style={{ minWidth: 240 }}>
             <label>Customer, ticket, or truck</label>
-            <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter" />
+            <input ref={searchBox} type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter" />
           </div>
           <div className="field" style={{ minWidth: 220 }}>
             <label>Delivery location</label>

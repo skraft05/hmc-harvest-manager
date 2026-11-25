@@ -286,7 +286,7 @@ function auditHmc(add, input, shared) {
       const trace = T.traceHmcLoad({ ...input, load })
       steps += trace.steps.filter((step) => step.checked).length
       mathFindings(add, 'hmc', trace, to)
-      if (trace.result && num(load.testedBushelWeight) > 0 && !trace.result.bushelWeightPass) {
+      if (trace.result && num(load.testedBushelWeight) > 0 && num(load.testedMoisture) > 0 && !trace.result.bushelWeightPass) {
         add('hmc', 'info', 'Bushel weight under 54 lb', `${where}: corrected bushel weight is ${fixed(trace.result.correctedBushelWeight, 2)} lb.`, { link: to })
       }
     }

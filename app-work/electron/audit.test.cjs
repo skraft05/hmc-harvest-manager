@@ -301,6 +301,7 @@ test('HMC harvest entry problems are each found', async () => {
     hmcLoad({ id: 'l4', ticketNumber: '33068', growerId: 'nobody', contractId: '' }),
     hmcLoad({ id: 'l5', ticketNumber: '', deliveredTons: 0, date: '' }),
     hmcLoad({ id: 'l6', ticketNumber: '33070', contractId: 'gone' }),
+    hmcLoad({ id: 'l7', ticketNumber: '33071', testedMoisture: undefined }),
   ]
   const contracts = [hmcContract({ tranches: [{ cmePrice: 4, basis: 0.2, percentOfTons: 0.6 }, { cmePrice: 0, basis: 0, percentOfTons: 0.3 }] })]
   const report = auditAll(cleanInput(math, { hmc: { loads, contracts, settings: { fees: { padDockPerTon: 3 }, ...hmcPgcil } } }))
@@ -319,6 +320,9 @@ test('HMC harvest entry problems are each found', async () => {
   ]) {
     assert.ok(found.includes(title), `${title} in ${found.join(', ')}`)
   }
+  const ticket33071 = report.findings.filter((row) => row.message.includes('33071')).map((row) => row.title)
+  assert.ok(ticket33071.includes('No moisture'))
+  assert.ok(!ticket33071.includes('Bushel weight under 54 lb'), 'a missing moisture is not also reported as a light bushel weight')
 })
 
 test('Load audit checks flag first-option pricing and the per-ton pad dock fallback', async () => {
