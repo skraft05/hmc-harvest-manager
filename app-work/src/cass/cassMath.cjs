@@ -977,8 +977,7 @@ function hmcCommodityStatement(input = {}) {
   const loose = []
   for (const load of loads) {
     const mine = contracts.filter((contract) => contract && contract.growerId && contract.growerId === load.growerId)
-    let contract = mine.find((item) => item.id && item.id === load.contractId)
-    if (!contract && !load.contractId) contract = mine[0]
+    const contract = mine.find((item) => item.id && item.id === load.contractId)
     if (!contract) {
       loose.push(load)
       continue
@@ -1459,7 +1458,7 @@ function payoutCalendar(input = {}) {
       const payments = []
       const used = new Set()
       for (const contract of mine) {
-        const priced = growerLoads.filter((load) => load.contractId === contract.id || (!load.contractId && mine[0] === contract))
+        const priced = growerLoads.filter((load) => load.contractId === contract.id)
         if (!priced.length) continue
         priced.forEach((load) => used.add(load))
         const pool = hmcPool(priced, bands, fees)

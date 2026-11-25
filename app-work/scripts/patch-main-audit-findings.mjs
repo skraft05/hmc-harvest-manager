@@ -82,6 +82,62 @@ chunk = once(
   chunkName,
 )
 
+/* ------------------------- rule 2: a missing contract is unpriced ------------------------- */
+
+chunk = once(
+  'Dairy Analytics prices only loads on the contract picked',
+  chunk,
+  'let e=n.filter(e=>e.growerId===c.id&&(!e.contractId||e.contractId===t.id))',
+  'let e=n.filter(e=>e.growerId===c.id&&e.contractId===t.id)',
+  chunkName,
+)
+
+edit(
+  'Load audit: no fallback to the first contract; the load is unpriced',
+  'i=t.find(e=>e.id===n.contractId)??t.find(e=>e.growerId===n.growerId),o=i?.tranches?.[0]?ae(i.tranches[0]):0,c=L({',
+  'i=t.find(e=>e.id===n.contractId&&e.growerId===n.growerId)??null,o=i?.tranches?.[0]?ae(i.tranches[0]):0,c0=L({',
+)
+edit(
+  'Load audit: unpriced result',
+  'tranches:i?.tranches,moistureBands:a}),l=Jr(n),u=Yr(n);return{load:n,growerName:r?.name??`Unknown grower`,contractName:i?.name??`—`,fieldLabel:qr(n,t),price:c.blendedPricePerBu,result:c,',
+  'tranches:i?.tranches,moistureBands:a}),c=i?c0:{...c0,grossPayout:0,netPayout:0,premiumPerLoad:0,coloradoCornAssessment:0,blendedPricePerBu:0,tranchePayouts:[]},l=Jr(n),u=Yr(n);return{load:n,unpriced:!i,growerName:r?.name??`Unknown grower`,contractName:i?.name??(n.contractId?`Missing contract`:`No contract`),fieldLabel:qr(n,t),price:c.blendedPricePerBu,result:c,',
+)
+edit(
+  'Load audit: UNPRICED in the price and net cells',
+  'children:q(e.price)}),(0,X.jsx)(`td`,{children:q(e.result.coloradoCornAssessment)}),(0,X.jsx)(`td`,{children:q(e.result.netPayout)})',
+  'children:e.unpriced?(0,X.jsx)(`span`,{className:`badge warn`,children:`UNPRICED`}):q(e.price)}),(0,X.jsx)(`td`,{children:e.unpriced?`—`:q(e.result.coloradoCornAssessment)}),(0,X.jsx)(`td`,{children:e.unpriced?`—`:q(e.result.netPayout)})',
+)
+edit(
+  'Load audit CSV: unpriced loads',
+  't.result.premiumPerLoad.toFixed(2),t.price.toFixed(2),t.result.coloradoCornAssessment.toFixed(2),t.result.netPayout.toFixed(2),',
+  't.unpriced?``:t.result.premiumPerLoad.toFixed(2),t.unpriced?`UNPRICED`:t.price.toFixed(2),t.unpriced?``:t.result.coloradoCornAssessment.toFixed(2),t.unpriced?``:t.result.netPayout.toFixed(2),',
+)
+edit(
+  'Load editor: no fallback to the first contract',
+  'S=x.find(e=>e.id===h.contractId)??x[0]??null,C=S?.fields??[]',
+  'S=x.find(e=>e.id===h.contractId)??null,C=S?.fields??[]',
+)
+edit(
+  'Load editor: no preview without a contract',
+  'P=(0,J.useMemo)(()=>{if(!k)return null;',
+  'P=(0,J.useMemo)(()=>{if(!k||!S)return null;',
+)
+edit(
+  'HMC entry table: loads without a contract are unpriced',
+  'n=t.find(t=>t.id===e.contractId)??B,r=n?.tranches[0]?ae(n.tranches[0]):ee,i=L({',
+  'n=t.find(t=>t.id===e.contractId&&t.growerId===e.growerId)??null,r=n?.tranches?.[0]?ae(n.tranches[0]):0,i0=L({',
+)
+edit(
+  'HMC entry table: unpriced result',
+  'tranches:n?.tranches,moistureBands:o}),a=[e.truckingCompanyName,e.truckNumber].filter(Boolean).join(` · `);',
+  'tranches:n?.tranches,moistureBands:o}),i=n?i0:{...i0,grossPayout:0,netPayout:0,premiumPerLoad:0,coloradoCornAssessment:0,blendedPricePerBu:0,tranchePayouts:[]},a=[e.truckingCompanyName,e.truckNumber].filter(Boolean).join(` · `);',
+)
+edit(
+  'HMC entry table: UNPRICED cells',
+  '(0,X.jsx)(`td`,{children:q(r)}),(0,X.jsx)(`td`,{children:q(i.coloradoCornAssessment)}),(0,X.jsx)(`td`,{children:q(i.netPayout)})]},e.id)',
+  '(0,X.jsx)(`td`,{children:n?q(i.blendedPricePerBu):(0,X.jsx)(`span`,{className:`badge warn`,children:`UNPRICED`})}),(0,X.jsx)(`td`,{children:n?q(i.coloradoCornAssessment):`—`}),(0,X.jsx)(`td`,{children:n?q(i.netPayout):`—`})]},e.id)',
+)
+
 /* ------------------------------------ write ----------------------------------- */
 
 for (const [label, from, to] of mainEdits) main = once(label, main, from, to, mainName)

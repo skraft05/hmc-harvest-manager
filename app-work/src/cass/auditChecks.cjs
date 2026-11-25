@@ -264,13 +264,14 @@ function auditHmc(add, input, shared) {
     if (!(num(load.testedBushelWeight) > 0)) add('hmc', 'warn', 'No bushel weight', `${where} has no tested bushel weight.`, { link: to })
     const mine = contracts.filter((contract) => contract.growerId === load.growerId)
     const picked = load.contractId ? byId(contracts, load.contractId) : null
+    const onlyOne = mine.length === 1 ? mine[0] : null
+    const pickIt = onlyOne ? { loadId: load.id, field: 'contractId', value: onlyOne.id, label: `Pick ${onlyOne.name || 'the grower’s contract'}` } : undefined
     if (load.contractId && !picked) {
-      add('loadAudit', 'warn', 'Picked contract not found', `${where} points at a contract that is gone. The Load audit prices it on the grower's first contract; Dairy Analytics leaves it unpriced.`, { link: to })
+      add('loadAudit', 'error', 'Picked contract not found', `${where} points at a contract that is gone, so it is unpriced: the Load audit and Dairy Analytics both leave it out of the dollars.`, { link: to, fix: pickIt })
     } else if (picked && load.growerId && picked.growerId !== load.growerId) {
-      add('hmc', 'error', 'Contract belongs to another grower', `${where} is on ${picked.name || 'a contract'} for a different grower.`, { link: to })
-    }
-    if (load.growerId && !mine.length && !picked) {
-      add('hmc', 'warn', 'No HMC contract', `${where}: the grower has no HMC contract, so the Load audit net payout uses $0 / bu.`, { link: to })
+      add('hmc', 'error', 'Contract belongs to another grower', `${where} is on ${picked.name || 'a contract'} for a different grower, so it is unpriced.`, { link: to, fix: pickIt })
+    } else if (!load.contractId && load.growerId) {
+      add('loadAudit', 'error', 'No contract picked on the load', `${where} has no contract picked${mine.length ? '' : ' and the grower has no HMC contract'}, so it is unpriced: the Load audit and Dairy Analytics both leave it out of the dollars.`, { link: to, fix: pickIt })
     }
     for (const key of ['padDock', 'pullOut']) {
       if (!T.feeOn(load, key)) continue

@@ -28,7 +28,7 @@ async function hmcMath() {
   const imports = main.match(/import\{([^}]*)\}from"\.\/jsx-runtime/)[1]
   const local = (name) => imports.split(',').map((pair) => pair.trim().split(' as ')).find(([, as]) => as === name)[0]
   const calc = main.match(/(\w+)\(\{testedBushelWeight:n\.testedBushelWeight/)[1]
-  const price = main.match(/\?(\w+)\(i\.tranches\[0\]\):0,c=/)[1]
+  const price = main.match(/\?(\w+)\(i\.tranches\[0\]\):0,c0?=/)[1]
   const mod = await import(pathToFileURL(path.join(__dirname, '../dist/assets', chunk)).href)
   const chunkSource = fs.readFileSync(path.join(__dirname, '../dist/assets', chunk), 'utf8')
   const exported = (name) => chunkSource.match(new RegExp(`[{,]${name} as (\\w+)[,}]`))[1]
@@ -399,6 +399,61 @@ test('finding 1: corrected bushel weight is BW + slope x (moisture % - 15.5), an
   assert.equal(step.ok, true)
   assert.match(step.note, /does not change pay/)
   assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+})
+
+test('finding 2: a load whose picked contract is missing is unpriced on every screen, with no fallback', async () => {
+  const math = await hmcMath()
+  const settings = normalSettings(math)
+  const contract = SPLIT_CONTRACT()
+  const other = { ...hmcContract({ id: 'h2', name: 'Second contract', tranches: [{ id: 'x', option: 'opt2_dec_2026', cmePrice: 9, basis: 0, percentOfTons: 1, payoutDueDate: '2026-12-10' }] }) }
+  const good = SPLIT_LOAD()
+  const gone = { ...SPLIT_LOAD(), id: 'gone', ticketNumber: '99001', contractId: 'deleted-contract' }
+  const none = { ...SPLIT_LOAD(), id: 'none', ticketNumber: '99002', contractId: '' }
+  const wrongGrower = { ...SPLIT_LOAD(), id: 'wrong', ticketNumber: '99003', contractId: 'foreign' }
+  const foreign = hmcContract({ id: 'foreign', growerId: 'someone-else', name: 'Not theirs' })
+  const contracts = [contract, other, foreign]
+  // Dairy Analytics: only the load on its picked contract has rows, and it is priced there
+  const rows = math.dairyRows([{ id: 'g1', name: 'G' }], contracts, [good, gone, none, wrongGrower], settings)
+  assert.equal(M.money(rows.reduce((sum, row) => sum + row.netAfterExtraFees, 0)), 3525.8, 'before: contract-less loads were also priced on every contract')
+  assert.ok(rows.filter((row) => row.deliveredTons > 0).every((row) => row.contractId === contract.id))
+  assert.equal(math.dairyRows([{ id: 'g1', name: 'G' }], contracts, [gone, none, wrongGrower], settings).filter((row) => row.deliveredTons > 0).length, 0)
+  // the CASS mirror: no dollars, but the tons still count
+  for (const load of [gone, none, wrongGrower]) {
+    const statement = M.hmcCommodityStatement({ loads: [load], contracts, growers: [], settings, asOf: '2026-11-25' })
+    assert.equal(statement.grower.total, 0)
+    assert.equal(statement.wetTons, 25.1)
+  }
+  // the Load audit's own lookup and pay
+  for (const load of [gone, none, wrongGrower]) {
+    const { contract: found, unpriced, result } = T.hmcLoadResult(load, { contracts, settings, ...math })
+    assert.equal(found, null)
+    assert.equal(unpriced, true)
+    assert.equal(result.netPayout, 0)
+    assert.equal(result.grossPayout, 0)
+    assert.ok(result.correctedBushels > 700, 'moisture and tons still show')
+  }
+  assert.equal(T.hmcLoadResult(good, { contracts, settings, ...math }).unpriced, false)
+  // the walkthrough
+  const trace = T.traceHmcLoad({ load: gone, contracts, growers: [], settings, asOf: '2026-11-25', ...math })
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+  const step = trace.steps.find((row) => row.id === 'unpriced')
+  assert.equal(step.shown, 'UNPRICED')
+  assert.equal(trace.steps.find((row) => row.id === 'dairy').result, 0)
+  assert.ok(!trace.steps.some((row) => row.id === 'net'))
+  // the shipped screens no longer fall back to the grower's first contract
+  assert.equal(math.mainSource.includes('??t.find(e=>e.growerId===n.growerId)'), false)
+  assert.equal(math.mainSource.includes('x.find(e=>e.id===h.contractId)??x[0]'), false)
+  // Audit all flags each one as an error, with a one-click pick when the grower has one contract
+  const growers = [{ id: 'g1', name: 'G', active: true }]
+  const report = auditAll(cleanInput(math, { hmc: { loads: [good, gone, none, wrongGrower], contracts: [contract, foreign], settings } }))
+  const find = (title, ticket) => report.findings.find((row) => row.title === title && new RegExp(`ticket ${ticket}\\b`).test(row.message))
+  assert.equal(find('Picked contract not found', '99001').severity, 'error')
+  assert.deepEqual(find('Picked contract not found', '99001').fix, { loadId: 'gone', field: 'contractId', value: contract.id, label: `Pick ${contract.name}` })
+  assert.equal(find('No contract picked on the load', '99002').severity, 'error')
+  assert.equal(find('Contract belongs to another grower', '99003').severity, 'error')
+  assert.equal(report.findings.filter((row) => row.title === 'Picked contract not found').length, 1)
+  assert.ok(!titles(report).includes('Load audit and Dairy Analytics dollars differ'), 'unpriced loads are left out of both sides')
+  void growers
 })
 
 test('rule 4: saved loads that now read differently are flagged, each with a one-click fix', async () => {
