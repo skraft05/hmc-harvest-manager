@@ -38,6 +38,7 @@ async function hmcMath() {
     padDock: mod[local('__hrPad')],
     pullOut: mod[local('__hrPull')],
     percentCell: mod[local('__hrPct')],
+    loadBlock: mod[local('__hrBlock')],
     dairyRows: mod[exported('It')],
     normalizeSettings: mod[exported('Ct')],
     mainSource: main,
@@ -454,6 +455,104 @@ test('finding 2: a load whose picked contract is missing is unpriced on every sc
   assert.equal(report.findings.filter((row) => row.title === 'Picked contract not found').length, 1)
   assert.ok(!titles(report).includes('Load audit and Dairy Analytics dollars differ'), 'unpriced loads are left out of both sides')
   void growers
+})
+
+test('finding 3: a load cannot be finalized unless the contract is complete and its options add up to exactly 100%', async () => {
+  const math = await hmcMath()
+  const option = (extra = {}) => ({ id: `o${Math.random()}`, option: 'opt2_dec_2026', cmePrice: 4.1, basis: 0.25, percentOfTons: 1, payoutDueDate: '2026-12-10', ...extra })
+  const contractWith = (tranches) => hmcContract({ id: 'c1', tranches })
+  const ready = contractWith([option({ percentOfTons: 0.6 }), option({ cmePrice: 4.6, percentOfTons: 0.4 })])
+  const messageFor = (contract, load = {}) => math.loadBlock([contract], { ticketNumber: '5001', growerId: 'g1', contractId: 'c1', ...load })
+  assert.equal(messageFor(ready), '')
+  assert.equal(messageFor(contractWith([option({ percentOfTons: 0.7 }), option({ percentOfTons: 0.2 }), option({ percentOfTons: 0.1 })])), '', 'floating point does not break exactly 100%')
+  assert.equal(messageFor(contractWith([option({ option: 'opt7_set_offer', cmePrice: 0, basis: 0, setPricePerBu: 5 })])), '', 'a set offer needs a set price, not a CME price')
+  const blocked = (tranches, expected) => {
+    const message = messageFor(contractWith(tranches))
+    assert.match(message, /^Ticket 5001 cannot be saved: Hoogland HMC 2026 is not ready to price loads: /)
+    assert.match(message, expected)
+  }
+  blocked([option({ percentOfTons: 0.6 }), option({ percentOfTons: 0.3 })], /add up to 90%, not 100%/)
+  blocked([option({ percentOfTons: 0.6 }), option({ percentOfTons: 0.5 })], /add up to 110%, not 100%/)
+  blocked([option({ percentOfTons: 0.999 })], /add up to 99\.9%, not 100%/)
+  blocked([], /no pricing options/)
+  blocked([option({ cmePrice: 0 })], /pricing option 1 has no CME price/)
+  blocked([option({ option: 'opt7_set_offer', setPricePerBu: 0 })], /no set price/)
+  blocked([option({ payoutDueDate: '' })], /no payout date/)
+  blocked([option({ percentOfTons: 0.5 }), option({ percentOfTons: 0, cmePrice: 4 }), option({ percentOfTons: 0.5 })], /pricing option 2 has no share of tons/)
+  assert.match(math.loadBlock([ready], { ticketNumber: '5002', growerId: 'g1', contractId: 'nope' }), /pick one of the grower's contracts/)
+  assert.match(math.loadBlock([ready], { ticketNumber: '5003', growerId: 'other', contractId: 'c1' }), /pick one of the grower's contracts/)
+
+  // the store's own add and edit paths in the shipped bundle
+  const src = math.mainSource
+  const addAt = src.indexOf('addLoad:t=>{')
+  const updateAt = src.indexOf('updateLoad:(t,r)=>{')
+  const addCode = src.slice(addAt, src.indexOf(',updateLoad:', addAt))
+  const updateCode = src.slice(updateAt, src.indexOf(',removeLoad:', updateAt))
+  const makeStore = (contracts, loads) => {
+    const state = { contracts, loads }
+    const set = (fn) => Object.assign(state, typeof fn === 'function' ? fn(state) : fn)
+    const duplicate = (list, ticket, ignore) => list.find((load) => load.ticketNumber === ticket && load.id !== ignore)
+    const store = new Function('e', 'n', 'wt', '__hrBlock', `return {${addCode},${updateCode}}`)(set, () => state, duplicate, math.loadBlock)
+    return { state, store }
+  }
+  const bad = contractWith([option({ percentOfTons: 0.6 }), option({ percentOfTons: 0.3 })])
+  const loadFor = (id, ticket, contractId) => ({ id, ticketNumber: ticket, growerId: 'g1', contractId })
+  {
+    const { state, store } = makeStore([bad], [])
+    const result = store.addLoad(loadFor('n1', '7001', 'c1'))
+    assert.equal(result.ok, false)
+    assert.match(result.message, /add up to 90%, not 100%/)
+    assert.equal(state.loads.length, 0, 'nothing is saved')
+  }
+  {
+    const { state, store } = makeStore([ready], [])
+    assert.equal(store.addLoad(loadFor('n2', '7002', 'c1')).ok, true)
+    assert.equal(state.loads.length, 1)
+    assert.equal(store.addLoad(loadFor('n3', '', 'c1')).message, 'Ticket number is required.')
+    assert.match(store.addLoad(loadFor('n4', '7003', '')).message, /pick one of the grower's contracts/)
+  }
+  {
+    // a saved load already on a failing contract is left exactly as it is
+    const saved = { ...loadFor('old', '6001', 'c1'), testedMoisture: 28, deliveredTons: 20 }
+    const { state, store } = makeStore([bad, { ...ready, id: 'ok' }], [saved])
+    const before = JSON.stringify(state.loads)
+    assert.equal(store.updateLoad('old', { padDockApplied: true }).ok, true, 'an ordinary edit still saves')
+    assert.equal(store.updateLoad('old', { contractId: 'c1', growerId: 'g1' }).ok, true, 'saving it on the same contract is not a new finalization')
+    assert.equal(state.loads[0].testedMoisture, 28)
+    assert.notEqual(JSON.stringify(state.loads), before)
+    assert.equal(store.updateLoad('old', { contractId: 'ok' }).ok, true, 'moving it to a ready contract works')
+    const third = makeStore([bad, hmcContract({ id: 'bad2', name: 'Other', tranches: [] })], [saved])
+    const refused = third.store.updateLoad('old', { contractId: 'bad2' })
+    assert.equal(refused.ok, false)
+    assert.match(refused.message, /Other is not ready to price loads: it has no pricing options/)
+    assert.equal(third.state.loads[0].contractId, 'c1', 'the load is not moved')
+  }
+  // no scale-by-total: shares are used as saved
+  const run = (tranches) => math.calculateLoad({ testedBushelWeight: 56, testedMoisture: 29.8, foreignMaterial: 0.8, deliveredTons: 25.1, tranches })
+  const short = run(bad.tranches)
+  assert.equal(M.money(short.blendedPricePerBu), 3.92, 'before: 4.35, the 3.915 scaled up by 1 / 0.9')
+  assert.equal(M.money(short.grossPayout), M.money(0.9 * (4.35 * short.correctedBushels + short.premiumPerLoad)), 'pay is the 90% that was actually assigned, as before')
+  const dairy = math.dairyRows([{ id: 'g1', name: 'G' }], [bad], [{ ...SPLIT_LOAD(), contractId: 'c1' }], normalSettings(math))
+  assert.equal(M.money(dairy.reduce((sum, row) => sum + row.grossPayout, 0)), M.money(short.grossPayout))
+  // Audit all: flagged on the contract with the saved loads listed, loads untouched
+  const loads = [{ ...SPLIT_LOAD(), id: 'a', ticketNumber: '6001', contractId: 'c1' }, { ...SPLIT_LOAD(), id: 'b', ticketNumber: '6002', contractId: 'c1' }]
+  const snapshot = JSON.stringify(loads)
+  const report = auditAll(cleanInput(math, { hmc: { loads, contracts: [bad], settings: normalSettings(math) } }))
+  const finding = report.findings.find((row) => row.title === 'Pricing options do not add up to 100%')
+  assert.equal(finding.severity, 'error')
+  assert.match(finding.message, /add up to 90%, not 100%/)
+  assert.match(finding.message, /2 saved loads are on it \(tickets 6001, 6002\); they were not changed or unfinalized/)
+  assert.equal(JSON.stringify(loads), snapshot)
+  const incomplete = auditAll(cleanInput(math, { hmc: { loads, contracts: [contractWith([option({ cmePrice: 0, payoutDueDate: '' })])], settings: normalSettings(math) } }))
+  assert.ok(titles(incomplete).includes('Pricing option has no price'))
+  assert.ok(titles(incomplete).includes('Pricing option has no payout date'))
+  const emptyContract = auditAll(cleanInput(math, { hmc: { loads, contracts: [contractWith([])], settings: normalSettings(math) } }))
+  assert.ok(titles(emptyContract).includes('Contract has no pricing options'))
+  // the walkthrough says whether the contract is ready
+  const trace = T.traceHmcLoad({ load: loads[0], contracts: [bad], growers: [], settings: normalSettings(math), asOf: '2026-11-25', ...math })
+  const rows = trace.inputs.flatMap((group) => group.rows)
+  assert.match(rows.find((row) => row[0] === 'Ready to finalize loads')[1], /^No: the pricing options add up to 90%, not 100%/)
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
 })
 
 test('rule 4: saved loads that now read differently are flagged, each with a one-click fix', async () => {

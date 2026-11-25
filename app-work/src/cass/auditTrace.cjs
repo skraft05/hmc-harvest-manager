@@ -661,6 +661,7 @@ function hmcInputs(load, input, contract) {
       title: 'Contract',
       rows: [
         ['Contract', contract ? text(contract.name) : load.contractId ? `Missing contract (${load.contractId}) — the load is unpriced` : 'No contract picked — the load is unpriced'],
+        ['Ready to finalize loads', contract ? (R.hmcRuleContractProblems(contract).length ? `No: ${R.hmcRuleContractProblems(contract).map((problem) => problem.message).join('; ')}` : 'Yes: every option has a share, a price and a payout date, and the shares add up to 100%') : 'No'],
         ['Bushel weight correction slope', fixed(contract?.correctionSlope ?? 0.25, 2)],
         ...((contract?.tranches || []).map((tranche, index) => [`Pricing option ${index + 1}`, trancheLabel(tranche, tranchePriceOf(input, tranche))])),
       ],
@@ -706,11 +707,11 @@ function hmcSteps(load, input, contract, r) {
   const options = contract?.tranches?.length ? contract.tranches : [{ option: 'none', cmePrice: 0, basis: 0, percentOfTons: 1 }]
   const priced = options.map((tranche) => ({ tranche, share: num(tranche.percentOfTons), price: tranchePriceOf(input, tranche) }))
   const shareTotal = priced.reduce((sum, row) => sum + row.share, 0)
-  const blended = shareTotal > 0 ? priced.reduce((sum, row) => sum + row.share * row.price, 0) / shareTotal : 0
+  const blended = priced.reduce((sum, row) => sum + row.share * row.price, 0)
   const rowGross = (row) => row.price * r.correctedBushels + r.premiumPerLoad
   const rowNet = (row) => rowGross(row) + r.coloradoCornAssessment
   const optionNote = priced.length > 1 ? `This load is split across ${priced.length} pricing options by the contract’s shares, the same way Dairy Analytics splits it.` : ''
-  add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price). Blended = Σ Share × Price ÷ Σ Share', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
+  add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price). Blended = Σ Share × Price', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
   add({ id: 'gross', group: 'Grower pay', title: 'Gross payout', formula: 'Gross = Σ over pricing options: Share × (Price × Corrected bushels + Premium)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)})`).join(' + '), result: r.grossPayout, shown: usd(r.grossPayout), expected: priced.reduce((sum, row) => sum + row.share * rowGross(row), 0), tolerance: 0.0001 })
   add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium + CCA)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
 
@@ -744,7 +745,7 @@ function hmcSteps(load, input, contract, r) {
   })
   const loadAuditNet = money(r.netPayout - feeShare)
   const gap = statement.grower.total - loadAuditNet
-  add({ id: 'compare', group: 'Dairy Analytics', title: 'Load audit vs Dairy Analytics', formula: 'Difference = Dairy Analytics grower $ − (Load audit net − fees)', plugged: `${usd(statement.grower.total)} − (${usd(r.netPayout)} − ${usd(feeShare)})`, result: money(gap), shown: usd(gap), note: Math.abs(gap) <= 0.01 ? 'Both screens agree.' : pricedHere && Math.abs(shareTotal - 1) > 0.001 ? `These differ because the pricing options add up to ${pct(shareTotal * 100, 1)}, not 100%.` : pricedHere ? 'These differ.' : 'These differ because Dairy Analytics leaves this load unpriced.' })
+  add({ id: 'compare', group: 'Dairy Analytics', title: 'Load audit vs Dairy Analytics', formula: 'Difference = Dairy Analytics grower $ − (Load audit net − fees)', plugged: `${usd(statement.grower.total)} − (${usd(r.netPayout)} − ${usd(feeShare)})`, result: money(gap), shown: usd(gap), note: Math.abs(gap) <= 0.01 ? 'Both screens agree.' : pricedHere && Math.abs(shareTotal - 1) > 0.001 ? `The pricing options add up to ${pct(shareTotal * 100, 1)}, not 100%, so this contract cannot finalize loads.` : pricedHere ? 'These differ.' : 'These differ because Dairy Analytics leaves this load unpriced.' })
   return steps
 }
 

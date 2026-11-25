@@ -138,6 +138,21 @@ edit(
   '(0,X.jsx)(`td`,{children:n?q(i.blendedPricePerBu):(0,X.jsx)(`span`,{className:`badge warn`,children:`UNPRICED`})}),(0,X.jsx)(`td`,{children:n?q(i.coloradoCornAssessment):`—`}),(0,X.jsx)(`td`,{children:n?q(i.netPayout):`—`})]},e.id)',
 )
 
+/* ------------------- rule 3: options must total exactly 100% ------------------- */
+
+share('hmcRuleLoadBlock', '__hrBlock')
+
+edit(
+  'a new load cannot be saved on a contract that is not ready',
+  '(e(e=>({loads:[...e.loads,{...t,ticketNumber:r}]})),{ok:!0}):{ok:!1,message:`Ticket number is required.`}}',
+  '(__m=>__m?{ok:!1,message:__m}:(e(e=>({loads:[...e.loads,{...t,ticketNumber:r}]})),{ok:!0}))(__hrBlock(n().contracts,{...t,ticketNumber:r})):{ok:!1,message:`Ticket number is required.`}}',
+)
+edit(
+  'moving a saved load to another contract needs a ready contract',
+  'r={...r,ticketNumber:e}}return e(e=>({loads:e.loads.map(e=>e.id===t?{...e,...r}:e)})),{ok:!0}}',
+  'r={...r,ticketNumber:e}}let __cur=n().loads.find(e=>e.id===t);if(__cur&&(r.contractId!=null&&r.contractId!==__cur.contractId||r.growerId!=null&&r.growerId!==__cur.growerId)){let e=__hrBlock(n().contracts,{...__cur,...r});if(e)return{ok:!1,message:e}}return e(e=>({loads:e.loads.map(e=>e.id===t?{...e,...r}:e)})),{ok:!0}}',
+)
+
 /* ------------------------------------ write ----------------------------------- */
 
 for (const [label, from, to] of mainEdits) main = once(label, main, from, to, mainName)

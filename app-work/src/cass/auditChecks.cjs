@@ -9,6 +9,7 @@
 
 const M = require('./cassMath.cjs')
 const T = require('./auditTrace.cjs')
+const R = require('./hmcRules.cjs')
 
 const { num, money } = M
 const { fixed, usd, pct } = T.format
@@ -212,19 +213,24 @@ function auditHmc(add, input, shared) {
     const name = contract.name || 'An HMC contract'
     const grower = byId(growers, contract.growerId)
     if (!grower) add('growers', 'error', 'Contract grower not found', `${name} points at a grower that is no longer on file.`, { link: { kind: 'screen', screen: 'growers' } })
-    const tranches = contract.tranches || []
     if (contract.active === false) continue
-    if (tranches.length) {
-      const share = tranches.reduce((sum, tranche) => sum + num(tranche.percentOfTons), 0)
-      if (Math.abs(share - 1) > 0.001) {
-        add('hmc', 'error', 'Pricing options do not add up to 100%', `${name}${grower ? ` (${grower.name})` : ''}: the pricing options cover ${pct(share * 100, 1)} of tons. Dairy Analytics pays each option's share, so the grower is ${share < 1 ? 'under' : 'over'}paid.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null })
-      }
-      tranches.forEach((tranche, index) => {
-        const price = typeof input.tranchePrice === 'function' ? num(input.tranchePrice(tranche)) : num(tranche.cmePrice) + num(tranche.basis)
-        if (!(price > 0)) add('hmc', 'warn', 'Pricing option has no price', `${name}${grower ? ` (${grower.name})` : ''}: pricing option ${index + 1} is $0 / bu.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null })
-      })
-    } else if (loads.some((load) => load.growerId === contract.growerId)) {
-      add('hmc', 'warn', 'Contract has no pricing options', `${name}${grower ? ` (${grower.name})` : ''} has loads but no pricing options, so its loads are priced at $0 / bu.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null })
+    const problems = R.hmcRuleContractProblems(contract)
+    if (!problems.length) continue
+    const mineLoads = loads.filter((load) => load.contractId === contract.id)
+    const saved = mineLoads.length
+      ? ` ${mineLoads.length} saved load${mineLoads.length === 1 ? ' is' : 's are'} on it (ticket${mineLoads.length === 1 ? '' : 's'} ${mineLoads.slice(0, 8).map((load) => load.ticketNumber || '?').join(', ')}${mineLoads.length > 8 ? ', …' : ''}); they were not changed or unfinalized.`
+      : ''
+    const to = grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null
+    const where = `${name}${grower ? ` (${grower.name})` : ''}`
+    const total = problems.find((problem) => problem.code === 'total')
+    if (total) {
+      add('hmc', 'error', 'Pricing options do not add up to 100%', `${where}: ${total.message}. A load cannot be finalized on a contract until they add up to exactly 100%.${saved}`, { link: to })
+    }
+    const none = problems.find((problem) => problem.code === 'no-options')
+    if (none) add('hmc', 'error', 'Contract has no pricing options', `${where} ${none.message}, so loads cannot be finalized on it and its saved loads are priced at $0 / bu.${saved}`, { link: to })
+    for (const problem of problems.filter((item) => ['price', 'share', 'due'].includes(item.code))) {
+      const title = problem.code === 'price' ? 'Pricing option has no price' : problem.code === 'share' ? 'Pricing option has no share' : 'Pricing option has no payout date'
+      add('hmc', 'error', title, `${where}: ${problem.message}. A load cannot be finalized on this contract until it is filled in.${saved}`, { link: to })
     }
   }
 
