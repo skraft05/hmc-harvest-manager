@@ -29,6 +29,7 @@ const { buildHarvestDay, buildMixedHarvestDays } = require('./harvestDayBuild.cj
 const { parseScaleXls } = require('./scaleTickets.cjs')
 const { fillSilageContractDocx } = require('./silageContractDocx.cjs')
 const { readScannedPdf } = require('./scanContract.cjs')
+const seasonIpc = require('./seasonIpc.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 
 security.enableAppSandbox()
@@ -337,6 +338,7 @@ function installAppMenu() {
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
     { role: 'editMenu' },
     { role: 'viewMenu' },
+    seasonIpc.seasonMenu(() => mainWindow),
     { role: 'windowMenu' },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
@@ -415,6 +417,8 @@ app.on('window-all-closed', () => {
 })
 
 ipcMain.handle('hmc:get-version', () => APP_VERSION)
+
+seasonIpc.register({ app, ipcMain, dialog, getWindow: () => mainWindow })
 
 ipcMain.handle('hmc:security-status', () => security.securityStatus())
 
