@@ -1,0 +1,468 @@
+/**
+ * Audit all: every CASS, HMC harvest, and Load audit record checked for
+ * missing pieces, records that point at nothing, and math that does not
+ * reconcile. The math checks reuse the walkthrough steps in auditTrace.cjs,
+ * so a failed check and the walkthrough always show the same numbers.
+ */
+
+'use strict'
+
+const M = require('./cassMath.cjs')
+const T = require('./auditTrace.cjs')
+
+const { num, money } = M
+const { fixed, usd, pct } = T.format
+
+const SEVERITY_ORDER = { error: 0, warn: 1, info: 2 }
+
+function findingList() {
+  const findings = []
+  let seq = 0
+  function add(section, severity, title, message, extra = {}) {
+    seq += 1
+    findings.push({ id: `f${seq}`, section, severity, title, message, ...extra })
+  }
+  return { findings, add }
+}
+
+function ticketLabel(ticket) {
+  return ticket ? `Ticket ${ticket}` : 'A load with no ticket number'
+}
+
+function byId(list, id) {
+  return (list || []).find((item) => item && item.id === id) || null
+}
+
+function sameText(a, b) {
+  return String(a || '').trim().toLowerCase().replace(/\s+/g, ' ') === String(b || '').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function duplicates(values) {
+  const counts = new Map()
+  for (const value of values) {
+    const key = String(value ?? '').trim()
+    if (!key) continue
+    counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  return [...counts.entries()].filter(([, count]) => count > 1)
+}
+
+function mathFindings(add, section, trace, link) {
+  for (const step of trace.steps) {
+    if (step.ok) continue
+    add(section, 'error', 'Math does not reconcile', `${ticketLabel(trace.ticket)} · ${step.title}: the app shows ${step.shown}, but ${step.plugged} gives ${fixed(step.expected, 4)}.`, { link, traceable: true })
+  }
+}
+
+/* ---------------------------------- CASS ---------------------------------- */
+
+function auditCassCommodity(add, ctx, shared, statementOptions) {
+  const commodity = ctx.commodity
+  const section = `cass:${commodity}`
+  const label = M.commodityLabel(commodity)
+  const { present, records } = T.collectCass(ctx)
+  const lines = present.lines
+  const pricing = present.pricing
+  const program = present.program
+  const rawLoads = ctx.harvest?.loads || []
+  const growers = ctx.growers || []
+  let steps = 0
+  const link = (line) => ({ kind: 'cass-load', commodity, ticket: line.ticketNumber })
+
+  for (const [ticket, count] of duplicates(lines.map((line) => line.ticketNumber))) {
+    add(section, 'error', 'Duplicate ticket number', `Ticket ${ticket} is on ${count} ${label} loads. Each scale ticket should be entered once.`, { link: { kind: 'cass-load', commodity, ticket } })
+  }
+  const usesMiles = num(program.trucking?.perMile) > 0 || num(pricing.extraMileDeductPerTon) > 0 || ['mile'].includes(program.fuelSurcharge?.basis)
+
+  lines.forEach((line, index) => {
+    const raw = rawLoads[index] && String(rawLoads[index].ticketNumber || '') === line.ticketNumber ? rawLoads[index] : rawLoads.find((load) => String(load.ticketNumber || '') === line.ticketNumber) || {}
+    const where = ticketLabel(line.ticketNumber)
+    const to = link(line)
+    if (!line.ticketNumber) add(section, 'error', 'Missing ticket number', `A ${label} load from ${line.customer || 'an unknown customer'} (${line.arrivedWall || line.arrivedAt || 'no time'}) has no ticket number.`, { link: to })
+    if (!(num(line.wetTons) > 0)) add(section, 'error', 'Missing or zero tons', `${where} has no wet tons.`, { link: to })
+    if (line.grossLb != null && line.tareLb != null && line.netLb != null && num(line.grossLb) > num(line.tareLb) && Math.abs(num(line.grossLb) - num(line.tareLb) - num(line.netLb)) > 1) {
+      add(section, 'warn', 'Scale weights do not add up', `${where}: gross ${fixed(line.grossLb, 0)} − tare ${fixed(line.tareLb, 0)} = ${fixed(num(line.grossLb) - num(line.tareLb), 0)} lb, but net is ${fixed(line.netLb, 0)} lb.`, { link: to })
+    }
+    if (num(line.netLb) > 0 && Math.abs(num(line.netLb) / 2000 - num(line.wetTons)) > 0.0051) {
+      add(section, 'warn', 'Tons do not match net pounds', `${where}: ${fixed(line.netLb, 0)} lb ÷ 2,000 = ${fixed(num(line.netLb) / 2000, 3)} tons, but the load has ${fixed(line.wetTons, 3)} wet tons.`, { link: to, traceable: true })
+    }
+    if (!line.matched) {
+      add(section, 'warn', 'No lab moisture', `${where} has no moisture matched, so pay tons and grower pay are not figured yet.`, { link: to })
+    } else {
+      if (Math.abs(num(line.moisturePct) + num(line.dryMatterPct) - 100) > 0.05) {
+        add(section, 'error', 'Moisture and dry matter disagree', `${where}: moisture ${pct(line.moisturePct)} + dry matter ${pct(line.dryMatterPct)} should be 100%.`, { link: to, traceable: true })
+      }
+      if (num(line.moisturePct) < 20 || num(line.moisturePct) > 90) {
+        add(section, 'warn', 'Moisture looks wrong', `${where} reads ${pct(line.moisturePct)} moisture. Check the lab file.`, { link: to })
+      }
+      if (line.overCap) add(section, 'info', 'Harvest stop (over the moisture cap)', `${where} is ${pct(line.moisturePct)} moisture, over the ${pct(pricing.maxMoisturePct, 0)} cap. The load is still paid.`, { link: to })
+    }
+    if (!line.contractId) {
+      if (line.growerPrice > 0) add(section, 'warn', 'No grower contract', `${where} (${line.customer || 'no customer'}) has no contract, so it is paid at the Pricing Rules default of ${usd(line.growerPrice)} / pay ton.`, { link: to })
+      else add(section, 'error', 'No grower contract or price', `${where} (${line.customer || 'no customer'}) has no contract and no default price, so the grower is not paid.`, { link: to })
+    } else if (!(line.growerPrice > 0)) {
+      add(section, 'error', 'Contract has no price', `${where} is on a contract with no $ / pay ton, and Pricing Rules has no default.`, { link: to })
+    }
+    if (!line.growerId) {
+      add(section, 'warn', 'No grower', `${where} (${line.customer || 'no customer'}) is not on a grower profile.`, { link: to })
+    } else {
+      const grower = byId(growers, line.growerId)
+      if (!grower) add(section, 'error', 'Grower not found', `${where} points at a grower that is no longer on file.`, { link: to })
+      else if (grower.active === false) add(section, 'warn', 'Inactive grower has loads', `${where} belongs to ${grower.name}, who is marked inactive.`, { link: { kind: 'grower', growerId: grower.id, commodity } })
+    }
+    if (commodity === 'alfalfa_silage' && line.contractId && !line.cutting) {
+      add(section, 'warn', 'No cutting picked', `${where} is alfalfa with no cutting picked (its contract lists none, or more than one). Pick the cutting so the right price and acres are used.`, { link: to })
+    }
+    if (line.miles == null && usesMiles) {
+      add(section, 'warn', 'No miles', `${where} has no field miles${line.fieldName ? ` (${line.fieldName})` : ' (no field matched)'}, so mileage is figured as 0.`, { link: to })
+    }
+    if (!line.chopperId) {
+      add(section, 'warn', 'No chopper', `${where} has no chopper, so it is left off every chopper settlement.`, { link: to })
+    } else if (!byId(ctx.choppers, line.chopperId)) {
+      add(section, 'error', 'Chopper not found', `${where} points at a chopper that is no longer on CPHT.`, { link: to })
+    }
+    if (!line.truckingCompanyId) {
+      add(section, 'warn', 'No trucking company', `${where} (truck ${line.truckNumber || 'blank'}) has no trucking company, so it is left off every hauling settlement.`, { link: to })
+    } else {
+      const company = byId(ctx.truckingCompanies, line.truckingCompanyId)
+      if (!company) add(section, 'error', 'Trucking company not found', `${where} points at a trucking company that is no longer on CPHT.`, { link: to })
+      else if (company.active === false) add(section, 'warn', 'Inactive trucking company', `${where} is hauled by ${company.name}, which is marked inactive.`, { link: to })
+    }
+    if (line.holdGrower) add(section, 'info', 'Held from the grower check', `${where} is held${line.growerAmount != null ? ` (${usd(line.growerAmount)})` : ''}.`, { link: to })
+    const trace = T.buildCassTrace(ctx, present, line, records.get(line.ticketNumber) || T.blankRecords(), raw)
+    steps += trace.steps.filter((step) => step.checked).length
+    mathFindings(add, section, trace, to)
+  })
+
+  const groups = new Map()
+  for (const [ticket, rec] of records) {
+    for (const row of rec.acreSpread) {
+      const key = ['acre', row.key, row.extraId || '', row.acres, row.rate, row.target, row.groupLoads, row.groupPayTons].join('|')
+      if (!groups.has(key)) groups.set(key, { row, amounts: [], tickets: [] })
+      groups.get(key).amounts.push(row.amount)
+      groups.get(key).tickets.push(ticket)
+    }
+    for (const row of rec.ownedSpread) {
+      const key = ['owned', row.field, row.cost, row.groupLoads, row.groupPayTons].join('|')
+      if (!groups.has(key)) groups.set(key, { row: { ...row, target: row.cost }, amounts: [], tickets: [] })
+      groups.get(key).amounts.push(row.amount)
+      groups.get(key).tickets.push(ticket)
+    }
+  }
+  for (const group of groups.values()) {
+    const total = money(group.amounts.reduce((sum, value) => sum + num(value), 0))
+    steps += 1
+    if (Math.abs(total - num(group.row.target)) > 0.005) {
+      add(section, 'error', 'Spread charge does not add up', `${group.row.name || group.row.key || group.row.field}: the loads carry ${usd(total)} but the total to spread is ${usd(group.row.target)} (tickets ${group.tickets.join(', ')}).`)
+    }
+  }
+
+  if (lines.length) {
+    const totals = M.summarize(lines)
+    const growerSum = money(lines.reduce((sum, line) => sum + (line.growerAmount == null ? 0 : line.growerAmount), 0))
+    const pgcilSum = money(lines.reduce((sum, line) => sum + num(line.pgcil.total), 0))
+    steps += 3
+    if (Math.abs(money(totals.growerTotal) - growerSum) > 0.011) {
+      add(section, 'error', 'Totals do not reconcile', `${label} grower total is ${usd(totals.growerTotal)} but the loads add up to ${usd(growerSum)}.`)
+    }
+    if (Math.abs(money(totals.pgcil) - pgcilSum) > 0.011) {
+      add(section, 'error', 'Totals do not reconcile', `${label} PGCIL total is ${usd(totals.pgcil)} but the loads add up to ${usd(pgcilSum)}.`)
+    }
+    const statement = M.commodityStatement(lines, statementOptions)
+    const parts = ['grower', 'chopping', 'trucking', 'pgcil', 'other', 'shrink', 'interest'].reduce((sum, key) => sum + num(statement[key]?.total), 0)
+    if (Math.abs(money(parts) - statement.allIn.total) > 0.011) {
+      add(section, 'error', 'Totals do not reconcile', `${label} commodity statement all-in is ${usd(statement.allIn.total)} but its rows add up to ${usd(parts)}.`)
+    }
+    if (Math.abs(statement.grower.total - money(totals.growerTotal)) > 0.011) {
+      add(section, 'error', 'Totals do not reconcile', `${label} commodity statement grower $ (${usd(statement.grower.total)}) differs from the CASS grower total (${usd(totals.growerTotal)}).`)
+    }
+    const rates = present.rates || {}
+    const perTon = num(rates.packingPerTon) + num(rates.coveringPerTon) + num(rates.inoculantPerTon) + num(rates.labourPerTon)
+    if (!(perTon > 0)) {
+      add('pgcil', 'warn', 'PGCIL rates are $0', `${label} has ${lines.length} loads but packing, cover, inoculant, and labour are all $0 / ton. Fill in PGCIL math for ${label}.`, { link: { kind: 'screen', screen: 'pgcil', commodity } })
+    }
+    const truck = program.trucking || {}
+    if (!(num(truck.flatPerLoad) || num(truck.adjustedTonRate) || num(truck.straightTonRate) || num(truck.perMile)) && lines.some((line) => line.truckingCompanyId)) {
+      add('cpht', 'warn', 'Trucking rate is $0', `${label} loads have trucking companies, but the trucking rate is $0, so hauling settlements are $0.`, { link: { kind: 'screen', screen: 'pgcil', commodity } })
+    }
+    const unpaidChop = lines.filter((line) => line.chopperId && !(num(line.pgcil.chopping) > 0) && line.payTons != null)
+    if (unpaidChop.length) {
+      add('cpht', 'warn', 'Chopping is $0', `${unpaidChop.length} ${label} load${unpaidChop.length === 1 ? ' has' : 's have'} a chopper but $0 chopping. Check the chopper's rates on CPHT or the PGCIL chopping rate.`, { link: { kind: 'screen', screen: 'haulers' } })
+    }
+  }
+  shared.loads += lines.length
+  shared.steps += steps
+}
+
+/* ----------------------------------- HMC ---------------------------------- */
+
+function auditHmc(add, input, shared) {
+  const loads = input.loads || []
+  const contracts = input.contracts || []
+  const growers = input.growers || []
+  const settings = input.settings || {}
+  if (!loads.length && !contracts.length) return
+  let steps = 0
+  const link = (load) => ({ kind: 'hmc-load', loadId: load.id || '', ticket: String(load.ticketNumber || '') })
+
+  for (const [ticket, count] of duplicates(loads.map((load) => load.ticketNumber))) {
+    add('hmc', 'error', 'Duplicate ticket number', `HMC ticket ${ticket} is on ${count} loads.`, { link: { kind: 'hmc-load', ticket } })
+  }
+  for (const contract of contracts) {
+    const name = contract.name || 'An HMC contract'
+    const grower = byId(growers, contract.growerId)
+    if (!grower) add('growers', 'error', 'Contract grower not found', `${name} points at a grower that is no longer on file.`, { link: { kind: 'screen', screen: 'growers' } })
+    const tranches = contract.tranches || []
+    if (contract.active === false) continue
+    if (tranches.length) {
+      const share = tranches.reduce((sum, tranche) => sum + num(tranche.percentOfTons), 0)
+      if (Math.abs(share - 1) > 0.001) {
+        add('hmc', 'error', 'Pricing options do not add up to 100%', `${name}${grower ? ` (${grower.name})` : ''}: the pricing options cover ${pct(share * 100, 1)} of tons. Dairy Analytics pays each option's share, so the grower is ${share < 1 ? 'under' : 'over'}paid.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null })
+      }
+      tranches.forEach((tranche, index) => {
+        const price = typeof input.tranchePrice === 'function' ? num(input.tranchePrice(tranche)) : num(tranche.cmePrice) + num(tranche.basis)
+        if (!(price > 0)) add('hmc', 'warn', 'Pricing option has no price', `${name}${grower ? ` (${grower.name})` : ''}: pricing option ${index + 1} is $0 / bu.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null })
+      })
+    } else if (loads.some((load) => load.growerId === contract.growerId)) {
+      add('hmc', 'warn', 'Contract has no pricing options', `${name}${grower ? ` (${grower.name})` : ''} has loads but no pricing options, so its loads are priced at $0 / bu.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null })
+    }
+  }
+
+  const canFigure = typeof input.calculateLoad === 'function'
+  if (!canFigure && loads.length) {
+    add('hmc', 'info', 'HMC math not checked', 'The HMC load math was not handed to Audit all, so only the entered fields were checked.')
+  }
+  const fees = T.hmcFees(settings)
+  let perTonWarned = false
+  for (const load of loads) {
+    const where = `HMC ${ticketLabel(load.ticketNumber).toLowerCase().replace(/^ticket/, 'ticket')}`
+    const to = link(load)
+    if (!String(load.ticketNumber ?? '').trim()) add('hmc', 'error', 'Missing ticket number', `An HMC load from ${load.date || 'an unknown date'} has no ticket number.`, { link: to })
+    if (!String(load.date || '').trim()) add('hmc', 'warn', 'Missing date', `${where} has no date, so it is left out of interest and daily totals.`, { link: to })
+    if (!load.growerId) add('hmc', 'error', 'No grower', `${where} has no grower.`, { link: to })
+    else {
+      const grower = byId(growers, load.growerId)
+      if (!grower) add('hmc', 'error', 'Grower not found', `${where} points at a grower that is no longer on file.`, { link: to })
+      else if (grower.active === false) add('hmc', 'warn', 'Inactive grower has loads', `${where} belongs to ${grower.name}, who is marked inactive.`, { link: to })
+    }
+    if (!(num(load.deliveredTons) > 0)) add('hmc', 'error', 'Missing or zero tons', `${where} has no delivered tons.`, { link: to })
+    const moisture = T.asFraction(load.testedMoisture)
+    if (!(moisture > 0)) add('hmc', 'error', 'No moisture', `${where} has no tested moisture, so corrected tons and the premium are wrong.`, { link: to })
+    else if (Number(load.testedMoisture) === 1) add('hmc', 'warn', 'Moisture entry is ambiguous', `${where}: moisture was entered as 1, which the app reads as 100%.`, { link: to })
+    else if (moisture < 0.12 || moisture > 0.45) add('hmc', 'warn', 'Moisture looks wrong', `${where} reads ${pct(moisture * 100)} moisture.`, { link: to })
+    const fmEntry = Number(load.foreignMaterial)
+    const fm = T.asFraction(load.foreignMaterial)
+    if (fmEntry > 0 && fmEntry <= 1 && fm > 0.1) {
+      add('hmc', 'warn', 'Foreign material entry is ambiguous', `${where}: foreign material ${fmEntry} is read as ${pct(fm * 100, 0)} and fails the 2% limit. If you meant ${fmEntry}%, enter ${fmEntry / 100}.`, { link: to })
+    } else if (fm > 0.02) {
+      add('hmc', 'info', 'Foreign material over 2%', `${where} has ${pct(fm * 100)} foreign material.`, { link: to })
+    }
+    if (!(num(load.testedBushelWeight) > 0)) add('hmc', 'warn', 'No bushel weight', `${where} has no tested bushel weight.`, { link: to })
+    const mine = contracts.filter((contract) => contract.growerId === load.growerId)
+    const picked = load.contractId ? byId(contracts, load.contractId) : null
+    if (load.contractId && !picked) {
+      add('loadAudit', 'warn', 'Picked contract not found', `${where} points at a contract that is gone. The Load audit prices it on the grower's first contract; Dairy Analytics leaves it unpriced.`, { link: to })
+    } else if (picked && load.growerId && picked.growerId !== load.growerId) {
+      add('hmc', 'error', 'Contract belongs to another grower', `${where} is on ${picked.name || 'a contract'} for a different grower.`, { link: to })
+    }
+    if (load.growerId && !mine.length && !picked) {
+      add('hmc', 'warn', 'No HMC contract', `${where}: the grower has no HMC contract, so the Load audit net payout uses $0 / bu.`, { link: to })
+    }
+    for (const key of ['padDock', 'pullOut']) {
+      if (!T.feeOn(load, key)) continue
+      const rate = key === 'padDock' ? fees.padDockPerLoad : fees.pullOutPerLoad
+      const label = key === 'padDock' ? 'Pad dock' : 'Pull-out'
+      if (!(rate > 0) && num(load[`${key}Fee`]) > 0) {
+        add('loadAudit', 'warn', `${label} rate is $0`, `${where}: ${label.toLowerCase()} is on with a saved ${usd(load[`${key}Fee`])}, but the Pricing Rules rate is $0. The Load audit shows $0; Dairy Analytics charges the saved ${usd(load[`${key}Fee`])}.`, { link: to })
+      } else if (!(rate > 0)) {
+        add('loadAudit', 'warn', `${label} rate is $0`, `${where}: ${label.toLowerCase()} is on, but no rate is set in Pricing Rules.`, { link: to })
+      }
+      if (key === 'padDock' && fees.perTonFallback && !perTonWarned) {
+        perTonWarned = true
+        add('loadAudit', 'warn', 'Pad dock per-ton rate charged per load', `Pricing Rules has a pad dock per-ton rate (${usd(settings.fees?.padDockPerTon)}) and no per-load rate. Both the Load audit and Dairy Analytics charge it once per load, not per ton.`, { link: { kind: 'screen', screen: 'pricing' } })
+      }
+    }
+    if (canFigure) {
+      const trace = T.traceHmcLoad({ ...input, load })
+      steps += trace.steps.filter((step) => step.checked).length
+      mathFindings(add, 'hmc', trace, to)
+      if (trace.result && num(load.testedBushelWeight) > 0 && !trace.result.bushelWeightPass) {
+        add('hmc', 'info', 'Bushel weight under 54 lb', `${where}: corrected bushel weight is ${fixed(trace.result.correctedBushelWeight, 2)} lb.`, { link: to })
+      }
+    }
+  }
+
+  if (canFigure && loads.length) {
+    const rows = loads.map((load) => ({ load, ...T.hmcLoadResult(load, input) }))
+    const sumTons = rows.reduce((sum, row) => sum + num(row.load.deliveredTons), 0)
+    const sumCorrected = rows.reduce((sum, row) => sum + row.result.correctedTons, 0)
+    const statement = M.hmcCommodityStatement({ loads, contracts, growers, settings, asOf: input.asOf })
+    steps += 2
+    if (Math.abs(statement.payTons - sumCorrected) > 0.01 || Math.abs(statement.wetTons - sumTons) > 0.01) {
+      add('loadAudit', 'error', 'Load audit and Dairy Analytics tons differ', `Load audit: ${fixed(sumTons, 3)} delivered / ${fixed(sumCorrected, 3)} corrected tons. Dairy Analytics: ${fixed(statement.wetTons, 3)} / ${fixed(statement.payTons, 3)}. Dairy Analytics counts each pricing option's share of tons, so options that do not add up to 100% (or loads with no contract) change its tons.`, { link: { kind: 'screen', screen: 'audit' } })
+    }
+    const byContract = new Map()
+    for (const row of rows) {
+      if (!row.contract || (row.contract.tranches || []).length < 2) continue
+      if (!byContract.has(row.contract.id)) byContract.set(row.contract.id, { contract: row.contract, rows: [] })
+      byContract.get(row.contract.id).rows.push(row)
+    }
+    for (const { contract, rows: mine } of byContract.values()) {
+      const prices = (contract.tranches || []).map((tranche) => (typeof input.tranchePrice === 'function' ? num(input.tranchePrice(tranche)) : 0))
+      if (prices.every((price) => Math.abs(price - prices[0]) < 1e-9)) continue
+      const loadAudit = mine.reduce((sum, row) => {
+        const pad = T.feeOn(row.load, 'padDock') ? Math.round(Math.max(0, fees.padDockPerLoad) * 100) / 100 : 0
+        const pull = T.feeOn(row.load, 'pullOut') ? Math.round(Math.max(0, fees.pullOutPerLoad) * 100) / 100 : 0
+        return sum + row.result.netPayout - pad - pull
+      }, 0)
+      const dairy = M.hmcCommodityStatement({ loads: mine.map((row) => row.load), contracts, growers, settings, asOf: input.asOf }).grower.total
+      steps += 1
+      if (Math.abs(dairy - loadAudit) > 1) {
+        const grower = byId(growers, contract.growerId)
+        add('loadAudit', 'warn', 'Load audit net payout uses only the first pricing option', `${contract.name || 'HMC contract'}${grower ? ` (${grower.name})` : ''}: the Load audit prices all ${mine.length} load${mine.length === 1 ? '' : 's'} at ${usd(prices[0], 4)} / bu (option 1) for ${usd(loadAudit)} after fees. Dairy Analytics splits them across the options for ${usd(dairy)} (${usd(dairy - loadAudit)} difference).`, { link: { kind: 'hmc-load', loadId: mine[0].load.id || '', ticket: String(mine[0].load.ticketNumber || '') }, traceable: true })
+      }
+    }
+  }
+  shared.loads += loads.length
+  shared.steps += steps
+}
+
+/* --------------------------- growers, CPHT, fields -------------------------- */
+
+function auditShared(add, input) {
+  const growers = input.growers || []
+  for (const [name, count] of duplicates(growers.filter((grower) => grower && grower.active !== false).map((grower) => String(grower.name || '').trim().toLowerCase().replace(/\s+/g, ' ')))) {
+    add('growers', 'warn', 'Duplicate grower name', `${count} active growers are named "${growers.find((grower) => sameText(grower.name, name))?.name || name}". Loads can match the wrong one.`, { link: { kind: 'screen', screen: 'growers' } })
+  }
+  for (const contract of input.cassContracts || []) {
+    if (!contract || contract.active === false) continue
+    if (!byId(growers, contract.growerId)) {
+      add('growers', 'error', 'Contract grower not found', `A ${M.commodityLabel(contract.commodity)} contract${contract.harvestYear ? ` for ${contract.harvestYear}` : ''} points at a grower that is no longer on file.`, { link: { kind: 'screen', screen: 'growers' } })
+    }
+    if (!(num(contract.pricePerPayTon) > 0) && !(contract.commodity === 'alfalfa_silage' && contract.cuttings && Object.values(contract.cuttings).some((row) => num(row?.price) > 0))) {
+      const grower = byId(growers, contract.growerId)
+      const fallback = num(input.cassPricing?.[contract.commodity]?.growerPerPayTon)
+      add('growers', fallback > 0 ? 'info' : 'warn', 'Contract has no price', `${grower ? grower.name : 'A grower'}'s ${M.commodityLabel(contract.commodity)} contract has no $ / pay ton${fallback > 0 ? `, so loads use the Pricing Rules default of ${usd(fallback)}` : ' and Pricing Rules has no default'}.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: contract.commodity } : null })
+    }
+  }
+  const report = M.fieldGroundReport({ silageContracts: input.cassContracts, hmcContracts: input.hmcContracts, growers })
+  const seen = new Set()
+  const reasons = {
+    'same-crop': 'is contracted twice for the same crop',
+    'duplicate-name': 'has the same field name twice for this grower and crop',
+    'too-many': 'has more than four crops on the same ground',
+    'needs-split': 'is shared by more than one crop but is not marked as a split field',
+    acres: 'has more split acres than the legal piece',
+  }
+  for (const row of report.findings) {
+    if (row.level !== 'block') continue
+    const pair = [`${row.claim.contractId}|${row.claim.fieldId}`, `${row.other?.contractId}|${row.other?.fieldId}`].sort().join('~')
+    const key = `${row.reason}|${pair}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    add('growers', 'warn', 'Field ground conflict', `${row.claim.name || 'A field'} (${row.claim.growerName}, ${M.commodityLabel(row.claim.commodity)}) ${reasons[row.reason] || row.reason}${row.other && row.other !== row.claim ? ` — also on ${row.other.growerName}'s ${M.commodityLabel(row.other.commodity)} contract` : ''}.`, { link: { kind: 'grower', growerId: row.claim.growerId, commodity: row.claim.commodity } })
+  }
+  const companies = input.truckingCompanies || []
+  for (const unit of input.truckUnits || []) {
+    if (!unit || unit.active === false || !unit.companyId) continue
+    if (!byId(companies, unit.companyId)) add('cpht', 'error', 'Truck has no company', `Truck ${unit.truckNumber || '(no number)'} points at a trucking company that is no longer on file.`, { link: { kind: 'screen', screen: 'haulers' } })
+  }
+  const hmcPgcil = input.hmcSettings?.pgcil || {}
+  const hmcRate = ['packingPerTon', 'grindingPerTon', 'coveringPerTon', 'inoculantPerTon', 'labourPerTon', 'electricityPerTon'].reduce((sum, key) => sum + num(hmcPgcil[key]), 0)
+  if ((input.hmcLoads || []).length && !(hmcRate > 0)) {
+    add('pgcil', 'info', 'HMC PGCIL is $0', 'HMC has loads but every Dairy Analytics PGCIL $ / ton is $0, so the HMC statement carries no PGCIL cost.', { link: { kind: 'screen', screen: 'dairy' } })
+  }
+}
+
+const SECTION_LABEL = {
+  hmc: 'HMC harvest',
+  loadAudit: 'Load audit',
+  growers: 'Growers and contracts',
+  cpht: 'CPHT',
+  pgcil: 'PGCIL',
+}
+
+function sectionLabel(id) {
+  if (id.startsWith('cass:')) return `CASS · ${M.commodityLabel(id.slice(5))}`
+  return SECTION_LABEL[id] || id
+}
+
+/**
+ * @param {object} input
+ * @param {Object<string, object>} input.cassContexts  presentHarvest context per CASS commodity
+ * @param {object} input.hmc  { loads, contracts, growers, settings (dairySettings) }
+ * @param {object[]} input.growers
+ * @param {object[]} [input.truckUnits]
+ * @param {object[]} [input.truckingCompanies]
+ * @param {Function} [input.calculateLoad]  the main window's HMC load math
+ * @param {Function} [input.tranchePrice]
+ * @param {string} [input.asOf]
+ */
+function auditAll(input = {}) {
+  const { findings, add } = findingList()
+  const shared = { loads: 0, steps: 0 }
+  const settings = input.hmc?.settings || {}
+  const statementOptions = {
+    shrinkPercent: settings.feedShrinkPercent,
+    annualInterestPercent: settings.interest?.annualRatePercent,
+    dayCountBasis: settings.interest?.dayCountBasis,
+    asOf: input.asOf,
+  }
+  const sections = []
+  const contexts = input.cassContexts || {}
+  for (const commodity of M.CASS_IDS) {
+    const ctx = contexts[commodity]
+    if (!ctx || !(ctx.harvest?.loads || []).length) continue
+    sections.push(`cass:${commodity}`)
+    auditCassCommodity(add, { ...ctx, commodity }, shared, statementOptions)
+  }
+  const hmc = input.hmc || {}
+  if ((hmc.loads || []).length || (hmc.contracts || []).length) sections.push('hmc', 'loadAudit')
+  auditHmc(add, { ...hmc, growers: input.growers || hmc.growers, calculateLoad: input.calculateLoad, tranchePrice: input.tranchePrice, asOf: input.asOf }, shared)
+  const cassContracts = Object.values(contexts)[0]?.contracts || []
+  const cassPricing = Object.fromEntries(Object.entries(contexts).map(([id, ctx]) => [id, M.normalizePricing(id, ctx.pricing)]))
+  auditShared(add, {
+    growers: input.growers,
+    cassContracts,
+    cassPricing,
+    hmcContracts: hmc.contracts,
+    hmcLoads: hmc.loads,
+    hmcSettings: settings,
+    truckUnits: input.truckUnits,
+    truckingCompanies: input.truckingCompanies,
+  })
+  for (const id of ['growers', 'cpht', 'pgcil']) sections.push(id)
+  for (const finding of findings) if (!sections.includes(finding.section)) sections.push(finding.section)
+  findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
+  const count = (severity, list = findings) => list.filter((row) => row.severity === severity).length
+  const grouped = sections.map((id) => {
+    const mine = findings.filter((row) => row.section === id)
+    const byTitle = new Map()
+    for (const row of mine) {
+      if (!byTitle.has(row.title)) byTitle.set(row.title, { title: row.title, severity: row.severity, findings: [] })
+      byTitle.get(row.title).findings.push(row)
+    }
+    return {
+      id,
+      label: sectionLabel(id),
+      errors: count('error', mine),
+      warnings: count('warn', mine),
+      notes: count('info', mine),
+      groups: [...byTitle.values()].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.title.localeCompare(b.title)),
+    }
+  })
+  const errors = count('error')
+  const warnings = count('warn')
+  return {
+    status: errors ? 'fail' : warnings ? 'warn' : 'pass',
+    errors,
+    warnings,
+    notes: count('info'),
+    loadsChecked: shared.loads,
+    stepsChecked: shared.steps,
+    sections: grouped,
+    findings,
+  }
+}
+
+module.exports = { auditAll, sectionLabel }

@@ -13,12 +13,13 @@ import { DairyScreen } from './dairy.jsx'
 import { ResellScreen } from './resell.jsx'
 import { SettlementsScreen } from './settlements.jsx'
 import { ExportScreen } from './exportScreen.jsx'
+import { AuditAllScreen } from './auditAll.jsx'
 
 let installed = null
 
 /**
  * Called once by the main bundle before it renders.
- * @param {{ React: object, useStore: Function, PageHeader: Function, DocViewer: Function, printHtml: Function, newGrower: Function }} deps
+ * @param {{ React: object, useStore: Function, PageHeader: Function, DocViewer: Function, printHtml: Function, newGrower: Function, calculateLoad?: Function, tranchePrice?: Function }} deps
  */
 function install(deps) {
   if (installed) return installed
@@ -37,6 +38,7 @@ function install(deps) {
     Resell: ResellScreen,
     Settlements: SettlementsScreen,
     Export: ExportScreen,
+    AuditAll: AuditAllScreen,
     Facilities,
   }
   return installed

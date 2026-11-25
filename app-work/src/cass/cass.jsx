@@ -4,6 +4,7 @@ import { useCass, updateCass, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
 import { ProfileFlags } from './haulers.jsx'
 import { HandLoad } from './handLoad.jsx'
+import { takeCassFocus } from './auditFocus.js'
 
 /** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
 function linkScaleHaulers(loads) {
@@ -76,7 +77,7 @@ export function CassScreen() {
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   const setScreen = D.useStore((st) => st.setScreen)
   const [filter, setFilter] = R.useState('all')
-  const [search, setSearch] = R.useState('')
+  const [search, setSearch] = R.useState(() => takeCassFocus(commodity))
   const [busy, setBusy] = R.useState('')
   const [picked, setPicked] = R.useState(() => new Set())
   const [placeId, setPlaceId] = R.useState('')
