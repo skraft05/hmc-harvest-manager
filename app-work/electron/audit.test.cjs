@@ -374,6 +374,33 @@ test('rule 4: moisture and foreign material are percents exactly as typed', asyn
   assert.equal(math.percentCell(undefined), 0)
 })
 
+test('finding 1: corrected bushel weight is BW + slope x (moisture % - 15.5), and never changes pay', async () => {
+  const math = await hmcMath()
+  const run = (extra = {}) => math.calculateLoad({ testedBushelWeight: 56, testedMoisture: 29.8, foreignMaterial: 0.8, deliveredTons: 25.1, contractPricePerBu: 4.35, correctionSlope: 0.25, ...extra })
+  // before: 56 + 0.25 / (0.298 - 0.155) = 57.75; now: 56 + 0.25 x 14.3
+  assert.equal(M.money(run().correctedBushelWeight), 59.58)
+  assert.equal(run({ testedMoisture: 15.5 }).correctedBushelWeight, 56, 'at 15.5% nothing is corrected')
+  assert.equal(M.money(run({ testedMoisture: 35, correctionSlope: 0.5 }).correctedBushelWeight), 65.75)
+  assert.equal(M.money(run({ testedMoisture: 12, correctionSlope: 0.25 }).correctedBushelWeight), 55.13, 'drier than 15.5% lowers it')
+  assert.equal(run({ testedMoisture: 0 }).correctedBushelWeight, 56, 'a blank moisture leaves the weight as tested')
+  // pay does not move with the slope or the tested weight
+  const base = run()
+  for (const other of [run({ correctionSlope: 0 }), run({ correctionSlope: 5 }), run({ testedBushelWeight: 40 })]) {
+    assert.equal(other.netPayout, base.netPayout)
+    assert.equal(other.grossPayout, base.grossPayout)
+    assert.equal(other.correctedBushels, base.correctedBushels)
+  }
+  assert.equal(run({ testedBushelWeight: 40 }).bushelWeightPass, false, 'it only drives the 54 lb flag')
+  // the walkthrough shows the same math
+  const trace = T.traceHmcLoad({ load: SPLIT_LOAD(), contracts: [SPLIT_CONTRACT()], growers: [], settings: normalSettings(math), asOf: '2026-11-25', ...math })
+  const step = trace.steps.find((row) => row.id === 'bushelWeight')
+  assert.match(step.formula, /Slope × \(Moisture % − 15\.5\)/)
+  assert.equal(M.money(step.result), 59.58)
+  assert.equal(step.ok, true)
+  assert.match(step.note, /does not change pay/)
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+})
+
 test('rule 4: saved loads that now read differently are flagged, each with a one-click fix', async () => {
   const math = await hmcMath()
   const loads = [

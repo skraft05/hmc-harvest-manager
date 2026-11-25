@@ -96,7 +96,20 @@ function hmcRulePercentCell(cell) {
   return n
 }
 
-const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell]
+/**
+ * Corrected bushel weight: Tested BW + Slope x (moisture % - 15.5). Moisture is the
+ * fraction the app carries (35% = 0.35). A blank moisture leaves the weight as tested.
+ * Display and the 54 lb flag only; it is never used in pay.
+ */
+function hmcRuleCorrectedBushelWeight(testedBushelWeight, moisture, slope) {
+  const weight = Number(testedBushelWeight) || 0
+  const fraction = Number(moisture)
+  if (!Number.isFinite(fraction) || fraction === 0) return weight
+  const points = Math.round((fraction * 100 - 15.5) * 1e6) / 1e6
+  return weight + (Number.isFinite(Number(slope)) ? Number(slope) : 0) * points
+}
+
+const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight]
 
 module.exports = {
   hmcRuleEntryFraction,
@@ -106,5 +119,6 @@ module.exports = {
   hmcRulePadDock,
   hmcRulePullOut,
   hmcRulePercentCell,
+  hmcRuleCorrectedBushelWeight,
   SHARED_FUNCTIONS,
 }
