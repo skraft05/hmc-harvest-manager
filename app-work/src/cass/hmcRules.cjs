@@ -12,6 +12,9 @@
  *  2. A pad dock per-ton rate charges rate × that load's tons.
  *  3. A fee saved on the load is charged when the current rate is $0.
  *  4. Moisture and foreign material are percents exactly as typed.
+ *  5. A landowner split is a percent of each payout (net after CCA and fees),
+ *     per contract with the grower's setting as the default; the landowner is
+ *     rounded to the cent and the grower gets the remainder.
  */
 
 'use strict'
@@ -147,7 +150,74 @@ function hmcRuleCorrectedBushelWeight(testedBushelWeight, moisture, slope) {
   return weight + (Number.isFinite(Number(slope)) ? Number(slope) : 0) * points
 }
 
-const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock]
+/** Round to the cent. Keeps the sign, so a negative net stays negative. */
+function hmcRuleCents(value) {
+  const cents = Math.round((Number(value) || 0) * 100) / 100
+  return cents === 0 ? 0 : cents
+}
+
+/**
+ * The landowner split that applies to a contract. The contract decides when it
+ * says so; otherwise the grower's setting is the default, including the
+ * grower's percent. One landowner payee per contract: the contract's payee, else
+ * the grower's, else the first field that names a landowner.
+ */
+function hmcRuleLandowner(contract, grower) {
+  const c = contract || {}
+  const g = grower || {}
+  const flag = c.landownerSplit === true || c.landownerSplit === false ? c.landownerSplit : null
+  const on = flag === null ? Boolean(g.landownerSplit) : flag
+  const own = c.landownerSplitPercent
+  const hasOwn = own !== null && own !== undefined && own !== '' && Number.isFinite(Number(own))
+  const raw = hasOwn ? Number(own) : Number(g.landownerSplitPercent) || 0
+  const percent = Math.min(100, Math.max(0, raw))
+  const fields = Array.isArray(c.fields) ? c.fields : []
+  const pick = (key) => {
+    const fromField = fields.find((field) => field && String(field[key] || '').trim())
+    return String(c[key] || g[key] || (fromField && fromField[key]) || '').trim()
+  }
+  return {
+    on,
+    percent,
+    percentMissing: on && !(percent > 0),
+    outOfRange: on && (raw < 0 || raw > 100),
+    percentInherited: !hasOwn,
+    flagInherited: flag === null,
+    name: pick('landownerName') || 'Landowner',
+    hasName: Boolean(pick('landownerName')),
+    phone: pick('landownerPhone'),
+    address: pick('landownerAddress'),
+  }
+}
+
+/**
+ * Split one payout. The landowner is the percent of the amount, to the cent, and
+ * the grower is the remainder, so the two checks equal the payout exactly. With
+ * no split, or no percent, the grower is paid all of it.
+ */
+function hmcRuleSplit(amount, owner) {
+  const total = hmcRuleCents(amount)
+  const percent = owner && owner.on ? Number(owner.percent) || 0 : 0
+  const landowner = hmcRuleCents((total * percent) / 100)
+  return { amount: total, landowner, grower: hmcRuleCents(total - landowner), percent, percentMissing: Boolean(owner && owner.on && !(percent > 0)) }
+}
+
+/**
+ * Round each payout to the cent and let the last one take the remainder, so the
+ * rows add up to the cent-rounded total of the unrounded rows.
+ */
+function hmcRuleReconcile(amounts) {
+  const list = Array.isArray(amounts) ? amounts : []
+  const rounded = list.map((value) => hmcRuleCents(value))
+  if (rounded.length > 1) {
+    const total = hmcRuleCents(list.reduce((sum, value) => sum + (Number(value) || 0), 0))
+    const before = rounded.slice(0, -1).reduce((sum, value) => sum + value, 0)
+    rounded[rounded.length - 1] = hmcRuleCents(total - before)
+  }
+  return rounded
+}
+
+const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
 
 module.exports = {
   hmcRuleEntryFraction,
@@ -160,5 +230,9 @@ module.exports = {
   hmcRuleCorrectedBushelWeight,
   hmcRuleContractProblems,
   hmcRuleLoadBlock,
+  hmcRuleCents,
+  hmcRuleLandowner,
+  hmcRuleSplit,
+  hmcRuleReconcile,
   SHARED_FUNCTIONS,
 }

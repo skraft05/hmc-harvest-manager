@@ -546,9 +546,12 @@ export function payoutCalendarSheet({ commodity, calendar }) {
   const body = (calendar?.rows || [])
     .map((row) => {
       const main = `<tr><td>${esc(row.growerName)}</td>${dates.map((date) => cell(row.cells, date.key)).join('')}<td class="n"><strong>${usd(row.total)}</strong></td></tr>`
-      const owner = row.landowner
-        ? `<tr><td>Landowner split — ${esc(row.landowner.name)}${row.landowner.percent ? ` (${row.landowner.percent}%)` : ''}</td>${dates.map((date) => cell(row.landowner.cells, date.key)).join('')}<td class="n">${usd(row.landowner.total)}</td></tr>`
-        : ''
+      const owner = (row.landowners?.length ? row.landowners : row.landowner ? [row.landowner] : [])
+        .map(
+          (item) =>
+            `<tr><td>Landowner check — ${esc(item.name)}${item.contractName && row.landowners?.length > 1 ? ` · ${esc(item.contractName)}` : ''}${item.percent ? ` — ${item.percent}%` : item.percentMissing ? ' — percent not set (grower is paid 100%)' : ''}</td>${dates.map((date) => cell(item.cells, date.key)).join('')}<td class="n">${usd(item.total)}</td></tr>`,
+        )
+        .join('')
       const lien = row.lien
         ? `<tr><td>Lien holder — ${esc(row.lien.name)} (on the grower check)</td>${dates.map((date) => cell(row.lien.cells, date.key)).join('')}<td class="n">${usd(row.lien.total)}</td></tr>`
         : ''

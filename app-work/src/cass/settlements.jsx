@@ -274,18 +274,19 @@ function PayoutCalendar({ commodity }) {
                     ))}
                     <td>{fmtMoney(row.total)}</td>
                   </tr>
-                  {row.landowner ? (
-                    <tr>
+                  {(row.landowners?.length ? row.landowners : row.landowner ? [row.landowner] : []).map((owner) => (
+                    <tr key={`${row.growerId}-owner-${owner.contractId || owner.name}`}>
                       <td>
-                        Landowner split — {row.landowner.name}
-                        {row.landowner.percent ? ` (${row.landowner.percent}%)` : row.landowner.percentMissing ? ' (percent not set on the contract)' : ''}
+                        Landowner check — {owner.name}
+                        {owner.contractName && row.landowners?.length > 1 ? ` · ${owner.contractName}` : ''}
+                        {owner.percent ? ` — ${owner.percent}%` : owner.percentMissing ? ' — percent not set (grower is paid 100%)' : ''}
                       </td>
                       {calendar.dates.map((date) => (
-                        <td key={date.key}>{fmtMoney(row.landowner.cells[date.key] || 0)}</td>
+                        <td key={date.key}>{fmtMoney(owner.cells[date.key] || 0)}</td>
                       ))}
-                      <td>{fmtMoney(row.landowner.total)}</td>
+                      <td>{fmtMoney(owner.total)}</td>
                     </tr>
-                  ) : null}
+                  ))}
                   {row.lien ? (
                     <tr>
                       <td>Lien holder — {row.lien.name} (on the grower check)</td>
