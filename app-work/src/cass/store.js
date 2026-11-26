@@ -1,5 +1,6 @@
 import M from './cassMath.cjs'
 import { R } from './react.js'
+import { normalizeHistory } from './importUndo.cjs'
 import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
 
 const { F } = M
@@ -30,6 +31,7 @@ export function blankState() {
     choppers: [],
     packers: [],
     contracts: [],
+    importHistory: {},
     harvests,
     sales: [],
     profileDismissals: [],
@@ -82,6 +84,7 @@ function load() {
   next.homeLocation = normalizeHome(saved.homeLocation)
   next.profileDismissals = Array.isArray(saved.profileDismissals) ? saved.profileDismissals : []
   next.profileFocus = null
+  next.importHistory = normalizeHistory(saved.importHistory, saved.contracts)
   next.seededDemo = !!saved.seededDemo
   next.exampleTrucksApplied = !!saved.exampleTrucksApplied
   return next

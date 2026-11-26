@@ -54,7 +54,7 @@ const KEYS = {
     pgcil: [],
   },
   cass: {
-    season: ['harvests', 'contracts', 'sales', 'fields', 'profileDismissals'],
+    season: ['harvests', 'contracts', 'sales', 'fields', 'profileDismissals', 'importHistory'],
     cpht: ['choppers', 'packers', 'pileScales'],
     pgcil: ['programs', 'pricing', 'parts'],
   },
@@ -218,6 +218,7 @@ function planClear({ modules, options, hmc, cass, blankCass }) {
       fields: [],
       profileDismissals: [],
       profileFocus: null,
+      importHistory: {},
     }
     if (opts.cpht) Object.assign(patch, { choppers: [], packers: [], pileScales: [] })
     if (opts.pgcil) Object.assign(patch, { programs: {}, pricing: blank.pricing, parts: blank.parts })
@@ -273,7 +274,7 @@ function planRestore({ archive, selection, blankCass }) {
       for (const id of Object.keys(harvests)) {
         harvests[id] = { ...harvests[id], ...clone((data.cass.harvests || {})[id] || {}) }
       }
-      Object.assign(patch, pick(data.cass, ['contracts', 'sales', 'fields', 'profileDismissals']), { harvests })
+      Object.assign(patch, pick(data.cass, ['contracts', 'sales', 'fields', 'profileDismissals', 'importHistory']), { harvests })
     }
     if (wantCpht && parts.cpht.cass) Object.assign(patch, pick(data.cass, KEYS.cass.cpht))
     if (wantPgcil && parts.pgcil.cass) Object.assign(patch, pick(data.cass, KEYS.cass.pgcil))
