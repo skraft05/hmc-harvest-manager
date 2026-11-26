@@ -20,8 +20,9 @@ let main = fs.readFileSync(mainPath, 'utf8')
 
 const changes = []
 
-function once(label, text, from, to, file) {
-  if (text.includes(to)) {
+// `done` is text that shows the change is in even after a later patch script rewrote it.
+function once(label, text, from, to, file, done) {
+  if (text.includes(to) || (done && text.includes(done))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -53,6 +54,7 @@ main = once(
   'children:`Contract $/bu`}),(0,X.jsx)(`div`,{className:`value`,children:q(ee)})',
   'children:`Contract $/bu`}),(0,X.jsx)(`div`,{className:`value`,children:q(B?.tranches?.length?G.blendedPricePerBu:ee)})',
   mainName,
+  ':q(B?.tranches?.length?G.blendedPricePerBu:ee)})',
 )
 
 main = once(

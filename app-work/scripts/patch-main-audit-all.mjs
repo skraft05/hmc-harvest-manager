@@ -26,7 +26,7 @@ once('route', /e===`auditall`/, /e===`audit`\?\(0,X\.jsx\)\(\w+,\{\}\):null,/, '
 
 // The Load audit row calls calculateLoad({ testedBushelWeight, ... }) and prices on tranches[0].
 const calc = code.match(/(\w+)\(\{testedBushelWeight:n\.testedBushelWeight,testedMoisture:n\.testedMoisture/)?.[1]
-const price = code.match(/\?(\w+)\(i\.tranches\[0\]\):0,c=/)?.[1]
+const price = code.match(/\?(\w+)\(i\.tranches\[0\]\):0,c0?=/)?.[1]
 if (!calc || !price) throw new Error('could not find the Load audit HMC math in the main bundle')
 once('HMC math', /window\.HmcCass\.install\(\{[^}]*calculateLoad:/, /(window\.HmcCass\.install\(\{[^}]*)\}\)/, `$1,calculateLoad:${calc},tranchePrice:${price}})`)
 

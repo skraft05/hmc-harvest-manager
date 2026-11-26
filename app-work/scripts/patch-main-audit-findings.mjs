@@ -31,8 +31,9 @@ let chunk = fs.readFileSync(chunkPath, 'utf8')
 
 const changes = []
 
-function once(label, text, from, to, file) {
-  if (text.includes(to)) {
+// `done` is text that shows the change is in even after a later patch script rewrote it.
+function once(label, text, from, to, file, done) {
+  if (text.includes(to) || (done && text.includes(done))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -70,7 +71,7 @@ function share(name, alias) {
 }
 
 const mainEdits = []
-const edit = (label, from, to) => mainEdits.push([label, from, to])
+const edit = (label, from, to, done) => mainEdits.push([label, from, to, done])
 
 /* ----------------------- rule 1: corrected bushel weight ---------------------- */
 
@@ -90,6 +91,7 @@ chunk = once(
   'let e=n.filter(e=>e.growerId===c.id&&(!e.contractId||e.contractId===t.id))',
   'let e=n.filter(e=>e.growerId===c.id&&e.contractId===t.id)',
   chunkName,
+  'n.filter(e=>e.growerId===c.id&&e.contractId===t.id)',
 )
 
 edit(
@@ -101,6 +103,7 @@ edit(
   'Load audit: unpriced result',
   'tranches:i?.tranches,moistureBands:a}),l=Jr(n),u=Yr(n);return{load:n,growerName:r?.name??`Unknown grower`,contractName:i?.name??`—`,fieldLabel:qr(n,t),price:c.blendedPricePerBu,result:c,',
   'tranches:i?.tranches,moistureBands:a}),c=i?c0:{...c0,grossPayout:0,netPayout:0,premiumPerLoad:0,coloradoCornAssessment:0,blendedPricePerBu:0,tranchePayouts:[]},l=Jr(n),u=Yr(n);return{load:n,unpriced:!i,growerName:r?.name??`Unknown grower`,contractName:i?.name??(n.contractId?`Missing contract`:`No contract`),fieldLabel:qr(n,t),price:c.blendedPricePerBu,result:c,',
+  'tranches:i?.tranches,moistureBands:a}),c=i?c0:{...c0,grossPayout:0,netPayout:0,premiumPerLoad:0,coloradoCornAssessment:0,blendedPricePerBu:0,tranchePayouts:[]},',
 )
 edit(
   'Load audit: UNPRICED in the price and net cells',
@@ -136,6 +139,7 @@ edit(
   'HMC entry table: UNPRICED cells',
   '(0,X.jsx)(`td`,{children:q(r)}),(0,X.jsx)(`td`,{children:q(i.coloradoCornAssessment)}),(0,X.jsx)(`td`,{children:q(i.netPayout)})]},e.id)',
   '(0,X.jsx)(`td`,{children:n?q(i.blendedPricePerBu):(0,X.jsx)(`span`,{className:`badge warn`,children:`UNPRICED`})}),(0,X.jsx)(`td`,{children:n?q(i.coloradoCornAssessment):`—`}),(0,X.jsx)(`td`,{children:n?q(i.netPayout):`—`})]},e.id)',
+  '?q(i.blendedPricePerBu):(0,X.jsx)(`span`,{className:`badge warn`,children:`UNPRICED`})}),(0,X.jsx)(`td`,{children:n',
 )
 
 /* ------------------- rule 3: options must total exactly 100% ------------------- */
@@ -155,7 +159,7 @@ edit(
 
 /* ------------------------------------ write ----------------------------------- */
 
-for (const [label, from, to] of mainEdits) main = once(label, main, from, to, mainName)
+for (const [label, from, to, done] of mainEdits) main = once(label, main, from, to, mainName, done)
 fs.writeFileSync(chunkPath, chunk)
 fs.writeFileSync(mainPath, main)
 console.log(changes.join('\n'))
