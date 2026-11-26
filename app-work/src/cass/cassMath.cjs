@@ -92,11 +92,18 @@ function alfalfaCutting(assigned, contract) {
 function growerRate(contract, pricing, cutting) {
   if (cutting) {
     const row = forms.cuttingRecord(contract?.cuttings?.[cutting])
-    if (num(row.price) > 0) return num(row.price)
-    if (num(pricing.cuttings?.[cutting]) > 0) return num(pricing.cuttings[cutting])
+    if (num(row.price) > 0) return { rate: num(row.price), source: 'contract_cutting' }
+    if (num(pricing.cuttings?.[cutting]) > 0) return { rate: num(pricing.cuttings[cutting]), source: 'pricing_cutting' }
   }
-  if (contract && num(contract.pricePerPayTon) > 0) return num(contract.pricePerPayTon)
-  return num(pricing.growerPerPayTon)
+  if (contract && num(contract.pricePerPayTon) > 0) return { rate: num(contract.pricePerPayTon), source: 'contract' }
+  return { rate: num(pricing.growerPerPayTon), source: 'pricing' }
+}
+
+/** Optional step recorder for Audit all. Set only while presentHarvest runs with ctx.trace. */
+let tracer = null
+
+function note(ticket, key, data) {
+  if (tracer) tracer(String(ticket || ''), key, data)
 }
 
 function acreBasis(cutting, field, contract, customer) {
@@ -350,6 +357,17 @@ function matchedLoads(harvest) {
  * @param {object[]} [ctx.truckingCompanies]
  */
 function presentHarvest(ctx) {
+  if (typeof ctx?.trace !== 'function') return presentHarvestLines(ctx)
+  const previous = tracer
+  tracer = ctx.trace
+  try {
+    return presentHarvestLines(ctx)
+  } finally {
+    tracer = previous
+  }
+}
+
+function presentHarvestLines(ctx) {
   const commodity = ctx.commodity
   const pricing = normalizePricing(commodity, ctx.pricing)
   const harvest = ctx.harvest || {}
@@ -402,8 +420,11 @@ function presentHarvest(ctx) {
       : contractFor(line, ctx.contracts, ctx.growers, commodity)
     const cutting = commodity === 'alfalfa_silage' ? alfalfaCutting(assigned, contract) : ''
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
-    let price = commodity === 'alfalfa_silage' ? growerRate(contract, pricing, cutting) : contract && num(contract.pricePerPayTon) > 0 ? num(contract.pricePerPayTon) : pricing.growerPerPayTon
-    if (price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage') price += 0.5
+    const rated = growerRate(contract, pricing, cutting)
+    let price = rated.rate
+    const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? 0.5 : 0
+    price += infoPremium
+    note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
     const growerGross = line.payTons != null && price > 0 ? money(line.payTons * price) : null
     const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing) : 0
     const growerAmount = growerGross == null ? null : money(growerGross - deduct)
@@ -418,24 +439,42 @@ function presentHarvest(ctx) {
       merging: commodity === 'alfalfa_silage' ? card.merging : { basis: 'adjusted_ton', rate: 0 },
     }
     const ownedChop = inhouse && rateCard.chopping?.costMode === 'owned'
-    const costs = F.calculateSilagePgcil(
-      {
-        adjustedTons: line.payTons || 0,
-        straightTons: line.wetTons || 0,
-        acres: shares.get(line.ticketNumber) || 0,
-        miles: mileage.miles || 0,
-      },
-      {
-        ...program,
-        chopping: ownedChop ? { basis: 'adjusted_ton', rate: 0 } : { basis: rateCard.chopping?.basis || 'adjusted_ton', rate: num(rateCard.chopping?.rate) },
-        swathing: rateCard.swathing,
-        merging: rateCard.merging,
-        supportVehicles: card.own ? { rate: 0 } : program.supportVehicles,
-      },
-    )
+    const metrics = {
+      adjustedTons: line.payTons || 0,
+      straightTons: line.wetTons || 0,
+      acres: shares.get(line.ticketNumber) || 0,
+      miles: mileage.miles || 0,
+    }
+    const used = {
+      ...program,
+      chopping: ownedChop ? { basis: 'adjusted_ton', rate: 0 } : { basis: rateCard.chopping?.basis || 'adjusted_ton', rate: num(rateCard.chopping?.rate) },
+      swathing: rateCard.swathing,
+      merging: rateCard.merging,
+      supportVehicles: card.own ? { rate: 0 } : program.supportVehicles,
+    }
+    const costs = F.calculateSilagePgcil(metrics, used)
     const supportConfig = card.own ? card.support : inhouse ? program.supportVehiclesInhouse || {} : null
     const supportInhouse = inhouse && supportConfig && supportConfig.costMode !== 'owned' ? money((line.payTons || 0) * num(supportConfig.rate)) : 0
     const customSupport = !inhouse && card.own ? money(num(card.support?.rate)) : 0
+    if (tracer) {
+      note(line.ticketNumber, 'pgcil', {
+        metrics,
+        chopping: used.chopping,
+        swathing: used.swathing,
+        merging: used.merging,
+        supportVehicles: used.supportVehicles,
+        trucking: { ...program.trucking },
+        fuelSurcharge: { ...program.fuelSurcharge },
+        extras: (program.extras || []).map((row) => ({ ...row })),
+        ownedChop,
+        ownRates: card.own,
+        inhouse,
+        supportRate: supportInhouse ? num(supportConfig.rate) : 0,
+        supportInhouse,
+        customSupport,
+        costs: { ...costs, extras: (costs.extras || []).map((row) => ({ ...row })) },
+      })
+    }
     if (supportInhouse) {
       costs.supportVehiclesInhouse = supportInhouse
       costs.supportVehicles = money(num(costs.supportVehicles) + supportInhouse)
@@ -505,6 +544,7 @@ function spreadOwnedCost(lines, predicate, config, field, also) {
   group.forEach((line, index) => {
     const share = tons > 0 ? cost * (num(line.payTons) / tons) : cost / group.length
     const amount = index === group.length - 1 ? money(cost - running) : money(share)
+    note(line.ticketNumber, 'ownedSpread', { field, cost, config: F.normalizeOwnedCost(config), groupPayTons: tons, groupLoads: group.length, last: index === group.length - 1, running, amount, before: num(line.pgcil[field]) })
     if (index !== group.length - 1) running += amount
     line.pgcil[field] = money(num(line.pgcil[field]) + amount)
     if (also) line.pgcil[also] = money(num(line.pgcil[also]) + amount)
@@ -538,15 +578,18 @@ function spreadAcreCharge(lines, fields, rate, read, write) {
     groups.get(key).push(line)
   }
   for (const group of groups.values()) {
-    const target = money(acreTargetFor(group, fields) * num(rate))
+    const acres = acreTargetFor(group, fields)
+    const target = money(acres * num(rate))
     const tons = group.reduce((sum, line) => sum + num(line.payTons), 0)
     let running = 0
     group.forEach((line, index) => {
       const share = tons > 0 ? target * (num(line.payTons) / tons) : group.length ? target / group.length : 0
       const current = read(line)
-      const amount = index === group.length - 1 ? money(target - running) : money(share)
-      if (index !== group.length - 1) running += amount
-      write(line, amount, money(amount - current))
+      const last = index === group.length - 1
+      const info = { acres, rate: num(rate), target, groupPayTons: tons, groupLoads: group.length, last, running, before: current }
+      const amount = last ? money(target - running) : money(share)
+      if (!last) running += amount
+      write(line, amount, money(amount - current), info)
     })
   }
 }
@@ -628,7 +671,8 @@ function spreadAcreCharges(lines, fields, program) {
         fields,
         bucket.rate,
         (line) => line.pgcil[key] || 0,
-        (line, amount, delta) => {
+        (line, amount, delta, info) => {
+          note(line.ticketNumber, 'acreSpread', { key, amount, ...info })
           line.pgcil[key] = amount
           line.pgcil.total = money(line.pgcil.total + delta)
         },
@@ -642,7 +686,8 @@ function spreadAcreCharges(lines, fields, program) {
       fields,
       extra.rate,
       (line) => line.pgcil.extras?.find((row) => row.id === extra.id)?.amount || 0,
-      (line, amount, delta) => {
+      (line, amount, delta, info) => {
+        note(line.ticketNumber, 'acreSpread', { key: 'extra', extraId: extra.id, name: extra.name || 'Other', amount, ...info })
         const row = line.pgcil.extras?.find((item) => item.id === extra.id)
         if (row) row.amount = amount
         line.pgcil.other = money((line.pgcil.other || 0) + delta)
@@ -2216,6 +2261,7 @@ module.exports = {
   summarize,
   commodityStatement,
   hmcCommodityStatement,
+  hmcBandPayout,
   combineCommodityStatements,
   groupBy,
   truckKey,
