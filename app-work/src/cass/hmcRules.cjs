@@ -17,6 +17,8 @@
  *     rounded to the cent and the grower gets the remainder.
  *  6. A basis alone is never a price. A load on a contract with no CME price
  *     (cleared, $0 or unset) is UNPRICED: no dollars, and out of every total.
+ *  7. Delivered tons over 60 on one load were typed in pounds: 1,000 to
+ *     120,000 is divided by 2,000 and the pounds are kept on the load.
  */
 
 'use strict'
@@ -257,9 +259,50 @@ function hmcRuleReconcile(amounts) {
   return rounded
 }
 
-const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
+/**
+ * Delivered tons on one load, as typed or imported. No truck on the road
+ * carries more than 60 tons (120,000 lb) of corn, so anything over 60 was
+ * typed in pounds. 1,000 to 120,000 is read as pounds and divided by 2,000.
+ * Between 60 and 1,000, or over 120,000, it is neither tons nor pounds of one
+ * load (a missed decimal point, two loads, kilograms) and is left for a person.
+ */
+function hmcRuleTons(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 60) return { tons: n, fromLb: 0, bad: false }
+  if (n >= 1000 && n <= 120000) return { tons: Math.round((n / 2000) * 1000) / 1000, fromLb: n, bad: false }
+  return { tons: n, fromLb: 0, bad: true }
+}
+
+/** What happened to a delivered tons entry, in words, or '' when it was taken as tons. */
+function hmcRuleTonsNote(value) {
+  const t = hmcRuleTons(value)
+  const n = (x) => Number(x).toLocaleString('en-US', { maximumFractionDigits: 3 })
+  if (t.fromLb) return `${n(t.fromLb)} is more than one truck can carry in tons, so it was read as pounds: ${n(t.fromLb)} lb ÷ 2,000 = ${n(t.tons)} tons.`
+  if (t.bad) return `${n(value)} tons is more than one truck load (60 tons)${Number(value) > 120000 ? ' even as pounds' : ' and too small to be pounds'}. Check the number.`
+  return ''
+}
+
+/**
+ * A load, or a change to a load, with its delivered tons converted from pounds
+ * when needed. tonsConvertedFromLb keeps what was entered; it is dropped when
+ * the tons are later changed to a different number.
+ */
+function hmcRuleTonsPatch(current, patch) {
+  if (!patch || !('deliveredTons' in patch)) return patch
+  const t = hmcRuleTons(patch.deliveredTons)
+  if (t.fromLb) return { ...patch, deliveredTons: t.tons, tonsConvertedFromLb: t.fromLb }
+  if (current && current.tonsConvertedFromLb && !('tonsConvertedFromLb' in patch) && Number(current.deliveredTons) !== Number(patch.deliveredTons)) {
+    return { ...patch, tonsConvertedFromLb: undefined }
+  }
+  return patch
+}
+
+const SHARED_FUNCTIONS = [hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
 
 module.exports = {
+  hmcRuleTons,
+  hmcRuleTonsNote,
+  hmcRuleTonsPatch,
   hmcRuleEntryFraction,
   hmcRuleTranchePrice,
   hmcRuleTranchePriced,

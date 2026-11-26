@@ -295,9 +295,10 @@ test('HMC scale import handles plain Net/Gross and Quantity+Units headers withou
   const factory = new Function(
     '_S',
     'LS',
+    '__hrTonsPatch',
     `${slice}; return { VS, HS };`,
   )
-  const { VS, HS } = factory(XLSX.read, XLSX.utils)
+  const { VS, HS } = factory(XLSX.read, XLSX.utils, require('../src/cass/hmcRules.cjs').hmcRuleTonsPatch)
 
   const map = VS(['Ticket Number', 'Product', 'Gross', 'Tare', 'Net', 'Quantity', 'Units', 'Date'])
   assert.equal(map.ticket, 0)
@@ -347,7 +348,7 @@ test('HMC scale import finds the ticket column by name, whatever the column orde
   const XLSX = require('xlsx')
   const main = loadMainBundle()
   const slice = main.slice(main.indexOf('function RS('), main.indexOf('function US('))
-  const { VS, HS } = new Function('_S', 'LS', `${slice}; return { VS, HS };`)(XLSX.read, XLSX.utils)
+  const { VS, HS } = new Function('_S', 'LS', '__hrTonsPatch', `${slice}; return { VS, HS };`)(XLSX.read, XLSX.utils, require('../src/cass/hmcRules.cjs').hmcRuleTonsPatch)
 
   assert.equal(VS(['Ticket Time', 'Ticket Number', 'Product', 'Net']).ticket, 1)
   assert.equal(VS(['Ticket Number', 'Ticket Time', 'Product', 'Net']).ticket, 0)
@@ -379,4 +380,27 @@ test('HMC Harvest and Growers UI fixes are active in main bundle', () => {
   assert.match(main, /accept:`\.docx,\.pdf,.*application\/pdf/)
   assert.match(main, /_hmcScope=/)
   assert.match(main, /G\.blendedPricePerBu/)
+})
+
+test('HMC scale import reads pounds in a tons column as pounds and marks the row', async () => {
+  const XLSX = require('xlsx')
+  const main = loadMainBundle()
+  const slice = main.slice(main.indexOf('function RS('), main.indexOf('function US('))
+  const { HS } = new Function('_S', 'LS', '__hrTonsPatch', `${slice}; return { VS, HS };`)(XLSX.read, XLSX.utils, require('../src/cass/hmcRules.cjs').hmcRuleTonsPatch)
+  const ws = XLSX.utils.json_to_sheet([
+    { 'Ticket Number': '33066', Product: 'HMC', Quantity: 55000, Units: 'TON' },
+    { 'Ticket Number': '33067', Product: 'HMC', Quantity: 26.95, Units: 'TON' },
+    { 'Ticket Number': '33068', Product: 'HMC', Quantity: 250, Units: 'TON' },
+  ])
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'Tickets')
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
+  const res = await HS({ arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) })
+  assert.deepEqual(res.hmcRows.map((row) => [row.ticketNumber, row.deliveredTons, row.tonsConvertedFromLb]), [
+    ['33066', 27.5, 55000],
+    ['33067', 26.95, undefined],
+    ['33068', 250, undefined],
+  ])
+  assert.ok(main.includes('so read as pounds and divided by 2,000 (marked below)'))
+  assert.ok(main.includes('tonsConvertedFromLb:e.tonsConvertedFromLb})))'), 'Apply hands the pounds to the store')
 })
