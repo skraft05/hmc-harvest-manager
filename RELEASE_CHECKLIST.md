@@ -13,11 +13,34 @@ Open **Terminal** and paste this one line, then press Return:
 f=$(mktemp) && { gh api -H 'Accept: application/vnd.github.raw' 'repos/skraft05/hmc-harvest-manager/contents/scripts/release-mac.sh?ref=main' 2>/dev/null || curl -fsSL -H "Authorization: Bearer $(tr -d '[:space:]' < "$HOME/Library/Application Support/hmc-harvest-manager/github-token.txt")" -H 'Accept: application/vnd.github.raw' 'https://api.github.com/repos/skraft05/hmc-harvest-manager/contents/scripts/release-mac.sh?ref=main'; } > "$f" && bash "$f"
 ```
 
-Add `--dry-run` (print the steps only) or `--no-publish` (build, do not publish) by changing the last part to
-`bash "$f" --dry-run`. If `gh` is missing or not logged in, the script builds the zip, then opens GitHub's new-release
+Add `--dry-run` (print the steps only), `--no-publish` (build, do not publish) or `--no-cleanup` (see below) by
+changing the last part to `bash "$f" --dry-run`. If `gh` is missing or not logged in, the script builds the zip, then opens GitHub's new-release
 page and shows the zip in Finder with the exact tag and title to use. The manual steps below still work.
 
 Use this every time you ship a fix while the GitHub repo is **private**.
+
+### Automatic cleanup of older copies
+
+After the release is published (and only then, so a failed run never deletes your last working copy), the script
+keeps just the current build on this Mac:
+
+- Removes unzipped `HMC_Harvest_Manager_Desktop` folders from **earlier** builds, in `~/Downloads` and in
+  `~/hmc-harvest-manager-release/release-*/`. A folder that contains `.xlsx` files is kept.
+- In `/Applications`, any `HMC Harvest Manager*.app` older than the new build (version read from its Info.plist, not
+  its name) is replaced by the new build under the same name; extra older copies are removed. If the app is running,
+  nothing in `/Applications` is changed and the script says so: quit the app and run the script again.
+- Keeps the newest release zip in `~/hmc-harvest-manager-release` as a backup. Zips, `.xlsx` files,
+  `~/Library/Application Support` (your HMC data and token) and everything else are never touched.
+- Each removal is printed. With `--no-publish`, `--no-cleanup`, or a publish that finished by hand, nothing is removed.
+
+| Flag | What it does |
+| --- | --- |
+| `--dry-run` | Print every step, including what the cleanup *would* remove, and change nothing |
+| `--no-cleanup` | Publish as usual, but leave all older copies alone |
+| `--no-publish` | Build and check the zip only; no publish and no cleanup |
+
+Tip: run `bash "$f" --dry-run` first to preview the removals. (The one-paste line runs the script from GitHub
+`main`, so this only applies once the change is merged.)
 
 ## Before you start
 - [ ] App runs and the bug/feature is verified on this Mac
