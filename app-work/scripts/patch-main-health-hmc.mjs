@@ -63,6 +63,7 @@ main = once(
   'function VS(e){let t={};return e.forEach((e,n)=>{let r=RS(e).toLowerCase();r&&(/ticket|ticket\\s*#|ticket\\s*no|ticket\\s*number/.test(r)?t.ticket=n:/commodity|product|crop|material|item|description/.test(r)?t.commodity=n:/^tons$|net\\s*tons|delivered\\s*tons|tonnage/.test(r)?t.tons=n:/net\\s*(wt|weight|lbs|pounds)|netlbs/.test(r)?t.netLbs=n:/gross/.test(r)&&/lb|pound|wt|weight/.test(r)?t.grossLbs=n:/tare/.test(r)?t.tareLbs=n:/^date$|ticket\\s*date|weigh\\s*date/.test(r)&&(t.date=n))}),t}',
   'function VS(e){let t={};return e.forEach((e,n)=>{let r=RS(e).toLowerCase();r&&(/ticket|ticket\\s*#|ticket\\s*no|ticket\\s*number/.test(r)?t.ticket=n:/commodity|product|crop|material|item|description/.test(r)?t.commodity=n:/^tons$|net\\s*tons|delivered\\s*tons|tonnage/.test(r)?t.tons=n:/^net$|net\\s*(wt|weight|lbs|pounds)|netlbs/.test(r)?t.netLbs=n:/^gross$/.test(r)||/gross/.test(r)&&/lb|pound|wt|weight/.test(r)?t.grossLbs=n:/tare/.test(r)?t.tareLbs=n:/^qty$|^quantity$/.test(r)?t.quantity=n:/^unit$|^units$/.test(r)?t.units=n:/^date$|ticket\\s*date|weigh\\s*date/.test(r)&&(t.date=n))}),t}',
   mainName,
+  '/^qty$|^quantity$/.test(r)?t.quantity=n:/^unit$|^units$/.test(r)',
 )
 
 main = once(

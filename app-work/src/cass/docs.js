@@ -10,7 +10,8 @@ function esc(value) {
 
 function usd(value) {
   if (value == null || !Number.isFinite(Number(value))) return '—'
-  return Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+  const n = Number(value)
+  return (Math.abs(n) < 0.005 ? 0 : n).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
 }
 
 function tons(value, digits = 2) {
@@ -244,7 +245,8 @@ function totalsRow(label, lines, kind) {
 
 function usd4(value) {
   if (value == null || !Number.isFinite(Number(value))) return '—'
-  return Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 })
+  const n = Number(value)
+  return (Math.abs(n) < 0.00005 ? 0 : n).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 })
 }
 
 /**

@@ -1473,3 +1473,40 @@ test('no CME price: the patch script is safe to run again and changes nothing th
   assert.equal(fs.readFileSync(main, 'utf8'), before)
   assert.equal(fs.readFileSync(chunk, 'utf8'), chunkBefore)
 })
+
+test('every patch script runs again on the shipped bundle without an error or a change', () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const { execFileSync } = require('node:child_process')
+  const root = path.join(__dirname, '..')
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'hmc-patch-'))
+  try {
+    for (const dir of ['dist', 'scripts', 'src']) fs.cpSync(path.join(root, dir), path.join(copy, dir), { recursive: true })
+    const assets = path.join(copy, 'dist/assets')
+    const snapshot = () => fs.readdirSync(assets).map((name) => fs.readFileSync(path.join(assets, name), 'utf8')).join('\0')
+    const before = snapshot()
+    const scripts = fs.readdirSync(path.join(copy, 'scripts')).filter((name) => /^patch-main-.*\.mjs$/.test(name))
+    assert.ok(scripts.length >= 10)
+    for (const name of scripts) {
+      const out = execFileSync(process.execPath, [path.join(copy, 'scripts', name)], { cwd: copy, encoding: 'utf8' })
+      assert.ok(!/^patched/m.test(out), `${name} changed the shipped bundle:\n${out}`)
+    }
+    assert.equal(snapshot(), before)
+  } finally {
+    fs.rmSync(copy, { recursive: true, force: true })
+  }
+})
+
+test('money that rounds to zero prints $0.00, never -$0.00, and an unpriced contract row has -0 CCA', async () => {
+  const math = await hmcMath()
+  const mod = await import(pathToFileURL(path.join(__dirname, '../dist/assets', math.mainSource.match(/from"\.\/(jsx-runtime-[\w-]+\.js)"/)[1])).href)
+  const imports = math.mainSource.match(/import\{([^}]*)\}from"\.\/jsx-runtime/)[1]
+  const money = mod[imports.split(',').map((pair) => pair.trim().split(' as ')).find(([, as]) => as === 'q')[0]]
+  assert.equal(money(-0), '$0.00')
+  assert.equal(money(-0.004), '$0.00')
+  assert.equal(money(-0.005), '-$0.01')
+  assert.equal(money(-60.49), '-$60.49')
+  const rows = math.dairyRows([{ id: 'g1', name: 'G' }], [hmcContract({ tranches: [{ option: 'opt2_dec_2026', cmePrice: 0, basis: 0.25, percentOfTons: 1, payoutDueDate: '2026-12-10' }] })], [hmcLoad()], normalSettings(math))
+  assert.ok(Object.is(rows[0].cca, -0), 'the row value itself is -0')
+  assert.equal(money(rows[0].cca), '$0.00')
+})
