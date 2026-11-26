@@ -47,6 +47,8 @@ async function hmcMath() {
     portal: mod[exported('An')],
     progressEmail: mod[exported('dn')],
     loadSheets: mod.hmcShared_hrSheets,
+    loadSplit: mod.hmcShared_hrSplit,
+    landownerOf: mod.hmcShared_hrOwner,
     loadFee: mod.hmcShared_hrFee,
     mainSource: main,
     chunkSource,
@@ -924,11 +926,11 @@ test('everywhere (a,b): Settlements totals match Dairy Analytics, fees included,
   const from = source.indexOf('function P(e){let t=k.find(t=>t.id===e.contractId)??null')
   const to = source.indexOf(',U=z.length||1', from)
   assert.ok(from > 0 && to > from, 'the Settlements math is in the shipped bundle')
-  const run = new Function('k', 'L', 'm', 'M', 'A', '__fe', '__hrFee', `${source.slice(from, to)};return{V,te,R,ee,z}`)
+  const run = new Function('k', 'L', 'm', 'M', 'A', '__fe', '__hrFee', 'O', '__hrSplit', `${source.slice(from, to)};return{V,te,R,ee,z,__sm}`)
   const contract = SPLIT_CONTRACT()
   const loads = seasonLoads()
   const expected = totalsFor(math, contract, loads)
-  const settle = (all, fees = {}) => run([contract], math.calculateLoad, undefined, 0, all, fees, math.loadFee)
+  const settle = (all, fees = {}, selected = null) => run([contract], math.calculateLoad, undefined, 0, all, fees, math.loadFee, selected, math.loadSplit)
   const clean = settle(loads)
   assert.equal(M.money(clean.V.gross), M.money(expected.gross))
   assert.equal(M.money(clean.V.net), 6947.96)
@@ -1074,4 +1076,204 @@ test('everywhere (b): the progress sheet, its email and the portal all end on th
   assert.equal(portal.loads[0].padDockFee, 36.75, 'and its load rows')
   // no fee settings given: the saved fee is charged, not nothing
   assert.ok(sheetText(math.progressSheet(grower, [contract], loads, '2026-10-01', company, {})).includes(usd(M.money(expected.net - 25))))
+})
+
+/* ---------------------------------- landowner split ---------------------------------- */
+
+const SPLIT_DATES = () => {
+  const contract = SPLIT_CONTRACT()
+  contract.tranches[1].payoutDueDate = '2027-01-10'
+  return contract
+}
+const landownerGrower = (extra = {}) => ({ ...grower, landownerSplit: true, landownerSplitPercent: 25, landownerName: 'Owner Ranch', ...extra })
+const checks = (text, label) => [...text.matchAll(new RegExp(`${label}\\s+\\$([\\d,]+\\.\\d\\d)`, 'g'))].map((found) => Number(found[1].replace(/,/g, '')))
+const landownerChecks = (text) => [...text.matchAll(/Landowner Check — [^$]*?\$([\d,]+\.\d\d)/g)].map((found) => Number(found[1].replace(/,/g, '')))
+
+test('landowner: the rules split a payout to the cent, the grower gets the remainder, and a contract beats the grower', async () => {
+  const R = require('../src/cass/hmcRules.cjs')
+  const owner = R.hmcRuleLandowner({}, { landownerSplit: true, landownerSplitPercent: 25, landownerName: 'Owner Ranch' })
+  assert.deepEqual([owner.on, owner.percent, owner.name, owner.percentInherited, owner.flagInherited], [true, 25, 'Owner Ranch', true, true])
+  const split = R.hmcRuleSplit(6922.96, owner)
+  assert.deepEqual([split.landowner, split.grower], [1730.74, 5192.22])
+  assert.equal(R.hmcRuleSplit(0.01, owner).landowner, 0)
+  for (const amount of [0.07, 1234.565, 4101.01, 99.99, 3988.105]) {
+    const part = R.hmcRuleSplit(amount, R.hmcRuleLandowner({ landownerSplitPercent: 33.3 }, { landownerSplit: true }))
+    assert.equal(Math.round((part.landowner + part.grower) * 100), Math.round(R.hmcRuleCents(amount) * 100), `${amount} splits with nothing lost`)
+  }
+  assert.equal(R.hmcRuleLandowner({ landownerSplitPercent: 40 }, { landownerSplit: true, landownerSplitPercent: 25 }).percent, 40, 'the contract percent wins')
+  assert.equal(R.hmcRuleLandowner({ landownerSplitPercent: null }, { landownerSplit: true, landownerSplitPercent: 25 }).percent, 25, 'blank means the grower percent')
+  assert.equal(R.hmcRuleLandowner({ landownerSplitPercent: '' }, { landownerSplit: true, landownerSplitPercent: 25 }).percent, 25)
+  assert.equal(R.hmcRuleLandowner({ landownerSplit: false }, { landownerSplit: true, landownerSplitPercent: 25 }).on, false, 'No on the contract beats the grower Yes')
+  assert.equal(R.hmcRuleLandowner({ landownerSplit: true, landownerSplitPercent: 10 }, { landownerSplit: false }).on, true, 'Yes on the contract beats the grower No')
+  assert.equal(R.hmcRuleLandowner({ landownerName: 'Contract Payee' }, { landownerSplit: true, landownerName: 'Grower Payee' }).name, 'Contract Payee')
+  assert.equal(R.hmcRuleLandowner({ fields: [{ landownerName: 'Field Owner' }] }, { landownerSplit: true }).name, 'Field Owner')
+  assert.equal(R.hmcRuleLandowner({}, { landownerSplit: true }).name, 'Landowner')
+  const missing = R.hmcRuleLandowner({}, { landownerSplit: true })
+  assert.equal(missing.percentMissing, true)
+  assert.deepEqual(R.hmcRuleSplit(500, missing), { amount: 500, landowner: 0, grower: 500, percent: 0, percentMissing: true }, 'no percent pays the grower 100%')
+  assert.equal(R.hmcRuleSplit(500, R.hmcRuleLandowner({}, {})).landowner, 0, 'no split, no landowner check')
+  assert.deepEqual(R.hmcRuleReconcile([0.005, 0.005, 0.005]), [0.01, 0.01, 0], 'rows add up to the rounded total')
+})
+
+test('landowner: the settlement sheet pays the grower direct, adds a landowner check per option, and the two equal the Dairy Analytics net', async () => {
+  const math = await hmcMath()
+  const contract = SPLIT_DATES()
+  const loads = seasonLoads()
+  const g = landownerGrower()
+  const rows = math.dairyRows([{ id: 'g1', name: 'G' }], [contract], loads, normalSettings(math))
+  const dairyNet = M.money(rows.reduce((sum, row) => sum + row.netAfterExtraFees, 0))
+  assert.equal(dairyNet, 6922.96)
+  const text = sheetText(math.settlementSheet(g, [contract], loads, { company, fees: {} }))
+  const growerChecks = directPayments(text)
+  const ownerChecks = landownerChecks(text)
+  assert.equal(growerChecks.length, 2)
+  assert.equal(ownerChecks.length, 2)
+  const before = directPayments(sheetText(math.settlementSheet(grower, [contract], loads, { company, fees: {} })))
+  assert.equal(M.money(before[0] + before[1]), dairyNet)
+  before.forEach((amount, index) => {
+    assert.equal(ownerChecks[index], M.money(amount * 0.25), `option ${index + 1}: the landowner check is 25% of the option payment`)
+    assert.equal(M.money(growerChecks[index] + ownerChecks[index]), amount, `option ${index + 1}: the two checks equal the option payment`)
+  })
+  assert.equal(M.money(growerChecks[0] + growerChecks[1] + ownerChecks[0] + ownerChecks[1]), dairyNet, 'grower plus landowner checks equal the Dairy Analytics net to the cent')
+  assert.match(text, /Landowner Check — Owner Ranch — 25%/)
+  assert.match(text, /Contract 1 Payout\s+Yes — 25%/)
+  assert.match(text, /Landowner Checks — Owner Ranch\s+\$[\d,.]+\s+Grower Checks\s+\$[\d,.]+/)
+  assert.equal(checks(text, 'Landowner Checks — Owner Ranch')[0], M.money(ownerChecks[0] + ownerChecks[1]))
+  assert.equal(checks(text, 'Grower Checks')[0], M.money(growerChecks[0] + growerChecks[1]))
+  assert.deepEqual(before, [3973.1, 2949.86], 'sample season option payments with no split')
+  assert.deepEqual(growerChecks, [2979.82, 2212.39], 'sample season, grower direct payments')
+  assert.deepEqual(ownerChecks, [993.28, 737.47], 'sample season, landowner checks at 25%')
+  assert.equal(M.money(ownerChecks[0] + ownerChecks[1]), 1730.75, 'sample season, landowner total (each payout is split on its own, so one cent over 25% of the net)')
+  assert.equal(M.money(growerChecks[0] + growerChecks[1]), 5192.21, 'sample season, grower total')
+})
+
+test('landowner: a single-option contract and a contract that overrides the grower percent', async () => {
+  const math = await hmcMath()
+  const loads = seasonLoads()
+  const single = hmcContract()
+  const net = totalsFor(math, single, loads).net - 25
+  const text = sheetText(math.settlementSheet(landownerGrower(), [single], loads, { company, fees: {} }))
+  assert.deepEqual(landownerChecks(text), [M.money(net * 0.25)])
+  assert.deepEqual(directPayments(text), [M.money(net - M.money(net * 0.25))])
+  const over = sheetText(math.settlementSheet(landownerGrower(), [{ ...single, landownerSplitPercent: 40, landownerName: 'Contract Payee' }], loads, { company, fees: {} }))
+  assert.deepEqual(landownerChecks(over), [M.money(net * 0.4)], 'the contract percent beats the grower percent')
+  assert.match(over, /Landowner Check — Contract Payee — 40%/)
+  const off = sheetText(math.settlementSheet(landownerGrower(), [{ ...single, landownerSplit: false }], loads, { company, fees: {} }))
+  assert.equal(landownerChecks(off).length, 0, 'No on the contract means no landowner check')
+  assert.deepEqual(directPayments(off), [M.money(net)])
+  assert.match(off, /Payout Split\s+No/)
+  const none = sheetText(math.settlementSheet(grower, [single], loads, { company, fees: {} }))
+  assert.equal(landownerChecks(none).length, 0, 'a grower with no split is unchanged')
+  assert.deepEqual(directPayments(none), [M.money(net)])
+})
+
+test('landowner: Yes with no percent says "percent not set", pays the grower 100%, and Audit all flags it', async () => {
+  const math = await hmcMath()
+  const loads = seasonLoads()
+  const contract = hmcContract()
+  const net = M.money(totalsFor(math, contract, loads).net - 25)
+  const g = landownerGrower({ landownerSplitPercent: 0 })
+  const text = sheetText(math.settlementSheet(g, [contract], loads, { company, fees: {} }))
+  assert.match(text, /Payout Split\s+Yes — percent not set/)
+  assert.match(text, /Landowner Check — Owner Ranch — percent not set\s+\$0\.00/)
+  assert.deepEqual(directPayments(text), [net], 'the grower is paid 100%')
+  const summary = math.loadSplit(g, [contract], loads, {})
+  assert.equal(summary.missing, true)
+  assert.match(summary.lines[0], /no percent is set/)
+  const report = auditAll(cleanInput(math, { growers: [g], hmc: { loads, contracts: [contract], settings: normalSettings(math) } }))
+  const finding = report.findings.find((row) => row.title === 'Landowner split has no percent')
+  assert.ok(finding, 'Audit all raises it')
+  assert.equal(finding.severity, 'warn')
+  assert.match(finding.message, /pay the grower 100%/)
+  assert.ok(!report.findings.some((row) => row.title === 'Landowner checks are calculated'))
+})
+
+test('landowner: Audit all lists the contracts that now show a landowner check and flags a bad percent or missing name', async () => {
+  const math = await hmcMath()
+  const loads = seasonLoads()
+  const contract = hmcContract()
+  const run = (g, c) => auditAll(cleanInput(math, { growers: [g], hmc: { loads, contracts: [c], settings: normalSettings(math) } }))
+  const info = run(landownerGrower(), contract).findings.find((row) => row.title === 'Landowner checks are calculated')
+  assert.ok(info)
+  assert.equal(info.severity, 'info')
+  assert.match(info.message, /Hoogland HMC 2026 \(Bernie Hoogland\): 25% to Owner Ranch \(percent from the grower\), 2 saved loads/)
+  assert.ok(!run(grower, contract).findings.some((row) => /Landowner/.test(row.title)), 'a grower with no split raises nothing')
+  assert.ok(!run(landownerGrower(), { ...contract, landownerSplit: false }).findings.some((row) => /Landowner/.test(row.title)), 'a contract that says No raises nothing')
+  assert.equal(run(landownerGrower(), { ...contract, landownerSplitPercent: 140 }).findings.find((row) => row.title === 'Landowner percent is outside 0 to 100').severity, 'error')
+  assert.ok(run(landownerGrower({ landownerName: '' }), contract).findings.some((row) => row.title === 'Landowner split has no landowner name'))
+})
+
+test('landowner: the CASS payout calendar and the HMC settlement sheet agree, date by date', async () => {
+  const math = await hmcMath()
+  const contract = SPLIT_DATES()
+  const loads = seasonLoads()
+  const g = landownerGrower({ lienHolder: 'Farm Credit' })
+  const calendar = M.payoutCalendar({ commodity: 'hmc', growers: [g], contracts: [contract], loads, settings: normalSettings(math) })
+  const row = calendar.rows[0]
+  const text = sheetText(math.settlementSheet(g, [contract], loads, { company, fees: {} }))
+  const growerChecks = directPayments(text)
+  const ownerChecks = landownerChecks(text)
+  const [first, second] = ['2026-12-10', '2027-01-10']
+  assert.equal(row.cells[first], growerChecks[0], 'grower check, first date')
+  assert.equal(row.cells[second], growerChecks[1], 'grower check, second date')
+  assert.equal(row.landowners[0].cells[first], ownerChecks[0], 'landowner check, first date')
+  assert.equal(row.landowners[0].cells[second], ownerChecks[1], 'landowner check, second date')
+  assert.equal(M.money(row.total + row.landowners[0].total), 6922.96, 'the calendar adds up to the Dairy Analytics net')
+  assert.equal(row.landowner.total, row.landowners[0].total, 'the combined landowner row matches the single payee')
+  assert.equal(row.lien.total, row.total, 'the lien holder stays on the grower share only')
+  assert.deepEqual([row.landowners[0].name, row.landowners[0].percent], ['Owner Ranch', 25])
+})
+
+test('landowner: the calendar splits each payee on its own contract, and a missing percent pays the grower 100%', async () => {
+  const math = await hmcMath()
+  const a = { ...hmcContract({ id: 'h1', name: 'Home farm', landownerSplitPercent: 40, landownerName: 'Home Owner' }) }
+  const b = { ...hmcContract({ id: 'h2', name: 'North farm', landownerSplit: false }) }
+  const loads = [hmcLoad({ id: 'a1', contractId: 'h1' }), hmcLoad({ id: 'b1', contractId: 'h2', ticketNumber: '2' })]
+  const calendar = M.payoutCalendar({ commodity: 'hmc', growers: [landownerGrower()], contracts: [a, b], loads, settings: normalSettings(math) })
+  const row = calendar.rows[0]
+  assert.equal(row.landowners.length, 1, 'only the contract with a split has a landowner row')
+  assert.equal(row.landowners[0].percent, 40)
+  assert.equal(row.landowners[0].name, 'Home Owner')
+  const none = M.payoutCalendar({ commodity: 'hmc', growers: [landownerGrower({ landownerSplitPercent: 0 })], contracts: [a.landownerSplitPercent ? { ...a, landownerSplitPercent: null } : a], loads: [loads[0]], settings: normalSettings(math) }).rows[0]
+  assert.equal(none.landowners[0].percentMissing, true)
+  assert.equal(none.landowners[0].total, 0)
+  assert.ok(none.total > 0, 'the grower keeps it all')
+})
+
+test('landowner: the portal, progress sheet and progress email show the landowner row and amount like the settlement sheet', async () => {
+  const math = await hmcMath()
+  const contract = SPLIT_DATES()
+  const loads = seasonLoads()
+  const g = landownerGrower()
+  const snapshot = math.portal.buildGrowerSnapshot(g, [contract], loads, company, undefined, {}, {})
+  const portalText = sheetText(snapshot.settlementHtml)
+  const sheetChecks = landownerChecks(sheetText(math.settlementSheet(g, [contract], loads, { company, fees: {} })))
+  assert.deepEqual(landownerChecks(portalText), sheetChecks, 'the portal copy matches the sheet')
+  assert.deepEqual(landownerChecks(sheetText(snapshot.progressHtml)).length > 0, true, 'the portal progress sheet shows the landowner row')
+  const progress = sheetText(math.progressSheet(g, [contract], loads, '2026-10-01', company, {}))
+  assert.match(progress, /Landowner Check — Owner Ranch — 25%/)
+  assert.match(progress, /Landowner check\s+Grower check/, 'the campaign totals have both columns')
+  const email = sheetText(math.progressEmail(g, [contract], loads, '2026-10-01', company, {}).html || '')
+  assert.match(email, /Landowner Check — Owner Ranch — 25%/)
+  const plain = sheetText(math.progressSheet(grower, [contract], loads, '2026-10-01', company, {}))
+  assert.ok(!/Landowner/.test(plain), 'no landowner text for a grower with no split')
+})
+
+test('landowner: Settlements shows the landowner checks, and a missing percent shows a warning', async () => {
+  const math = await hmcMath()
+  const contract = SPLIT_DATES()
+  const loads = seasonLoads()
+  const summary = math.loadSplit(landownerGrower(), [contract], loads, {})
+  assert.equal(summary.active, true)
+  assert.equal(summary.landownerTotal, 1730.75)
+  assert.equal(summary.growerTotal, 5192.21)
+  assert.equal(M.money(summary.landownerTotal + summary.growerTotal), 6922.96)
+  assert.deepEqual(summary.lines, ['Landowner check — Owner Ranch — 25%: $1,730.75 · grower check: $5,192.21'])
+  assert.equal(math.loadSplit(grower, [contract], loads, {}).active, false)
+  assert.equal(math.loadSplit(landownerGrower({ landownerSplitPercent: 0 }), [contract], loads, {}).missing, true)
+  assert.equal(math.loadSplit(landownerGrower(), [contract], [], {}).active, false, 'no loads, no landowner line')
+  const source = math.mainSource
+  assert.ok(source.includes('__sm=O?__hrSplit(O,k,z,__fe):null'), 'Settlements works the split out from the picked grower')
+  assert.ok(source.includes('Landowner percent of each payout (default for this grower'), 'the Growers screen has the percent')
+  assert.ok(source.includes('Landowner split — this contract'), 'the contract editor has the split, percent and payee')
 })
