@@ -20,8 +20,9 @@ let main = fs.readFileSync(mainPath, 'utf8')
 
 const changes = []
 
-function once(label, text, from, to, file) {
-  if (text.includes(to)) {
+// `done` is text that shows the change is in even after a later patch script rewrote it.
+function once(label, text, from, to, file, done) {
+  if (text.includes(to) || (done && text.includes(done))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -69,6 +70,7 @@ main = once(
   'e.length?(0,X.jsx)(`ul`,{className:`grower-list`,children:e.map(e=>(0,X.jsx)(`li`,{children:(0,X.jsxs)(`button`,{type:`button`,className:x?.id===e.id?`grower-row is-active`:`grower-row`,onClick:()=>b(e.id),children:[(0,X.jsx)(`strong`,{children:e.harvestYear}),(0,X.jsxs)(`span`,{className:`muted`,children:[e.growers.length,` growers · `,e.loads.length,` loads`]})]})},e.id))}):(0,X.jsx)(`div`,{className:`empty-state`,children:`No archives yet.`})',
   'e.length?(0,X.jsx)(`div`,{className:`list`,children:e.map(e=>(0,X.jsxs)(`button`,{type:`button`,className:x?.id===e.id?`list-item is-active`:`list-item`,onClick:()=>{b(e.id),m(``)},children:[(0,X.jsx)(`div`,{className:`list-title`,children:e.harvestYear}),(0,X.jsxs)(`div`,{className:`list-meta`,children:[e.growers.length,` growers · `,e.loads.length,` loads`]})]},e.id))}):(0,X.jsx)(`div`,{className:`empty-state`,children:`No archives yet.`})',
   mainName,
+  'className:x?.id===e.id?`list-item is-active`:`list-item`,onClick:()=>{b(e.id),m(``)},children:[(0,X.jsx)(`div`,{className:`list-title`,children:e.harvestYear})',
 )
 
 main = once(
@@ -77,6 +79,7 @@ main = once(
   '`Delete archive`})]}),(0,X.jsx)(`h3`,{className:`section-title`,style:{marginTop:24},children:`Growers in archive`})',
   '`Delete archive`})]}),p?(0,X.jsx)(`div`,{className:`banner ok`,style:{marginTop:12},children:p}):null,(0,X.jsx)(`h3`,{className:`section-title`,style:{marginTop:24},children:`Growers in archive`})',
   mainName,
+  '`Delete archive`})]}),p&&__arcAt===`detail`?(0,X.jsx)(`div`,{className:`banner ok`',
 )
 
 main = once(

@@ -502,7 +502,7 @@ test('finding 3: a load cannot be finalized unless the contract is complete and 
     const state = { contracts, loads }
     const set = (fn) => Object.assign(state, typeof fn === 'function' ? fn(state) : fn)
     const duplicate = (list, ticket, ignore) => list.find((load) => load.ticketNumber === ticket && load.id !== ignore)
-    const store = new Function('e', 'n', 'wt', '__hrBlock', `return {${addCode},${updateCode}}`)(set, () => state, duplicate, math.loadBlock)
+    const store = new Function('e', 'n', 'wt', '__hrBlock', '__hrTonsPatch', `return {${addCode},${updateCode}}`)(set, () => state, duplicate, math.loadBlock, require('../src/cass/hmcRules.cjs').hmcRuleTonsPatch)
     return { state, store }
   }
   const bad = contractWith([option({ percentOfTons: 0.6 }), option({ percentOfTons: 0.3 })])
@@ -1509,4 +1509,156 @@ test('money that rounds to zero prints $0.00, never -$0.00, and an unpriced cont
   const rows = math.dairyRows([{ id: 'g1', name: 'G' }], [hmcContract({ tranches: [{ option: 'opt2_dec_2026', cmePrice: 0, basis: 0.25, percentOfTons: 1, payoutDueDate: '2026-12-10' }] })], [hmcLoad()], normalSettings(math))
   assert.ok(Object.is(rows[0].cca, -0), 'the row value itself is -0')
   assert.equal(money(rows[0].cca), '$0.00')
+})
+
+/* --------------------- pounds typed as HMC delivered tons -------------------- */
+
+test('delivered tons over 60 are pounds: 1,000 to 120,000 lb becomes tons, anything else between is left for a person', () => {
+  const R = require('../src/cass/hmcRules.cjs')
+  assert.deepEqual(R.hmcRuleTons(24.5), { tons: 24.5, fromLb: 0, bad: false })
+  assert.deepEqual(R.hmcRuleTons(60), { tons: 60, fromLb: 0, bad: false }, '60 tons is still tons')
+  assert.deepEqual(R.hmcRuleTons(49000), { tons: 24.5, fromLb: 49000, bad: false })
+  assert.deepEqual(R.hmcRuleTons('55,000'.replace(',', '')), { tons: 27.5, fromLb: 55000, bad: false })
+  assert.deepEqual(R.hmcRuleTons(1000), { tons: 0.5, fromLb: 1000, bad: false })
+  assert.deepEqual(R.hmcRuleTons(120000), { tons: 60, fromLb: 120000, bad: false })
+  assert.equal(R.hmcRuleTons(61).bad, true, 'a missed decimal point is not pounds')
+  assert.equal(R.hmcRuleTons(245).bad, true)
+  assert.equal(R.hmcRuleTons(999).bad, true)
+  assert.equal(R.hmcRuleTons(120001).bad, true, 'more than one load even as pounds')
+  assert.equal(R.hmcRuleTons('').fromLb, 0)
+  assert.match(R.hmcRuleTonsNote(49000), /49,000 lb ÷ 2,000 = 24\.5 tons/)
+  assert.match(R.hmcRuleTonsNote(245), /245 tons is more than one truck load \(60 tons\) and too small to be pounds/)
+  assert.match(R.hmcRuleTonsNote(130000), /even as pounds/)
+  assert.equal(R.hmcRuleTonsNote(24.5), '')
+
+  assert.deepEqual(R.hmcRuleTonsPatch(null, { deliveredTons: 49000 }), { deliveredTons: 24.5, tonsConvertedFromLb: 49000 })
+  const converted = { deliveredTons: 24.5, tonsConvertedFromLb: 49000 }
+  assert.deepEqual(R.hmcRuleTonsPatch(converted, { deliveredTons: '24.5', notes: 'x' }), { deliveredTons: '24.5', notes: 'x' }, 'saving the same tons keeps the note')
+  assert.deepEqual(R.hmcRuleTonsPatch(converted, { deliveredTons: 25 }), { deliveredTons: 25, tonsConvertedFromLb: undefined }, 'new tons drop it')
+  assert.deepEqual(R.hmcRuleTonsPatch(converted, { padDockApplied: true }), { padDockApplied: true })
+})
+
+test('pounds typed as tons: the store converts them on add, edit, scale import and workbook load, in the shipped bundle', async () => {
+  const math = await hmcMath()
+  const R = require('../src/cass/hmcRules.cjs')
+  const src = math.mainSource
+  const slice = (start, end) => src.slice(src.indexOf(start), src.indexOf(end, src.indexOf(start)))
+  const code = [slice('addLoad:t=>{', ',updateLoad:'), slice('updateLoad:(t,r)=>{', ',removeLoad:'), slice('applyScaleTons:t=>{', ',replaceAll:'), slice('replaceAll:t=>{', ',clearAll:')].join(',')
+  const state = { contracts: [hmcContract()], loads: [], dairySettings: { fees: {} } }
+  const set = (fn) => Object.assign(state, typeof fn === 'function' ? fn(state) : fn)
+  const duplicate = (list, ticket, ignore) => list.find((load) => load.ticketNumber === ticket && load.id !== ignore)
+  const store = new Function('e', 'n', 'wt', '__hrBlock', '__hrTonsPatch', '__hrPad', '__hrPull', 'yn', `return {${code}}`)(set, () => state, duplicate, math.loadBlock, R.hmcRuleTonsPatch, math.padDock, math.pullOut, (c) => c)
+
+  assert.equal(store.addLoad(hmcLoad({ deliveredTons: 49000 })).ok, true)
+  assert.equal(state.loads[0].deliveredTons, 24.5)
+  assert.equal(state.loads[0].tonsConvertedFromLb, 49000)
+  assert.equal(store.updateLoad('l1', { deliveredTons: 24.5, notes: 'checked' }).ok, true)
+  assert.equal(state.loads[0].tonsConvertedFromLb, 49000, 'an edit that keeps the tons keeps the note')
+  store.updateLoad('l1', { deliveredTons: 51000 })
+  assert.equal(state.loads[0].deliveredTons, 25.5)
+  assert.equal(state.loads[0].tonsConvertedFromLb, 51000)
+  store.updateLoad('l1', { deliveredTons: 26 })
+  assert.equal(state.loads[0].tonsConvertedFromLb, undefined, 'typing real tons drops it')
+
+  assert.equal(store.applyScaleTons([{ ticketNumber: '33066', deliveredTons: 55000 }]), 1)
+  assert.equal(state.loads[0].deliveredTons, 27.5)
+  assert.equal(state.loads[0].tonsConvertedFromLb, 55000)
+  assert.equal(state.loads[0].tonsFromScale, true)
+  store.applyScaleTons([{ ticketNumber: '33066', deliveredTons: 24.1 }])
+  assert.equal(state.loads[0].tonsConvertedFromLb, undefined, 'a later scale file in tons clears it')
+
+  store.replaceAll({ growers: [], contracts: [hmcContract()], loads: [hmcLoad({ id: 'w1', ticketNumber: '40001', deliveredTons: 48000 })] })
+  assert.equal(state.loads[0].deliveredTons, 24)
+  assert.equal(state.loads[0].tonsConvertedFromLb, 48000)
+
+  assert.ok(src.includes('if(__tn.bad){w(__hrTonsNote(y.deliveredTons))'), 'HMC Harvest will not save a number that is neither tons nor pounds')
+  assert.ok(src.includes('tonsConvertedFromLb:__tn.fromLb||void 0'), 'and keeps the pounds on the load it saves')
+  assert.ok(src.includes('__tonsHint(y.deliveredTons)') && src.includes('__tonsHint(h.deliveredTons)'), 'both tons boxes show the conversion as you type')
+  assert.ok(src.includes('if(__tE.bad){v(__hrTonsNote(h.deliveredTons));return}'), 'the Load audit editor refuses it too')
+  assert.ok(src.includes('...__hrTonsPatch(null,{deliveredTons:n})'), 'season workbooks go through the rule')
+})
+
+test('pounds typed as tons: Audit all flags a converted load to check, and a load still carrying pounds as an error with a fix', async () => {
+  const math = await hmcMath()
+  const R = require('../src/cass/hmcRules.cjs')
+  const converted = hmcLoad({ id: 'c1', ticketNumber: '33070', deliveredTons: 24.5, tonsConvertedFromLb: 49000 })
+  const old = hmcLoad({ id: 'o1', ticketNumber: '33071', deliveredTons: 49000 })
+  const odd = hmcLoad({ id: 'x1', ticketNumber: '33072', deliveredTons: 245 })
+  const report = auditAll(cleanInput(math, { hmc: { loads: [converted, old, odd], contracts: [hmcContract()], settings: { fees: {}, ...hmcPgcil } } }))
+  const find = (title) => report.findings.filter((row) => row.title === title)
+  const conv = find('Delivered tons converted from pounds')
+  assert.equal(conv.length, 1)
+  assert.equal(conv[0].severity || conv[0].level, 'warn')
+  assert.match(conv[0].message, /33070.*49,000 lb ÷ 2,000 = 24\.5 tons/)
+  const pounds = find('Delivered tons look like pounds')
+  assert.equal(pounds.length, 1)
+  assert.equal(pounds[0].severity || pounds[0].level, 'error')
+  assert.match(pounds[0].message, /33071 has 49,000 delivered tons/)
+  assert.deepEqual(pounds[0].fix, { loadId: 'o1', field: 'deliveredTons', value: 49000, label: 'Convert to 24.5 tons' })
+  assert.deepEqual(R.hmcRuleTonsPatch(old, { [pounds[0].fix.field]: pounds[0].fix.value }), { deliveredTons: 24.5, tonsConvertedFromLb: 49000 }, 'the fix goes through the store rule')
+  const over = find('Delivered tons over one truck load')
+  assert.equal(over.length, 1)
+  assert.match(over[0].message, /33072.*too small to be pounds/)
+  assert.equal(over[0].fix, undefined)
+})
+
+/* ------------------------- unpriced Dairy Analytics rows ------------------------- */
+
+test('Dairy Analytics leaves the basis and finish $/ton blank on an unpriced row and changes no number or total', async () => {
+  const math = await hmcMath()
+  const settings = normalSettings(math)
+  const priced = hmcContract()
+  const unpriced = hmcContract({ id: 'h2', growerId: 'g2', name: 'Unpriced', tranches: [{ option: 'opt2_dec_2026', cmePrice: 0, basis: -0.25, percentOfTons: 1, payoutDueDate: '2026-12-10' }] })
+  const growers = [{ id: 'g1', name: 'Priced' }, { id: 'g2', name: 'Unpriced' }]
+  const loads = [hmcLoad(), hmcLoad({ id: 'l2', ticketNumber: '33067', growerId: 'g2', contractId: 'h2' })]
+  const rows = math.dairyRows(growers, [priced, unpriced], loads, settings)
+  const [p, u] = rows
+  assert.equal(p.unpriced, false)
+  assert.equal(u.unpriced, true)
+  assert.equal(u.basis, -0.25, 'the saved basis is still on the row')
+  assert.equal(u.netAfterExtraFees, 0)
+  const alone = math.dairyRows([growers[0]], [priced], [loads[0]], settings)
+  assert.deepEqual({ ...p }, { ...alone[0] }, 'the priced row is identical with or without the unpriced one')
+  const src = math.mainSource
+  assert.ok(src.includes('(0,X.jsx)(`td`,{children:e.unpriced?``:q(e.basis)})'), 'the table cell is blank')
+  for (const field of ['finishPerTon', 'finishPerTonAfterShrink', 'shrinkAddPerTon', 'finishPerTonAfterInterest']) {
+    assert.ok(src.includes(`(0,X.jsx)(\`td\`,{children:e.unpriced?\`\`:q(e.${field})})`), `table ${field}`)
+    assert.ok(src.includes(`e.unpriced?\`\`:q(e.${field})`), `sheet ${field}`)
+  }
+  assert.ok(src.includes('q(e.cmePrice),e.unpriced?``:q(e.basis),q(e.totalPerBu)'), 'the saved sheet is blank there too')
+  assert.ok(src.includes('(0,X.jsx)(`td`,{children:q(e.pgcilPerTon)})'), 'PGCIL $/t is the Pricing Rules rate and stays')
+})
+
+/* ------------------------------ Season Archive ------------------------------ */
+
+test('Season Archive snapshot saves under this calendar year once, and its message shows in one card', async () => {
+  const math = await hmcMath()
+  const src = math.mainSource
+  const from = src.indexOf('function w(){let __yr=')
+  assert.ok(from > 0)
+  const body = src.slice(from, src.indexOf('}function T(){', from) + 1)
+  assert.ok(!body.includes('_.trim()||'), 'the Harvest year box no longer picks the year')
+  const run = (archives, typed) => {
+    const saved = []
+    let message = ''
+    let selected = null
+    const nC = (e) => ({ id: `a${archives.length + saved.length + 1}`, harvestYear: e.harvestYear, label: e.label, archivedAt: '2026-11-26T10:00:00.000Z', dairySettings: e.dairySettings, growers: e.growers.map((g) => ({ ...g })), contracts: e.contracts.map((c) => ({ ...c })), loads: e.loads.map((l) => ({ ...l })) })
+    const w = new Function('e', '_', 't', 'n', 'r', 'i', 'nC', 'a', 'b', 'm', `let __arcAt;${body};return w`)(archives, typed, { fees: {} }, [{ id: 'g1' }], [hmcContract()], [hmcLoad()], nC, (x) => saved.push(x), (id) => (selected = id), (text) => (message = text))
+    w()
+    return { saved, message, selected }
+  }
+  const year = String(new Date().getFullYear())
+  const first = run([], String(Number(year) - 1))
+  assert.equal(first.saved.length, 1)
+  assert.equal(first.saved[0].harvestYear, year)
+  assert.match(first.message, new RegExp(`Snapshotted live season as ${year} \\(1 growers, 1 loads\\)\\. The Harvest year box \\(${Number(year) - 1}\\) is only for workbook imports`))
+  const again = run(first.saved, '')
+  assert.equal(again.saved.length, 0, 'an identical snapshot of the same year is not saved twice')
+  assert.equal(again.selected, first.saved[0].id)
+  assert.match(again.message, new RegExp(`^Nothing new to save: the ${year} snapshot from `))
+  const changed = run([{ ...first.saved[0], loads: [] }], '')
+  assert.equal(changed.saved.length, 1, 'a changed season saves a new snapshot')
+  assert.ok(src.includes('p&&__arcAt!==`detail`?(0,X.jsx)(`div`,{className:`banner ok`'))
+  assert.ok(src.includes('p&&__arcAt===`detail`?(0,X.jsx)(`div`,{className:`banner ok`'))
+  assert.equal((src.match(/__arcAt=`detail`/g) || []).length, 2, 'recall and apply parameters answer in the archive card')
 })

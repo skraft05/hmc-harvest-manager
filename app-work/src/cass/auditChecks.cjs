@@ -301,6 +301,18 @@ function auditHmc(add, input, shared) {
       else if (grower.active === false) add('hmc', 'warn', 'Inactive grower has loads', `${where} belongs to ${grower.name}, who is marked inactive.`, { link: to })
     }
     if (!(num(load.deliveredTons) > 0)) add('hmc', 'error', 'Missing or zero tons', `${where} has no delivered tons.`, { link: to })
+    else if (num(load.tonsConvertedFromLb) > 0) {
+      add('hmc', 'warn', 'Delivered tons converted from pounds', `${where}: ${R.hmcRuleTonsNote(load.tonsConvertedFromLb)} Check it against the scale ticket.`, { link: to })
+    } else if (num(load.deliveredTons) > 60) {
+      const tons = R.hmcRuleTons(load.deliveredTons)
+      const entered = fixed(load.deliveredTons, 0)
+      if (tons.fromLb) {
+        add('hmc', 'error', 'Delivered tons look like pounds', `${where} has ${entered} delivered tons, more than one truck can carry. As pounds that is ${tons.tons} tons. The load still counts it as tons, so its pay is far too high.`, {
+          link: to,
+          fix: { loadId: load.id || '', field: 'deliveredTons', value: Number(load.deliveredTons), label: `Convert to ${tons.tons} tons` },
+        })
+      } else add('hmc', 'error', 'Delivered tons over one truck load', `${where}: ${R.hmcRuleTonsNote(load.deliveredTons)}`, { link: to })
+    }
     const moisture = T.asFraction(load.testedMoisture)
     const moistureEntry = Number(load.testedMoisture)
     if (!(moisture > 0)) add('hmc', 'error', 'No moisture', `${where} has no tested moisture, so corrected tons and the premium are wrong.`, { link: to })
