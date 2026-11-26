@@ -997,7 +997,7 @@ function statementFromParts(parts) {
 /**
  * High moisture corn statement using the same shrink, PGCIL, and interest
  * as Dairy Analytics. A load is priced on its contract. A load with no
- * contract is priced once, on that grower's first contract.
+ * contract, or on a contract with no CME price, is unpriced: it adds tons and no dollars.
  */
 function hmcCommodityStatement(input = {}) {
   const loads = input.loads || []
@@ -1016,7 +1016,7 @@ function hmcCommodityStatement(input = {}) {
   for (const load of loads) {
     const mine = contracts.filter((contract) => contract && contract.growerId && contract.growerId === load.growerId)
     const contract = mine.find((item) => item.id && item.id === load.contractId)
-    if (!contract) {
+    if (!contract || !R.hmcRuleContractPriced(contract)) {
       loose.push(load)
       continue
     }
@@ -1499,6 +1499,7 @@ function payoutCalendar(input = {}) {
       const payments = []
       const used = new Set()
       for (const contract of mine) {
+        if (!R.hmcRuleContractPriced(contract)) continue
         const priced = growerLoads.filter((load) => load.contractId === contract.id)
         if (!priced.length) continue
         priced.forEach((load) => used.add(load))

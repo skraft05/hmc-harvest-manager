@@ -15,6 +15,8 @@
  *  5. A landowner split is a percent of each payout (net after CCA and fees),
  *     per contract with the grower's setting as the default; the landowner is
  *     rounded to the cent and the grower gets the remainder.
+ *  6. A basis alone is never a price. A load on a contract with no CME price
+ *     (cleared, $0 or unset) is UNPRICED: no dollars, and out of every total.
  */
 
 'use strict'
@@ -28,6 +30,44 @@ function hmcRuleEntryFraction(value) {
 function hmcRuleTranchePrice(tranche) {
   if (tranche && tranche.option === 'opt7_set_offer') return Number(tranche.setPricePerBu) || 0
   return (Number(tranche && tranche.cmePrice) || 0) + (Number(tranche && tranche.basis) || 0)
+}
+
+/**
+ * A pricing option has a price only when its CME price (or, for a set offer,
+ * its set price) is above $0. A basis alone is never a price.
+ */
+function hmcRuleTranchePriced(tranche) {
+  if (!tranche) return false
+  const setOffer = tranche.option === 'opt7_set_offer'
+  return (setOffer ? Number(tranche.setPricePerBu) : Number(tranche.cmePrice)) > 0
+}
+
+/**
+ * A contract can price a load only when it has pricing options and every option
+ * that takes a share of tons has a price. Otherwise its loads are UNPRICED: paid
+ * nothing and left out of every payout total. A contract that is not there can
+ * not price a load either.
+ */
+function hmcRuleContractPriced(contract) {
+  if (!contract) return false
+  const list = Array.isArray(contract.tranches) ? contract.tranches.filter(Boolean) : []
+  const shared = list.filter((tranche) => (Number(tranche.percentOfTons) || 0) > 0)
+  if (!shared.length) return false
+  return shared.every((tranche) => hmcRuleTranchePriced(tranche))
+}
+
+/** A load result with its dollars taken out: what an unpriced load shows and totals. */
+function hmcRuleUnpriced(result) {
+  return Object.assign({}, result, {
+    grossPayout: 0,
+    netPayout: 0,
+    premiumPerLoad: 0,
+    coloradoCornAssessment: 0,
+    blendedPricePerBu: 0,
+    tranchePayouts: [],
+    payoutLabel: '—',
+    unpriced: true,
+  })
 }
 
 /**
@@ -217,11 +257,14 @@ function hmcRuleReconcile(amounts) {
   return rounded
 }
 
-const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
+const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
 
 module.exports = {
   hmcRuleEntryFraction,
   hmcRuleTranchePrice,
+  hmcRuleTranchePriced,
+  hmcRuleContractPriced,
+  hmcRuleUnpriced,
   hmcRuleBlend,
   hmcRuleMoney,
   hmcRulePadDock,
