@@ -1,11 +1,12 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { updateCass, newId, useCass, M } from './store.js'
+import { updateCass, flushCass, newId, useCass, M } from './store.js'
 import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
 import forms from './contractForms.cjs'
 import { FieldGround } from './fieldGround.jsx'
 import { parseContractText, fileToContract } from './contractImport.cjs'
 import { buildReview, applyReview, defaultPicks } from './importReview.cjs'
+import { makeEntry, lastImportOf, pushEntry, removeEntry, planUndo, resolveUndo } from './importUndo.cjs'
 
 const OPS = {
   corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. Information Premium CS Form adds $0.50/ton standing at 30% dry matter when returned by April 15th, 2026.',
@@ -388,8 +389,6 @@ function PricingSection({ commodity, contract, patch }) {
   )
 }
 
-const importUndo = new Map()
-
 function ReviewTable({ title, hint, rows, picks, setChecked }) {
   if (!rows.length) return null
   return (
@@ -413,6 +412,42 @@ function ReviewTable({ title, hint, rows, picks, setChecked }) {
           ))}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+function UndoConfirm({ undoing, setUndoing, onUndo }) {
+  const { plan, ticked, entry } = undoing
+  const untouched = Object.keys(plan.restore.grower).length + Object.keys(plan.restore.contract).length
+  return (
+    <div className="import-review-panel import-undo-confirm">
+      <h3 className="section-title">Some values were changed since the import</h3>
+      <p className="muted">
+        These were edited by hand after the import of {new Date(entry.at).toLocaleString()}, so they are not put back unless you tick them.
+        {untouched ? ` ${untouched} other value${untouched === 1 ? '' : 's'} not changed since the import will be put back.` : ''}
+      </p>
+      <table className="import-review">
+        <thead>
+          <tr><th>Field</th><th>Current value</th><th>Before the import</th><th>The import wrote</th><th>Restore the old value</th></tr>
+        </thead>
+        <tbody>
+          {plan.conflicts.map((row) => (
+            <tr key={row.id} className="is-different">
+              <td>{row.label}{row.scope === 'grower' ? <span className="import-tag">Grower</span> : null}</td>
+              <td>{row.current || <span className="muted">(blank)</span>}</td>
+              <td>{row.before || <span className="muted">(blank)</span>}</td>
+              <td>{row.wrote || <span className="muted">(blank)</span>}</td>
+              <td>
+                <input type="checkbox" aria-label={`Restore the old value of ${row.label}`} checked={Boolean(ticked[row.id])} onChange={(event) => setUndoing((current) => ({ ...current, ticked: { ...current.ticked, [row.id]: event.target.checked } }))} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" onClick={onUndo}>Undo selected</button>
+        <button type="button" className="btn btn-secondary" onClick={() => setUndoing(null)}>Cancel</button>
+      </div>
     </div>
   )
 }
@@ -465,7 +500,9 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   const [paste, setPaste] = R.useState('')
   const [picks, setPicks] = R.useState(null)
   const review = scan ? buildReview({ scan, grower, contract, commodity }) : null
-  const saved = importUndo.get(contract.id)
+  const history = (useCass().importHistory || {})[contract.id] || []
+  const saved = history[0] || null
+  const [undoing, setUndoing] = R.useState(null)
   async function readFile(file) {
     if (!file) return
     setReading(true)
@@ -501,18 +538,28 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
     if (!result.labels.length) return
     if (Object.keys(result.growerPatch).length) patchGrower(result.growerPatch)
     patch(result.contractPatch)
-    importUndo.set(contract.id, { ...result, at: new Date(), growerId: contract.growerId })
+    const entry = makeEntry(result, { contract, grower })
+    updateCass((draft) => { draft.importHistory = pushEntry(draft.importHistory, entry) })
+    flushCass()
     setScan(null)
     setPicks(null)
     setNote(`Applied ${result.labels.length} change${result.labels.length === 1 ? '' : 's'} from the contract.`)
   }
   function undo() {
-    const saved = importUndo.get(contract.id)
     if (!saved) return
-    if (Object.keys(saved.undo.grower).length) patchGrower(saved.undo.grower)
-    patch(saved.undo.contract)
-    importUndo.delete(contract.id)
-    setNote('Undid the import. The grower and contract are back to what they were before.')
+    const plan = planUndo(saved, { grower, contract })
+    if (plan.conflicts.length) setUndoing({ entry: saved, plan, ticked: {} })
+    else finishUndo(saved, plan, {})
+  }
+  function finishUndo(entry, plan, ticked) {
+    const { restore, kept } = resolveUndo(plan, ticked)
+    const rest = history.filter((item) => item.id !== entry.id)
+    if (Object.keys(restore.grower).length) patchGrower(restore.grower)
+    patch({ ...restore.contract, lastImport: lastImportOf(rest[0]) })
+    updateCass((draft) => { draft.importHistory = removeEntry(draft.importHistory, contract.id, entry.id) })
+    flushCass()
+    setUndoing(null)
+    setNote(kept.length ? `Undid the import. Left as they are now: ${kept.join(', ')}.` : 'Undid the import. The grower and contract are back to what they were before.')
   }
   return (
     <section className="panel panel-pad">
@@ -543,12 +590,14 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
       {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
       {saved ? (
         <div className="banner ok import-undo" style={{ marginTop: 12 }}>
-          Imported {saved.labels.length} change{saved.labels.length === 1 ? '' : 's'} on {saved.at.toLocaleString()}: {saved.labels.join(', ')}.{' '}
+          Imported {saved.labels.length} change{saved.labels.length === 1 ? '' : 's'} on {new Date(saved.at).toLocaleString()}: {saved.labels.join(', ')}.{' '}
           <button type="button" className="btn btn-secondary btn-sm" onClick={undo}>Undo this import</button>
+          {history.length > 1 ? <span className="muted"> {history.length - 1} earlier import{history.length === 2 ? '' : 's'} on record.</span> : null}
         </div>
       ) : contract.lastImport ? (
         <p className="muted" style={{ marginTop: 12 }}>This contract was last changed by an import on {new Date(contract.lastImport.at).toLocaleString()}.</p>
       ) : null}
+      {undoing ? <UndoConfirm undoing={undoing} setUndoing={setUndoing} onUndo={() => finishUndo(undoing.entry, undoing.plan, undoing.ticked)} /> : null}
       {review ? <ReviewPanel review={review} picks={picks} setChecked={setChecked} setPicks={setPicks} onApply={apply} onCancel={cancelReview} /> : null}
       {shots.length ? (
         <div className="scan-shots">
