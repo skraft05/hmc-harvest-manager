@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Harvest Day — HMC Harvest Manager</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,560;9..144,650&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./harvest-day.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="side-nav">
+        <div class="brand-block">
+          <p class="brand-name">Harvest Manager</p>
+          <p class="brand-sub">Kraft Family Dairies</p>
+        </div>
+        <p class="nav-current">Harvest Day</p>
+        <p class="nav-note">
+          Every load is paid from its lab-adjusted tons. A moisture cap is a
+          harvest stop, not a hold on the check. Drop a bad test and the other
+          samples cover those loads.
+        </p>
+      </aside>
+      <main class="main">
+        <header class="page-header">
+          <p class="page-kicker">Silage</p>
+          <h1 class="page-title">Harvest Day</h1>
+          <p class="page-lead" id="lead">
+            Scale loads stay on the check even when moisture is over the contract cap.
+          </p>
+        </header>
+
+        <section class="panel panel-pad">
+          <div class="field-grid cols-4">
+            <label class="field">
+              Crop
+              <select id="profile">
+                <option value="corn_silage">Corn silage — 30% DM, stop over 68%</option>
+                <option value="sorghum_silage">Sorghum silage — 30% DM, stop over 68%</option>
+                <option value="alfalfa_silage">Alfalfa haylage — dry tons, stop over 66.9%</option>
+                <option value="small_grains_silage">Small grains — dry tons, stop over 66.9%</option>
+              </select>
+            </label>
+            <label class="field">
+              Grower $ / pay ton
+              <input id="grower-rate" type="number" min="0" step="0.01" value="0" />
+            </label>
+            <label class="field">
+              Truck $ / pay ton
+              <input id="truck-rate" type="number" min="0" step="0.01" value="0" />
+            </label>
+            <label class="field">
+              Chopping $ / pay ton
+              <input id="chop-rate" type="number" min="0" step="0.01" value="0" />
+            </label>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary" id="reload" type="button">Reload scale and lab</button>
+            <button class="btn btn-secondary" id="clear-holds" type="button">Clear holds</button>
+            <p class="muted file-note" id="file-note"></p>
+          </div>
+        </section>
+
+        <section class="panel panel-pad pgcil-panel">
+          <div class="section-head">
+            <div>
+              <p class="page-kicker">Per commodity cost program</p>
+              <h2 class="section-title">P · C · T · C · I · L</h2>
+              <p class="muted">Packing, cover, inoculant, and labour use the same figuring as HMC. Saved plastics, oxygen barrier, and inoculant models can be picked on every commodity, including HMC. Add any other labour position on each commodity. Loader and mill operators stay on the HMC sheet.</p>
+            </div>
+            <label class="field metric-field">
+              Pricing
+              <select id="pgcil-commodity">
+                <option value="corn_silage">Corn silage</option>
+                <option value="sorghum_silage">Sorghum silage</option>
+                <option value="alfalfa_silage">Alfalfa haylage</option>
+                <option value="small_grains_silage">Small grains</option>
+                <option value="hmc">HMC</option>
+              </select>
+            </label>
+          </div>
+          <div id="pgcil-readout" class="readout"></div>
+          <div id="pgcil-settings"></div>
+          <p class="muted" id="pgcil-note">Pay tons, including loads over the moisture cap, run through every one of these costs. Acre chopping uses each field's size.</p>
+        </section>
+
+        <section class="panel panel-pad yard-panel" id="yards">
+          <div class="section-head">
+            <div>
+              <p class="page-kicker">Field to scale</p>
+              <h2 class="section-title">Loaded miles</h2>
+              <p class="muted">Mileage starts at the field entrance and follows the driving route to the scale at the pile being made. Each field picks its pile. A typed mileage is what gets paid for that field. Acre rates use the field size, split across its loads by pay tons.</p>
+            </div>
+          </div>
+          <h3 class="block-title">Pile scales</h3>
+          <div id="pile-list"></div>
+          <button class="btn btn-secondary" id="add-pile" type="button">Add pile scale</button>
+          <h3 class="block-title">Fields</h3>
+          <div id="field-list"></div>
+          <div class="btn-row">
+            <button class="btn btn-secondary" id="add-field" type="button">Add field</button>
+            <button class="btn btn-primary" id="route-all" type="button">Calculate routes</button>
+          </div>
+          <label class="field scouting-field">Scouting points for the year
+            <textarea id="scouting" rows="4" placeholder="field, acres, lat, lng, year"></textarea>
+          </label>
+          <button class="btn btn-secondary" id="import-scouting" type="button">Add scouting points</button>
+          <p class="muted" id="route-note"></p>
+        </section>
+
+        <section class="panel panel-pad">
+          <h2 class="section-title">Lab tests set aside</h2>
+          <p class="muted">Drop a test that is out of line. The other samples for that field are used on the loads.</p>
+          <div id="excluded-tests" class="excluded-list"></div>
+        </section>
+
+        <section class="results-strip" id="totals" aria-live="polite"></section>
+
+        <section class="panel panel-pad table-panel">
+          <div class="toolbar">
+            <div class="chips" id="filters" role="tablist">
+              <button class="chip is-active" type="button" data-filter="all">All</button>
+              <button class="chip" type="button" data-filter="refused">Over cap</button>
+              <button class="chip" type="button" data-filter="held">Held</button>
+              <button class="chip" type="button" data-filter="accepted">Paid</button>
+              <button class="chip" type="button" data-filter="unmatched">No sample</button>
+            </div>
+            <label class="field search-field">
+              Customer
+              <input id="search" type="search" placeholder="Filter by name" />
+            </label>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Ticket</th>
+                  <th>When</th>
+                  <th>Customer</th>
+                  <th>Wet tons</th>
+                  <th>Moisture</th>
+                  <th>Pay tons</th>
+                  <th>Miles</th>
+                  <th>Contract</th>
+                  <th>Hold grower</th>
+                  <th>Grower</th>
+                  <th>Truck</th>
+                  <th>Chopping</th>
+                  <th>PGCIL</th>
+                  <th>Sample</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <p class="empty-state" id="empty" hidden>No loads on this filter.</p>
+        </section>
+      </main>
+    </div>
+    <script src="./demo-lines.js"></script>
+    <script src="./figuring.cjs"></script>
+    <script src="./harvest-day.js"></script>
+  </body>
+</html>

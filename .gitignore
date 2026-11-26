@@ -1,0 +1,7 @@
+.DS_Store
+release-*/
+bin/
+node_modules/
+*.app
+github-token.txt
+app-work/vendor/

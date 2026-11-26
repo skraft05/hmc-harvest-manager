@@ -1,0 +1,46 @@
+{
+  "name": "hmc-harvest-manager",
+  "private": true,
+  "version": "1.20.65",
+  "description": "Kraft Family Dairies HMC Harvest Manager",
+  "author": "Stratton Roy Kraft",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "electron:dev": "npm run build && electron .",
+    "desktop:pack": "node scripts/pack-desktop.mjs",
+    "python:ensure": "node scripts/ensure-embedded-python.mjs",
+    "release:feed": "node scripts/write-update-feed.mjs"
+  },
+  "dependencies": {
+    "docx-preview": "^0.4.1",
+    "jpeg-js": "^0.4.4",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.0",
+    "pngjs": "^6.0.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "tesseract.js": "^7.0.0",
+    "xlsx": "^0.18.5",
+    "zustand": "^5.0.15"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.4.4",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^6.1.1",
+    "electron": "^37.2.0",
+    "jsdom": "^29.1.1",
+    "oxlint": "^1.81.0",
+    "typescript": "~6.0.2",
+    "vite": "^8.3.0",
+    "vitest": "^5.0.4"
+  }
+}

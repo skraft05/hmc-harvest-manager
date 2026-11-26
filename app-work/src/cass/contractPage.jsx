@@ -1,0 +1,686 @@
+import { h, Fragment, R } from './react.js'
+import { D } from './deps.js'
+import { updateCass, newId, useCass, M } from './store.js'
+import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
+import forms from './contractForms.cjs'
+import { FieldGround } from './fieldGround.jsx'
+import { parseContractText, fileToContract } from './contractImport.cjs'
+
+const OPS = {
+  corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. Information Premium CS Form adds $0.50/ton standing at 30% dry matter when returned by April 15th, 2026.',
+  sorghum_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest.',
+  alfalfa_silage: 'Haylage with a moisture content higher than 66.9% will be refused. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Pricing is based on dry hay delivered at 12 % moisture. Exhibit B is an example of the pricing formula only.',
+  small_grains_silage: 'Silage with a moisture content higher than 66.9% will be refused. Pricing is based on dry Cereal hay delivered at 12 % moisture. Base up to 80 miles from the KFD yard, then .15/ton/mile deduct to the grower. Final settlement will not be made before 30 days from the last day of harvest.',
+}
+
+function useContract(contract) {
+  const patch = (partial) => {
+    updateCass((draft) => {
+      const row = draft.contracts.find((item) => item.id === contract.id)
+      if (!row) return
+      Object.assign(row, partial)
+      row.payoutDueDate = forms.primaryDue(row, row.commodity)
+    })
+  }
+  const patchGrower = (partial) => {
+    const update = D.useStore.getState().updateGrower
+    if (update) update(contract.growerId, partial)
+  }
+  return [patch, patchGrower]
+}
+
+function PartySection({ grower, contract, patch, patchGrower }) {
+  const set = (key) => (value) => patchGrower({ [key]: value })
+  return (
+    <section className="panel panel-pad">
+      <h2 className="section-title">Exhibit A — party information</h2>
+      <p className="muted">Used on the Word contract and the settlement sheets. One grower record is shared by every commodity.</p>
+      <div className="field-grid cols-3">
+        <Text label="Grower name" value={grower.name} onChange={set('name')} />
+        <Text label="Contract date" type="date" value={contract.contractDate} onChange={(value) => patch({ contractDate: value })} />
+        <Text label="Grower contact" value={grower.contactName} onChange={set('contactName')} />
+        <Text label="Telephone number" value={grower.phone} onChange={set('phone')} />
+        <Text label="Email" value={grower.email} onChange={set('email')} />
+        <Text label="Grower address" value={grower.address} onChange={set('address')} />
+        <Text label="City / state / ZIP" value={grower.cityStateZip} onChange={set('cityStateZip')} />
+        <Text label="Lien holder / lender name" value={grower.lienHolder} onChange={set('lienHolder')} />
+        <Text label="Telephone number" value={grower.lienHolderPhone} onChange={set('lienHolderPhone')} />
+        <Text label="Lien holder / lender address" value={grower.lienHolderAddress} onChange={set('lienHolderAddress')} />
+      </div>
+      <label className="check-row" style={{ marginTop: 12 }}>
+        <input type="checkbox" checked={Boolean(grower.landownerSplit)} onChange={(event) => patchGrower({ landownerSplit: event.target.checked })} />
+        Landowner split — separate checks
+      </label>
+      {grower.landownerSplit ? (
+        <div className="field-grid cols-3" style={{ marginTop: 12 }}>
+          <Num label="Landowner percent of each payout" step="0.1" value={grower.landownerSplitPercent || 0} onChange={(value) => patchGrower({ landownerSplitPercent: value })} />
+        </div>
+      ) : null}
+      <div className="field-grid cols-3" style={{ marginTop: 12 }}>
+        <Text label="Landowner contact" value={grower.landownerName} onChange={set('landownerName')} />
+        <Text label="Telephone number" value={grower.landownerPhone} onChange={set('landownerPhone')} />
+        <Text label="Landowner address" value={grower.landownerAddress} onChange={set('landownerAddress')} />
+      </div>
+    </section>
+  )
+}
+
+function ExhibitSection({ commodity, contract, patch }) {
+  const cass = useCass()
+  const acresOnFields = forms.fieldAcres(contract)
+  const pricing = commodity === 'alfalfa_silage' ? M.normalizePricing(commodity, cass.pricing[commodity]) : null
+  const cuttings = forms.contractCuttings(contract)
+  function setCutting(id, partial) {
+    patch({ cuttings: { ...cuttings, [id]: { ...cuttings[id], ...partial } } })
+  }
+  return (
+    <section className="panel panel-pad">
+      <h2 className="section-title">Exhibit A — contracted acres</h2>
+      <div className="field-grid cols-3">
+        <Text label="Contract name" value={contract.name} onChange={(value) => patch({ name: value })} />
+        <Text label="Harvest year" value={contract.harvestYear} onChange={(value) => patch({ harvestYear: value })} />
+        <Num label="Number of acres contracted" step="0.1" value={contract.acres} onChange={(value) => patch({ acres: value })} />
+        <Num label="Number of tons contracted (estimate)" step="1" value={contract.contractedTons} onChange={(value) => patch({ contractedTons: value })} />
+        <Text label="Scale customer names" value={contract.scaleNames} onChange={(value) => patch({ scaleNames: value })} placeholder="Names as they print on the scale" />
+        {forms.isStanding(commodity) || commodity === 'alfalfa_silage' ? (
+          <Text label="Varieties planted" value={contract.varieties} onChange={(value) => patch({ varieties: value })} />
+        ) : null}
+        {forms.isHay(commodity) ? <Text label="Year planted" value={contract.yearPlanted} onChange={(value) => patch({ yearPlanted: value })} /> : null}
+        {commodity === 'small_grains_silage' ? (
+          <Fragment>
+            <Text label="Crop planted" value={contract.crop} onChange={(value) => patch({ crop: value })} placeholder="Triticale, Rye, or Wheat" />
+            <div className="field">
+              <label>Spring or fall planted</label>
+              <select value={contract.plantedSeason || ''} onChange={(event) => patch({ plantedSeason: event.target.value })}>
+                <option value="">—</option>
+                <option value="Spring">Spring</option>
+                <option value="Fall">Fall</option>
+              </select>
+            </div>
+          </Fragment>
+        ) : null}
+      </div>
+      {commodity === 'alfalfa_silage' ? (
+        <div style={{ marginTop: 12 }}>
+          <h3 className="section-title">Cuttings</h3>
+          <p className="muted">Select each cutting on this contract. Acres can differ by cutting. A price of 0 uses that cutting’s price from Pricing Rules, then the agreed dry hay price below.</p>
+          {forms.CUTTINGS.map((cutting) => {
+            const row = cuttings[cutting.id]
+            const rule = Number(pricing?.cuttings?.[cutting.id]) || 0
+            return (
+              <div key={cutting.id} className="field-grid cols-4" style={{ marginTop: 8 }}>
+                <label className="check-row">
+                  <input type="checkbox" checked={row.on} onChange={(event) => setCutting(cutting.id, { on: event.target.checked })} />
+                  {cutting.label}
+                </label>
+                <Num label="Acres this cutting" step="0.1" value={row.acres} onChange={(value) => setCutting(cutting.id, { acres: value })} />
+                <Num
+                  label="$ / dry ton"
+                  value={row.price}
+                  onChange={(value) => setCutting(cutting.id, { price: value })}
+                  hint={rule > 0 ? `Pricing rule ${fmtMoney(rule)} when this is 0.` : '0 uses the agreed dry hay price.'}
+                />
+              </div>
+            )
+          })}
+          <p className="muted cass-hint">Acres here cover the whole cutting. If one field is smaller on that cutting, put that field’s acres on the field below and harvest charges use the field.</p>
+        </div>
+      ) : null}
+      {acresOnFields > 0 ? (
+        <p className="muted">
+          Fields below total {acresOnFields} acres.{' '}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => patch({ acres: Math.round(acresOnFields * 100) / 100 })}>
+            Use the field acres
+          </button>
+        </p>
+      ) : null}
+      <div className="field" style={{ marginTop: 12 }}>
+        <label>Special recitals (extra notes)</label>
+        <textarea rows="3" value={contract.specialRecitals || ''} onChange={(event) => patch({ specialRecitals: event.target.value })} />
+      </div>
+    </section>
+  )
+}
+
+function WriterSection({ commodity, grower, contract, patch, patchGrower }) {
+  const [note, setNote] = R.useState('')
+  const setScreen = D.useStore((state) => state.setScreen)
+  function sync() {
+    const company = D.useStore.getState().companyProfile || {}
+    patchGrower({
+      address: grower.address || company.mailingAddress || '',
+      cityStateZip: grower.cityStateZip || company.cityStateZip || '',
+      phone: grower.phone || company.phone || '',
+      email: grower.email || company.email || '',
+    })
+    if (!contract.contractAdditions) patch({ contractAdditions: OPS[commodity] || '' })
+    setNote('Synced blank grower fields from the company profile. The contract’s own wording is unchanged.')
+  }
+  return (
+    <section className="panel panel-pad">
+      <h2 className="section-title">Contract writer / updater</h2>
+      <p className="muted">Party details follow Company &amp; Access. The written contract keeps the wording from the commodity’s Word file. Additions print after that contract; they do not replace it.</p>
+      <div className="field">
+        <label>Contract additions / extra requirements</label>
+        <textarea rows="4" value={contract.contractAdditions || ''} placeholder="Additional requirements beyond the base Word contract…" onChange={(event) => patch({ contractAdditions: event.target.value })} />
+      </div>
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" onClick={sync}>Sync from company / ops notes</button>
+        <button type="button" className="btn btn-secondary" onClick={() => setScreen('pricing')}>Pricing rules</button>
+        <button type="button" className="btn btn-secondary" onClick={() => setScreen('archive')}>Season archive</button>
+      </div>
+      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+    </section>
+  )
+}
+
+function FieldsSection({ commodity, contract, patch }) {
+  const book = useCass()
+  const fields = contract.fields?.length ? contract.fields : [forms.blankField()]
+  const MapView = D.FieldMap
+  const [note, setNote] = R.useState('')
+  function setFields(next) {
+    patch({ fields: next })
+  }
+  function fieldHasDetail(field) {
+    return Boolean(String(field.name || '').trim() && field.name !== 'Field 1') || field.location || field.crossroads || field.latitude != null || Number(field.acres) > 0 || field.landownerName
+  }
+  function remember() {
+    updateCass((draft) => {
+      draft.fields = M.rememberFields(draft.fields, contract.growerId, fields, contract.harvestYear, () => newId('field'))
+    })
+    setNote('Saved these fields under this grower. A later contract can add them back by the same field names.')
+  }
+  function recall() {
+    const saved = M.contractFieldsFromBook(book.fields, contract.growerId, () => newId('field'))
+    if (!saved.length) {
+      setNote('No saved fields for this grower yet. Remember this contract’s fields first.')
+      return
+    }
+    const names = new Set(fields.filter(fieldHasDetail).map((field) => String(field.name || '').trim().toLowerCase()))
+    const fresh = saved.filter((field) => !names.has(String(field.name || '').trim().toLowerCase()))
+    const kept = fields.filter(fieldHasDetail)
+    setFields([...(kept.length ? kept : []), ...fresh])
+    setNote(fresh.length ? `Added ${fresh.length} saved field${fresh.length === 1 ? '' : 's'}.` : 'Those saved fields are already on this contract.')
+  }
+  return (
+    <section className="panel panel-pad">
+      <h2 className="section-title">Field location(s)</h2>
+      <p className="muted">Pin each field on the satellite map, or enter the crossroads, GPS lat/long, or physical address. The field identifier below is what stops the same ground from being contracted twice. Acres on each field print on Exhibit A.</p>
+      {fields.map((field, index) => (
+        <div key={field.id} style={{ marginBottom: 20, paddingBottom: 16, borderBottom: index < fields.length - 1 ? '1px solid var(--line, #d4cdc0)' : undefined }}>
+          {MapView ? (
+            <MapView
+              title={`Field ${index + 1} entrance`}
+              value={{ label: field.name || '', address: field.location || '', crossroads: field.crossroads || '', latitude: field.latitude ?? null, longitude: field.longitude ?? null }}
+              onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, name: value.label || item.name, location: value.address, crossroads: value.crossroads, latitude: value.latitude, longitude: value.longitude } : item)))}
+            />
+          ) : null}
+          <FieldGround
+            field={field}
+            commodity={commodity}
+            contractId={contract.id}
+            growerId={contract.growerId}
+            harvestYear={contract.harvestYear}
+            onChange={(partial) => setFields(fields.map((item) => (item.id === field.id ? { ...item, ...partial } : item)))}
+          />
+          {!MapView ? (
+            <div className="field-grid cols-2">
+              <Text label="Field name" value={field.name} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, name: value } : item)))} />
+              <Text label="Address or directions" value={field.location} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, location: value } : item)))} />
+              <Text label="Crossroads" value={field.crossroads} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, crossroads: value } : item)))} />
+              <Num label="Latitude" step="0.000001" min="-90" value={field.latitude ?? ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, latitude: value || null } : item)))} />
+              <Num label="Longitude" step="0.000001" min="-180" value={field.longitude ?? ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, longitude: value || null } : item)))} />
+            </div>
+          ) : null}
+          <div className="field-grid cols-3" style={{ marginTop: 12 }}>
+            <Num label="Acres" step="0.1" value={field.acres} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, acres: value } : item)))} />
+            <Text label="Varieties" value={field.varieties} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, varieties: value } : item)))} />
+            <Text label="Landowner" value={field.landownerName || ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, landownerName: value } : item)))} />
+            <Text label="Landowner phone" value={field.landownerPhone || ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, landownerPhone: value } : item)))} />
+            <Text label="Landowner address" value={field.landownerAddress || ''} onChange={(value) => setFields(fields.map((item) => (item.id === field.id ? { ...item, landownerAddress: value } : item)))} />
+          </div>
+          {commodity === 'alfalfa_silage' ? (
+            <div className="field-grid cols-4" style={{ marginTop: 12 }}>
+              {forms.CUTTINGS.map((cutting) => (
+                <Num
+                  key={cutting.id}
+                  label={`${cutting.mark} cutting acres`}
+                  step="0.1"
+                  value={field.acresByCutting?.[cutting.id] ?? ''}
+                  onChange={(value) =>
+                    setFields(fields.map((item) => (item.id === field.id ? { ...item, acresByCutting: { ...(item.acresByCutting || {}), [cutting.id]: value } } : item)))
+                  }
+                />
+              ))}
+            </div>
+          ) : null}
+          {index > 0 ? (
+            <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={() => setFields(fields.filter((item) => item.id !== field.id))}>
+              Remove field
+            </button>
+          ) : null}
+        </div>
+      ))}
+      <div className="btn-row">
+        <button type="button" className="btn btn-secondary" onClick={() => setFields([...fields, forms.blankField(`Field ${fields.length + 1}`)])}>
+          + Add field
+        </button>
+        <button type="button" className="btn btn-primary" onClick={remember}>Remember these fields</button>
+        <button type="button" className="btn btn-secondary" onClick={recall}>Add from saved fields</button>
+      </div>
+      {note ? <p className="muted">{note}</p> : null}
+      <p className="muted cass-hint">The pin is the field entrance. The legal piece is what locks the ground. Saved fields stay with this grower and come back on a later contract under the same field name, with the entrance, the legal piece, and the landowner.</p>
+    </section>
+  )
+}
+
+function PricingSection({ commodity, contract, patch }) {
+  const options = forms.payoutOptions(commodity)
+  const tranches = contract.tranches?.length ? contract.tranches : [forms.blankTranche(commodity)]
+  const total = tranches.reduce((sum, row) => sum + (Number(row.percentOfTons) || 0), 0)
+  const example = (forms.BODIES[commodity] || []).filter((paragraph) => /Exhibit B|Pricing formula|0\.03977|1760 lbs|28\.63|79\.54/.test(paragraph))
+  function setRows(next) {
+    patch({ tranches: next })
+  }
+  function add(id) {
+    const option = forms.payoutOption(commodity, id)
+    updateCass((draft) => {
+      const row = draft.contracts.find((item) => item.id === contract.id)
+      if (!row) return
+      const current = row.tranches?.length ? row.tranches : [forms.blankTranche(commodity)]
+      if (option.locked && current.some((item) => item.option === id)) return
+      row.tranches = [
+        ...current,
+        { ...forms.blankTranche(commodity), option: id, label: option.label, percentOfTons: current.length ? 0 : 1, payoutDueDate: option.due || '' },
+      ]
+      row.payoutDueDate = forms.primaryDue(row, row.commodity || commodity)
+    })
+  }
+  const priceLabel = forms.isStanding(commodity) ? '$ / ton, standing at 30% dry matter' : commodity === 'alfalfa_silage' ? 'Agreed dry hay base price $ / dry ton' : 'Agreed dry cereal hay base price $ / dry ton'
+  const worked = forms.isHay(commodity) && Number(contract.pricePerPayTon) > 0 ? forms.wetTonFromDryHay(contract.pricePerPayTon, 36) : null
+  return (
+    <section className="panel panel-pad">
+      <h2 className="section-title">Pricing options (Exhibit A)</h2>
+      {forms.isStanding(commodity) ? (
+        <p className="muted">One standing price. Each option below is a payout date from the contract, and the percent of tons paid on that date. Dates printed on the contract stay locked.</p>
+      ) : (
+        <p className="muted">Priced from dry hay delivered at 12% moisture (88% dry matter). Exhibit B in the contract is an example only. Final settlement is not before 30 days from the last day of harvest.</p>
+      )}
+      <div className="field-grid cols-3">
+        <Num label={priceLabel} value={contract.pricePerPayTon} onChange={(value) => patch({ pricePerPayTon: value })} />
+        {tranches.some((row) => row.option === 'days_30') ? (
+          <Text label="Last day of harvest" type="date" value={contract.lastHarvestDate} onChange={(value) => patch({ lastHarvestDate: value })} />
+        ) : null}
+      </div>
+      <div className="grower-picker" style={{ margin: '12px 0' }}>
+        {options.map((option) => (
+          <button key={option.id} type="button" className="chip" onClick={() => add(option.id)}>
+            + {option.label}
+          </button>
+        ))}
+      </div>
+      {total > 1.001 ? <div className="banner warn">Payout % totals {Math.round(total * 100)}% — should not exceed 100%.</div> : null}
+      {tranches.map((row) => {
+        const option = forms.payoutOption(commodity, row.option)
+        const due = forms.trancheDue(contract, row, commodity)
+        const warning = forms.payoutWarning(contract, row, commodity)
+        return (
+          <div key={row.id} className="panel panel-pad" style={{ marginBottom: 12, background: 'var(--paper)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+              <strong>{option.label}</strong>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={tranches.length <= 1} onClick={() => setRows(tranches.filter((item) => item.id !== row.id))}>
+                Remove
+              </button>
+            </div>
+            <div className="field-grid cols-3">
+              <div className="field">
+                <label>Option</label>
+                <select
+                  value={row.option}
+                  onChange={(event) => {
+                    const next = forms.payoutOption(commodity, event.target.value)
+                    setRows(tranches.map((item) => (item.id === row.id ? { ...item, option: next.id, label: next.label, payoutDueDate: next.locked ? next.due : item.payoutDueDate } : item)))
+                  }}
+                >
+                  {options.map((item) => (
+                    <option key={item.id} value={item.id}>{item.label}</option>
+                  ))}
+                </select>
+              </div>
+              <Num label="Payout % of tons" step="1" value={Math.round((Number(row.percentOfTons) || 0) * 100)} onChange={(value) => setRows(tranches.map((item) => (item.id === row.id ? { ...item, percentOfTons: (Number(value) || 0) / 100 } : item)))} />
+              <div className="field">
+                <label>Payout due date</label>
+                <input type="date" value={option.locked ? option.due : row.payoutDueDate || due} readOnly={option.locked} onChange={(event) => setRows(tranches.map((item) => (item.id === row.id ? { ...item, payoutDueDate: event.target.value } : item)))} />
+              </div>
+            </div>
+            {option.locked ? <p className="muted">This date is the one printed on the contract.</p> : null}
+            {!option.locked && due ? <p className="muted">Pays {forms.formatLong(due)}. The contract will not settle sooner than 30 days after the last day of harvest.</p> : null}
+            {warning ? <div className="banner warn">{warning}</div> : null}
+          </div>
+        )
+      })}
+      {forms.isHay(commodity) ? (
+        <Fragment>
+          <h3 className="cass-subhead">Exhibit B — pricing formula example</h3>
+          <pre className="cass-example">{example.join('\n')}</pre>
+          {worked != null ? (
+            <p className="muted">
+              This contract at the same example moisture (36% dry matter): {fmtMoney(contract.pricePerPayTon)} / dry ton → {forms.dryHayPerLb(contract.pricePerPayTon)} per pound of dry matter → {fmtMoney(worked)} per wet ton. The $70 example in the contract is not changed.
+            </p>
+          ) : null}
+          {commodity === 'small_grains_silage' ? (
+            <p className="muted">Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+          ) : null}
+        </Fragment>
+      ) : null}
+      {commodity === 'corn_silage' ? (
+        <Fragment>
+          <p className="muted">Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+          <label className="check-row" style={{ marginTop: 8 }}>
+            <input type="checkbox" checked={Boolean(contract.infoPremiumAddon)} onChange={(event) => patch({ infoPremiumAddon: event.target.checked })} />
+            Information Premium CS Form returned — add $0.50/ton standing at 30% dry matter. Return the form by April 15th, 2026.
+          </label>
+        </Fragment>
+      ) : null}
+    </section>
+  )
+}
+
+function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
+  const [reading, setReading] = R.useState(false)
+  const [scan, setScan] = R.useState(null)
+  const [shots, setShots] = R.useState([])
+  const [note, setNote] = R.useState('')
+  const [paste, setPaste] = R.useState('')
+  async function readFile(file) {
+    if (!file) return
+    setReading(true)
+    setShots([])
+    setNote(/\.pdf$/i.test(file.name) || file.type === 'application/pdf' ? 'Reading the file. A scan from the printer takes a moment.' : '')
+    try {
+      const loaded = await fileToContract(file)
+      const parsed = parseContractText(loaded.text)
+      setScan(parsed)
+      setShots(loaded.snippets || [])
+      setNote(parsed.notes.length ? `Read the file — check these: ${parsed.notes.join(' ')}` : 'Read the file. Review it, then apply.')
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : 'Could not read that file.')
+    } finally {
+      setReading(false)
+    }
+  }
+  function apply() {
+    if (!scan) return
+    const growerPatch = {}
+    for (const [from, to] of [
+      ['growerName', 'name'],
+      ['contactName', 'contactName'],
+      ['phone', 'phone'],
+      ['address', 'address'],
+      ['lienHolder', 'lienHolder'],
+      ['lienHolderPhone', 'lienHolderPhone'],
+      ['lienHolderAddress', 'lienHolderAddress'],
+      ['landownerName', 'landownerName'],
+      ['landownerPhone', 'landownerPhone'],
+      ['landownerAddress', 'landownerAddress'],
+    ]) {
+      if (scan[from]) growerPatch[to] = scan[from]
+    }
+    if (scan.landownerSplit) growerPatch.landownerSplit = true
+    if (Object.keys(growerPatch).length) patchGrower(growerPatch)
+    const next = {}
+    if (scan.contractDate) next.contractDate = scan.contractDate
+    if (scan.price) next.pricePerPayTon = scan.price
+    if (scan.acres) next.acres = scan.acres
+    if (scan.varieties) next.varieties = scan.varieties
+    if (scan.yearPlanted) next.yearPlanted = scan.yearPlanted
+    if (scan.crop) next.crop = scan.crop
+    if (scan.plantedSeason) next.plantedSeason = scan.plantedSeason
+    if (scan.cuttings && forms.CUTTINGS.some((cutting) => scan.cuttings[cutting.id])) {
+      const current = forms.contractCuttings(contract)
+      next.cuttings = { ...current }
+      for (const cutting of forms.CUTTINGS) {
+        if (scan.cuttings[cutting.id]) next.cuttings[cutting.id] = { ...current[cutting.id], on: true }
+      }
+    }
+    if (scan.fieldLocation) {
+      const fields = contract.fields?.length ? contract.fields.map((field, index) => (index === 0 ? { ...field, location: scan.fieldLocation } : field)) : [{ ...forms.blankField(), location: scan.fieldLocation }]
+      next.fields = fields
+    }
+    if (scan.infoPremium) next.infoPremiumAddon = true
+    if (scan.fields?.length) {
+      next.fields = scan.fields.map((field, index) => ({ ...forms.blankField(field.name || `Field ${index + 1}`), ...field }))
+    }
+    if (scan.payouts?.length) {
+      const share = 1 / scan.payouts.length
+      next.tranches = scan.payouts.map((id) => {
+        const option = forms.payoutOption(commodity, id)
+        return { ...forms.blankTranche(commodity), option: id, label: option.label, percentOfTons: share, payoutDueDate: option.due || '' }
+      })
+    }
+    patch(next)
+    setNote('Applied the contract onto this grower.')
+    setScan(null)
+  }
+  return (
+    <section className="panel panel-pad">
+      <h2 className="section-title">Import signed / scanned contract</h2>
+      <p className="muted">Upload the contract as a Word file or a PDF, including a scan from the printer. Printed words are copied onto the form. Handwritten blanks are shown as pictures, with the printed words still on the line, so you can type those in below.</p>
+      <div className="btn-row">
+        <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
+          {reading ? 'Reading…' : 'Upload Word or PDF'}
+          <input type="file" accept=".docx,.pdf,.txt,application/pdf,text/plain" hidden disabled={reading} onChange={(event) => readFile(event.target.files?.[0])} />
+        </label>
+        {scan ? (
+          <button type="button" className="btn btn-primary" onClick={apply}>Apply extracted values</button>
+        ) : null}
+      </div>
+      <div className="field" style={{ marginTop: 12 }}>
+        <label>Or paste the contract text</label>
+        <textarea rows="4" value={paste} onChange={(event) => setPaste(event.target.value)} />
+      </div>
+      <button
+        type="button"
+        className="btn btn-secondary btn-sm"
+        disabled={!paste.trim()}
+        onClick={() => {
+          const parsed = parseContractText(paste)
+          setScan(parsed)
+          setNote(parsed.notes.length ? parsed.notes.join(' ') : 'Pasted text is ready to apply.')
+        }}
+      >
+        Read pasted text
+      </button>
+      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {shots.length ? (
+        <div className="scan-shots">
+          <h3 className="section-title">Handwritten parts</h3>
+          <p className="muted">Each picture is the handwritten blank and the printed words around it. Use it to type the name, date, phone, address, or field that was left blank. These stay up after you apply the printed values.</p>
+          {shots.map((shot, index) => (
+            <figure key={`${shot.page}-${index}`} className="scan-shot">
+              <figcaption>Page {shot.page}: {shot.title}</figcaption>
+              <img src={shot.dataUrl} alt={shot.title} />
+            </figure>
+          ))}
+        </div>
+      ) : null}
+      {scan?.rawText ? (
+        <details style={{ marginTop: 12 }}>
+          <summary className="muted">Show extracted text</summary>
+          <pre className="cass-example">{scan.rawText}</pre>
+        </details>
+      ) : null}
+    </section>
+  )
+}
+
+function WordSection({ commodity, grower, contract }) {
+  const [view, openDoc] = useDocument()
+  const [note, setNote] = R.useState('')
+  const model = { grower, contract: { ...contract, commodity } }
+  async function wordFile(open) {
+    const desktop = window.hmcDesktop
+    if (!desktop?.fillSilageContract) {
+      setNote('The Word file is filled in the desktop app. View contract shows the same wording here.')
+      return
+    }
+    const result = await desktop.fillSilageContract(model)
+    if (!result?.ok) {
+      setNote(result?.message || 'Could not fill the Word contract.')
+      return
+    }
+    if (open && desktop.openTempFile) {
+      const opened = await desktop.openTempFile({ fileName: result.fileName, base64: result.base64 })
+      setNote(opened?.ok ? `Opened ${result.fileName}.` : opened?.message || 'Could not open Word.')
+      return
+    }
+    const bytes = Uint8Array.from(atob(result.base64), (char) => char.charCodeAt(0))
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = result.fileName
+    link.click()
+    URL.revokeObjectURL(url)
+    setNote(`Downloaded ${result.fileName}.`)
+  }
+  return (
+    <section className="panel panel-pad">
+      <h2 className="section-title">Full Word contract</h2>
+      <p className="muted">The original contract for this commodity, with the information from this page filled in. Exhibit B stays the example printed in the file.</p>
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" onClick={() => openDoc(`${contract.name || 'Contract'}`, forms.contractHtml(commodity, model), 'letter')}>
+          View contract
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={() => openDoc(`${contract.name || 'Contract'}`, forms.contractHtml(commodity, model), 'letter')}>
+          Print / save PDF contract
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={() => wordFile(true)}>Open in Word</button>
+        <button type="button" className="btn btn-secondary" onClick={() => wordFile(false)}>Download Word (.docx)</button>
+      </div>
+      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {view}
+    </section>
+  )
+}
+
+export function ContractPage({ commodity, lines }) {
+  const growers = D.useStore((state) => state.growers)
+  const addGrower = D.useStore((state) => state.addGrower)
+  const book = useCass()
+  const contracts = book.contracts.filter((row) => row.commodity === commodity)
+  const [selectedGrower, setSelectedGrower] = R.useState('')
+  const [selectedContract, setSelectedContract] = R.useState('')
+  const [newName, setNewName] = R.useState('')
+  const [showInactive, setShowInactive] = R.useState(false)
+  const list = (growers || []).filter((grower) => showInactive || grower.active !== false)
+  const growerId = selectedGrower && list.some((grower) => grower.id === selectedGrower) ? selectedGrower : list[0]?.id || ''
+  const grower = (growers || []).find((item) => item.id === growerId)
+  const mine = contracts.filter((contract) => contract.growerId === growerId)
+  const contractId = selectedContract && mine.some((contract) => contract.id === selectedContract) ? selectedContract : mine[0]?.id || ''
+  const contract = mine.find((item) => item.id === contractId)
+  const [patch, patchGrower] = useContract(contract || { id: '', growerId, commodity })
+
+  function addGrowerAndContract() {
+    const name = newName.trim()
+    if (!name || !D.newGrower) return
+    const created = D.newGrower(name)
+    addGrower(created)
+    const row = forms.blankSilageContract(created.id, commodity, 0, newId('sc'))
+    updateCass((draft) => { draft.contracts.push(row) })
+    setSelectedGrower(created.id)
+    setSelectedContract(row.id)
+    setNewName('')
+  }
+  function addContract() {
+    if (!grower) return
+    const row = forms.blankSilageContract(grower.id, commodity, mine.length, newId('sc'))
+    updateCass((draft) => { draft.contracts.push(row) })
+    setSelectedContract(row.id)
+  }
+
+  const unmatched = [...new Set((lines || []).filter((line) => !line.contractId).map((line) => line.customer))]
+  const proposals = M.proposeGrowers(unmatched, growers, book.fields)
+  function addProposed() {
+    if (!proposals.length || !D.newGrower) return
+    const created = proposals.map((proposal) => ({ proposal, grower: D.newGrower(proposal.name) }))
+    created.forEach((item) => addGrower(item.grower))
+    updateCass((draft) => {
+      created.forEach((item, index) => {
+        draft.contracts.push(forms.blankSilageContract(item.grower.id, commodity, index, newId('sc')))
+      })
+    })
+    setSelectedGrower(created[0].grower.id)
+    setNewName('')
+  }
+  return (
+    <div className="split-layout grower-workspace">
+      <section className="panel">
+        <div className="panel-pad" style={{ borderBottom: '1px solid var(--line)' }}>
+          <div className="field-grid cols-2" style={{ alignItems: 'end' }}>
+            <Text label="Add grower" value={newName} onChange={setNewName} placeholder="Farm or grower name" />
+            <button type="button" className="btn btn-primary" disabled={!newName.trim()} onClick={addGrowerAndContract}>Add</button>
+          </div>
+          <label className="check-row" style={{ marginTop: 8 }}>
+            <input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} /> Show inactive growers
+          </label>
+        </div>
+        <div>
+          {list.map((item) => {
+            const count = contracts.filter((contractRow) => contractRow.growerId === item.id).length
+            return (
+              <button key={item.id} type="button" className={`list-item${item.id === growerId ? ' is-active' : ''}`} onClick={() => { setSelectedGrower(item.id); setSelectedContract('') }}>
+                <div className="list-title">{item.name}</div>
+                <div className="list-meta">{count} contract{count === 1 ? '' : 's'}</div>
+              </button>
+            )
+          })}
+          {!list.length ? <Empty>No growers yet.</Empty> : null}
+        </div>
+      </section>
+      <div className="stack">
+        {grower && contract ? (
+          <Fragment>
+            <section className="panel panel-pad">
+              <h2 className="section-title">Contracts for this grower</h2>
+              <div className="btn-row" style={{ marginTop: 0 }}>
+                {mine.map((item) => (
+                  <button key={item.id} type="button" className={`btn ${item.id === contract.id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setSelectedContract(item.id)}>
+                    {item.name}{item.active === false ? ' (inactive)' : ''}
+                  </button>
+                ))}
+                <button type="button" className="btn btn-secondary" onClick={addContract}>+ Add contract</button>
+                <button type="button" className="btn btn-secondary" onClick={() => patch({ active: contract.active === false })}>
+                  {contract.active === false ? 'Activate contract' : 'Deactivate contract'}
+                </button>
+              </div>
+            </section>
+            <ImportSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
+            <PartySection grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
+            <ExhibitSection commodity={commodity} contract={contract} patch={patch} />
+            <WriterSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
+            <FieldsSection commodity={commodity} contract={contract} patch={patch} />
+            <PricingSection commodity={commodity} contract={contract} patch={patch} />
+            <WordSection commodity={commodity} grower={grower} contract={contract} />
+          </Fragment>
+        ) : grower ? (
+          <section className="panel panel-pad">
+            <h2 className="section-title">{grower.name}</h2>
+            <p className="muted">No contract on this commodity yet.</p>
+            <button type="button" className="btn btn-primary" onClick={addContract}>+ Add contract</button>
+          </section>
+        ) : (
+          <Empty>Select or add a grower to enter their information and contract.</Empty>
+        )}
+        {unmatched.length ? (
+          <section className="panel panel-pad">
+            <h2 className="section-title">Scale customers without a contract</h2>
+            <p className="muted">These scale names did not match a grower closely enough. Adding them creates the grower and a contract, and later loads with that grower’s name in the scale customer go to that contract. A shared name such as Nick Meeks stays one grower when the field changes.</p>
+            <p className="muted">{proposals.map((proposal) => `${proposal.name} (${proposal.customers.join(', ')})`).join(' · ')}</p>
+            <button type="button" className="btn btn-primary" onClick={addProposed}>Add these growers</button>
+          </section>
+        ) : null}
+      </div>
+    </div>
+  )
+}

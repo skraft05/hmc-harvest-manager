@@ -1,0 +1,1031 @@
+import { h, Fragment, R } from './react.js'
+import { D } from './deps.js'
+import { useCass, updateCass, programFor, newId, M, F } from './store.js'
+import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
+import { ProfileFlags } from './haulers.jsx'
+import { HandLoad } from './handLoad.jsx'
+import { takeCassFocus } from './auditFocus.js'
+
+/** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
+function linkScaleHaulers(loads) {
+  if (typeof D.useStore.getState !== 'function') return
+  const store = D.useStore.getState()
+  if (!store.ensureTruckingCompany) return
+  const seen = new Set()
+  for (const load of loads || []) {
+    const name = String(load.haulerName || '').trim()
+    if (!name) continue
+    const truck = String(load.truckNumber || '').trim()
+    const key = `${name.toLowerCase()}|${truck.toLowerCase()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const company = store.ensureTruckingCompany(name)
+    if (company?.id && truck && store.ensureTruckUnit) store.ensureTruckUnit(company.id, truck)
+  }
+}
+
+export function useHarvestLines(commodity) {
+  const s = useCass()
+  const growers = D.useStore((st) => st.growers)
+  const truckUnits = D.useStore((st) => st.truckUnits)
+  const truckingCompanies = D.useStore((st) => st.truckingCompanies)
+  return R.useMemo(() => {
+    if (!M.isCass(commodity)) return { lines: [], program: programFor(s, commodity), pricing: {} }
+    return M.presentHarvest({
+      commodity,
+      harvest: s.harvests[commodity],
+      program: programFor(s, commodity),
+      pricing: s.pricing[commodity],
+      contracts: s.contracts,
+      growers,
+      fields: s.fields,
+      truckUnits,
+      truckingCompanies,
+      choppers: s.choppers,
+      pileScales: s.pileScales,
+      homeLocation: s.homeLocation,
+    })
+  }, [s, commodity, growers, truckUnits, truckingCompanies])
+}
+
+function placeLabel(place) {
+  const kind = place?.kind === 'pit' ? 'pit' : 'scale'
+  return `${place?.name || 'Unnamed'} (${kind})`
+}
+
+function statusLabel(line) {
+  if (line.holdGrower && line.overCap) return 'Stop · held'
+  if (line.holdGrower) return 'Held'
+  if (line.overCap) return 'Stop'
+  if (line.contractStatus === 'accepted') return 'Paid'
+  if (line.contractStatus === 'unmatched') return 'No sample'
+  return 'No moisture'
+}
+
+function ruleNote(commodity, pricing) {
+  const basis = pricing.payTargetDmPct === 88 ? 'hay at 12% moisture (88% DM)' : `${pricing.payTargetDmPct}% dry matter`
+  const price = pricing.growerPerPayTon > 0 ? `${fmtMoney(pricing.growerPerPayTon)} / pay ton unless the contract says otherwise` : 'grower price comes from each contract'
+  return `${M.commodityLabel(commodity)} pays on ${basis}. Harvest stop over ${pricing.maxMoisturePct}% moisture; the load is still paid. ${price}.`
+}
+
+export function CassScreen() {
+  const s = useCass()
+  const commodity = M.isCass(s.commodity) ? s.commodity : 'corn_silage'
+  const harvest = s.harvests[commodity]
+  const pricing = M.normalizePricing(commodity, s.pricing[commodity])
+  const { lines, program } = useHarvestLines(commodity)
+  const growers = D.useStore((st) => st.growers)
+  const truckingCompanies = D.useStore((st) => st.truckingCompanies)
+  const setScreen = D.useStore((st) => st.setScreen)
+  const [filter, setFilter] = R.useState('all')
+  const [search, setSearch] = R.useState(() => takeCassFocus(commodity))
+  const searchBox = R.useRef(null)
+  const openedOnTicket = R.useRef(search !== '')
+  R.useEffect(() => {
+    if (openedOnTicket.current) searchBox.current?.scrollIntoView({ block: 'center' })
+  }, [])
+  const [busy, setBusy] = R.useState('')
+  const [picked, setPicked] = R.useState(() => new Set())
+  const [placeId, setPlaceId] = R.useState('')
+  const [contractPick, setContractPick] = R.useState('')
+  const [placeNote, setPlaceNote] = R.useState('')
+  const totals = M.summarize(lines)
+  const alfalfa = commodity === 'alfalfa_silage'
+  const showOther = (program.extras || []).some((row) => row.name || row.rate || row.perMile)
+  const contracts = s.contracts.filter((c) => c.commodity === commodity)
+  const growerName = (id) => growers.find((g) => g.id === id)?.name || '—'
+
+  const visible = lines.filter((line) => {
+    const q = search.trim().toLowerCase()
+    if (q && !`${line.customer} ${line.ticketNumber} ${line.truckNumber} ${line.haulerName}`.toLowerCase().includes(q)) return false
+    if (filter === 'refused') return line.overCap
+    if (filter === 'held') return line.holdGrower
+    if (filter === 'accepted') return line.contractStatus === 'accepted' && !line.holdGrower
+    if (filter === 'unmatched') return line.contractStatus === 'unmatched'
+    if (filter === 'nocontract') return !line.contractId
+    if (filter === 'unsure') return !line.fieldId || !line.destinationId
+    return true
+  })
+
+  function setCommodity(id) {
+    updateCass((d) => {
+      d.commodity = id
+    })
+  }
+
+  function setAssign(ticket, key, value) {
+    const source = lines.find((line) => line.ticketNumber === ticket)
+    const truck = key === 'truckingCompanyId' ? source?.truckNumber || '' : ''
+    const sameTruck = truck ? M.truckKey(truck) : ''
+    updateCass((d) => {
+      const hv = d.harvests[commodity]
+      const tickets = sameTruck
+        ? hv.loads.filter((load) => M.truckKey(load.truckNumber) === sameTruck).map((load) => String(load.ticketNumber))
+        : [ticket]
+      for (const id of tickets.length ? tickets : [ticket]) {
+        const next = { ...(hv.assign[id] || {}) }
+        if (key === 'contractId' && value === '__auto__') delete next.contractId
+        else if (key === 'contractId') next.contractId = value || 'none'
+        else if ((key === 'truckingCompanyId' || key === 'cutting') && !value) delete next[key]
+        else next[key] = value
+        hv.assign[id] = next
+      }
+    })
+    if (key === 'truckingCompanyId' && value && truck && typeof D.useStore.getState === 'function') {
+      const store = D.useStore.getState()
+      if (store.ensureTruckUnit) store.ensureTruckUnit(value, String(truck).trim())
+    }
+  }
+
+  function togglePicked(ticket, on) {
+    setPicked((current) => {
+      const next = new Set(current)
+      if (on) next.add(ticket)
+      else next.delete(ticket)
+      return next
+    })
+  }
+
+  function toggleShown(on) {
+    setPicked((current) => {
+      const next = new Set(current)
+      for (const line of visible) {
+        if (on) next.add(line.ticketNumber)
+        else next.delete(line.ticketNumber)
+      }
+      return next
+    })
+  }
+
+  async function assignPlaces(tickets, destinationId) {
+    const ids = [...new Set(tickets.map((ticket) => String(ticket)).filter(Boolean))]
+    if (!ids.length) {
+      setPlaceNote('Select at least one load.')
+      return
+    }
+    const place = destinationId ? s.pileScales.find((item) => item.id === destinationId) : null
+    const milesByTicket = {}
+    let routed = 0
+    let missed = 0
+    if (place) {
+      for (const ticket of ids) {
+        const line = lines.find((item) => item.ticketNumber === ticket)
+        const field = s.fields.find((item) => item.id === line?.fieldId)
+        if (field?.lat == null || field?.lng == null || place.lat == null || place.lng == null) {
+          missed += 1
+          continue
+        }
+        try {
+          milesByTicket[ticket] = Math.round((await routeMiles(field, place)) * 100) / 100
+          routed += 1
+        } catch {
+          missed += 1
+        }
+      }
+    }
+    updateCass((d) => {
+      const hv = d.harvests[commodity]
+      if (!hv.assign) hv.assign = {}
+      for (const ticket of ids) {
+        const next = { ...(hv.assign[ticket] || {}) }
+        if (!destinationId) {
+          delete next.destinationId
+          delete next.destinationMiles
+        } else {
+          next.destinationId = destinationId
+          if (milesByTicket[ticket] != null) next.destinationMiles = milesByTicket[ticket]
+          else delete next.destinationMiles
+        }
+        hv.assign[ticket] = next
+      }
+    })
+    if (!destinationId) setPlaceNote(`Cleared the delivery location on ${ids.length} load${ids.length === 1 ? '' : 's'}.`)
+    else if (!routed && missed) setPlaceNote(`Assigned ${placeLabel(place)} to ${ids.length} load${ids.length === 1 ? '' : 's'}. Road miles need the field entrance and a pin on that location.`)
+    else setPlaceNote(`Assigned ${placeLabel(place)} to ${ids.length} load${ids.length === 1 ? '' : 's'}${routed ? `, with road miles on ${routed}` : ''}${missed ? `. ${missed} still need an entrance and a pin` : ''}.`)
+  }
+
+  function assignContracts(tickets, contractId) {
+    const ids = [...new Set(tickets.map((ticket) => String(ticket)).filter(Boolean))]
+    if (!ids.length) {
+      setPlaceNote('Select at least one load.')
+      return
+    }
+    if (!contractId) {
+      setPlaceNote('Choose a grower contract first.')
+      return
+    }
+    updateCass((d) => {
+      const hv = d.harvests[commodity]
+      if (!hv.assign) hv.assign = {}
+      for (const ticket of ids) hv.assign[ticket] = { ...(hv.assign[ticket] || {}), contractId }
+    })
+    const label = growerOptions.find(([id]) => id === contractId)?.[1] || 'that contract'
+    setPlaceNote(`Assigned ${label} to ${ids.length} load${ids.length === 1 ? '' : 's'}.`)
+  }
+
+  async function routeAssigned(tickets) {
+    const ids = tickets.filter((ticket) => lines.some((line) => line.ticketNumber === ticket && line.destinationId))
+    if (!ids.length) {
+      setPlaceNote('Choose a delivery location on the loads first.')
+      return
+    }
+    const groups = new Map()
+    for (const ticket of ids) {
+      const line = lines.find((item) => item.ticketNumber === ticket)
+      const key = line?.destinationId || ''
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(ticket)
+    }
+    for (const [destinationId, group] of groups) await assignPlaces(group, destinationId)
+  }
+
+  function setHold(ticket, on) {
+    updateCass((d) => {
+      if (on) d.harvests[commodity].holds[ticket] = true
+      else delete d.harvests[commodity].holds[ticket]
+    })
+  }
+
+  function importedLoads(built) {
+    return (built.loads || []).map((load) => ({
+      ticketNumber: load.ticketNumber,
+      customer: load.customer,
+      arrivedAt: load.arrivedAt,
+      arrivedWall: fmtWhen(load.arrivedAt),
+      wetTons: load.wetTons,
+      truckNumber: load.truckNumber || '',
+      haulerName: load.haulerName || '',
+      driverName: load.driverName || '',
+      grossLb: load.grossLb ?? null,
+      tareLb: load.tareLb ?? null,
+      netLb: load.netLb ?? null,
+      product: load.product || '',
+      importCommodity: load.profileId || '',
+    }))
+  }
+
+  function mergeImported(existing, incoming, keyOf) {
+    const keyed = new Map()
+    const unkeyed = []
+    for (const row of existing || []) {
+      const key = keyOf(row)
+      if (key) keyed.set(key, row)
+      else unkeyed.push(row)
+    }
+    for (const row of incoming || []) {
+      const key = keyOf(row)
+      if (key) keyed.set(key, row)
+      else unkeyed.push(row)
+    }
+    return [...keyed.values(), ...unkeyed]
+  }
+
+  function applyImportedHarvest(draft, id, built, paths, extraNote = '') {
+    const imported = importedLoads(built)
+    const hv = draft.harvests[id]
+    hv.loads = mergeImported(hv.loads, imported, (load) => String(load.ticketNumber || '').trim())
+    hv.samples = mergeImported(
+      hv.samples,
+      built.samples || [],
+      (sample) => String(sample.sampleId || sample.labNumber || '').trim(),
+    )
+    hv.paths = paths
+    const truckCount = new Set(hv.loads.map((load) => load.truckNumber).filter(Boolean)).size
+    const haulerCount = new Set(hv.loads.map((load) => load.haulerName).filter(Boolean)).size
+    hv.fileNote = `${imported.length} imported or updated; ${hv.loads.length} scale loads, ${hv.samples.length} lab samples, ${built.matchedLoads || 0} newly lab-matched, ${built.unmatchedLoads || 0} needing a sample, ${truckCount} truck numbers${haulerCount ? `, ${haulerCount} haulers` : ''} for ${M.commodityLabel(id)}.${extraNote ? ` ${extraNote}` : ''}`
+    return imported
+  }
+
+  async function importFiles(withLab, mixed = false) {
+    const desk = window.hmcDesktop
+    if (!desk || !desk.buildHarvestDay || (mixed && !desk.buildMixedHarvestDays)) {
+      updateCass((d) => {
+        d.harvests[commodity].fileNote = 'Scale and lab files can be picked in the desktop app.'
+      })
+      return
+    }
+    const scale = await desk.pickHarvestFile('scale')
+    if (!scale || !scale.ok) return
+    let labPath = null
+    if (withLab) {
+      const lab = await desk.pickHarvestFile('lab')
+      if (!lab || !lab.ok) return
+      labPath = lab.path
+    }
+    setBusy('Reading files…')
+    try {
+      const built = mixed
+        ? await desk.buildMixedHarvestDays({
+            scalePath: scale.path,
+            labPath,
+            scaleOnly: !withLab,
+            genericSilageProfileId: commodity,
+          })
+        : await desk.buildHarvestDay({ scalePath: scale.path, labPath, scaleOnly: !withLab, profileId: commodity })
+      if (!built || !built.ok) throw new Error(built?.message || 'Could not read those files.')
+      const paths = { scalePath: scale.path, labPath }
+      const warnings = built.warnings || []
+      const allLoads = []
+      updateCass((d) => {
+        if (mixed) {
+          for (const [id, result] of Object.entries(built.commodities || {})) {
+            allLoads.push(...applyImportedHarvest(d, id, result, paths))
+          }
+          const loaded = Object.keys(built.commodities || {})
+          const review = warnings.length ? ` ${warnings.length} row${warnings.length === 1 ? '' : 's'} left out for review.` : ''
+          d.harvests[commodity].fileNote = loaded.length
+            ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${review}`
+            : `No CASS commodity loads were found.${review}`
+        } else {
+          allLoads.push(...applyImportedHarvest(d, commodity, built, paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out.` : ''))
+        }
+      })
+      linkScaleHaulers(allLoads)
+      setPlaceNote(warnings.length ? warnings.join(' ') : '')
+    } catch (error) {
+      updateCass((d) => {
+        d.harvests[commodity].fileNote = error.message
+      })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const growerOptions = contracts.map((c) => [c.id, `${growerName(c.growerId)} — ${c.name || 'Contract'}`])
+  const haulerOptions = truckingCompanies.filter((t) => t.active !== false).map((t) => [t.id, t.name])
+  const chopperOptions = s.choppers.filter((c) => c.active !== false).map((c) => [c.id, c.name])
+
+  return (
+    <div className="page cass-page">
+      <Header
+        kicker="Corn · Alfalfa · Sorghum · Small grains"
+        title="CASS"
+        lead="Silage harvest by commodity. Every matched load is paid from its lab-adjusted tons. A moisture reading over the cap is a harvest stop, not a hold on the check."
+      />
+      <CommodityBar note={ruleNote(commodity, pricing)}>
+        <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_IDS} label="Working commodity" />
+      </CommodityBar>
+      <ProfileFlags />
+      <HandLoad commodity={commodity} />
+
+      <section className="panel panel-pad">
+        <div className="btn-row" style={{ marginTop: 0 }}>
+          <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(true)}>
+            Import this commodity
+          </button>
+          <button type="button" className="btn btn-secondary" disabled={Boolean(busy)} onClick={() => void importFiles(false)}>
+            Import this commodity — scale only
+          </button>
+          <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(true, true)}>
+            Import mixed scale + lab
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() =>
+              updateCass((d) => {
+                d.harvests[commodity].holds = {}
+              })
+            }
+          >
+            Clear holds
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setScreen('pricing')}>
+            Pricing rules
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setScreen('pgcil')}>
+            PGCIL math
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setScreen('settlements')}>
+            Settlements
+          </button>
+        </div>
+        <p className="muted" style={{ marginBottom: 0 }}>{busy || harvest.fileNote || 'No scale file loaded for this commodity yet.'}</p>
+        <p className="muted" style={{ marginBottom: 0 }}>
+          A mixed import sorts only rows with an explicit commodity/product or lab feedstuff. “Silage” rows use the commodity selected above. It updates only commodities found in that import and leaves other commodities already in progress alone. A lab sample must match one scale customer inside the same commodity; ambiguous or unidentified rows are left out for review instead of guessed.
+        </p>
+      </section>
+
+      <LabSamples commodity={commodity} />
+
+      <Results
+        cells={[
+          ['Loads', String(totals.loads)],
+          ['Over cap', String(totals.overCap), totals.overCap ? 'is-warn' : ''],
+          ['Pay tons', fmtTons(totals.payTons)],
+          ['Grower on check', fmtMoney(totals.growerOnCheck), 'is-good'],
+          ['Held off check', fmtMoney(totals.growerHeld), totals.held ? 'is-warn' : ''],
+          ['Chopping', fmtMoney(totals.chopping)],
+          ...(alfalfa
+            ? [
+                ['Swathing', fmtMoney(totals.swathing)],
+                ['Merging', fmtMoney(totals.merging)],
+              ]
+            : []),
+          ...(showOther ? [['Other', fmtMoney(totals.other)]] : []),
+          ['Trucking + fuel', fmtMoney(totals.trucking + totals.fuelSurcharge)],
+          ['PGCIL total', fmtMoney(totals.pgcil)],
+        ]}
+      />
+
+      <section className="panel panel-pad cass-table-panel">
+        <div className="cass-toolbar">
+          <div className="btn-row" style={{ marginTop: 0 }}>
+            {[
+              ['all', 'All'],
+              ['refused', 'Over cap'],
+              ['held', 'Held'],
+              ['accepted', 'Paid'],
+              ['unmatched', 'No sample'],
+              ['nocontract', 'Unsure contract'],
+              ['unsure', 'Unsure field / delivery'],
+            ].map(([id, text]) => (
+              <button key={id} type="button" className={`chip${filter === id ? ' is-active' : ''}`} onClick={() => setFilter(id)}>
+                {text}
+              </button>
+            ))}
+          </div>
+          <div className="field" style={{ minWidth: 240 }}>
+            <label>Customer, ticket, or truck</label>
+            <input ref={searchBox} type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter" />
+          </div>
+          <div className="field" style={{ minWidth: 220 }}>
+            <label>Delivery location</label>
+            <select value={placeId} onChange={(e) => setPlaceId(e.target.value)}>
+              <option value="">Choose a scale or pit</option>
+              {s.pileScales.filter((place) => place.active !== false).map((place) => (
+                <option key={place.id} value={place.id}>{placeLabel(place)}</option>
+              ))}
+            </select>
+          </div>
+          <div className="field" style={{ minWidth: 260 }}>
+            <label>Grower contract</label>
+            <select value={contractPick} onChange={(e) => setContractPick(e.target.value)}>
+              <option value="">Choose a grower contract</option>
+              {growerOptions.map(([id, text]) => (
+                <option key={id} value={id}>{text}</option>
+              ))}
+            </select>
+          </div>
+          <div className="btn-row" style={{ marginTop: 0 }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => assignContracts([...picked], contractPick)}>Assign contract</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => assignContracts(visible.filter((line) => !line.contractId).map((line) => line.ticketNumber), contractPick)}>Assign unsure contracts</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces([...picked], placeId) }}>Assign selected</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces(visible.map((line) => line.ticketNumber), placeId) }}>Assign all shown</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces(visible.filter((line) => !line.destinationId).map((line) => line.ticketNumber), placeId) }}>Assign unsure shown</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeAssigned([...picked].length ? [...picked] : visible.map((line) => line.ticketNumber))}>Road miles</button>
+          </div>
+        </div>
+        {placeNote ? <p className="muted" style={{ margin: '8px 0 0' }}>{placeNote}</p> : null}
+        <div className="dairy-table-scroll cass-scroll">
+          <table className="data-table cass-loads">
+            <thead>
+              <tr>
+                <th>
+                  <input
+                    type="checkbox"
+                    aria-label="Select shown loads"
+                    checked={visible.length > 0 && visible.every((line) => picked.has(line.ticketNumber))}
+                    onChange={(e) => toggleShown(e.target.checked)}
+                  />
+                </th>
+                <th>Ticket</th>
+                <th>When</th>
+                <th>Scale customer</th>
+                <th>Truck</th>
+                <th>Contract</th>
+                {alfalfa ? <th>Cutting</th> : null}
+                <th>Hauler</th>
+                <th>Chopper</th>
+                <th>Wet tons</th>
+                <th>Moisture</th>
+                <th>Pay tons</th>
+                <th>Miles</th>
+                <th>Delivered to</th>
+                <th>Status</th>
+                <th>Hold</th>
+                <th>Grower</th>
+                <th>Chopping</th>
+                {alfalfa ? <th>Swathing</th> : null}
+                {alfalfa ? <th>Merging</th> : null}
+                {showOther ? <th>Other</th> : null}
+                <th>Trucking</th>
+                <th>PGCIL</th>
+                <th>Sample</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((line) => (
+                <tr key={line.ticketNumber} className={line.holdGrower ? 'cass-row-held' : line.overCap ? 'cass-row-over' : ''}>
+                  <td>
+                    <input type="checkbox" aria-label={`Select ticket ${line.ticketNumber}`} checked={picked.has(line.ticketNumber)} onChange={(e) => togglePicked(line.ticketNumber, e.target.checked)} />
+                  </td>
+                  <td>{line.ticketNumber}</td>
+                  <td>{fmtWhen(line.arrivedAt, line.arrivedWall)}</td>
+                  <td>
+                    <div>{line.customer}</div>
+                    {line.growerId ? <div className="muted">{growerName(line.growerId)}</div> : null}
+                  </td>
+                  <td>
+                    <div>{line.truckNumber || '—'}</div>
+                    {line.haulerName ? <div className="muted">{line.haulerName}</div> : null}
+                  </td>
+                  <td>
+                    <select value={line.contractId || (line.contractPinned ? '' : '__auto__')} onChange={(e) => setAssign(line.ticketNumber, 'contractId', e.target.value)}>
+                      <option value="__auto__">Match grower name</option>
+                      <option value="">No contract</option>
+                      {growerOptions.map(([id, text]) => (
+                        <option key={id} value={id}>
+                          {text}
+                        </option>
+                      ))}
+                    </select>
+                    {!line.contractPinned && line.contractId ? <div className="muted">Matched from the scale name</div> : null}
+                  </td>
+                  {alfalfa ? (
+                    <td>
+                      <select value={line.cutting || ''} onChange={(e) => setAssign(line.ticketNumber, 'cutting', e.target.value)}>
+                        <option value="">—</option>
+                        {M.CUTTINGS.map((cutting) => (
+                          <option key={cutting.id} value={cutting.id}>
+                            {cutting.label}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  ) : null}
+                  <td>
+                    <select value={line.truckingCompanyId} onChange={(e) => setAssign(line.ticketNumber, 'truckingCompanyId', e.target.value)}>
+                      <option value="">—</option>
+                      {haulerOptions.map(([id, text]) => (
+                        <option key={id} value={id}>
+                          {text}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <select value={line.chopperId} onChange={(e) => setAssign(line.ticketNumber, 'chopperId', e.target.value)}>
+                      <option value="">—</option>
+                      {chopperOptions.map(([id, text]) => (
+                        <option key={id} value={id}>
+                          {text}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <div>{fmtTons(line.wetTons)}</div>
+                    {line.netLb ? <div className="muted">{Number(line.netLb).toLocaleString()} lb net</div> : null}
+                  </td>
+                  <td>
+                    <div>{fmtPct(line.moisturePct)}</div>
+                    {line.matched && (line.sampleId || line.labNumber) && (harvest.samples || []).length ? (
+                      <button type="button" className="btn btn-secondary btn-sm" data-drop-test={line.sampleId || line.labNumber} onClick={() => dropLabTest(commodity, line.sampleId || line.labNumber)}>
+                        Drop test
+                      </button>
+                    ) : null}
+                  </td>
+                  <td>{fmtTons(line.payTons)}</td>
+                  <td>{line.miles == null ? '—' : fmtTons(line.miles)}</td>
+                  <td>
+                    <select value={line.destinationId || ''} onChange={(e) => void assignPlaces([line.ticketNumber], e.target.value)}>
+                      <option value="">—</option>
+                      {s.pileScales.filter((place) => place.active !== false || place.id === line.destinationId).map((place) => (
+                        <option key={place.id} value={place.id}>{placeLabel(place)}</option>
+                      ))}
+                    </select>
+                    {line.destinationId && line.miles == null ? <div className="muted">Needs the field entrance and a pin</div> : null}
+                  </td>
+                  <td>
+                    <span className={`flag ${line.holdGrower || line.overCap || line.contractStatus !== 'accepted' ? 'flag-warn' : ''}`}>{statusLabel(line)}</span>
+                  </td>
+                  <td>
+                    <input type="checkbox" checked={line.holdGrower} onChange={(e) => setHold(line.ticketNumber, e.target.checked)} aria-label="Hold grower" />
+                  </td>
+                  <td>{line.holdGrower ? <span className="cass-held">{fmtMoney(line.growerHeld)} held</span> : fmtMoney(line.growerOnCheck)}</td>
+                  <td>{fmtMoney(line.pgcil.chopping)}</td>
+                  {alfalfa ? <td>{fmtMoney(line.pgcil.swathing)}</td> : null}
+                  {alfalfa ? <td>{fmtMoney(line.pgcil.merging)}</td> : null}
+                  {showOther ? <td>{fmtMoney(line.pgcil.other)}</td> : null}
+                  <td>{fmtMoney(line.pgcil.trucking + line.pgcil.fuelSurcharge)}</td>
+                  <td>{fmtMoney(line.pgcil.total)}</td>
+                  <td>{line.sampleId || line.labNumber || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!visible.length ? <Empty>No loads on this filter.</Empty> : null}
+        </div>
+        <p className="muted cass-hint">
+          Truck numbers come from the scale file. A hauler fills in from a Hauler column on that file, or from the trucking company that owns the truck number. Choosing a hauler on one load sets it for every load on that truck. A scale customer that contains a grower’s name is matched to that grower, and the load goes on that grower’s contract when only one contract fits. Extra words on the scale customer are the field.
+          {alfalfa ? ' On alfalfa, the cutting picks that cutting’s price and acres. If the contract has only one cutting selected, loads use it until you choose another.' : ''}
+        </p>
+      </section>
+
+      <FieldsPanel />
+    </div>
+  )
+}
+
+function sampleKey(sample) {
+  return String(sample?.sampleId || sample?.labNumber || '').trim()
+}
+
+function sampleIsAside(sample, excluded) {
+  const id = sampleKey(sample)
+  if (id && excluded[id]) return true
+  const lab = String(sample?.labNumber || '').trim()
+  return Boolean(lab && excluded[lab])
+}
+
+function dropLabTest(commodity, id) {
+  const key = String(id || '').trim()
+  if (!key) return
+  updateCass((d) => {
+    if (!d.harvests[commodity].excluded) d.harvests[commodity].excluded = {}
+    d.harvests[commodity].excluded[key] = true
+  })
+}
+
+function restoreLabTest(commodity, id) {
+  updateCass((d) => {
+    delete d.harvests[commodity].excluded[id]
+  })
+}
+
+function LabSamples({ commodity }) {
+  const s = useCass()
+  const harvest = s.harvests[commodity]
+  const excluded = harvest.excluded || {}
+  const samples = (harvest.samples || []).filter((sample) => sampleKey(sample))
+  const active = samples.filter((sample) => !sampleIsAside(sample, excluded))
+  const aside = samples.filter((sample) => sampleIsAside(sample, excluded))
+  return (
+    <section className="panel panel-pad cass-section" data-lab-samples="1">
+      <h2 className="section-title">Lab samples</h2>
+      <p className="muted">Drop a moisture or dry-matter test after it has been matched. The other samples for that scale customer cover those loads. Restore puts the test back.</p>
+      {active.length ? (
+        <div className="dairy-table-scroll">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Test</th>
+                <th>Scale customer</th>
+                <th>When</th>
+                <th>Moisture</th>
+                <th>Dry matter</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {active.map((sample) => {
+                const id = sampleKey(sample)
+                return (
+                  <tr key={id}>
+                    <td>{id}</td>
+                    <td>{sample.customer || '—'}</td>
+                    <td>{fmtWhen(sample.sampledAt)}</td>
+                    <td>{fmtPct(sample.moisturePct)}</td>
+                    <td>{fmtPct(sample.dryMatterPct)}</td>
+                    <td>
+                      <button type="button" className="btn btn-secondary btn-sm" data-drop-test={id} onClick={() => dropLabTest(commodity, id)}>
+                        Drop test
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="muted">{samples.length ? 'Every lab test for this commodity is set aside.' : 'No lab file is loaded for this commodity yet. Import the lab file above, and each matched test is listed here.'}</p>
+      )}
+      {aside.length ? (
+        <div className="btn-row">
+          {aside.map((sample) => {
+            const id = sampleKey(sample)
+            return (
+              <button key={id} type="button" className="chip" onClick={() => restoreLabTest(commodity, id)}>
+                Restore {id}
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
+async function routeMiles(field, pile) {
+  const from = { lat: Number(field.lat), lng: Number(field.lng) }
+  const to = { lat: Number(pile.lat), lng: Number(pile.lng) }
+  if (window.hmcDesktop && window.hmcDesktop.routeMiles) {
+    const result = await window.hmcDesktop.routeMiles(from, to)
+    if (!result || !result.ok) throw new Error((result && result.message) || 'No driving route')
+    return result.miles
+  }
+  const response = await fetch(F.osrmRouteUrl(from, to))
+  if (!response.ok) throw new Error(`Route HTTP ${response.status}`)
+  const miles = F.milesFromOsrm(await response.json())
+  if (miles == null) throw new Error('No driving route')
+  return miles
+}
+
+function FieldsPanel() {
+  const s = useCass()
+  const truckingCompanies = D.useStore((st) => st.truckingCompanies)
+  const growers = D.useStore((st) => st.growers)
+  const [note, setNote] = R.useState('')
+  const [scouting, setScouting] = R.useState('')
+  const setField = (id, key, value) =>
+    updateCass((d) => {
+      const field = d.fields.find((f) => f.id === id)
+      if (field) field[key] = value
+    })
+  const coord = (text) => (String(text).trim() === '' ? null : Number(text))
+
+  async function routeOne(field) {
+    const pile = s.pileScales.find((p) => p.id === field.pileScaleId)
+    if (field.lat == null || field.lng == null || !pile || pile.lat == null || pile.lng == null) {
+      setNote('Each route needs the field entrance and the pile scale latitude and longitude.')
+      return
+    }
+    try {
+      const miles = await routeMiles(field, pile)
+      setField(field.id, 'routeMiles', miles)
+      setNote(`${field.name || 'Field'} to ${pile.name || 'pile scale'}: ${miles.toFixed(2)} miles by road.`)
+    } catch (error) {
+      setNote(`Could not calculate the road miles for ${field.name || 'that field'}. Type the mileage. ${error.message || ''}`)
+    }
+  }
+
+  async function routeHome(field) {
+    const home = s.homeLocation || {}
+    if (field.lat == null || field.lng == null || home.lat == null || home.lng == null) {
+      setNote('The distance from home needs the field entrance and the home location latitude and longitude.')
+      return
+    }
+    try {
+      const miles = await routeMiles(field, home)
+      setField(field.id, 'homeMiles', miles)
+      setNote(`${field.name || 'Field'} to ${home.name || 'home'}: ${miles.toFixed(2)} miles by road.`)
+    } catch (error) {
+      setNote(`Could not calculate the road miles from home for ${field.name || 'that field'}. Type the distance. ${error.message || ''}`)
+    }
+  }
+
+  return (
+    <section className="panel panel-pad cass-section">
+      <h2 className="section-title">Fields and loaded miles</h2>
+      <p className="muted">
+        Miles start at the field entrance and follow the driving route to the pile scale. A typed mileage is what gets paid. Field names match the scale customer. Set the default hauler and chopper for each field.
+      </p>
+      <p className="muted">
+        Scales and pits are named under Company &amp; access. A field’s pile is the usual delivery point. A load can be sent to a different scale or pit from the CASS list.
+        <button type="button" className="btn btn-secondary btn-sm" style={{ marginLeft: 8 }} onClick={() => D.useStore.getState().setScreen('admin')}>
+          Scales and pits
+        </button>
+      </p>
+      <h3 className="cass-subhead">Home location</h3>
+      <p className="muted">
+        The extra-mile deduct on corn silage applies only to a field more than the included miles (80) from home. At or under that distance there is no deduct. Enter the home location, then use Home route on each field, or type the distance.
+      </p>
+      <div className="field-grid cols-3" style={{ marginBottom: 12 }}>
+        <div className="field">
+          <label htmlFor="homeName">Home location name</label>
+          <input id="homeName" value={s.homeLocation?.name || ''} onChange={(e) => updateCass((d) => { d.homeLocation = { ...(d.homeLocation || {}), name: e.target.value } })} />
+        </div>
+        <div className="field">
+          <label htmlFor="homeLat">Home latitude</label>
+          <input id="homeLat" type="number" step="0.000001" value={s.homeLocation?.lat ?? ''} onChange={(e) => updateCass((d) => { d.homeLocation = { ...(d.homeLocation || {}), lat: coord(e.target.value) }; for (const f of d.fields) f.homeMiles = null })} />
+        </div>
+        <div className="field">
+          <label htmlFor="homeLng">Home longitude</label>
+          <input id="homeLng" type="number" step="0.000001" value={s.homeLocation?.lng ?? ''} onChange={(e) => updateCass((d) => { d.homeLocation = { ...(d.homeLocation || {}), lng: coord(e.target.value) }; for (const f of d.fields) f.homeMiles = null })} />
+        </div>
+      </div>
+      <h3 className="cass-subhead">Fields</h3>
+      <div className="dairy-table-scroll">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Field / scale name</th>
+              <th>Grower</th>
+              <th>Landowner</th>
+              <th>Acres</th>
+              <th>Year</th>
+              <th>Entrance lat</th>
+              <th>Entrance long</th>
+              <th>Pile scale</th>
+              <th>Road miles</th>
+              <th>Manual miles</th>
+              <th>Home road miles</th>
+              <th>Home miles (typed)</th>
+              <th>Hauler</th>
+              <th>Chopper</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {s.fields.map((field) => (
+              <tr key={field.id}>
+                <td><input value={field.name || ''} onChange={(e) => setField(field.id, 'name', e.target.value)} /></td>
+                <td>
+                  <select value={field.growerId || ''} onChange={(e) => setField(field.id, 'growerId', e.target.value)}>
+                    <option value="">—</option>
+                    {growers.map((grower) => (
+                      <option key={grower.id} value={grower.id}>{grower.name}</option>
+                    ))}
+                  </select>
+                </td>
+                <td><input value={field.landownerName || ''} onChange={(e) => setField(field.id, 'landownerName', e.target.value)} /></td>
+                <td><input type="number" min="0" step="0.1" value={field.acres ?? 0} onChange={(e) => setField(field.id, 'acres', Number(e.target.value) || 0)} style={{ width: 80 }} /></td>
+                <td><input value={field.year || ''} onChange={(e) => setField(field.id, 'year', e.target.value)} style={{ width: 70 }} /></td>
+                <td><input type="number" step="0.000001" value={field.lat ?? ''} onChange={(e) => setField(field.id, 'lat', coord(e.target.value))} /></td>
+                <td><input type="number" step="0.000001" value={field.lng ?? ''} onChange={(e) => setField(field.id, 'lng', coord(e.target.value))} /></td>
+                <td>
+                  <select value={field.pileScaleId || ''} onChange={(e) => updateCass((d) => { const f = d.fields.find((x) => x.id === field.id); f.pileScaleId = e.target.value; f.routeMiles = null })}>
+                    <option value="">Choose location</option>
+                    {s.pileScales.filter((place) => place.active !== false).map((p) => (
+                      <option key={p.id} value={p.id}>{placeLabel(p)}</option>
+                    ))}
+                  </select>
+                </td>
+                <td>{field.routeMiles == null ? '—' : Number(field.routeMiles).toFixed(2)}</td>
+                <td>
+                  <input type="number" min="0" step="0.01" placeholder="Manual" value={field.milesManual === '' || field.milesManual == null ? '' : field.milesManual} onChange={(e) => setField(field.id, 'milesManual', e.target.value === '' ? '' : Number(e.target.value))} style={{ width: 90 }} />
+                </td>
+                <td>{field.homeMiles == null ? '—' : Number(field.homeMiles).toFixed(2)}</td>
+                <td>
+                  <input type="number" min="0" step="0.01" placeholder="Typed" aria-label={`Typed miles from home for ${field.name || 'field'}`} value={field.homeMilesManual === '' || field.homeMilesManual == null ? '' : field.homeMilesManual} onChange={(e) => setField(field.id, 'homeMilesManual', e.target.value === '' ? '' : Number(e.target.value))} style={{ width: 90 }} />
+                </td>
+                <td>
+                  <select value={field.truckingCompanyId || ''} onChange={(e) => setField(field.id, 'truckingCompanyId', e.target.value)}>
+                    <option value="">—</option>
+                    {truckingCompanies.map((t) => (
+                      <option key={t.id} value={t.id}>{t.name}</option>
+                    ))}
+                  </select>
+                </td>
+                <td>
+                  <select value={field.chopperId || ''} onChange={(e) => setField(field.id, 'chopperId', e.target.value)}>
+                    <option value="">—</option>
+                    {s.choppers.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </td>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeOne(field)}>Route</button>{' '}
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeHome(field)}>Home route</button>{' '}
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => updateCass((d) => { d.fields = d.fields.filter((f) => f.id !== field.id) })}>Remove</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!s.fields.length ? <Empty>No fields yet. Add one, or paste this year’s scouting points.</Empty> : null}
+      </div>
+      <div className="btn-row">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() =>
+            updateCass((d) => {
+              d.fields.push({ id: newId('field'), name: '', acres: 0, year: String(new Date().getFullYear()), lat: null, lng: null, pileScaleId: d.pileScales[0]?.id || '', routeMiles: null, milesManual: '', homeMiles: null, homeMilesManual: '', active: true, truckingCompanyId: '', chopperId: '' })
+            })
+          }
+        >
+          Add field
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={async () => {
+            for (const field of s.fields) {
+              if (field.milesManual !== '' && field.milesManual != null) continue
+              await routeOne(field)
+            }
+          }}
+        >
+          Calculate routes
+        </button>
+      </div>
+      <div className="field" style={{ marginTop: 16 }}>
+        <label>Scouting points for the year</label>
+        <textarea rows={3} value={scouting} placeholder="field, acres, lat, lng, year" onChange={(e) => setScouting(e.target.value)} />
+      </div>
+      <div className="btn-row">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => {
+            const rows = F.parseScoutingTable(scouting)
+            if (!rows.length) {
+              setNote('Paste field, acres, latitude, longitude, and year. A header row is optional.')
+              return
+            }
+            updateCass((d) => {
+              for (const row of rows) {
+                const pile = d.pileScales.find((p) => row.pileName && F.namesMatch(p.name, row.pileName))
+                d.fields.push({ id: newId('field'), name: row.name, acres: row.acres, year: row.year || String(new Date().getFullYear()), lat: row.lat, lng: row.lng, pileScaleId: pile ? pile.id : d.pileScales[0]?.id || '', routeMiles: null, milesManual: '', active: true, truckingCompanyId: '', chopperId: '' })
+              }
+            })
+            setScouting('')
+            setNote(`Added ${rows.length} field${rows.length === 1 ? '' : 's'} from scouting points.`)
+          }}
+        >
+          Add scouting points
+        </button>
+      </div>
+      {note ? <p className="muted">{note}</p> : null}
+    </section>
+  )
+}
+
+export function Facilities() {
+  const s = useCass()
+  const MapView = D.FieldMap
+  function update(id, partial) {
+    updateCass((d) => {
+      const place = d.pileScales.find((item) => item.id === id)
+      if (place) Object.assign(place, partial)
+    })
+  }
+  function add(kind) {
+    updateCass((d) => {
+      d.pileScales.push({
+        id: newId('place'),
+        name: '',
+        kind,
+        yard: '',
+        address: '',
+        crossroads: '',
+        lat: null,
+        lng: null,
+        active: true,
+      })
+    })
+  }
+  return (
+    <section className="panel panel-pad" style={{ marginTop: 16 }}>
+      <h2 className="section-title">Scales and pits</h2>
+      <p className="muted">
+        Name each scale and each pit, then pin it on the map or type the address. Harvest loads can be assigned to these places one at a time or as a group, and the miles are the drive from the field entrance to that facility.
+      </p>
+      {s.pileScales.map((place) => (
+        <div key={place.id} style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--line, #d4cdc0)' }}>
+          <div className="field-grid cols-4">
+            <Text label="Location name" value={place.name || ''} onChange={(value) => update(place.id, { name: value })} />
+            <div className="field">
+              <label>Kind</label>
+              <select value={place.kind === 'pit' ? 'pit' : 'scale'} onChange={(event) => update(place.id, { kind: event.target.value })}>
+                <option value="scale">Scale</option>
+                <option value="pit">Pit</option>
+              </select>
+            </div>
+            <Text label="Yard" value={place.yard || ''} onChange={(value) => update(place.id, { yard: value })} />
+            <label className="check-row">
+              <input type="checkbox" checked={place.active !== false} onChange={(event) => update(place.id, { active: event.target.checked })} />
+              Active
+            </label>
+          </div>
+          {MapView ? (
+            <MapView
+              title={place.name || (place.kind === 'pit' ? 'Pit' : 'Scale')}
+              value={{ label: place.name || '', address: place.address || '', crossroads: place.crossroads || '', latitude: place.lat ?? null, longitude: place.lng ?? null }}
+              onChange={(value) =>
+                update(place.id, {
+                  name: value.label || place.name,
+                  address: value.address || '',
+                  crossroads: value.crossroads || '',
+                  lat: value.latitude ?? null,
+                  lng: value.longitude ?? null,
+                })
+              }
+            />
+          ) : (
+            <div className="field-grid cols-4" style={{ marginTop: 8 }}>
+              <Text label="Address" value={place.address || ''} onChange={(value) => update(place.id, { address: value })} />
+              <Text label="Crossroads" value={place.crossroads || ''} onChange={(value) => update(place.id, { crossroads: value })} />
+              <Num label="Latitude" step="0.000001" min="-90" value={place.lat ?? ''} onChange={(value) => update(place.id, { lat: value === '' || value == null ? null : Number(value) })} />
+              <Num label="Longitude" step="0.000001" min="-180" value={place.lng ?? ''} onChange={(value) => update(place.id, { lng: value === '' || value == null ? null : Number(value) })} />
+            </div>
+          )}
+          <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={() => updateCass((d) => { d.pileScales = d.pileScales.filter((item) => item.id !== place.id) })}>
+            Remove location
+          </button>
+        </div>
+      ))}
+      {!s.pileScales.length ? <p className="muted">No scales or pits yet.</p> : null}
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" onClick={() => add('scale')}>Add scale</button>
+        <button type="button" className="btn btn-secondary" onClick={() => add('pit')}>Add pit</button>
+      </div>
+    </section>
+  )
+}
+
+export { Num, Select, Fragment, h }

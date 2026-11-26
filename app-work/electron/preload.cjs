@@ -1,0 +1,80 @@
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('hmcDesktop', {
+  isDesktop: true,
+  getVersion: () => ipcRenderer.invoke('hmc:get-version'),
+  securityStatus: () => ipcRenderer.invoke('hmc:security-status'),
+  getFeedUrl: () => ipcRenderer.invoke('hmc:get-feed-url'),
+  setFeedUrl: (url) => ipcRenderer.invoke('hmc:set-feed-url', url),
+  githubTokenStatus: () => ipcRenderer.invoke('hmc:github-token-status'),
+  setGithubToken: (token) => ipcRenderer.invoke('hmc:set-github-token', token),
+  checkForUpdates: (feedUrl) =>
+    ipcRenderer.invoke('hmc:check-for-updates', feedUrl),
+  downloadUpdate: (urlOrPayload) =>
+    ipcRenderer.invoke('hmc:download-update', urlOrPayload),
+  exportToFolder: (files) => ipcRenderer.invoke('hmc:export-to-folder', files),
+  getGacStatus: () => ipcRenderer.invoke('hmc:gac-status'),
+  restartGacBridge: () => ipcRenderer.invoke('hmc:gac-restart-bridge'),
+  importGacCsv: () => ipcRenderer.invoke('hmc:gac-import-csv'),
+  revealGacFolder: () => ipcRenderer.invoke('hmc:gac-reveal-folder'),
+  /** Parse a lab moisture CSV path (or open dialog if omitted). Silage foundation — does not alter HMC/GAC. */
+  parseLabMoisture: (pathOrPayload) =>
+    ipcRenderer.invoke('hmc:lab-moisture-parse', pathOrPayload),
+  pickHarvestFile: (kind) => ipcRenderer.invoke('hmc:harvest-day-pick', kind),
+  buildHarvestDay: (payload) => ipcRenderer.invoke('hmc:harvest-day-build', payload),
+  buildMixedHarvestDays: (payload) => ipcRenderer.invoke('hmc:harvest-day-build-mixed', payload),
+  routeMiles: (from, to) => ipcRenderer.invoke('hmc:route-miles', { from, to }),
+  readScaleTickets: () => ipcRenderer.invoke('hmc:scale-tickets-read'),
+  fillSilageContract: (model) => ipcRenderer.invoke('hmc:silage-contract-docx', model),
+  readScannedPdf: (base64) => ipcRenderer.invoke('hmc:read-scanned-pdf', base64),
+  emailHtml: (payload) => ipcRenderer.invoke('hmc:email-html', payload),
+  paymentCalendarPreview: (payload) =>
+    ipcRenderer.invoke('hmc:payment-calendar-preview', payload),
+  paymentCalendarEmail: (payload) =>
+    ipcRenderer.invoke('hmc:payment-calendar-email', payload),
+  paymentCalendarExport: (payload) =>
+    ipcRenderer.invoke('hmc:payment-calendar-export', payload),
+  syncProgressEmailState: (state) =>
+    ipcRenderer.invoke('hmc:sync-progress-email-state', state),
+  getProgressEmailState: () => ipcRenderer.invoke('hmc:get-progress-email-state'),
+  setProgressEmailSchedule: (payload) =>
+    ipcRenderer.invoke('hmc:set-progress-email-schedule', payload),
+  pythonStatus: () => ipcRenderer.invoke('hmc:python-status'),
+  pythonUpdate: () => ipcRenderer.invoke('hmc:python-update'),
+  printHtmlSilent: (payload) => ipcRenderer.invoke('hmc:print-html', payload),
+  listPrinters: () => ipcRenderer.invoke('hmc:list-printers'),
+  setupLabelPrinter: () => ipcRenderer.invoke('hmc:setup-label-printer'),
+  writePortalFeed: (feed) => ipcRenderer.invoke('hmc:write-portal-feed', feed),
+  publishPortalFeed: (feed) =>
+    ipcRenderer.invoke('hmc:publish-portal-feed', feed),
+  ensurePortalServer: (enable) => ipcRenderer.invoke('hmc:portal-server', enable),
+  portalStatus: () => ipcRenderer.invoke('hmc:portal-status'),
+  geocode: (query) => ipcRenderer.invoke('hmc:geocode', query),
+  openTempFile: (payload) => ipcRenderer.invoke('hmc:open-temp-file', payload),
+  readContractTemplate: () => ipcRenderer.invoke('hmc:read-contract-template'),
+  seasonArchiveCreate: (payload) => ipcRenderer.invoke('hmc:season-archive-create', payload),
+  seasonArchiveList: () => ipcRenderer.invoke('hmc:season-archive-list'),
+  seasonArchiveRead: (id) => ipcRenderer.invoke('hmc:season-archive-read', id),
+  seasonArchiveDelete: (id) => ipcRenderer.invoke('hmc:season-archive-delete', id),
+  seasonArchiveExport: (id) => ipcRenderer.invoke('hmc:season-archive-export', id),
+  seasonArchiveImport: () => ipcRenderer.invoke('hmc:season-archive-import'),
+  seasonClearDisk: () => ipcRenderer.invoke('hmc:season-clear-disk'),
+  onSeasonOpen: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hmc:season-open', handler)
+    return () => ipcRenderer.removeListener('hmc:season-open', handler)
+  },
+  onGacReading: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hmc:gac-reading', handler)
+    return () => ipcRenderer.removeListener('hmc:gac-reading', handler)
+  },
+  onUpdateAvailable: (cb) => {
+    ipcRenderer.on('hmc:update-available', (_e, data) => cb(data))
+  },
+  onUpdateProgress: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hmc:update-progress', handler)
+    return () => ipcRenderer.removeListener('hmc:update-progress', handler)
+  },
+})

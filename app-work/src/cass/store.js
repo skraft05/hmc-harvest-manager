@@ -1,0 +1,215 @@
+import M from './cassMath.cjs'
+import { R } from './react.js'
+import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
+
+const { F } = M
+const KEY = 'hmc-cass-v1'
+const OLD_KEY = 'hmc-harvest-day-v2'
+
+function blankHarvest() {
+  return { loads: [], samples: [], holds: {}, excluded: {}, assign: {}, fileNote: '', paths: null }
+}
+
+export function blankState() {
+  const harvests = {}
+  const pricing = {}
+  for (const id of M.CASS_IDS) {
+    harvests[id] = blankHarvest()
+    pricing[id] = M.defaultPricing(id)
+  }
+  return {
+    version: 1,
+    commodity: 'corn_silage',
+    views: { pgcil: 'hmc', pricing: 'hmc', growers: 'hmc', dairy: 'all', resell: 'all', settlements: 'hmc' },
+    programs: {},
+    pricing,
+    parts: F.normalizeParts({}),
+    fields: [],
+    pileScales: [],
+    homeLocation: { name: '', lat: null, lng: null },
+    choppers: [],
+    packers: [],
+    contracts: [],
+    harvests,
+    sales: [],
+    profileDismissals: [],
+    profileFocus: null,
+    nextQuoteNumber: 1001,
+    nextSaleNumber: 1001,
+    seededDemo: true,
+    exampleTrucksApplied: true,
+  }
+}
+
+function migrateOld(state) {
+  let old = null
+  try {
+    old = JSON.parse(localStorage.getItem(OLD_KEY) || 'null')
+  } catch {
+    old = null
+  }
+  if (!old) return state
+  if (old.programs) state.programs = old.programs
+  if (old.parts) state.parts = F.normalizeParts(old.parts)
+  if (Array.isArray(old.fields)) state.fields = old.fields
+  if (Array.isArray(old.pileScales)) state.pileScales = old.pileScales.map(normalizePlace)
+  const crop = M.isCass(old.profileId) ? old.profileId : 'corn_silage'
+  state.commodity = crop
+  if (old.holds) state.harvests[crop].holds = old.holds
+  if (old.excluded) state.harvests[crop].excluded = old.excluded
+  if (old.rates && Number(old.rates.grower) > 0) state.pricing[crop].growerPerPayTon = Number(old.rates.grower)
+  return state
+}
+
+function load() {
+  let saved = null
+  try {
+    saved = JSON.parse(localStorage.getItem(KEY) || 'null')
+  } catch {
+    saved = null
+  }
+  const base = blankState()
+  if (!saved) return migrateOld(base)
+  const next = { ...base, ...saved }
+  next.views = { ...base.views, ...(saved.views || {}) }
+  next.parts = F.normalizeParts(saved.parts || {})
+  for (const id of M.CASS_IDS) {
+    next.harvests[id] = { ...blankHarvest(), ...((saved.harvests || {})[id] || {}) }
+    next.pricing[id] = M.normalizePricing(id, (saved.pricing || {})[id])
+  }
+  next.pileScales = (saved.pileScales || []).map(normalizePlace)
+  next.fields = Array.isArray(saved.fields) ? saved.fields : []
+  next.homeLocation = normalizeHome(saved.homeLocation)
+  next.profileDismissals = Array.isArray(saved.profileDismissals) ? saved.profileDismissals : []
+  next.profileFocus = null
+  next.seededDemo = !!saved.seededDemo
+  next.exampleTrucksApplied = !!saved.exampleTrucksApplied
+  return next
+}
+
+function normalizeHome(home) {
+  const row = home || {}
+  const coordinate = (value) => (value === '' || value == null || !Number.isFinite(Number(value)) ? null : Number(value))
+  return { name: String(row.name || ''), lat: coordinate(row.lat), lng: coordinate(row.lng) }
+}
+
+function normalizePlace(place) {
+  const row = place || {}
+  return {
+    ...row,
+    id: row.id,
+    name: row.name || '',
+    kind: row.kind === 'pit' ? 'pit' : 'scale',
+    yard: row.yard || '',
+    address: row.address || '',
+    crossroads: row.crossroads || '',
+    lat: row.lat ?? null,
+    lng: row.lng ?? null,
+    active: row.active !== false,
+  }
+}
+
+let state = load()
+const listeners = new Set()
+let saveTimer = 0
+
+function persist() {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(state))
+    } catch (error) {
+      console.error('[cass] could not save', error)
+    }
+  }, 120)
+}
+
+export function getCass() {
+  return state
+}
+
+/** Mutate a copy, then publish it. */
+export function updateCass(mutate) {
+  const draft = structuredClone(state)
+  mutate(draft)
+  state = draft
+  persist()
+  for (const listener of listeners) listener()
+}
+
+export function flushCass() {
+  clearTimeout(saveTimer)
+  localStorage.setItem(KEY, JSON.stringify(state))
+}
+
+function subscribe(listener) {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+export function useCass() {
+  return R.useSyncExternalStore(subscribe, getCass)
+}
+
+export function programFor(s, commodity) {
+  const saved = s.programs[commodity]
+  if (commodity === 'hmc') return saved || F.defaultHmcPgcil()
+  return F.normalizeProgram(saved || F.defaultSilageProgram())
+}
+
+export function ensureProgram(draft, commodity) {
+  if (!draft.programs[commodity]) {
+    draft.programs[commodity] = commodity === 'hmc' ? F.defaultHmcPgcil() : F.defaultSilageProgram()
+  }
+  const program = draft.programs[commodity]
+  if (!program.labourDetail) program.labourDetail = {}
+  program.labourDetail.roles =
+    commodity === 'hmc' ? F.ensureHmcRoles(program.labourDetail.roles) : F.silageRoles(program.labourDetail.roles)
+  return program
+}
+
+let seq = Date.now() % 100000
+export function newId(prefix) {
+  seq += 1
+  return `${prefix}-${Date.now().toString(36)}-${seq.toString(36)}`
+}
+
+function truckFromExample(ticket, explicit) {
+  const own = String(explicit || '').trim()
+  if (own) return own
+  return demoTrucks[String(ticket)] || ''
+}
+
+/**
+ * A fresh install starts empty: nothing is preloaded. Older installs that were
+ * seeded with the example scale download keep their data, and get the one-time
+ * truck-number fill they were already due.
+ */
+export function settleExamples() {
+  const s = state
+  if (s.exampleTrucksApplied && s.seededDemo) return
+  updateCass((d) => {
+    d.seededDemo = true
+    if (!d.exampleTrucksApplied) {
+      const hv = d.harvests.corn_silage
+      let filled = 0
+      for (const load of hv.loads) {
+        if (!String(load.truckNumber || '').trim()) {
+          const truck = demoTrucks[String(load.ticketNumber)]
+          if (truck) {
+            load.truckNumber = truck
+            filled += 1
+          }
+        }
+        if (load.haulerName == null) load.haulerName = ''
+      }
+      d.exampleTrucksApplied = true
+      if (filled) {
+        const note = hv.fileNote || 'Corn silage example.'
+        hv.fileNote = `${note} Truck numbers filled from the scale download (${filled} loads).`
+      }
+    }
+  })
+}
+
+export { M, F }
