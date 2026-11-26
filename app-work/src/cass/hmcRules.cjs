@@ -19,6 +19,12 @@
  *     (cleared, $0 or unset) is UNPRICED: no dollars, and out of every total.
  *  7. Delivered tons over 60 on one load were typed in pounds: 1,000 to
  *     120,000 is divided by 2,000 and the pounds are kept on the load.
+ *  8. All-in cost is what the pile cost the user: price x corrected bushels at
+ *     35.71 bu/ton + moisture premium + CCA + pad dock + pull-out fees + PGCIL.
+ *     CCA and the fees are deducted from what growers are paid, but the user
+ *     still pays them out, so they are cost. Pile before shrink is the all-in
+ *     cost before feed shrink is applied; with 0% shrink it equals it to the
+ *     cent. What growers are paid (Net after fees) is not touched.
  */
 
 'use strict'
@@ -297,9 +303,44 @@ function hmcRuleTonsPatch(current, patch) {
   return patch
 }
 
-const SHARED_FUNCTIONS = [hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
+/**
+ * All-in cost of one Dairy Analytics row: what growers are paid (net after CCA
+ * and fees) with the CCA and the pad dock / pull-out fees added back as cost,
+ * plus PGCIL $. cca is the signed CCA line (negative). A row with no price is out
+ * of every total, so it has no cost either.
+ */
+function hmcRuleAllInCost(netAfterExtraFees, cca, padDockFees, pullOutFees, pgcilCost, priced) {
+  if (!priced) return 0
+  return (Number(netAfterExtraFees) || 0) - (Number(cca) || 0) + (Number(padDockFees) || 0) + (Number(pullOutFees) || 0) + (Number(pgcilCost) || 0)
+}
+
+/**
+ * The all-in cost build-up as whole cents that add up. totals is a Dairy
+ * Analytics totals row (grossCorn, moisturePremium, cca (signed), padDockFees,
+ * pullOutFees, pgcilCost, netPayout, allInCost).
+ *   corn + premium = gross
+ *   net paid to growers + CCA + pad dock + pull-out = gross (the same money, split by who is paid)
+ *   gross + PGCIL = all-in cost
+ * The corn line takes any cent of rounding in the first group (PGCIL and the
+ * premium are shown as they are everywhere else), and the pull-out line takes it
+ * in the second, so the lines foot.
+ */
+function hmcRuleAllInLines(totals) {
+  const t = totals || {}
+  const [pgcil, premium, corn] = hmcRuleReconcile([t.pgcilCost, t.moisturePremium, t.grossCorn])
+  const gross = hmcRuleCents(corn + premium)
+  const net = hmcRuleCents(t.netPayout)
+  const cca = hmcRuleCents(-(Number(t.cca) || 0))
+  const padDock = hmcRuleCents(t.padDockFees)
+  const pullOut = hmcRuleCents(gross - net - cca - padDock)
+  return { corn, premium, gross, net, cca, padDock, pullOut, pgcil, total: hmcRuleCents(gross + pgcil) }
+}
+
+const SHARED_FUNCTIONS = [hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
 
 module.exports = {
+  hmcRuleAllInCost,
+  hmcRuleAllInLines,
   hmcRuleTons,
   hmcRuleTonsNote,
   hmcRuleTonsPatch,

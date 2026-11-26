@@ -40,6 +40,7 @@ async function hmcMath() {
     percentCell: mod[local('__hrPct')],
     loadBlock: mod[local('__hrBlock')],
     dairyRows: mod[exported('It')],
+    dairyTotals: mod[exported('Lt')],
     normalizeSettings: mod[exported('Ct')],
     loadSheet: mod[exported('Zt')],
     settlementSheet: mod[exported('an')],
@@ -1627,6 +1628,124 @@ test('Dairy Analytics leaves the basis and finish $/ton blank on an unpriced row
   }
   assert.ok(src.includes('q(e.cmePrice),e.unpriced?``:q(e.basis),q(e.totalPerBu)'), 'the saved sheet is blank there too')
   assert.ok(src.includes('(0,X.jsx)(`td`,{children:q(e.pgcilPerTon)})'), 'PGCIL $/t is the Pricing Rules rate and stays')
+})
+
+/* ------------------- Dairy Analytics: all-in cost and pile before shrink ------------------- */
+
+function pileFixture(math, shrink, interest = 0) {
+  const F = require('./fixtures/dairy-pile-fixture.json')
+  const settings = math.normalizeSettings({ fees: F.fees, pgcil: F.pgcil, interest: { annualRatePercent: interest }, feedShrinkPercent: shrink })
+  const rows = math.dairyRows(F.growers, F.contracts, F.loads, settings)
+  return { rows, totals: math.dairyTotals(rows) }
+}
+
+async function dairyTotalsFn() {
+  return (await hmcMath()).dairyTotals
+}
+
+test('all-in cost puts CCA and the fees back as cost: net paid to growers - CCA + pad dock + pull-out + PGCIL, nothing for an unpriced row', () => {
+  const R = require('../src/cass/hmcRules.cjs')
+  assert.equal(R.hmcRuleAllInCost(100, -10, 25, 15, 5, true), 155)
+  assert.equal(R.hmcRuleAllInCost(100, -10, 25, 15, 5, false), 0)
+  assert.equal(R.hmcRuleAllInCost(undefined, undefined, undefined, undefined, undefined, true), 0)
+  assert.ok(R.SHARED_FUNCTIONS.includes(R.hmcRuleAllInCost), 'the shipped chunk runs this very function')
+})
+
+test('Pile before shrink equals the all-in cost to the cent at 0% shrink (recheck fixture $53,367.11), grower pay unchanged', async () => {
+  const math = await hmcMath()
+  const { rows, totals } = pileFixture({ ...math, dairyTotals: await dairyTotalsFn() }, 0)
+  const cents = (v) => Math.round(v * 100) / 100
+  const priced = rows.filter((row) => !row.unpriced)
+  const unpriced = rows.filter((row) => row.unpriced)
+  assert.equal(priced.length, 3)
+  assert.equal(unpriced.length, 2)
+
+  assert.equal(cents(totals.netPayout), 51356.89, 'Net after fees is what growers are paid and is unchanged')
+  assert.equal(cents(totals.grossCorn), 51235.58)
+  assert.equal(cents(totals.moisturePremium), 521.32)
+  assert.equal(cents(totals.cca), -115)
+  assert.equal(cents(totals.padDockFees + totals.pullOutFees), 285)
+  assert.equal(cents(totals.pgcilCost), 1610.22)
+  assert.equal(cents(totals.allInCost), 53367.11)
+  assert.equal(cents(totals.fullPileBeforeShrink), cents(totals.allInCost), 'pile before shrink = all-in cost at 0% shrink')
+  assert.equal(cents(totals.fullPileAfterShrinkCost), cents(totals.allInCost), 'nothing is added at 0% shrink')
+  assert.equal(cents(totals.shrinkLossCost), 0)
+
+  const build = totals.grossCorn + totals.moisturePremium + totals.pgcilCost
+  assert.ok(Math.abs(build - totals.allInCost) < 1e-6, 'corn + premium + PGCIL is the all-in cost')
+  const R = require('../src/cass/hmcRules.cjs')
+  const lines = R.hmcRuleAllInLines(totals)
+  assert.deepEqual(lines, { corn: 51235.57, premium: 521.32, gross: 51756.89, net: 51356.89, cca: 115, padDock: 225, pullOut: 60, pgcil: 1610.22, total: 53367.11 })
+  assert.equal(R.hmcRuleCents(lines.corn + lines.premium), lines.gross, 'corn + premium = gross')
+  assert.equal(R.hmcRuleCents(lines.net + lines.cca + lines.padDock + lines.pullOut), lines.gross, 'paid to growers + CCA + fees = gross')
+  assert.equal(R.hmcRuleCents(lines.gross + lines.pgcil), lines.total, 'gross + PGCIL = all-in cost')
+  assert.equal(lines.total, cents(totals.allInCost))
+  assert.ok(Math.abs(totals.allInCost - (totals.netPayout - totals.cca + totals.padDockFees + totals.pullOutFees + totals.pgcilCost)) < 1e-6)
+  const priceOnly = rows.reduce((sum, row) => sum + row.totalPerBu * row.correctedBushels, 0)
+  assert.ok(Math.abs(totals.grossCorn - priceOnly) < 1e-6, 'corn is price x corrected bushels (35.71 bu/ton)')
+
+  for (const row of priced) {
+    assert.ok(Math.abs(row.allInCost - (row.grossPayout + row.pgcilCost)) < 1e-6, `${row.label}: all-in = gross + PGCIL`)
+    assert.equal(row.fullPileBeforeShrink, row.allInCost)
+    assert.ok(Math.abs(row.correctedBushels / row.correctedTons - 35.71) < 1e-9, 'payout bushels per ton stay 35.71')
+  }
+  for (const row of unpriced) {
+    assert.equal(row.allInCost, 0)
+    assert.equal(row.fullPileBeforeShrink, 0)
+    assert.equal(row.netAfterExtraFees, 0)
+  }
+})
+
+test('with feed shrink, Pile before shrink is still the all-in cost and pile after shrink marks it up; grower pay does not move', async () => {
+  const math = { ...(await hmcMath()), dairyTotals: await dairyTotalsFn() }
+  const flat = pileFixture(math, 0)
+  const shrunk = pileFixture(math, 10)
+  const cents = (v) => Math.round(v * 100) / 100
+  assert.equal(cents(shrunk.totals.fullPileBeforeShrink), 53367.11, 'before shrink does not depend on the shrink %')
+  assert.equal(cents(shrunk.totals.allInCost), 53367.11)
+  assert.equal(cents(shrunk.totals.fullPileAfterShrinkCost), cents(53367.11 * 1.1))
+  assert.equal(cents(shrunk.totals.shrinkLossCost), cents(shrunk.totals.fullPileAfterShrinkCost - shrunk.totals.fullPileBeforeShrink), 'shrink extra = after - before')
+  assert.ok(shrunk.totals.finishedCorrectedTons < shrunk.totals.correctedTons)
+  assert.equal(cents(shrunk.totals.finishPerTonBeforeShrink), cents(53367.11 / shrunk.totals.finishedCorrectedTons))
+  assert.equal(cents(shrunk.totals.netPayout), 51356.89)
+  assert.deepEqual(shrunk.rows.map((row) => row.netAfterExtraFees), flat.rows.map((row) => row.netAfterExtraFees), 'every grower row is paid the same')
+  assert.deepEqual(shrunk.rows.map((row) => row.grossPayout), flat.rows.map((row) => row.grossPayout))
+  for (const row of shrunk.rows.filter((r) => r.unpriced)) {
+    assert.equal(row.fullPileBeforeShrink + row.fullPileAfterShrinkCost + row.shrinkLossCost, 0, 'unpriced rows stay out of the pile')
+  }
+})
+
+test('Cost + interest is the all-in cost plus interest, and interest itself is unchanged', async () => {
+  const math = { ...(await hmcMath()), dairyTotals: await dairyTotalsFn() }
+  const noInterest = pileFixture(math, 0, 0)
+  const withInterest = pileFixture(math, 0, 8.5)
+  assert.ok(withInterest.totals.interestCarry > 0)
+  for (const [i, row] of withInterest.rows.entries()) {
+    assert.ok(Math.abs(row.costWithInterest - (row.allInCost + row.interestCarry)) < 1e-9, row.label)
+    assert.equal(row.interestCarry === 0, row.unpriced || row.interestCarry === 0)
+    assert.equal(row.allInCost, noInterest.rows[i].allInCost, 'interest does not change the all-in cost')
+  }
+})
+
+test('Dairy Analytics screen, printed sheet and labels use the all-in cost and show the build-up', async () => {
+  const src = (await hmcMath()).mainSource
+  assert.ok(src.includes('`Pile before shrink (all-in)`}),(0,X.jsx)(`strong`,{children:q(d.fullPileBeforeShrink)})'), 'summary label')
+  assert.ok(src.includes('(0,X.jsx)(`th`,{children:`Pile before shrink (all-in)`})'), 'table header')
+  assert.ok(src.includes('Pile before shrink (all-in),Pile after shrink,Shrink extra $'), 'sheet header')
+  assert.ok(src.includes('<span>Pile before shrink (all-in)</span>'), 'sheet summary')
+  assert.ok(src.includes('(0,X.jsx)(`th`,{children:`All-in cost + interest`})'))
+  assert.ok(src.includes('q(d.allInCost+d.interestCarry)'), 'table total')
+  assert.ok(src.includes('v=o.allInCost+o.interestCarry,'), 'sheet total')
+  assert.ok(!src.includes('d.netPayout+d.pgcilCost'), 'the old total cost is gone')
+  assert.ok(!src.includes('o.netPayout+o.pgcilCost'), 'the old sheet total is gone')
+  for (const label of ['All-in cost build-up', 'Corn: price × corrected bushels (35.71 bu/ton)', '+ Moisture premium', '= Gross: what the loads come to, before CCA and fees come off', '    of which paid to growers (Net after fees, unchanged)', '    of which CCA, paid by you (not to growers)', '    of which pad dock fees, paid by you (not to growers)', '    of which pull-out fees, paid by you (not to growers)', '+ PGCIL', '= All-in cost before shrink (Pile before shrink at 0% shrink)']) {
+    assert.ok(src.includes(label), `screen: ${label}`)
+  }
+  for (const label of ['Corn: price × corrected bu (35.71 bu/ton)', 'Moisture premium', 'Gross, before CCA and fees come off', 'of which paid to growers (Net after fees)', 'of which CCA (paid by you, not to growers)', 'of which pad dock fees (paid by you, not to growers)', 'of which pull-out fees (paid by you, not to growers)', 'PGCIL', 'All-in cost before shrink', 'Net after fees (paid to growers)']) {
+    assert.ok(src.includes(`<span>${label}</span>`), `sheet: ${label}`)
+  }
+  assert.match(src, /With 0% shrink, pile before shrink equals the all-in cost/)
+  assert.ok(!src.includes('finished corrected tons × finish $/ton (remaining inventory'), 'old definition is gone')
 })
 
 /* ------------------------------ Season Archive ------------------------------ */
