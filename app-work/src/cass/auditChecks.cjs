@@ -233,7 +233,6 @@ function auditHmc(add, input, shared) {
     add('hmc', 'info', 'HMC math not checked', 'The HMC load math was not handed to Audit all, so only the entered fields were checked.')
   }
   const fees = T.hmcFees(settings)
-  let perTonWarned = false
   for (const load of loads) {
     const where = `HMC ${ticketLabel(load.ticketNumber).toLowerCase().replace(/^ticket/, 'ticket')}`
     const to = link(load)
@@ -247,13 +246,18 @@ function auditHmc(add, input, shared) {
     }
     if (!(num(load.deliveredTons) > 0)) add('hmc', 'error', 'Missing or zero tons', `${where} has no delivered tons.`, { link: to })
     const moisture = T.asFraction(load.testedMoisture)
+    const moistureEntry = Number(load.testedMoisture)
     if (!(moisture > 0)) add('hmc', 'error', 'No moisture', `${where} has no tested moisture, so corrected tons and the premium are wrong.`, { link: to })
-    else if (Number(load.testedMoisture) === 1) add('hmc', 'warn', 'Moisture entry is ambiguous', `${where}: moisture was entered as 1, which the app reads as 100%.`, { link: to })
-    else if (moisture < 0.12 || moisture > 0.45) add('hmc', 'warn', 'Moisture looks wrong', `${where} reads ${pct(moisture * 100)} moisture.`, { link: to })
+    else if (moistureEntry > 0 && moistureEntry <= 1) {
+      const fixable = moistureEntry < 1
+      const asPercent = Math.round(moistureEntry * 100 * 1e6) / 1e6
+      add('hmc', 'error', 'Moisture entry is under 1%', `${where}: moisture ${load.testedMoisture} is read as ${pct(moistureEntry, 2)} now that entries are always percents. Before this update it was read as ${pct(moistureEntry * 100, 1)}.${fixable ? ` If ${asPercent}% is what was tested, convert it.` : ' Correct the moisture on the load.'}`, { link: to, fix: fixable ? { loadId: load.id || '', field: 'testedMoisture', value: asPercent, label: `Change to ${asPercent}` } : null })
+    } else if (moisture < 0.12 || moisture > 0.45) add('hmc', 'warn', 'Moisture looks wrong', `${where} reads ${pct(moisture * 100)} moisture.`, { link: to })
     const fmEntry = Number(load.foreignMaterial)
     const fm = T.asFraction(load.foreignMaterial)
-    if (fmEntry > 0 && fmEntry <= 1 && fm > 0.1) {
-      add('hmc', 'warn', 'Foreign material entry is ambiguous', `${where}: foreign material ${fmEntry} is read as ${pct(fm * 100, 0)} and fails the 2% limit. If you meant ${fmEntry}%, enter ${fmEntry / 100}.`, { link: to })
+    if (fmEntry > 0 && fmEntry < 0.1) {
+      const asPercent = Math.round(fmEntry * 100 * 1e6) / 1e6
+      add('hmc', 'warn', 'Foreign material may be a fraction', `${where}: foreign material ${load.foreignMaterial} is read as ${pct(fmEntry, 3)} now that entries are always percents. Before this update it was read as ${pct(fmEntry * 100, 1)}. If ${asPercent}% was meant, convert it. Foreign material does not change pay.`, { link: to, fix: { loadId: load.id || '', field: 'foreignMaterial', value: asPercent, label: `Change to ${asPercent}` } })
     } else if (fm > 0.02) {
       add('hmc', 'info', 'Foreign material over 2%', `${where} has ${pct(fm * 100)} foreign material.`, { link: to })
     }
@@ -270,16 +274,13 @@ function auditHmc(add, input, shared) {
     }
     for (const key of ['padDock', 'pullOut']) {
       if (!T.feeOn(load, key)) continue
-      const rate = key === 'padDock' ? fees.padDockPerLoad : fees.pullOutPerLoad
       const label = key === 'padDock' ? 'Pad dock' : 'Pull-out'
-      if (!(rate > 0) && num(load[`${key}Fee`]) > 0) {
-        add('loadAudit', 'warn', `${label} rate is $0`, `${where}: ${label.toLowerCase()} is on with a saved ${usd(load[`${key}Fee`])}, but the Pricing Rules rate is $0. The Load audit shows $0; Dairy Analytics charges the saved ${usd(load[`${key}Fee`])}.`, { link: to })
-      } else if (!(rate > 0)) {
-        add('loadAudit', 'warn', `${label} rate is $0`, `${where}: ${label.toLowerCase()} is on, but no rate is set in Pricing Rules.`, { link: to })
-      }
-      if (key === 'padDock' && fees.perTonFallback && !perTonWarned) {
-        perTonWarned = true
-        add('loadAudit', 'warn', 'Pad dock per-ton rate charged per load', `Pricing Rules has a pad dock per-ton rate (${usd(settings.fees?.padDockPerTon)}) and no per-load rate. Both the Load audit and Dairy Analytics charge it once per load, not per ton.`, { link: { kind: 'screen', screen: 'pricing' } })
+      const hasRate = key === 'padDock' ? fees.padDockPerLoad > 0 || fees.padDockRatePerTon > 0 : fees.pullOutPerLoad > 0
+      if (hasRate) continue
+      if (num(load[`${key}Fee`]) > 0) {
+        add('loadAudit', 'info', `${label} uses the fee saved on the load`, `${where}: ${label.toLowerCase()} is on and no ${label.toLowerCase()} rate is set in Pricing Rules, so both the Load audit and Dairy Analytics charge the ${usd(load[`${key}Fee`])} saved on the load.`, { link: to })
+      } else {
+        add('loadAudit', 'warn', `${label} rate is $0`, `${where}: ${label.toLowerCase()} is on, but no rate is set in Pricing Rules and no fee is saved on the load.`, { link: to })
       }
     }
     if (canFigure) {
@@ -303,23 +304,21 @@ function auditHmc(add, input, shared) {
     }
     const byContract = new Map()
     for (const row of rows) {
-      if (!row.contract || (row.contract.tranches || []).length < 2) continue
+      const picked = row.contract && row.load.contractId && row.contract.id === row.load.contractId && row.contract.growerId === row.load.growerId
+      if (!picked) continue
       if (!byContract.has(row.contract.id)) byContract.set(row.contract.id, { contract: row.contract, rows: [] })
       byContract.get(row.contract.id).rows.push(row)
     }
     for (const { contract, rows: mine } of byContract.values()) {
-      const prices = (contract.tranches || []).map((tranche) => (typeof input.tranchePrice === 'function' ? num(input.tranchePrice(tranche)) : 0))
-      if (prices.every((price) => Math.abs(price - prices[0]) < 1e-9)) continue
       const loadAudit = mine.reduce((sum, row) => {
-        const pad = T.feeOn(row.load, 'padDock') ? Math.round(Math.max(0, fees.padDockPerLoad) * 100) / 100 : 0
-        const pull = T.feeOn(row.load, 'pullOut') ? Math.round(Math.max(0, fees.pullOutPerLoad) * 100) / 100 : 0
-        return sum + row.result.netPayout - pad - pull
+        const charged = T.hmcLoadFees(row.load, settings)
+        return sum + row.result.netPayout - charged.padDock - charged.pullOut
       }, 0)
       const dairy = M.hmcCommodityStatement({ loads: mine.map((row) => row.load), contracts, growers, settings, asOf: input.asOf }).grower.total
       steps += 1
       if (Math.abs(dairy - loadAudit) > 1) {
         const grower = byId(growers, contract.growerId)
-        add('loadAudit', 'warn', 'Load audit net payout uses only the first pricing option', `${contract.name || 'HMC contract'}${grower ? ` (${grower.name})` : ''}: the Load audit prices all ${mine.length} load${mine.length === 1 ? '' : 's'} at ${usd(prices[0], 4)} / bu (option 1) for ${usd(loadAudit)} after fees. Dairy Analytics splits them across the options for ${usd(dairy)} (${usd(dairy - loadAudit)} difference).`, { link: { kind: 'hmc-load', loadId: mine[0].load.id || '', ticket: String(mine[0].load.ticketNumber || '') }, traceable: true })
+        add('loadAudit', 'error', 'Load audit and Dairy Analytics dollars differ', `${contract.name || 'HMC contract'}${grower ? ` (${grower.name})` : ''}: the Load audit has ${usd(loadAudit)} after fees for ${mine.length} load${mine.length === 1 ? '' : 's'}; Dairy Analytics has ${usd(dairy)} (${usd(dairy - loadAudit)} difference). Check that the pricing options add up to 100%.`, { link: { kind: 'hmc-load', loadId: mine[0].load.id || '', ticket: String(mine[0].load.ticketNumber || '') }, traceable: true })
       }
     }
   }

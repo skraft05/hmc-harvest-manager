@@ -13,6 +13,7 @@
 
 const F = require('../harvest-day/figuring.cjs')
 const forms = require('./contractForms.cjs')
+const R = require('./hmcRules.cjs')
 
 const COMMODITIES = [
   { id: 'hmc', label: 'High Moisture Corn', short: 'HMC', cass: false },
@@ -825,10 +826,9 @@ const HMC_BANDS = [
   { minMoisture: 0.3501, maxMoisture: 1, payoutPerBu: -0.05 },
 ]
 
+/** Moisture is a percent as typed: 35 is 35%, 1 is 1%. */
 function asFraction(value) {
-  const n = Number(value)
-  if (!Number.isFinite(n) || n === 0) return 0
-  return n > 1 ? n / 100 : n
+  return R.hmcRuleEntryFraction(value)
 }
 
 function hmcBandPayout(moisture, bands) {
@@ -867,15 +867,7 @@ function hmcPgcilPerTon(pgcil) {
 }
 
 function hmcTranchePrice(tranche) {
-  if (tranche?.option === 'opt7_set_offer') return num(tranche.setPricePerBu)
-  return num(tranche?.cmePrice) + num(tranche?.basis)
-}
-
-function hmcLoadFee(applied, stored, rate) {
-  if (!applied) return 0
-  const raw = num(rate)
-  if (!(raw > 0)) return num(stored)
-  return Math.round(Math.max(0, raw) * 100) / 100
+  return R.hmcRuleTranchePrice(tranche)
 }
 
 function hmcPool(loads, bands, fees) {
@@ -899,12 +891,8 @@ function hmcPool(loads, bands, fees) {
     pool.correctedTons += corrected
     pool.correctedBushels += bushels
     pool.premium += bushels * hmcBandPayout(premiumMoisture, bands)
-    pool.padDock += hmcLoadFee(
-      load.padDockApplied ?? num(load.padDockFee) > 0,
-      load.padDockFee,
-      num(fees?.padDockPerLoad) || num(fees?.padDockPerTon),
-    )
-    pool.pullOut += hmcLoadFee(load.pullOutApplied ?? num(load.pullOutFee) > 0, load.pullOutFee, fees?.pullOutPerLoad)
+    if (load.padDockApplied ?? num(load.padDockFee) > 0) pool.padDock += R.hmcRulePadDock(load, fees)
+    if (load.pullOutApplied ?? num(load.pullOutFee) > 0) pool.pullOut += R.hmcRulePullOut(load, fees)
     if (moisture > 0 && corrected > 0) {
       pool.moistureWeighted += moisture * corrected
       pool.moistureW += corrected

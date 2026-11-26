@@ -204,6 +204,13 @@ export function AuditAllScreen() {
     }
   }
 
+  function applyFix(fix) {
+    const store = D.useStore.getState()
+    if (!fix?.loadId || typeof store.updateLoad !== 'function') return
+    store.updateLoad(fix.loadId, { [fix.field]: fix.value })
+    rerun()
+  }
+
   function showMath(link) {
     if (link.kind === 'cass-load') setPick({ commodity: link.commodity, key: link.ticket })
     else setPick({ commodity: 'hmc', key: link.loadId || link.ticket })
@@ -289,6 +296,11 @@ export function AuditAllScreen() {
                         {row.link && (row.link.kind === 'cass-load' || row.link.kind === 'hmc-load') ? (
                           <button type="button" className="btn btn-secondary btn-sm" onClick={() => showMath(row.link)}>
                             Show math
+                          </button>
+                        ) : null}
+                        {row.fix ? (
+                          <button type="button" className="btn btn-primary btn-sm" onClick={() => applyFix(row.fix)} title="Changes the saved load. Run the audit again to confirm.">
+                            {row.fix.label}
                           </button>
                         ) : null}
                         {row.link ? (

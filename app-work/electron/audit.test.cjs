@@ -30,7 +30,19 @@ async function hmcMath() {
   const calc = main.match(/(\w+)\(\{testedBushelWeight:n\.testedBushelWeight/)[1]
   const price = main.match(/\?(\w+)\(i\.tranches\[0\]\):0,c=/)[1]
   const mod = await import(pathToFileURL(path.join(__dirname, '../dist/assets', chunk)).href)
-  shipped = { calculateLoad: mod[local(calc)], tranchePrice: mod[local(price)] }
+  const chunkSource = fs.readFileSync(path.join(__dirname, '../dist/assets', chunk), 'utf8')
+  const exported = (name) => chunkSource.match(new RegExp(`[{,]${name} as (\\w+)[,}]`))[1]
+  shipped = {
+    calculateLoad: mod[local(calc)],
+    tranchePrice: mod[local(price)],
+    padDock: mod[local('__hrPad')],
+    pullOut: mod[local('__hrPull')],
+    percentCell: mod[local('__hrPct')],
+    dairyRows: mod[exported('It')],
+    normalizeSettings: mod[exported('Ct')],
+    mainSource: main,
+    chunkSource,
+  }
   return shipped
 }
 
@@ -103,7 +115,7 @@ const hmcLoad = (extra = {}) => ({
   timeArrived: '08:15',
   testedMoisture: 31.2,
   testedBushelWeight: 55,
-  foreignMaterial: 0.012,
+  foreignMaterial: 1.2,
   deliveredTons: 24.5,
   nightBefore: false,
   ...extra,
@@ -229,24 +241,160 @@ test('the HMC walkthrough uses the shipped Load audit math and every step adds u
   assert.ok(Math.abs(step('correctedBushels').result - 24.5 * 0.843 * 35.71) < 1e-9)
   assert.equal(step('band').result, 0.05)
   assert.equal(step('price').result, 4.35)
-  assert.equal(step('fees').result, 25)
+  assert.equal(step('padDock').result, 25)
   assert.equal(step('compare').result, 0, 'one pricing option: Load audit and Dairy Analytics agree')
   assert.deepEqual(trace.inputs.map((section) => section.title), ['Load', 'Contract', 'Pricing Rules'])
 })
 
-test('a two-option HMC contract shows how far the Load audit is from Dairy Analytics', async () => {
-  const math = await hmcMath()
-  const contract = hmcContract({
+const SPLIT_CONTRACT = () =>
+  hmcContract({
     tranches: [
-      { option: 'opt2_dec_2026', cmePrice: 4.1, basis: 0.25, percentOfTons: 0.5, payoutDueDate: '2026-12-10' },
-      { option: 'opt7_set_offer', setPricePerBu: 4.6, percentOfTons: 0.5, payoutDueDate: '2026-12-10' },
+      { id: 't1', option: 'opt2_dec_2026', cmePrice: 4.1, basis: 0.25, percentOfTons: 0.6, payoutDueDate: '2026-12-10' },
+      { id: 't2', option: 'opt2_dec_2026', cmePrice: 4.6, basis: 0.25, percentOfTons: 0.4, payoutDueDate: '2026-12-10' },
     ],
   })
-  const trace = T.traceHmcLoad({ load: hmcLoad(), contracts: [contract], growers: [], settings: {}, asOf: '2026-11-25', ...math })
-  const bushels = trace.result.correctedBushels
-  const compare = trace.steps.find((step) => step.id === 'compare')
-  assert.ok(Math.abs(compare.result - M.money(bushels * (4.475 - 4.35))) <= 0.02)
-  assert.equal(trace.steps.find((step) => step.id === 'dairy').ok, true)
+const SPLIT_LOAD = () => hmcLoad({ testedMoisture: 29.8, testedBushelWeight: 56, foreignMaterial: 0.8, deliveredTons: 25.1 })
+const normalSettings = (math, fees = {}) => math.normalizeSettings({ fees, pgcil: { packingPerTon: 0, grindingPerTon: 0, coveringPerTon: 0, inoculantPerTon: 0, labourPerTon: 0, electricityPerTon: 0 }, interest: { annualRatePercent: 0 } })
+
+test('rule 1: a 60/40 contract splits every load across both options, and the Load audit and Dairy Analytics agree', async () => {
+  const math = await hmcMath()
+  const contract = SPLIT_CONTRACT()
+  const load = SPLIT_LOAD()
+  const input = { testedBushelWeight: 56, testedMoisture: 29.8, foreignMaterial: 0.8, deliveredTons: 25.1, nightBefore: false }
+  // before: the whole load at the first option, $4.35
+  const before = math.calculateLoad({ ...input, contractPricePerBu: 4.35 })
+  assert.equal(M.money(before.grossPayout), 3379.85)
+  assert.equal(M.money(before.netPayout), 3372.17)
+  // after: 60% at $4.35 and 40% at $4.85
+  const after = math.calculateLoad({ ...input, tranches: contract.tranches })
+  assert.equal(M.money(after.correctedBushels), 768.15)
+  assert.equal(after.blendedPricePerBu, 4.55)
+  assert.equal(M.money(after.grossPayout), 3533.48)
+  assert.equal(M.money(after.netPayout), 3525.8)
+  assert.equal(M.money(after.netPayout - before.netPayout), 153.63)
+  assert.deepEqual(after.tranchePayouts.map((row) => [row.share, row.price]), [[0.6, 4.35], [0.4, 4.85]])
+  // Dairy Analytics, the app's own rows
+  const rows = math.dairyRows([{ id: 'g1', name: 'G' }], [contract], [load], normalSettings(math))
+  assert.equal(rows.length, 2)
+  assert.equal(M.money(rows.reduce((sum, row) => sum + row.netAfterExtraFees, 0)), 3525.8)
+  // and the CASS mirror of Dairy Analytics
+  const statement = M.hmcCommodityStatement({ loads: [load], contracts: [contract], growers: [], settings: normalSettings(math), asOf: '2026-11-25' })
+  assert.equal(M.money(statement.grower.total), 3525.8)
+  // the walkthrough
+  const trace = T.traceHmcLoad({ load, contracts: [contract], growers: [], settings: normalSettings(math), asOf: '2026-11-25', ...math })
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((step) => !step.ok)))
+  assert.equal(trace.steps.find((step) => step.id === 'price').result, 4.55)
+  assert.equal(M.money(trace.steps.find((step) => step.id === 'net').result), 3525.8)
+  assert.equal(trace.steps.find((step) => step.id === 'compare').result, 0)
+  assert.match(trace.steps.find((step) => step.id === 'net').plugged, /60% .*40%/)
+  // and the Audit all report has nothing to say about the two screens
+  const report = auditAll(cleanInput(math, { hmc: { loads: [load], contracts: [contract], settings: normalSettings(math) } }))
+  assert.ok(!titles(report).includes('Load audit and Dairy Analytics dollars differ'))
+  assert.ok(!titles(report).includes('Load audit net payout uses only the first pricing option'))
+})
+
+test('rule 1: Audit all notices when the Load audit and Dairy Analytics drift apart', async () => {
+  const math = await hmcMath()
+  const stale = (input) => math.calculateLoad({ ...input, tranches: undefined, contractPricePerBu: 4.35 })
+  const report = auditAll(cleanInput(math, { calculateLoad: stale, hmc: { loads: [SPLIT_LOAD()], contracts: [SPLIT_CONTRACT()], settings: normalSettings(math) } }))
+  assert.ok(titles(report).includes('Load audit and Dairy Analytics dollars differ'))
+  assert.ok(titles(report).includes('Math does not reconcile'))
+})
+
+test('rule 2: a pad dock per-ton rate charges the rate times that load’s tons', async () => {
+  const math = await hmcMath()
+  const fees = { padDockRatePerTon: 3 }
+  const heavy = hmcLoad({ id: 'a', ticketNumber: '1', deliveredTons: 24.5, padDockApplied: true })
+  const light = hmcLoad({ id: 'b', ticketNumber: '2', deliveredTons: 10, padDockApplied: true })
+  const off = hmcLoad({ id: 'c', ticketNumber: '3', deliveredTons: 30, padDockApplied: false })
+  assert.equal(math.padDock(heavy, fees), 73.5, 'before: $3 once per load; now $3 x 24.5 t')
+  assert.equal(math.padDock(light, fees), 30)
+  // Dairy Analytics, the app's own rows, charges the same
+  const contract = hmcContract()
+  const rows = math.dairyRows([{ id: 'g1', name: 'G' }], [contract], [heavy, light, off], normalSettings(math, fees))
+  assert.equal(M.money(rows.reduce((sum, row) => sum + row.padDockFees, 0)), 103.5)
+  // the CASS mirror
+  const statement = M.hmcCommodityStatement({ loads: [heavy, light, off], contracts: [contract], growers: [], settings: { ...normalSettings(math, fees) }, asOf: '2026-11-25' })
+  const noFee = M.hmcCommodityStatement({ loads: [{ ...heavy, padDockApplied: false }, { ...light, padDockApplied: false }, off], contracts: [contract], growers: [], settings: normalSettings(math), asOf: '2026-11-25' })
+  assert.equal(M.money(noFee.grower.total - statement.grower.total), 103.5)
+  // a per-load rate still wins and is still once per load
+  assert.equal(math.padDock(heavy, { padDockPerLoad: 25, padDockRatePerTon: 3 }), 25)
+  // the walkthrough shows rate x tons
+  const trace = T.traceHmcLoad({ load: heavy, contracts: [contract], growers: [], settings: normalSettings(math, fees), asOf: '2026-11-25', ...math })
+  const step = trace.steps.find((row) => row.id === 'padDock')
+  assert.equal(step.result, 73.5)
+  assert.match(step.plugged, /\$3\.0000 × 24\.500/)
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+  // the setting survives the app's own settings clean-up
+  assert.equal(normalSettings(math, fees).fees.padDockRatePerTon, 3)
+})
+
+test('rule 3: a fee saved on the load is charged when the rate is $0, on both screens', async () => {
+  const math = await hmcMath()
+  const load = hmcLoad({ padDockApplied: true, padDockFee: 25, pullOutApplied: true, pullOutFee: 15 })
+  assert.equal(math.padDock(load, { padDockPerLoad: 0, pullOutPerLoad: 0 }), 25, 'before: the Load audit showed $0 here')
+  assert.equal(math.pullOut(load, { padDockPerLoad: 0, pullOutPerLoad: 0 }), 15)
+  assert.equal(math.padDock(load, { padDockPerLoad: 30 }), 30, 'a current rate still replaces the saved fee')
+  const contract = hmcContract()
+  const settings = normalSettings(math)
+  const rows = math.dairyRows([{ id: 'g1', name: 'G' }], [contract], [load], settings)
+  assert.equal(rows[0].padDockFees, 25)
+  assert.equal(rows[0].pullOutFees, 15)
+  const trace = T.traceHmcLoad({ load, contracts: [contract], growers: [], settings, asOf: '2026-11-25', ...math })
+  assert.equal(trace.steps.find((step) => step.id === 'padDock').result, 25)
+  assert.equal(trace.steps.find((step) => step.id === 'compare').result, 0)
+  const report = auditAll(cleanInput(math, { hmc: { loads: [load], contracts: [contract], settings } }))
+  assert.ok(titles(report, 'loadAudit').includes('Pad dock uses the fee saved on the load'))
+  assert.ok(!titles(report, 'loadAudit').includes('Pad dock rate is $0'))
+})
+
+test('rule 4: moisture and foreign material are percents exactly as typed', async () => {
+  const math = await hmcMath()
+  const run = (testedMoisture, foreignMaterial) => math.calculateLoad({ testedBushelWeight: 56, testedMoisture, foreignMaterial, deliveredTons: 20 })
+  assert.equal(run(35, 1).moisture, 0.35)
+  assert.equal(run(1, 1).moisture, 0.01, 'moisture 1 is 1%')
+  assert.ok(Math.abs(run(0.35, 1).moisture - 0.0035) < 1e-12, 'moisture .35 is 0.35%, not 35%')
+  assert.equal(run(30, 1.8).foreignMaterialPass, true, 'FM 1.80 is 1.8%')
+  assert.equal(run(30, 2.5).foreignMaterialPass, false)
+  assert.equal(run(30, 0.8).foreignMaterialPass, true, 'FM .80 is 0.8% (before: 80%, a fail)')
+  assert.equal(run(30, 0.8).foreignMaterialPass, run(30, 0.80).foreignMaterialPass)
+  assert.equal(run(30, 1).foreignMaterialPass, true, 'FM 1 is 1%')
+  assert.equal(math.mainSource.includes('foreignMaterial>1?'), false)
+  // the CASS side agrees
+  assert.equal(M.hmcCommodityStatement({ loads: [hmcLoad({ testedMoisture: 28, deliveredTons: 20 })], contracts: [hmcContract()], growers: [], settings: {}, asOf: '2026-11-25' }).payTons, 17.5)
+  assert.equal(M.hmcCommodityStatement({ loads: [hmcLoad({ testedMoisture: 0.28, deliveredTons: 20 })], contracts: [hmcContract()], growers: [], settings: {}, asOf: '2026-11-25' }).payTons, 23.044)
+  // the walkthrough says so
+  const trace = T.traceHmcLoad({ load: hmcLoad({ testedMoisture: 1 }), contracts: [hmcContract()], growers: [], settings: {}, asOf: '2026-11-25', ...math })
+  assert.match(trace.steps.find((step) => step.id === 'moisture').formula, /always a percent/)
+  // an Excel percent cell keeps its meaning; a plain number stays as typed
+  assert.equal(math.percentCell({ v: 0.247, w: '24.7%' }), 24.7)
+  assert.equal(math.percentCell({ v: 0.003, w: '0.3%' }), 0.3)
+  assert.equal(math.percentCell({ v: 24.7, w: '24.7' }), 24.7)
+  assert.equal(math.percentCell({ v: '1.8' }), 1.8)
+  assert.equal(math.percentCell(undefined), 0)
+})
+
+test('rule 4: saved loads that now read differently are flagged, each with a one-click fix', async () => {
+  const math = await hmcMath()
+  const loads = [
+    hmcLoad({ id: 'a', ticketNumber: '1', testedMoisture: 0.247 }),
+    hmcLoad({ id: 'b', ticketNumber: '2', testedMoisture: 1 }),
+    hmcLoad({ id: 'c', ticketNumber: '3', foreignMaterial: 0.003 }),
+    hmcLoad({ id: 'd', ticketNumber: '4', foreignMaterial: 0.8 }),
+    hmcLoad({ id: 'e', ticketNumber: '5', testedMoisture: 31.2, foreignMaterial: 1.8 }),
+  ]
+  const report = auditAll(cleanInput(math, { hmc: { loads, contracts: [hmcContract()], settings: normalSettings(math) } }))
+  const find = (title, ticket) => report.findings.find((row) => row.title === title && row.message.includes(`ticket ${ticket}:`))
+  const moisture = find('Moisture entry is under 1%', '1')
+  assert.equal(moisture.severity, 'error')
+  assert.deepEqual(moisture.fix, { loadId: 'a', field: 'testedMoisture', value: 24.7, label: 'Change to 24.7' })
+  assert.match(moisture.message, /0\.25%/)
+  assert.match(moisture.message, /24\.7%/)
+  assert.equal(find('Moisture entry is under 1%', '2').fix, null, 'a 1 cannot be corrected on its own')
+  assert.deepEqual(find('Foreign material may be a fraction', '3').fix, { loadId: 'c', field: 'foreignMaterial', value: 0.3, label: 'Change to 0.3' })
+  assert.equal(find('Foreign material may be a fraction', '4'), undefined, 'FM .8 is a normal percent now')
+  assert.equal(find('Foreign material may be a fraction', '5'), undefined)
+  assert.equal(find('Moisture entry is under 1%', '5'), undefined)
 })
 
 test('an HMC result that does not match its formula is caught', async () => {
@@ -297,19 +445,19 @@ test('HMC harvest entry problems are each found', async () => {
   const loads = [
     hmcLoad(),
     hmcLoad({ id: 'l2', ticketNumber: '33066', testedMoisture: 1 }),
-    hmcLoad({ id: 'l3', ticketNumber: '33067', foreignMaterial: 0.8 }),
+    hmcLoad({ id: 'l3', ticketNumber: '33067', foreignMaterial: 0.003 }),
     hmcLoad({ id: 'l4', ticketNumber: '33068', growerId: 'nobody', contractId: '' }),
     hmcLoad({ id: 'l5', ticketNumber: '', deliveredTons: 0, date: '' }),
     hmcLoad({ id: 'l6', ticketNumber: '33070', contractId: 'gone' }),
     hmcLoad({ id: 'l7', ticketNumber: '33071', testedMoisture: undefined }),
   ]
   const contracts = [hmcContract({ tranches: [{ cmePrice: 4, basis: 0.2, percentOfTons: 0.6 }, { cmePrice: 0, basis: 0, percentOfTons: 0.3 }] })]
-  const report = auditAll(cleanInput(math, { hmc: { loads, contracts, settings: { fees: { padDockPerTon: 3 }, ...hmcPgcil } } }))
+  const report = auditAll(cleanInput(math, { hmc: { loads, contracts, settings: { fees: { padDockRatePerTon: 3 }, ...hmcPgcil } } }))
   const found = titles(report)
   for (const title of [
     'Duplicate ticket number',
-    'Moisture entry is ambiguous',
-    'Foreign material entry is ambiguous',
+    'Moisture entry is under 1%',
+    'Foreign material may be a fraction',
     'Grower not found',
     'Missing ticket number',
     'Missing or zero tons',
@@ -323,23 +471,6 @@ test('HMC harvest entry problems are each found', async () => {
   const ticket33071 = report.findings.filter((row) => row.message.includes('33071')).map((row) => row.title)
   assert.ok(ticket33071.includes('No moisture'))
   assert.ok(!ticket33071.includes('Bushel weight under 54 lb'), 'a missing moisture is not also reported as a light bushel weight')
-})
-
-test('Load audit checks flag first-option pricing and the per-ton pad dock fallback', async () => {
-  const math = await hmcMath()
-  const contract = hmcContract({
-    tranches: [
-      { option: 'opt2_dec_2026', cmePrice: 4.1, basis: 0.25, percentOfTons: 0.5 },
-      { option: 'opt7_set_offer', setPricePerBu: 4.6, percentOfTons: 0.5 },
-    ],
-  })
-  const report = auditAll(cleanInput(math, { hmc: { loads: [hmcLoad({ padDockApplied: true })], contracts: [contract], settings: { fees: { padDockPerTon: 3 }, ...hmcPgcil } } }))
-  const found = titles(report, 'loadAudit')
-  assert.ok(found.includes('Load audit net payout uses only the first pricing option'))
-  assert.ok(found.includes('Pad dock per-ton rate charged per load'))
-  const row = report.findings.find((item) => item.title === 'Load audit net payout uses only the first pricing option')
-  assert.match(row.message, /difference/)
-  assert.equal(row.link.kind, 'hmc-load')
 })
 
 test('growers, CPHT, and PGCIL setup problems are found', async () => {
