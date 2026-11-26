@@ -41,6 +41,10 @@ async function hmcMath() {
     loadBlock: mod[local('__hrBlock')],
     dairyRows: mod[exported('It')],
     normalizeSettings: mod[exported('Ct')],
+    loadSheet: mod[exported('Zt')],
+    settlementSheet: mod[exported('an')],
+    progressSheet: mod[exported('on')],
+    portal: mod[exported('An')],
     mainSource: main,
     chunkSource,
   }
@@ -821,4 +825,144 @@ test('the representative load is the median complete load', () => {
   const sorted = [...lines].sort((a, b) => a.payTons - b.payTons)
   assert.equal(pick.ticketNumber, sorted[1].ticketNumber)
   assert.equal(T.representativeHmcLoad([hmcLoad({ id: 'a', deliveredTons: 10 }), hmcLoad({ id: 'b', deliveredTons: 30 }), hmcLoad({ id: 'c', deliveredTons: 20 })]).id, 'c')
+})
+
+/* ------------------- the rules everywhere: sheets, Settlements, portal, GAC ------------------- */
+
+const usd = (value) => value.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+const grower = { id: 'g1', name: 'Bernie Hoogland', email: '', portalEnabled: true }
+const company = { legalName: 'Hoogland Milling Co', shortName: 'HMC' }
+const seasonLoads = () => [
+  hmcLoad({ id: 'l1', ticketNumber: '33066', padDockApplied: true, padDockFee: 25 }),
+  hmcLoad({ id: 'l2', ticketNumber: '33067', testedMoisture: 29.8, testedBushelWeight: 56, foreignMaterial: 0.8, deliveredTons: 25.1 }),
+]
+const totalsFor = (math, contract, loads) => {
+  const results = loads.map((load) => math.calculateLoad({ testedBushelWeight: load.testedBushelWeight, testedMoisture: load.testedMoisture, foreignMaterial: load.foreignMaterial, deliveredTons: load.deliveredTons, nightBefore: load.nightBefore, tranches: contract.tranches }))
+  return {
+    results,
+    gross: results.reduce((sum, row) => sum + row.grossPayout, 0),
+    net: results.reduce((sum, row) => sum + row.netPayout, 0),
+    option: (index) => results.reduce((sum, row) => sum + row.tranchePayouts[index].share * row.tranchePayouts[index].net, 0),
+  }
+}
+
+test('everywhere (a): the printed settlement sheet splits every load across both options, same math as Dairy Analytics', async () => {
+  const math = await hmcMath()
+  const contract = SPLIT_CONTRACT()
+  const loads = seasonLoads()
+  const expected = totalsFor(math, contract, loads)
+  const html = math.settlementSheet(grower, [contract], loads, { company })
+  assert.equal(usd(M.money(expected.gross)), '$6,963.02')
+  assert.equal(usd(M.money(expected.net)), '$6,947.96')
+  assert.ok(html.includes(usd(M.money(expected.gross))), 'payout without the CCA deduction is the split gross (before: $6,661.88, every load at option 1)')
+  assert.ok(html.includes(usd(M.money(expected.net))), 'payout with the CCA deduction is the split net (before: $6,646.83)')
+  assert.ok(!html.includes('$6,661.88') && !html.includes('$6,646.83'), 'the old first-option totals are gone')
+  // each option row is what that option really pays
+  assert.ok(html.includes(usd(M.money(expected.option(0)))), '60% option pays 60% of the net at $4.35')
+  assert.ok(html.includes(usd(M.money(expected.option(1)))), '40% option pays 40% of the net at $4.85 (before: 40% of the first-option net, $2,658.73)')
+  assert.ok(!html.includes('$2,658.73'))
+  // Dairy Analytics, same loads
+  const rows = math.dairyRows([{ id: 'g1', name: 'G' }], [contract], loads.map((load) => ({ ...load, padDockApplied: false, padDockFee: 0 })), normalSettings(math))
+  assert.equal(M.money(rows.reduce((sum, row) => sum + row.netAfterExtraFees, 0)), M.money(expected.net))
+})
+
+test('everywhere (a): a single-option contract prints exactly what it did before', async () => {
+  const math = await hmcMath()
+  const contract = hmcContract()
+  const loads = seasonLoads()
+  const expected = totalsFor(math, contract, loads)
+  const html = math.settlementSheet(grower, [contract], loads, { company })
+  const net = usd(M.money(expected.net))
+  assert.ok((html.split(net).length - 1) >= 2, 'the net shows as the payout and as the one option payment')
+})
+
+test('everywhere (a): the printed load sheet shows each load at its blended price, and a load with no contract is UNPRICED', async () => {
+  const math = await hmcMath()
+  const contract = SPLIT_CONTRACT()
+  const loads = seasonLoads()
+  const expected = totalsFor(math, contract, loads)
+  const html = math.loadSheet(grower, contract, loads, company)
+  assert.match(html, /Contract \$\/bu: \$4\.55/, 'the header shows the blended price (before: $4.35, the first option)')
+  assert.equal((html.match(/<td class="n">\$4\.55<\/td>/g) || []).length, 2, 'every load row shows $4.55')
+  assert.ok(html.includes(usd(M.money(expected.results[0].netPayout))))
+  assert.ok(html.includes(usd(M.money(expected.net))), 'the net total is the split net')
+  assert.ok(!html.includes('$4.35</td>'))
+  const loose = { ...hmcLoad({ id: 'lx', ticketNumber: '99001', contractId: 'gone' }) }
+  const sheet = math.loadSheet(grower, contract, [...loads, loose], company)
+  assert.ok(!sheet.includes('99001') || sheet.includes('UNPRICED'), 'a load that is not on this contract is unpriced on the sheet')
+  assert.ok(sheet.includes(usd(M.money(expected.net))), 'and it adds no dollars to the totals')
+  const unpriced = math.loadSheet(grower, null, [loose], company)
+  assert.match(unpriced, /UNPRICED/)
+  assert.ok(!/\$\d/.test(unpriced.replace(/<[^>]+>/g, ' ').replace(/\$0\.00/g, '')), 'no money anywhere on an unpriced sheet')
+})
+
+test('everywhere (a): the settlement sheet never prices a load with no contract on the first contract', async () => {
+  const math = await hmcMath()
+  const contract = SPLIT_CONTRACT()
+  const loads = [...seasonLoads(), hmcLoad({ id: 'lx', ticketNumber: '99001', contractId: 'gone' })]
+  const expected = totalsFor(math, contract, seasonLoads())
+  const html = math.settlementSheet(grower, [contract], loads, { company })
+  assert.ok(html.includes(usd(M.money(expected.net))), 'only the two priced loads are paid')
+  const daily = math.progressSheet(grower, [contract], loads, '2026-10-01', company)
+  assert.ok(typeof daily === 'string' && daily.length > 0)
+})
+
+test('everywhere (a): Settlements totals match Dairy Analytics, split by share, with unpriced loads out of the dollars', async () => {
+  const math = await hmcMath()
+  const source = math.mainSource
+  const from = source.indexOf('function P(e){let t=k.find(t=>t.id===e.contractId)??null')
+  const to = source.indexOf(',U=z.length||1', from)
+  assert.ok(from > 0 && to > from, 'the Settlements math is in the shipped bundle')
+  const run = new Function('k', 'L', 'm', 'M', 'A', `${source.slice(from, to)};return{V,te,R,ee,z}`)
+  const contract = SPLIT_CONTRACT()
+  const loads = seasonLoads()
+  const expected = totalsFor(math, contract, loads)
+  const settle = (all) => run([contract], math.calculateLoad, undefined, 0, all)
+  const clean = settle(loads)
+  assert.equal(M.money(clean.V.gross), M.money(expected.gross))
+  assert.equal(M.money(clean.V.net), M.money(expected.net))
+  assert.equal(M.money(clean.V.net), 6947.96, 'before: $6,646.83 (every load at the first option)')
+  assert.equal(Math.round(clean.te * 1e4) / 1e4, 4.55, 'average price is the blended price (before: $4.35)')
+  const rows = math.dairyRows([{ id: 'g1', name: 'G' }], [contract], loads.map((load) => ({ ...load, padDockApplied: false, padDockFee: 0 })), normalSettings(math))
+  assert.equal(M.money(clean.V.net), M.money(rows.reduce((sum, row) => sum + row.netAfterExtraFees, 0)))
+  const withLoose = settle([...loads, hmcLoad({ id: 'lx', ticketNumber: '99001', contractId: 'gone' })])
+  assert.equal(M.money(withLoose.V.net), 6947.96, 'an unpriced load adds nothing')
+  assert.equal(withLoose.V.unpriced, 1)
+  assert.equal(Math.round(withLoose.te * 1e4) / 1e4, 4.55, 'and does not drag the average price down')
+  assert.ok(withLoose.V.deliveredTons > clean.V.deliveredTons, 'its tons are still counted')
+})
+
+test('everywhere (a,b): the grower portal splits every load by share and charges pad dock the same way Dairy Analytics does', async () => {
+  const math = await hmcMath()
+  const contract = SPLIT_CONTRACT()
+  const loads = seasonLoads()
+  const expected = totalsFor(math, contract, loads)
+  const feed = (fees, rows = loads) => math.portal.buildGrowerSnapshot(grower, [contract], rows, company, undefined, {}, fees)
+  const saved = feed({})
+  assert.equal(saved.loads[0].padDockFee, 25, 'a saved fee is charged when the rate is $0')
+  assert.equal(saved.loads[1].padDockFee, 0, 'a load without pad dock pays none')
+  assert.equal(saved.loads[0].pullOutFee, 0)
+  assert.equal(feed({ padDockRatePerTon: 1.5 }).loads[0].padDockFee, 36.75, 'per-ton rate x that load tons (24.5 t x $1.50)')
+  assert.equal(feed({ padDockPerLoad: 30, padDockRatePerTon: 1.5 }).loads[0].padDockFee, 30, 'a per-load rate wins')
+  assert.equal(saved.loads[0].padDockFee, math.padDock(loads[0], {}), 'the portal charges what the shared rule charges')
+  const pulled = feed({ pullOutPerLoad: 40 }, [{ ...loads[0], pullOutApplied: true, pullOutFee: 12 }])
+  assert.equal(pulled.loads[0].pullOutFee, math.pullOut({ ...loads[0], pullOutApplied: true, pullOutFee: 12 }, { pullOutPerLoad: 40 }))
+  assert.ok(saved.settlementHtml.includes(usd(M.money(expected.net))), 'the settlement sheet inside the portal is the split net')
+  assert.ok(saved.progressHtml.length > 0)
+  const unpriced = feed({}, [hmcLoad({ id: 'lx', ticketNumber: '99001', contractId: 'gone' })])
+  assert.equal(unpriced.loads[0].premiumPerLoad, 0, 'a load with no contract carries no premium in the portal')
+  assert.equal(unpriced.totals.premium, 0)
+})
+
+test('everywhere (c): the sample-label moisture is the typed percent, never a fraction', async () => {
+  const math = await hmcMath()
+  const found = math.mainSource.match(/function xt\(e\)\{return Number\.isFinite\(e\)[^}]*\}/)
+  assert.ok(found, 'the converter is in the shipped bundle')
+  const convert = new Function(`${found[0]};return xt`)()
+  for (const [typed, shown] of [[0.8, 0.8], [1, 1], [0.5, 0.5], [0.1, 0.1], [1.8, 1.8], [29.84, 29.8], [35, 35], [30, 30], [0, 0]]) {
+    assert.equal(convert(typed), shown, `${typed} reads as ${shown}%`)
+  }
+  assert.equal(convert(NaN), 0)
+  assert.equal(convert(Infinity), 0)
+  assert.ok(!/e>0&&e<=1\?Math\.round\(e\*1e3\)\/10/.test(math.mainSource), 'the 0-to-1 fraction branch is gone')
 })
