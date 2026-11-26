@@ -408,6 +408,12 @@ function auditShared(add, input) {
     if (!byId(growers, contract.growerId)) {
       add('growers', 'error', 'Contract grower not found', `A ${M.commodityLabel(contract.commodity)} contract${contract.harvestYear ? ` for ${contract.harvestYear}` : ''} points at a grower that is no longer on file.`, { link: { kind: 'screen', screen: 'growers' } })
     }
+    if (contract.lastImport && contract.lastImport.at) {
+      const grower = byId(growers, contract.growerId)
+      const when = String(contract.lastImport.at).slice(0, 10)
+      const changed = Array.isArray(contract.lastImport.changed) ? contract.lastImport.changed.join(', ') : ''
+      add('growers', 'info', 'Contract changed by an import', `${grower ? grower.name : 'A grower'}'s ${M.commodityLabel(contract.commodity)} contract was changed by a contract import on ${when}${changed ? `: ${changed}` : ''}. Check it against the signed paper.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: contract.commodity } : null })
+    }
     if (!(num(contract.pricePerPayTon) > 0) && !(contract.commodity === 'alfalfa_silage' && contract.cuttings && Object.values(contract.cuttings).some((row) => num(row?.price) > 0))) {
       const grower = byId(growers, contract.growerId)
       const fallback = num(input.cassPricing?.[contract.commodity]?.growerPerPayTon)
