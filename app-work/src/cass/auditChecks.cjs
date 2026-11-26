@@ -253,6 +253,37 @@ function auditHmc(add, input, shared) {
     }
   }
 
+  const splitting = []
+  for (const contract of contracts) {
+    if (contract.active === false) continue
+    const grower = byId(growers, contract.growerId)
+    if (!grower) continue
+    const owner = R.hmcRuleLandowner(contract, grower)
+    if (!owner.on) continue
+    const where = `${contract.name || 'An HMC contract'} (${grower.name})`
+    const to = { kind: 'grower', growerId: grower.id, commodity: 'hmc' }
+    if (owner.outOfRange) {
+      add('hmc', 'error', 'Landowner percent is outside 0 to 100', `${where}: the landowner percent must be between 0 and 100. It is used as ${owner.percent}%.`, { link: to })
+    }
+    if (owner.percentMissing) {
+      add('hmc', 'warn', 'Landowner split has no percent', `${where} has the landowner split on but no percent, so Settlements, the sheets, the portal and the payout calendar show "percent not set" and pay the grower 100%. Set the percent on the contract, or on the grower to cover all of the grower's contracts.`, { link: to })
+    } else if (!owner.hasName) {
+      add('hmc', 'warn', 'Landowner split has no landowner name', `${where} splits ${owner.percent}% to a landowner check but no landowner name is on the contract, the grower, or a field. The sheets print "Landowner".`, { link: to })
+    }
+    if (!owner.percentMissing) {
+      const mine = loads.filter((load) => load.contractId === contract.id).length
+      splitting.push(`${where}: ${owner.percent}% to ${owner.name} (percent from the ${owner.percentInherited ? 'grower' : 'contract'}${owner.flagInherited ? '' : ', split set on the contract'}), ${mine} saved load${mine === 1 ? '' : 's'}`)
+    }
+  }
+  if (splitting.length) {
+    add(
+      'hmc',
+      'info',
+      'Landowner checks are calculated',
+      `${splitting.length} contract${splitting.length === 1 ? '' : 's'} now show${splitting.length === 1 ? 's' : ''} a separate landowner check on Settlements, the settlement sheet, the progress sheet, the portal and the payout calendar. Fees come off before the split. Saved loads are not changed. ${splitting.join('; ')}.`,
+    )
+  }
+
   const canFigure = typeof input.calculateLoad === 'function'
   if (!canFigure && loads.length) {
     add('hmc', 'info', 'HMC math not checked', 'The HMC load math was not handed to Audit all, so only the entered fields were checked.')

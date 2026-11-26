@@ -1398,22 +1398,6 @@ function addCell(cells, key, amount) {
   cells[id] = money(num(cells[id]) + num(amount))
 }
 
-function landownerOf(grower, contracts) {
-  if (grower?.landownerName) return grower.landownerName
-  for (const contract of contracts || []) {
-    const field = (contract.fields || []).find((item) => item && item.landownerName)
-    if (field) return field.landownerName
-  }
-  return ''
-}
-
-function splitShare(amount, grower) {
-  const on = Boolean(grower && grower.landownerSplit)
-  const percent = on ? Math.min(100, Math.max(0, num(grower.landownerSplitPercent))) : 0
-  const landowner = money((num(amount) * percent) / 100)
-  return { percent, landowner, growerAmount: money(num(amount) - landowner), percentMissing: on && !(percent > 0) }
-}
-
 /**
  * One row per grower. Columns are payout dates from the contract tranches.
  * A landowner split, when the contract asks for separate checks, is a sub row.
@@ -1431,33 +1415,52 @@ function payoutCalendar(input = {}) {
 
   function pushRow(grower, contracts, payments) {
     const growerCells = {}
-    const ownerCells = {}
-    let percent = 0
-    let percentMissing = false
+    const owners = new Map()
     for (const payment of payments) {
-      const share = splitShare(payment.amount, grower)
-      percent = share.percent
-      percentMissing = percentMissing || share.percentMissing
+      const owner = R.hmcRuleLandowner(payment.contract, grower)
+      const share = R.hmcRuleSplit(payment.amount, owner)
       const key = payment.date || 'unscheduled'
       remember(key, key === 'unscheduled' ? 'Not scheduled' : payment.label || payment.date)
-      addCell(growerCells, key, share.growerAmount)
-      if (grower?.landownerSplit) addCell(ownerCells, key, share.landowner)
+      addCell(growerCells, key, share.grower)
+      if (!owner.on) continue
+      const id = payment.contract?.id || ''
+      if (!owners.has(id)) {
+        owners.set(id, {
+          contractId: id,
+          contractName: payment.contract?.name || '',
+          name: owner.name,
+          percent: share.percent,
+          percentMissing: owner.percentMissing,
+          phone: owner.phone,
+          address: owner.address,
+          cells: {},
+        })
+      }
+      addCell(owners.get(id).cells, key, share.landowner)
     }
+    const landowners = [...owners.values()].map((owner) => ({
+      ...owner,
+      total: money(Object.values(owner.cells).reduce((sum, value) => sum + num(value), 0)),
+    }))
+    const combinedCells = {}
+    for (const owner of landowners) for (const [key, value] of Object.entries(owner.cells)) addCell(combinedCells, key, value)
+    const names = [...new Set(landowners.map((owner) => owner.name))]
     const lienName = String(grower?.lienHolder || '').trim()
     rows.push({
       growerId: grower?.id || '',
       growerName: grower?.name || 'Grower',
       cells: growerCells,
       total: money(Object.values(growerCells).reduce((sum, value) => sum + num(value), 0)),
-      landowner: grower?.landownerSplit
+      landowners,
+      landowner: landowners.length
         ? {
-            name: landownerOf(grower, contracts) || 'Landowner',
-            percent,
-            percentMissing,
-            phone: grower?.landownerPhone || '',
-            address: grower?.landownerAddress || '',
-            cells: ownerCells,
-            total: money(Object.values(ownerCells).reduce((sum, value) => sum + num(value), 0)),
+            name: names.join(' / ') || 'Landowner',
+            percent: landowners[0].percent,
+            percentMissing: landowners.some((owner) => owner.percentMissing),
+            phone: landowners[0].phone,
+            address: landowners[0].address,
+            cells: combinedCells,
+            total: money(landowners.reduce((sum, owner) => sum + owner.total, 0)),
           }
         : null,
       lien: lienName
@@ -1507,9 +1510,13 @@ function payoutCalendar(input = {}) {
           const bushels = pool.correctedBushels * share
           const netAfter = price * bushels + pool.premium * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
           const date = String(tranche.payoutDueDate || '').slice(0, 10)
-          payments.push({ date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', amount: netAfter })
+          payments.push({ date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', amount: netAfter, contract })
         }
       }
+      const rounded = R.hmcRuleReconcile(payments.map((payment) => payment.amount))
+      payments.forEach((payment, index) => {
+        payment.amount = rounded[index]
+      })
       const loose = growerLoads.filter((load) => !used.has(load))
       if (loose.length) {
         const pool = hmcPool(loose, bands, fees)
@@ -1548,6 +1555,7 @@ function payoutCalendar(input = {}) {
             date,
             label: date ? forms.formatLong(date) : tranche.label || 'Payout',
             amount: net * num(tranche.percentOfTons),
+            contract,
           })
         }
       }
