@@ -23,6 +23,7 @@ const paymentCalendar = require('./paymentCalendar.cjs')
 const portalServer = require('./portalServer.cjs')
 const security = require('./security.cjs')
 const githubReleases = require('./githubReleases.cjs')
+const macUpdate = require('./macUpdate.cjs')
 const labMoisture = require('./labMoisture.cjs')
 const harvestProfiles = require('./harvestProfiles.cjs')
 const { buildHarvestDay, buildMixedHarvestDays } = require('./harvestDayBuild.cjs')
@@ -402,6 +403,14 @@ app.whenReady().then(async () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 
+  if (process.argv.includes(macUpdate.UPDATE_FAILED_ARG)) {
+    dialog.showErrorBox(
+      'Update was not installed',
+      `macOS did not let the update replace HMC Harvest Manager, so this is still ${APP_VERSION}.\n\nDetails: ${macUpdateLogPath()}`,
+    )
+    return
+  }
+
   // Auto-check (and offer install) shortly after launch
   setTimeout(() => {
     void autoCheckAndOfferUpdate()
@@ -754,21 +763,16 @@ async function applyDesktopUpdate(url, feedData) {
       if (!currentApp.endsWith('.app')) {
         throw new Error(`Unexpected app path: ${currentApp}`)
       }
+      macUpdate.assertAppReplaceable(currentApp)
 
       const installer = path.join(tmpRoot, 'install-hmc-update.sh')
-      const script = `#!/bin/bash
-set -e
-sleep 2
-APP_DST=${shellQuote(currentApp)}
-APP_SRC=${shellQuote(newApp)}
-# Replace bundle
-rm -rf "$APP_DST"
-mkdir -p "$(dirname "$APP_DST")"
-cp -a "$APP_SRC" "$APP_DST"
-xattr -cr "$APP_DST" 2>/dev/null || true
-codesign --force --deep --sign - "$APP_DST" 2>/dev/null || true
-open "$APP_DST"
-`
+      const script = macUpdate.buildInstallScript({
+        appDst: currentApp,
+        appSrc: newApp,
+        pid: process.pid,
+        logFile: macUpdateLogPath(),
+        tmpRoot,
+      })
       fs.writeFileSync(installer, script, 'utf8')
       fs.chmodSync(installer, 0o755)
 
@@ -872,8 +876,8 @@ start "" "%DST%\\${exeName.replace(/"/g, '')}"
   }
 }
 
-function shellQuote(s) {
-  return `'${String(s).replace(/'/g, `'\\''`)}'`
+function macUpdateLogPath() {
+  return path.join(app.getPath('logs'), 'update.log')
 }
 
 function execFilePromise(cmd, args) {
