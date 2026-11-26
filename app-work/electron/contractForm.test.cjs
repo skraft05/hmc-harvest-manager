@@ -236,3 +236,116 @@ test('a two-page printer scan is read all the way through, including Exhibit A',
     await closeScanner()
   }
 })
+
+function loadMainBundle() {
+  const html = fs.readFileSync(path.join(__dirname, '../dist/index.html'), 'utf8')
+  const mainName = html.match(/assets\/(main-[\w-]+\.js)/)?.[1]
+  assert.ok(mainName, 'dist/index.html must reference main-*.js')
+  return fs.readFileSync(path.join(__dirname, '../dist/assets', mainName), 'utf8')
+}
+
+test('HMC Word contract template fill preserves XML entities without double-escaping', async () => {
+  const main = loadMainBundle()
+  const slice = main.slice(main.indexOf('var rr=/<w:t'), main.indexOf('async function Sr('))
+  const factory = new Function(
+    'ae',
+    'ue',
+    'K',
+    `${slice}; return { xr, pr };`,
+  )
+  const ae = (t) => (t?.option === 'opt7_set_offer' ? t.setPricePerBu || 0 : (t?.cmePrice || 0) + (t?.basis || 0))
+  const K = (n, d = 2) => (Number.isFinite(Number(n)) ? Number(n).toFixed(d) : '0.00')
+  const { xr, pr } = factory(ae, 35.71, K)
+
+  const JSZip = require('jszip')
+  const tpl = fs.readFileSync(path.join(__dirname, '../dist/templates/2026_HMC_Contract.docx'))
+  const zip = await JSZip.loadAsync(tpl)
+  const rawXml = await zip.file('word/document.xml').async('string')
+  const filledXml = xr(
+    rawXml,
+    {
+      name: 'Smith & Sons Farm',
+      address: '100 County Rd',
+      cityStateZip: 'Brush, CO',
+      contactName: 'Jane Smith',
+      phone: '9705550101',
+      landownerSplit: false,
+    },
+    {
+      contractDate: '2026-04-01',
+      acres: 120,
+      fields: [{ id: 'f1', name: 'North & East', acres: 120, active: true }],
+      tranches: [{ option: 'opt2_dec_2026', cmePrice: 4.35, basis: 0.25, percentOfTons: 1, payoutDueDate: '2026-12-10' }],
+    },
+  )
+
+  assert.equal(pr(filledXml), true, 'filled word/document.xml must remain valid balanced OOXML')
+  assert.equal(/&amp;(?:lt|gt|amp);/.test(filledXml), false, 'must not double-escape XML entities')
+  const text = plainText(filledXml)
+  assert.match(text, /<=23\.99%/)
+  assert.match(text, /Moisture > 35%/)
+  assert.match(text, /2\. Notes & Disclaimers/)
+  assert.match(text, /Smith & Sons Farm/)
+})
+
+test('HMC scale import handles plain Net/Gross and Quantity+Units headers without duplicate empty warning', async () => {
+  const XLSX = require('xlsx')
+  const main = loadMainBundle()
+  const slice = main.slice(main.indexOf('function RS('), main.indexOf('function US('))
+  const factory = new Function(
+    '_S',
+    'LS',
+    `${slice}; return { VS, HS };`,
+  )
+  const { VS, HS } = factory(XLSX.read, XLSX.utils)
+
+  const map = VS(['Ticket Number', 'Product', 'Gross', 'Tare', 'Net', 'Quantity', 'Units', 'Date'])
+  assert.equal(map.ticket, 0)
+  assert.equal(map.commodity, 1)
+  assert.equal(map.grossLbs, 2)
+  assert.equal(map.tareLbs, 3)
+  assert.equal(map.netLbs, 4)
+  assert.equal(map.quantity, 5)
+  assert.equal(map.units, 6)
+  assert.equal(map.date, 7)
+
+  const wb = XLSX.utils.book_new()
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ['Ticket Number', 'Product', 'Gross', 'Tare', 'Net', 'Quantity', 'Units'],
+    ['33066', 'HMC', 80000, 25000, 55000, 27.5, 'TON'],
+    ['33067', 'High Moisture Corn', '', '', '', 24.94, 'TON'],
+    ['33068', 'Corn Silage', 78000, 28000, 50000, 25, 'TON'],
+  ])
+  XLSX.utils.book_append_sheet(wb, sheet, 'Badger')
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
+  const fakeFile = { arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }
+
+  const res = await HS(fakeFile)
+  assert.equal(res.hmcRows.length, 2)
+  assert.equal(res.hmcRows[0].ticketNumber, '33066')
+  assert.equal(res.hmcRows[0].deliveredTons, 27.5)
+  assert.equal(res.hmcRows[1].ticketNumber, '33067')
+  assert.equal(res.hmcRows[1].deliveredTons, 24.94)
+  assert.equal(res.skippedNonHmc, 1)
+
+  const emptyWb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(
+    emptyWb,
+    XLSX.utils.aoa_to_sheet([
+      ['Ticket Number', 'Product', 'Gross', 'Tare', 'Net', 'Quantity', 'Units'],
+      ['33068', 'Corn Silage', 78000, 28000, 50000, 25, 'TON'],
+    ]),
+    'SilageOnly',
+  )
+  const emptyBuf = XLSX.write(emptyWb, { type: 'buffer', bookType: 'xlsx' })
+  const emptyRes = await HS({ arrayBuffer: async () => emptyBuf.buffer.slice(emptyBuf.byteOffset, emptyBuf.byteOffset + emptyBuf.byteLength) })
+  assert.equal(emptyRes.hmcRows.length, 0)
+  assert.deepEqual(emptyRes.warnings, [])
+})
+
+test('HMC Harvest and Growers UI fixes are active in main bundle', () => {
+  const main = loadMainBundle()
+  assert.match(main, /accept:`\.docx,\.pdf,.*application\/pdf/)
+  assert.match(main, /_hmcScope=/)
+  assert.match(main, /G\.blendedPricePerBu/)
+})
