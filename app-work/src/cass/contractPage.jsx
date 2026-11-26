@@ -5,6 +5,7 @@ import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
 import forms from './contractForms.cjs'
 import { FieldGround } from './fieldGround.jsx'
 import { parseContractText, fileToContract } from './contractImport.cjs'
+import { buildReview, applyReview, defaultPicks } from './importReview.cjs'
 
 const OPS = {
   corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. Information Premium CS Form adds $0.50/ton standing at 30% dry matter when returned by April 15th, 2026.',
@@ -387,12 +388,84 @@ function PricingSection({ commodity, contract, patch }) {
   )
 }
 
+const importUndo = new Map()
+
+function ReviewTable({ title, hint, rows, picks, setChecked }) {
+  if (!rows.length) return null
+  return (
+    <div className="import-review-group">
+      <h3 className="section-title">{title}</h3>
+      {hint ? <p className="muted">{hint}</p> : null}
+      <table className="import-review">
+        <thead>
+          <tr><th>Field</th><th>On file now</th><th>Read from the paper</th><th>Use the paper&apos;s value</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id} className={row.differs ? 'is-different' : ''}>
+              <td>{row.label}{row.differs ? <span className="import-tag">Different</span> : null}</td>
+              <td>{row.current || <span className="muted">(blank)</span>}</td>
+              <td>{row.paper}</td>
+              <td>
+                <input type="checkbox" aria-label={`Use the paper's value for ${row.label}`} checked={Boolean(picks.checked[row.id])} onChange={(event) => setChecked(row.id, event.target.checked)} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function ReviewPanel({ review, picks, setChecked, setPicks, onApply, onCancel }) {
+  if (!picks) return null
+  const fieldAndPayout = [...review.fieldRows, ...(review.payoutRow ? [review.payoutRow] : [])]
+  const count = Object.values(picks.checked).filter(Boolean).length + (picks.removeFields && review.removable.length ? 1 : 0)
+  const nothing = !review.growerRows.length && !review.contractRows.length && !fieldAndPayout.length && !review.removable.length
+  return (
+    <div className="import-review-panel">
+      <h3 className="section-title">Review before applying</h3>
+      <p className="muted">Nothing is saved until you press Apply. Rows already matching what is on file are left out{review.same ? ` (${review.same} matched)` : ''}. Values the paper did not show are never written over what you have.</p>
+      {nothing ? <p>Everything the paper says is already on the form.</p> : null}
+      <ReviewTable title="Contract" rows={review.contractRows} picks={picks} setChecked={setChecked} />
+      <ReviewTable
+        title="Changes the grower for every commodity"
+        hint="These are saved on the grower record, which every commodity and season shares."
+        rows={review.growerRows}
+        picks={picks}
+        setChecked={setChecked}
+      />
+      <ReviewTable
+        title="Fields and payout options"
+        hint="Fields on the paper are added. A field with the same name only has its blanks filled in. A payout choice here replaces the contract's payout options only if you tick it."
+        rows={fieldAndPayout}
+        picks={picks}
+        setChecked={setChecked}
+      />
+      {review.removable.length ? (
+        <label className="check-row" style={{ marginTop: 8 }}>
+          <input type="checkbox" checked={picks.removeFields} onChange={(event) => setPicks((current) => ({ ...current, removeFields: event.target.checked }))} />
+          Remove fields not on the paper ({review.removable.map((row) => row.name).join(', ')})
+        </label>
+      ) : null}
+      {review.kept.length ? <p className="muted">Kept as they are: {review.kept.join('; ')}.</p> : null}
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" disabled={!count} onClick={onApply}>Apply {count} checked change{count === 1 ? '' : 's'}</button>
+        <button type="button" className="btn btn-secondary" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  )
+}
+
 function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   const [reading, setReading] = R.useState(false)
   const [scan, setScan] = R.useState(null)
   const [shots, setShots] = R.useState([])
   const [note, setNote] = R.useState('')
   const [paste, setPaste] = R.useState('')
+  const [picks, setPicks] = R.useState(null)
+  const review = scan ? buildReview({ scan, grower, contract, commodity }) : null
+  const saved = importUndo.get(contract.id)
   async function readFile(file) {
     if (!file) return
     setReading(true)
@@ -401,67 +474,45 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
     try {
       const loaded = await fileToContract(file)
       const parsed = parseContractText(loaded.text)
-      setScan(parsed)
+      startReview(parsed)
       setShots(loaded.snippets || [])
-      setNote(parsed.notes.length ? `Read the file — check these: ${parsed.notes.join(' ')}` : 'Read the file. Review it, then apply.')
+      setNote(parsed.notes.length ? `Read the file — check these: ${parsed.notes.join(' ')}` : 'Read the file. Review what it found below, then apply the values you want.')
     } catch (error) {
       setNote(error instanceof Error ? error.message : 'Could not read that file.')
     } finally {
       setReading(false)
     }
   }
-  function apply() {
-    if (!scan) return
-    const growerPatch = {}
-    for (const [from, to] of [
-      ['growerName', 'name'],
-      ['contactName', 'contactName'],
-      ['phone', 'phone'],
-      ['address', 'address'],
-      ['lienHolder', 'lienHolder'],
-      ['lienHolderPhone', 'lienHolderPhone'],
-      ['lienHolderAddress', 'lienHolderAddress'],
-      ['landownerName', 'landownerName'],
-      ['landownerPhone', 'landownerPhone'],
-      ['landownerAddress', 'landownerAddress'],
-    ]) {
-      if (scan[from]) growerPatch[to] = scan[from]
-    }
-    if (scan.landownerSplit) growerPatch.landownerSplit = true
-    if (Object.keys(growerPatch).length) patchGrower(growerPatch)
-    const next = {}
-    if (scan.contractDate) next.contractDate = scan.contractDate
-    if (scan.price) next.pricePerPayTon = scan.price
-    if (scan.acres) next.acres = scan.acres
-    if (scan.varieties) next.varieties = scan.varieties
-    if (scan.yearPlanted) next.yearPlanted = scan.yearPlanted
-    if (scan.crop) next.crop = scan.crop
-    if (scan.plantedSeason) next.plantedSeason = scan.plantedSeason
-    if (scan.cuttings && forms.CUTTINGS.some((cutting) => scan.cuttings[cutting.id])) {
-      const current = forms.contractCuttings(contract)
-      next.cuttings = { ...current }
-      for (const cutting of forms.CUTTINGS) {
-        if (scan.cuttings[cutting.id]) next.cuttings[cutting.id] = { ...current[cutting.id], on: true }
-      }
-    }
-    if (scan.fieldLocation) {
-      const fields = contract.fields?.length ? contract.fields.map((field, index) => (index === 0 ? { ...field, location: scan.fieldLocation } : field)) : [{ ...forms.blankField(), location: scan.fieldLocation }]
-      next.fields = fields
-    }
-    if (scan.infoPremium) next.infoPremiumAddon = true
-    if (scan.fields?.length) {
-      next.fields = scan.fields.map((field, index) => ({ ...forms.blankField(field.name || `Field ${index + 1}`), ...field }))
-    }
-    if (scan.payouts?.length) {
-      const share = 1 / scan.payouts.length
-      next.tranches = scan.payouts.map((id) => {
-        const option = forms.payoutOption(commodity, id)
-        return { ...forms.blankTranche(commodity), option: id, label: option.label, percentOfTons: share, payoutDueDate: option.due || '' }
-      })
-    }
-    patch(next)
-    setNote('Applied the contract onto this grower.')
+  function startReview(parsed) {
+    setScan(parsed)
+    setPicks(defaultPicks(buildReview({ scan: parsed, grower, contract, commodity })))
+  }
+  function setChecked(id, value) {
+    setPicks((current) => ({ ...current, checked: { ...current.checked, [id]: value } }))
+  }
+  function cancelReview() {
     setScan(null)
+    setPicks(null)
+    setNote('Import cancelled. Nothing was changed.')
+  }
+  function apply() {
+    if (!scan || !review || !picks) return
+    const result = applyReview(review, picks, { grower, contract, commodity })
+    if (!result.labels.length) return
+    if (Object.keys(result.growerPatch).length) patchGrower(result.growerPatch)
+    patch(result.contractPatch)
+    importUndo.set(contract.id, { ...result, at: new Date(), growerId: contract.growerId })
+    setScan(null)
+    setPicks(null)
+    setNote(`Applied ${result.labels.length} change${result.labels.length === 1 ? '' : 's'} from the contract.`)
+  }
+  function undo() {
+    const saved = importUndo.get(contract.id)
+    if (!saved) return
+    if (Object.keys(saved.undo.grower).length) patchGrower(saved.undo.grower)
+    patch(saved.undo.contract)
+    importUndo.delete(contract.id)
+    setNote('Undid the import. The grower and contract are back to what they were before.')
   }
   return (
     <section className="panel panel-pad">
@@ -472,9 +523,6 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
           {reading ? 'Reading…' : 'Upload Word or PDF'}
           <input type="file" accept=".docx,.pdf,.txt,application/pdf,text/plain" hidden disabled={reading} onChange={(event) => readFile(event.target.files?.[0])} />
         </label>
-        {scan ? (
-          <button type="button" className="btn btn-primary" onClick={apply}>Apply extracted values</button>
-        ) : null}
       </div>
       <div className="field" style={{ marginTop: 12 }}>
         <label>Or paste the contract text</label>
@@ -486,13 +534,22 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
         disabled={!paste.trim()}
         onClick={() => {
           const parsed = parseContractText(paste)
-          setScan(parsed)
-          setNote(parsed.notes.length ? parsed.notes.join(' ') : 'Pasted text is ready to apply.')
+          startReview(parsed)
+          setNote(parsed.notes.length ? parsed.notes.join(' ') : 'Read the pasted text. Review what it found below, then apply the values you want.')
         }}
       >
         Read pasted text
       </button>
       {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {saved ? (
+        <div className="banner ok import-undo" style={{ marginTop: 12 }}>
+          Imported {saved.labels.length} change{saved.labels.length === 1 ? '' : 's'} on {saved.at.toLocaleString()}: {saved.labels.join(', ')}.{' '}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={undo}>Undo this import</button>
+        </div>
+      ) : contract.lastImport ? (
+        <p className="muted" style={{ marginTop: 12 }}>This contract was last changed by an import on {new Date(contract.lastImport.at).toLocaleString()}.</p>
+      ) : null}
+      {review ? <ReviewPanel review={review} picks={picks} setChecked={setChecked} setPicks={setPicks} onApply={apply} onCancel={cancelReview} /> : null}
       {shots.length ? (
         <div className="scan-shots">
           <h3 className="section-title">Handwritten parts</h3>
@@ -655,7 +712,7 @@ export function ContractPage({ commodity, lines }) {
                 </button>
               </div>
             </section>
-            <ImportSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
+            <ImportSection key={contract.id} commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <PartySection grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <ExhibitSection commodity={commodity} contract={contract} patch={patch} />
             <WriterSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />

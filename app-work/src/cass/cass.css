@@ -254,3 +254,47 @@
   font: inherit;
   font-size: var(--text-sm, 0.85rem);
 }
+
+.import-review-panel {
+  margin-top: 14px;
+  border: 1px solid var(--line, #d5d0c4);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: #fff;
+}
+
+.import-review {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+
+.import-review th,
+.import-review td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line, #d5d0c4);
+  vertical-align: top;
+}
+
+.import-review th:last-child,
+.import-review td:last-child {
+  text-align: center;
+  width: 150px;
+}
+
+.import-review tr.is-different td {
+  background: color-mix(in srgb, var(--warn, #b8862d) 14%, transparent);
+}
+
+.import-tag {
+  margin-left: 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--warn, #9a5b13);
+  text-transform: uppercase;
+}
+
+.import-undo .btn {
+  margin-left: 8px;
+}
