@@ -261,6 +261,11 @@ fi
 # ---------------------------------------------------------------- 3. version
 step "Reading the version"
 
+TAG_ON_REMOTE=0
+TAG_SHA=""
+RELEASE_STATE="unknown"
+REL_ID=""
+
 VERSION=""
 if [ -n "$PEEK_DIR" ]; then
   VERSION="$(version_of "$PEEK_DIR")"
@@ -273,10 +278,15 @@ if [ -z "$VERSION" ]; then
     fail "Could not read the version from $REPO_DIR/app-work/package.json"
   fi
 fi
+VERSION="$(printf '%s' "$VERSION" | tr -d '[:space:]')"
+VERSION="${VERSION#v}"
 if [ "$VERSION" != "X.Y.Z" ] && ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   fail "The version in package.json looks wrong: '$VERSION' (expected something like 1.20.65)"
 fi
 TAG="v${VERSION}"
+if [ "$VERSION" != "X.Y.Z" ] && ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+  fail "The release tag looks wrong: '$TAG' (expected something like v1.20.65)"
+fi
 ZIP_NAME="HMC-Harvest-Manager-${VERSION}-mac.zip"
 OUT_DIR="$REPO_DIR/release-${VERSION}"
 ZIP="$OUT_DIR/$ZIP_NAME"
@@ -296,14 +306,53 @@ if [ "$DRY" = 0 ]; then
     warn "Could not find the app's main screen file to check the sidebar version; will check inside the built app instead."
   fi
 
-  if [ "$CAN_PUBLISH" = 1 ] || [ "$GH_MODE" = read ]; then
-    if ghx release view "$TAG" --repo "$REPO_SLUG" >/dev/null 2>&1; then
-      fail "GitHub already has a release $TAG. A version can never be reused. Nothing was built. To ship new changes, raise the version in app-work/package.json (and the sidebar version) first."
+  LOCAL_HEAD="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null)"
+  REMOTE_MAIN="$(gitx -C "$REPO_DIR" ls-remote origin refs/heads/main 2>/dev/null | cut -f1)"
+  if [ -z "$REMOTE_MAIN" ]; then
+    fail "Could not ask GitHub what main looks like. Check the internet connection and the GitHub login (gh auth login), then run this again."
+  fi
+  if [ "$LOCAL_HEAD" != "$REMOTE_MAIN" ]; then
+    fail "The copy of main on this Mac (${LOCAL_HEAD:0:7}) is not what GitHub has (${REMOTE_MAIN:0:7}). Run this again; if it keeps happening, delete the folder $REPO_DIR first."
+  fi
+
+  TAG_LINES="$(gitx -C "$REPO_DIR" ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}" 2>/dev/null)"
+  TAG_SHA="$(printf '%s\n' "$TAG_LINES" | awk '$2 ~ /\^\{\}$/ {print $1}' | head -1)"
+  [ -z "$TAG_SHA" ] && TAG_SHA="$(printf '%s\n' "$TAG_LINES" | awk 'NF {print $1}' | head -1)"
+  if [ -n "$TAG_SHA" ]; then
+    TAG_ON_REMOTE=1
+    if [ "$TAG_SHA" = "$LOCAL_HEAD" ]; then
+      say "GitHub already has the tag $TAG, at the current main commit (${TAG_SHA:0:7}). I will reuse it."
+    else
+      say "GitHub already has the tag $TAG (at ${TAG_SHA:0:7}; main is at ${LOCAL_HEAD:0:7}). I will reuse it if the app code is identical."
+    fi
+    if git -C "$REPO_DIR" cat-file -e "${TAG_SHA}^{commit}" 2>/dev/null && ! git -C "$REPO_DIR" diff --quiet "$TAG_SHA" HEAD -- app-work electron; then
+      fail "The tag $TAG on GitHub points at different app code than main has now, so it cannot be reused. Nothing was built. Raise the version in app-work/package.json (and the sidebar version) first."
+    fi
+  fi
+
+  if [ "$GH_MODE" != none ]; then
+    if REL_ROW="$(ghx api "repos/${REPO_SLUG}/releases?per_page=100" --jq ".[] | select(.tag_name==\"${TAG}\") | [.id,.draft]|@tsv" 2>/dev/null)"; then
+      REL_ROW="$(printf '%s\n' "$REL_ROW" | head -1)"
+      if [ -n "$REL_ROW" ]; then
+        REL_ID="$(printf '%s' "$REL_ROW" | cut -f1)"
+        if [ "$(printf '%s' "$REL_ROW" | cut -f2)" = true ]; then RELEASE_STATE="draft"; else RELEASE_STATE="published"; fi
+        REL_ASSETS="$(ghx api "repos/${REPO_SLUG}/releases/${REL_ID}" --jq '.assets[].name' 2>/dev/null)"
+        if printf '%s\n' "$REL_ASSETS" | grep -qx "$ZIP_NAME"; then
+          echo ""
+          echo "${GREEN}${BOLD}Nothing to do:${RESET} GitHub release $TAG ($RELEASE_STATE) already has $ZIP_NAME attached."
+          echo "  https://github.com/${REPO_SLUG}/releases/tag/${TAG}"
+          exit 0
+        fi
+        say "GitHub already has a $RELEASE_STATE release $TAG, but without $ZIP_NAME. I will build the zip and attach it to that release."
+      else
+        RELEASE_STATE="none"
+      fi
     fi
   fi
 else
   plan "check the sidebar version inside dist/assets/main-*.js equals $VERSION"
-  plan "check GitHub has no release $TAG yet"
+  plan "check main on this Mac equals main on GitHub"
+  plan "check whether GitHub already has the tag $TAG or a release (published or draft) for it; if it has the release without the zip, attach the zip to it instead of stopping"
 fi
 
 # ---------------------------------------------------------------- 4. npm
@@ -445,15 +494,40 @@ step "Publishing GitHub release $TAG"
 NOTES="${HMC_RELEASE_NOTES:-$TITLE for Apple Silicon Macs. In the app: Help → Updates → Check for updates.}"
 
 manual_publish() {
+  local url
   echo ""
-  echo "  Finish it by hand on GitHub:"
-  echo "    Tag:    $TAG"
-  echo "    Title:  $TITLE"
-  echo "    Attach: $ZIP"
-  echo "    Then press Publish release (not draft)."
-  local url title_enc
-  title_enc="$(printf '%s' "$TITLE" | sed 's/ /%20/g')"
-  url="https://github.com/${REPO_SLUG}/releases/new?tag=${TAG}&title=${title_enc}"
+  echo "  ${BOLD}Finish it by hand on GitHub.${RESET} The tag is exactly (small v, no spaces):  ${BOLD}${TAG}${RESET}"
+  echo "  Zip to attach: $ZIP"
+  echo "  (The zip is also shown in Finder, and GitHub's page opens in your browser.)"
+  echo ""
+  if [ "$RELEASE_STATE" = published ] || [ "$RELEASE_STATE" = draft ]; then
+    url="https://github.com/${REPO_SLUG}/releases/tag/${TAG}"
+    echo "  GitHub already has release ${TAG} (${RELEASE_STATE}), so you only need to add the zip to it:"
+    echo "    1. On the page that opens, click the pencil button (Edit) at the top right."
+    echo "    2. Drag ${ZIP_NAME} from Finder into the box that says 'Attach binaries by dropping them here'."
+    echo "    3. Wait until the upload bar finishes."
+    if [ "$RELEASE_STATE" = draft ]; then
+      echo "    4. Click the green 'Publish release' button."
+    else
+      echo "    4. Click the green 'Update release' button."
+    fi
+  else
+    url="https://github.com/${REPO_SLUG}/releases/new"
+    echo "  On the page that opens ('New release'):"
+    if [ "$TAG_ON_REMOTE" = 1 ]; then
+      echo "    1. Click 'Choose a tag'. The tag ${TAG} already exists: click ${TAG} in the list."
+    else
+      echo "    1. Click 'Choose a tag', type   ${TAG}   then click the line 'Create new tag: ${TAG} on publish'."
+    fi
+    echo "    2. Leave the target as 'main'."
+    echo "    3. In 'Release title' type:   ${TITLE}"
+    echo "    4. Drag ${ZIP_NAME} from Finder into the box that says 'Attach binaries by dropping them here'. Wait until the upload bar finishes."
+    echo "    5. Leave 'Set as a pre-release' and 'Create a discussion' unticked, then click the green 'Publish release' button."
+    echo ""
+    echo "  If GitHub says a release for ${TAG} already exists, open"
+    echo "    https://github.com/${REPO_SLUG}/releases/tag/${TAG}"
+    echo "  click the pencil (Edit), attach the zip, and click 'Update release' (or 'Publish release')."
+  fi
   if [ "$DRY" = 1 ]; then
     plan "open \"$url\"   and   open -R \"$ZIP\""
   else
@@ -462,27 +536,60 @@ manual_publish() {
   fi
 }
 
+publish_with_gh() {
+  local commit tag_ok=0 rc
+  commit="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  if [ "$TAG_ON_REMOTE" = 1 ]; then
+    tag_ok=1
+  elif ghx api -X POST "repos/${REPO_SLUG}/git/refs" -f "ref=refs/tags/${TAG}" -f "sha=${commit}" >/dev/null 2>&1; then
+    ok "created the tag ${TAG} on GitHub at ${commit:0:7}"
+    TAG_ON_REMOTE=1
+    tag_ok=1
+  else
+    warn "could not create the tag myself; GitHub will create it from main when the release is made"
+  fi
+
+  if [ "$RELEASE_STATE" = published ] || [ "$RELEASE_STATE" = draft ]; then
+    ghx release upload "$TAG" "$ZIP" --repo "$REPO_SLUG" --clobber </dev/null
+    rc=$?
+    if [ "$rc" = 0 ] && [ "$RELEASE_STATE" = draft ]; then
+      ghx release edit "$TAG" --repo "$REPO_SLUG" --draft=false </dev/null
+      rc=$?
+    fi
+  elif [ "$tag_ok" = 1 ]; then
+    ghx release create "$TAG" "$ZIP" --repo "$REPO_SLUG" --verify-tag --title "$TITLE" --notes "$NOTES" </dev/null
+    rc=$?
+  else
+    ghx release create "$TAG" "$ZIP" --repo "$REPO_SLUG" --target main --title "$TITLE" --notes "$NOTES" </dev/null
+    rc=$?
+  fi
+
+  if [ "$rc" != 0 ]; then
+    warn "gh could not finish the release (the message above says why)."
+    manual_publish
+    return
+  fi
+  RELEASE_URL="$(ghx release view "$TAG" --repo "$REPO_SLUG" --json url --jq .url 2>/dev/null)"
+  ASSET_NAMES="$(ghx release view "$TAG" --repo "$REPO_SLUG" --json assets --jq '.assets[].name' 2>/dev/null)"
+  if printf '%s\n' "$ASSET_NAMES" | grep -qx "$ZIP_NAME"; then
+    echo ""
+    echo "${GREEN}${BOLD}Published ${TAG} with ${ZIP_NAME}.${RESET}  ${RELEASE_URL}"
+    PUBLISHED_OK=1
+  else
+    warn "I could not see $ZIP_NAME attached to the release. Check: ${RELEASE_URL:-https://github.com/${REPO_SLUG}/releases}"
+  fi
+}
+
+PUBLISHED_OK=0
 if [ "$PUBLISH" = 0 ]; then
   say "Skipped (--no-publish)."
   [ "$DRY" = 0 ] && say "The zip is here: $ZIP"
 elif [ "$DRY" = 1 ]; then
-  plan "gh release create $TAG $ZIP --repo $REPO_SLUG --title \"$TITLE\" --target <main commit> --notes ..."
-  plan "if gh is missing or not logged in: open the GitHub new-release page and reveal the zip in Finder"
+  plan "make sure the tag $TAG exists on GitHub (create it at the main commit if not)"
+  plan "gh release create $TAG $ZIP --repo $REPO_SLUG --verify-tag --title \"$TITLE\" --notes ...   (or, if the release already exists without the zip: gh release upload $TAG $ZIP --clobber, and publish it if it is a draft)"
+  plan "if gh is missing or cannot publish: open the GitHub release page and reveal the zip in Finder, with step-by-step clicks"
 elif [ "$CAN_PUBLISH" = 1 ]; then
-  COMMIT="$(git -C "$REPO_DIR" rev-parse HEAD)"
-  if ghx release create "$TAG" "$ZIP" --repo "$REPO_SLUG" --target "$COMMIT" --title "$TITLE" --notes "$NOTES" </dev/null; then
-    RELEASE_URL="$(ghx release view "$TAG" --repo "$REPO_SLUG" --json url --jq .url 2>/dev/null)"
-    ASSET_NAMES="$(ghx release view "$TAG" --repo "$REPO_SLUG" --json assets --jq '.assets[].name' 2>/dev/null)"
-    if printf '%s\n' "$ASSET_NAMES" | grep -qx "$ZIP_NAME"; then
-      echo ""
-      echo "${GREEN}${BOLD}Published ${TAG}.${RESET}  ${RELEASE_URL}"
-    else
-      warn "the release was created but I could not see $ZIP_NAME attached. Check: ${RELEASE_URL:-https://github.com/${REPO_SLUG}/releases}"
-    fi
-  else
-    warn "gh could not create the release."
-    manual_publish
-  fi
+  publish_with_gh
 else
   manual_publish
 fi
@@ -491,7 +598,7 @@ echo ""
 echo "${BOLD}Done.${RESET}"
 if [ "$DRY" = 1 ]; then
   echo "  (dry run: nothing was changed)"
-elif [ "$PUBLISH" = 1 ] && [ "$CAN_PUBLISH" = 1 ]; then
+elif [ "$PUBLISHED_OK" = 1 ]; then
   echo "  On the Mac: open HMC Harvest Manager, then Help → Updates → Check for updates, and accept ${VERSION}."
 else
   echo "  Zip: $ZIP"
