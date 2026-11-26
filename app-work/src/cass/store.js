@@ -10,7 +10,7 @@ function blankHarvest() {
   return { loads: [], samples: [], holds: {}, excluded: {}, assign: {}, fileNote: '', paths: null }
 }
 
-function blankState() {
+export function blankState() {
   const harvests = {}
   const pricing = {}
   for (const id of M.CASS_IDS) {
@@ -36,7 +36,8 @@ function blankState() {
     profileFocus: null,
     nextQuoteNumber: 1001,
     nextSaleNumber: 1001,
-    seededDemo: false,
+    seededDemo: true,
+    exampleTrucksApplied: true,
   }
 }
 
@@ -81,6 +82,8 @@ function load() {
   next.homeLocation = normalizeHome(saved.homeLocation)
   next.profileDismissals = Array.isArray(saved.profileDismissals) ? saved.profileDismissals : []
   next.profileFocus = null
+  next.seededDemo = !!saved.seededDemo
+  next.exampleTrucksApplied = !!saved.exampleTrucksApplied
   return next
 }
 
@@ -177,31 +180,18 @@ function truckFromExample(ticket, explicit) {
   return demoTrucks[String(ticket)] || ''
 }
 
-export function seedDemo(demo) {
+/**
+ * A fresh install starts empty: nothing is preloaded. Older installs that were
+ * seeded with the example scale download keep their data, and get the one-time
+ * truck-number fill they were already due.
+ */
+export function settleExamples() {
+  const s = state
+  if (s.exampleTrucksApplied && s.seededDemo) return
   updateCass((d) => {
-    const hv = d.harvests.corn_silage
-    if (!d.seededDemo && !hv.loads.length && demo && Array.isArray(demo.lines)) {
-      d.seededDemo = true
-      hv.loads = demo.lines.map((line) => ({
-        ticketNumber: line.ticketNumber,
-        customer: line.customer,
-        arrivedAt: line.arrivedAt,
-        arrivedWall: line.arrivedWall || '',
-        wetTons: line.wetTons,
-        truckNumber: truckFromExample(line.ticketNumber, line.truckNumber),
-        haulerName: line.haulerName || '',
-        moisturePct: line.moisturePct,
-        dryMatterPct: line.dryMatterPct,
-        sampleId: line.sampleId,
-        labNumber: line.labNumber || '',
-        gapMinutes: line.gapMinutes,
-      }))
-      const truckCount = new Set(hv.loads.map((load) => load.truckNumber).filter(Boolean)).size
-      hv.fileNote = `${demo.note || 'Badger corn silage download.'} ${truckCount} truck numbers from the scale download.`
-    } else if (hv.loads.length) {
-      d.seededDemo = true
-    }
+    d.seededDemo = true
     if (!d.exampleTrucksApplied) {
+      const hv = d.harvests.corn_silage
       let filled = 0
       for (const load of hv.loads) {
         if (!String(load.truckNumber || '').trim()) {

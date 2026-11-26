@@ -52,6 +52,18 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   geocode: (query) => ipcRenderer.invoke('hmc:geocode', query),
   openTempFile: (payload) => ipcRenderer.invoke('hmc:open-temp-file', payload),
   readContractTemplate: () => ipcRenderer.invoke('hmc:read-contract-template'),
+  seasonArchiveCreate: (payload) => ipcRenderer.invoke('hmc:season-archive-create', payload),
+  seasonArchiveList: () => ipcRenderer.invoke('hmc:season-archive-list'),
+  seasonArchiveRead: (id) => ipcRenderer.invoke('hmc:season-archive-read', id),
+  seasonArchiveDelete: (id) => ipcRenderer.invoke('hmc:season-archive-delete', id),
+  seasonArchiveExport: (id) => ipcRenderer.invoke('hmc:season-archive-export', id),
+  seasonArchiveImport: () => ipcRenderer.invoke('hmc:season-archive-import'),
+  seasonClearDisk: () => ipcRenderer.invoke('hmc:season-clear-disk'),
+  onSeasonOpen: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hmc:season-open', handler)
+    return () => ipcRenderer.removeListener('hmc:season-open', handler)
+  },
   onGacReading: (cb) => {
     const handler = (_e, data) => cb(data)
     ipcRenderer.on('hmc:gac-reading', handler)

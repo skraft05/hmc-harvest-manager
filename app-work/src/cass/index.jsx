@@ -1,8 +1,7 @@
 import { setReact } from './react.js'
 import { setDeps } from './deps.js'
-import { seedDemo, getCass, updateCass, M } from './store.js'
+import { settleExamples, getCass, updateCass, flushCass, blankState, M } from './store.js'
 import { pdfToText } from './contractImport.cjs'
-import demo from '../harvest-day/demo-lines.json'
 import { CassScreen, Facilities } from './cass.jsx'
 import { HaulersScreen, ScaleImportScreen } from './haulers.jsx'
 import { DashboardScreen } from './dashboard.jsx'
@@ -25,7 +24,7 @@ function install(deps) {
   if (installed) return installed
   setReact(deps.React)
   setDeps(deps)
-  seedDemo(demo)
+  settleExamples()
   installed = {
     Cass: CassScreen,
     Dashboard: DashboardScreen,
@@ -44,4 +43,4 @@ function install(deps) {
   return installed
 }
 
-window.HmcCass = { install, getCass, updateCass, math: M, pdfToText, FieldGround }
+window.HmcCass = { install, getCass, updateCass, flushCass, blankState, math: M, pdfToText, FieldGround }
