@@ -42,7 +42,6 @@ function hmcRuleBlend(tranches, singlePrice, bushels, premium, cca) {
   let gross = 0
   let net = 0
   let weighted = 0
-  let shares = 0
   const rows = []
   for (const tranche of list) {
     const share = Number(tranche.percentOfTons) || 0
@@ -52,10 +51,9 @@ function hmcRuleBlend(tranches, singlePrice, bushels, premium, cca) {
     gross += share * rowGross
     net += share * rowNet
     weighted += share * price
-    shares += share
     rows.push({ option: tranche.option, label: tranche.label, share, price, gross: rowGross, net: rowNet })
   }
-  return { price: shares > 0 ? weighted / shares : 0, gross, net, rows }
+  return { price: weighted, gross, net, rows }
 }
 
 function hmcRuleMoney(value) {
@@ -96,7 +94,60 @@ function hmcRulePercentCell(cell) {
   return n
 }
 
-const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell]
+/**
+ * What stops a contract from finalizing loads. An empty list means it is ready:
+ * it has pricing options, each has a share, a price and a payout date, and the
+ * shares add up to exactly 100%. Shares are fractions of tons (0.6 = 60%).
+ */
+function hmcRuleContractProblems(contract) {
+  if (!contract) return [{ code: 'missing', option: null, message: 'no contract is picked' }]
+  const list = Array.isArray(contract.tranches) ? contract.tranches.filter(Boolean) : []
+  if (!list.length) return [{ code: 'no-options', option: null, message: 'it has no pricing options' }]
+  const problems = []
+  let total = 0
+  list.forEach((tranche, index) => {
+    const number = index + 1
+    const share = Number(tranche.percentOfTons) || 0
+    total += share
+    if (!(share > 0)) problems.push({ code: 'share', option: number, message: `pricing option ${number} has no share of tons` })
+    const setOffer = tranche.option === 'opt7_set_offer'
+    if (!((setOffer ? Number(tranche.setPricePerBu) : Number(tranche.cmePrice)) > 0)) {
+      problems.push({ code: 'price', option: number, message: `pricing option ${number} has no ${setOffer ? 'set price' : 'CME price'}` })
+    }
+    if (!String(tranche.payoutDueDate || '').trim()) problems.push({ code: 'due', option: number, message: `pricing option ${number} has no payout date` })
+  })
+  if (Math.round(total * 1e6) / 1e6 !== 1) {
+    problems.push({ code: 'total', option: null, message: `the pricing options add up to ${Math.round(total * 10000) / 100}%, not 100%` })
+  }
+  return problems
+}
+
+/** The message that blocks saving a load on its contract, or '' when the load can be saved. */
+function hmcRuleLoadBlock(contracts, load) {
+  const list = Array.isArray(contracts) ? contracts : []
+  const contract = list.find((item) => item && item.id && item.id === load.contractId && item.growerId === load.growerId) || null
+  const ticket = String(load.ticketNumber || '').trim()
+  const who = ticket ? `Ticket ${ticket}` : 'This load'
+  if (!contract) return `${who} cannot be saved: pick one of the grower's contracts first. A load with no contract is unpriced.`
+  const problems = hmcRuleContractProblems(contract)
+  if (!problems.length) return ''
+  return `${who} cannot be saved: ${contract.name || 'the contract'} is not ready to price loads: ${problems.map((problem) => problem.message).join('; ')}. Finish the contract under Growers, then save the load.`
+}
+
+/**
+ * Corrected bushel weight: Tested BW + Slope x (moisture % - 15.5). Moisture is the
+ * fraction the app carries (35% = 0.35). A blank moisture leaves the weight as tested.
+ * Display and the 54 lb flag only; it is never used in pay.
+ */
+function hmcRuleCorrectedBushelWeight(testedBushelWeight, moisture, slope) {
+  const weight = Number(testedBushelWeight) || 0
+  const fraction = Number(moisture)
+  if (!Number.isFinite(fraction) || fraction === 0) return weight
+  const points = Math.round((fraction * 100 - 15.5) * 1e6) / 1e6
+  return weight + (Number.isFinite(Number(slope)) ? Number(slope) : 0) * points
+}
+
+const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock]
 
 module.exports = {
   hmcRuleEntryFraction,
@@ -106,5 +157,8 @@ module.exports = {
   hmcRulePadDock,
   hmcRulePullOut,
   hmcRulePercentCell,
+  hmcRuleCorrectedBushelWeight,
+  hmcRuleContractProblems,
+  hmcRuleLoadBlock,
   SHARED_FUNCTIONS,
 }

@@ -28,7 +28,7 @@ async function hmcMath() {
   const imports = main.match(/import\{([^}]*)\}from"\.\/jsx-runtime/)[1]
   const local = (name) => imports.split(',').map((pair) => pair.trim().split(' as ')).find(([, as]) => as === name)[0]
   const calc = main.match(/(\w+)\(\{testedBushelWeight:n\.testedBushelWeight/)[1]
-  const price = main.match(/\?(\w+)\(i\.tranches\[0\]\):0,c=/)[1]
+  const price = main.match(/\?(\w+)\(i\.tranches\[0\]\):0,c0?=/)[1]
   const mod = await import(pathToFileURL(path.join(__dirname, '../dist/assets', chunk)).href)
   const chunkSource = fs.readFileSync(path.join(__dirname, '../dist/assets', chunk), 'utf8')
   const exported = (name) => chunkSource.match(new RegExp(`[{,]${name} as (\\w+)[,}]`))[1]
@@ -38,6 +38,7 @@ async function hmcMath() {
     padDock: mod[local('__hrPad')],
     pullOut: mod[local('__hrPull')],
     percentCell: mod[local('__hrPct')],
+    loadBlock: mod[local('__hrBlock')],
     dairyRows: mod[exported('It')],
     normalizeSettings: mod[exported('Ct')],
     mainSource: main,
@@ -89,7 +90,8 @@ function cleanCass(overrides = {}) {
     pricing: { ...M.defaultPricing('corn_silage'), ...(overrides.pricing || {}) },
     contracts: overrides.contracts || [{ id: 'c1', growerId: 'g1', commodity: 'corn_silage', pricePerPayTon: 40, infoPremiumAddon: true, harvestYear: '2026', active: true }],
     growers: overrides.growers || [{ id: 'g1', name: 'Bernie Hoogland', active: true }],
-    fields: overrides.fields || [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, active: true }],
+    fields: overrides.fields || [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, homeMiles: 92, active: true }],
+    homeLocation: overrides.homeLocation || { name: 'Yard', lat: 43.1, lng: -89.4 },
     choppers: overrides.choppers || [{ id: 'ch1', name: 'Valley Custom', operatorType: 'custom' }],
     truckUnits: [],
     truckingCompanies: overrides.truckingCompanies || [{ id: 'tc1', name: 'Badger Trucking', active: true }],
@@ -372,6 +374,298 @@ test('rule 4: moisture and foreign material are percents exactly as typed', asyn
   assert.equal(math.percentCell({ v: 24.7, w: '24.7' }), 24.7)
   assert.equal(math.percentCell({ v: '1.8' }), 1.8)
   assert.equal(math.percentCell(undefined), 0)
+})
+
+test('finding 1: corrected bushel weight is BW + slope x (moisture % - 15.5), and never changes pay', async () => {
+  const math = await hmcMath()
+  const run = (extra = {}) => math.calculateLoad({ testedBushelWeight: 56, testedMoisture: 29.8, foreignMaterial: 0.8, deliveredTons: 25.1, contractPricePerBu: 4.35, correctionSlope: 0.25, ...extra })
+  // before: 56 + 0.25 / (0.298 - 0.155) = 57.75; now: 56 + 0.25 x 14.3
+  assert.equal(M.money(run().correctedBushelWeight), 59.58)
+  assert.equal(run({ testedMoisture: 15.5 }).correctedBushelWeight, 56, 'at 15.5% nothing is corrected')
+  assert.equal(M.money(run({ testedMoisture: 35, correctionSlope: 0.5 }).correctedBushelWeight), 65.75)
+  assert.equal(M.money(run({ testedMoisture: 12, correctionSlope: 0.25 }).correctedBushelWeight), 55.13, 'drier than 15.5% lowers it')
+  assert.equal(run({ testedMoisture: 0 }).correctedBushelWeight, 56, 'a blank moisture leaves the weight as tested')
+  // pay does not move with the slope or the tested weight
+  const base = run()
+  for (const other of [run({ correctionSlope: 0 }), run({ correctionSlope: 5 }), run({ testedBushelWeight: 40 })]) {
+    assert.equal(other.netPayout, base.netPayout)
+    assert.equal(other.grossPayout, base.grossPayout)
+    assert.equal(other.correctedBushels, base.correctedBushels)
+  }
+  assert.equal(run({ testedBushelWeight: 40 }).bushelWeightPass, false, 'it only drives the 54 lb flag')
+  // the walkthrough shows the same math
+  const trace = T.traceHmcLoad({ load: SPLIT_LOAD(), contracts: [SPLIT_CONTRACT()], growers: [], settings: normalSettings(math), asOf: '2026-11-25', ...math })
+  const step = trace.steps.find((row) => row.id === 'bushelWeight')
+  assert.match(step.formula, /Slope × \(Moisture % − 15\.5\)/)
+  assert.equal(M.money(step.result), 59.58)
+  assert.equal(step.ok, true)
+  assert.match(step.note, /does not change pay/)
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+})
+
+test('finding 2: a load whose picked contract is missing is unpriced on every screen, with no fallback', async () => {
+  const math = await hmcMath()
+  const settings = normalSettings(math)
+  const contract = SPLIT_CONTRACT()
+  const other = { ...hmcContract({ id: 'h2', name: 'Second contract', tranches: [{ id: 'x', option: 'opt2_dec_2026', cmePrice: 9, basis: 0, percentOfTons: 1, payoutDueDate: '2026-12-10' }] }) }
+  const good = SPLIT_LOAD()
+  const gone = { ...SPLIT_LOAD(), id: 'gone', ticketNumber: '99001', contractId: 'deleted-contract' }
+  const none = { ...SPLIT_LOAD(), id: 'none', ticketNumber: '99002', contractId: '' }
+  const wrongGrower = { ...SPLIT_LOAD(), id: 'wrong', ticketNumber: '99003', contractId: 'foreign' }
+  const foreign = hmcContract({ id: 'foreign', growerId: 'someone-else', name: 'Not theirs' })
+  const contracts = [contract, other, foreign]
+  // Dairy Analytics: only the load on its picked contract has rows, and it is priced there
+  const rows = math.dairyRows([{ id: 'g1', name: 'G' }], contracts, [good, gone, none, wrongGrower], settings)
+  assert.equal(M.money(rows.reduce((sum, row) => sum + row.netAfterExtraFees, 0)), 3525.8, 'before: contract-less loads were also priced on every contract')
+  assert.ok(rows.filter((row) => row.deliveredTons > 0).every((row) => row.contractId === contract.id))
+  assert.equal(math.dairyRows([{ id: 'g1', name: 'G' }], contracts, [gone, none, wrongGrower], settings).filter((row) => row.deliveredTons > 0).length, 0)
+  // the CASS mirror: no dollars, but the tons still count
+  for (const load of [gone, none, wrongGrower]) {
+    const statement = M.hmcCommodityStatement({ loads: [load], contracts, growers: [], settings, asOf: '2026-11-25' })
+    assert.equal(statement.grower.total, 0)
+    assert.equal(statement.wetTons, 25.1)
+  }
+  // the Load audit's own lookup and pay
+  for (const load of [gone, none, wrongGrower]) {
+    const { contract: found, unpriced, result } = T.hmcLoadResult(load, { contracts, settings, ...math })
+    assert.equal(found, null)
+    assert.equal(unpriced, true)
+    assert.equal(result.netPayout, 0)
+    assert.equal(result.grossPayout, 0)
+    assert.ok(result.correctedBushels > 700, 'moisture and tons still show')
+  }
+  assert.equal(T.hmcLoadResult(good, { contracts, settings, ...math }).unpriced, false)
+  // the walkthrough
+  const trace = T.traceHmcLoad({ load: gone, contracts, growers: [], settings, asOf: '2026-11-25', ...math })
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+  const step = trace.steps.find((row) => row.id === 'unpriced')
+  assert.equal(step.shown, 'UNPRICED')
+  assert.equal(trace.steps.find((row) => row.id === 'dairy').result, 0)
+  assert.ok(!trace.steps.some((row) => row.id === 'net'))
+  // the shipped screens no longer fall back to the grower's first contract
+  assert.equal(math.mainSource.includes('??t.find(e=>e.growerId===n.growerId)'), false)
+  assert.equal(math.mainSource.includes('x.find(e=>e.id===h.contractId)??x[0]'), false)
+  // Audit all flags each one as an error, with a one-click pick when the grower has one contract
+  const growers = [{ id: 'g1', name: 'G', active: true }]
+  const report = auditAll(cleanInput(math, { hmc: { loads: [good, gone, none, wrongGrower], contracts: [contract, foreign], settings } }))
+  const find = (title, ticket) => report.findings.find((row) => row.title === title && new RegExp(`ticket ${ticket}\\b`).test(row.message))
+  assert.equal(find('Picked contract not found', '99001').severity, 'error')
+  assert.deepEqual(find('Picked contract not found', '99001').fix, { loadId: 'gone', field: 'contractId', value: contract.id, label: `Pick ${contract.name}` })
+  assert.equal(find('No contract picked on the load', '99002').severity, 'error')
+  assert.equal(find('Contract belongs to another grower', '99003').severity, 'error')
+  assert.equal(report.findings.filter((row) => row.title === 'Picked contract not found').length, 1)
+  assert.ok(!titles(report).includes('Load audit and Dairy Analytics dollars differ'), 'unpriced loads are left out of both sides')
+  void growers
+})
+
+test('finding 3: a load cannot be finalized unless the contract is complete and its options add up to exactly 100%', async () => {
+  const math = await hmcMath()
+  const option = (extra = {}) => ({ id: `o${Math.random()}`, option: 'opt2_dec_2026', cmePrice: 4.1, basis: 0.25, percentOfTons: 1, payoutDueDate: '2026-12-10', ...extra })
+  const contractWith = (tranches) => hmcContract({ id: 'c1', tranches })
+  const ready = contractWith([option({ percentOfTons: 0.6 }), option({ cmePrice: 4.6, percentOfTons: 0.4 })])
+  const messageFor = (contract, load = {}) => math.loadBlock([contract], { ticketNumber: '5001', growerId: 'g1', contractId: 'c1', ...load })
+  assert.equal(messageFor(ready), '')
+  assert.equal(messageFor(contractWith([option({ percentOfTons: 0.7 }), option({ percentOfTons: 0.2 }), option({ percentOfTons: 0.1 })])), '', 'floating point does not break exactly 100%')
+  assert.equal(messageFor(contractWith([option({ option: 'opt7_set_offer', cmePrice: 0, basis: 0, setPricePerBu: 5 })])), '', 'a set offer needs a set price, not a CME price')
+  const blocked = (tranches, expected) => {
+    const message = messageFor(contractWith(tranches))
+    assert.match(message, /^Ticket 5001 cannot be saved: Hoogland HMC 2026 is not ready to price loads: /)
+    assert.match(message, expected)
+  }
+  blocked([option({ percentOfTons: 0.6 }), option({ percentOfTons: 0.3 })], /add up to 90%, not 100%/)
+  blocked([option({ percentOfTons: 0.6 }), option({ percentOfTons: 0.5 })], /add up to 110%, not 100%/)
+  blocked([option({ percentOfTons: 0.999 })], /add up to 99\.9%, not 100%/)
+  blocked([], /no pricing options/)
+  blocked([option({ cmePrice: 0 })], /pricing option 1 has no CME price/)
+  blocked([option({ option: 'opt7_set_offer', setPricePerBu: 0 })], /no set price/)
+  blocked([option({ payoutDueDate: '' })], /no payout date/)
+  blocked([option({ percentOfTons: 0.5 }), option({ percentOfTons: 0, cmePrice: 4 }), option({ percentOfTons: 0.5 })], /pricing option 2 has no share of tons/)
+  assert.match(math.loadBlock([ready], { ticketNumber: '5002', growerId: 'g1', contractId: 'nope' }), /pick one of the grower's contracts/)
+  assert.match(math.loadBlock([ready], { ticketNumber: '5003', growerId: 'other', contractId: 'c1' }), /pick one of the grower's contracts/)
+
+  // the store's own add and edit paths in the shipped bundle
+  const src = math.mainSource
+  const addAt = src.indexOf('addLoad:t=>{')
+  const updateAt = src.indexOf('updateLoad:(t,r)=>{')
+  const addCode = src.slice(addAt, src.indexOf(',updateLoad:', addAt))
+  const updateCode = src.slice(updateAt, src.indexOf(',removeLoad:', updateAt))
+  const makeStore = (contracts, loads) => {
+    const state = { contracts, loads }
+    const set = (fn) => Object.assign(state, typeof fn === 'function' ? fn(state) : fn)
+    const duplicate = (list, ticket, ignore) => list.find((load) => load.ticketNumber === ticket && load.id !== ignore)
+    const store = new Function('e', 'n', 'wt', '__hrBlock', `return {${addCode},${updateCode}}`)(set, () => state, duplicate, math.loadBlock)
+    return { state, store }
+  }
+  const bad = contractWith([option({ percentOfTons: 0.6 }), option({ percentOfTons: 0.3 })])
+  const loadFor = (id, ticket, contractId) => ({ id, ticketNumber: ticket, growerId: 'g1', contractId })
+  {
+    const { state, store } = makeStore([bad], [])
+    const result = store.addLoad(loadFor('n1', '7001', 'c1'))
+    assert.equal(result.ok, false)
+    assert.match(result.message, /add up to 90%, not 100%/)
+    assert.equal(state.loads.length, 0, 'nothing is saved')
+  }
+  {
+    const { state, store } = makeStore([ready], [])
+    assert.equal(store.addLoad(loadFor('n2', '7002', 'c1')).ok, true)
+    assert.equal(state.loads.length, 1)
+    assert.equal(store.addLoad(loadFor('n3', '', 'c1')).message, 'Ticket number is required.')
+    assert.match(store.addLoad(loadFor('n4', '7003', '')).message, /pick one of the grower's contracts/)
+  }
+  {
+    // a saved load already on a failing contract is left exactly as it is
+    const saved = { ...loadFor('old', '6001', 'c1'), testedMoisture: 28, deliveredTons: 20 }
+    const { state, store } = makeStore([bad, { ...ready, id: 'ok' }], [saved])
+    const before = JSON.stringify(state.loads)
+    assert.equal(store.updateLoad('old', { padDockApplied: true }).ok, true, 'an ordinary edit still saves')
+    assert.equal(store.updateLoad('old', { contractId: 'c1', growerId: 'g1' }).ok, true, 'saving it on the same contract is not a new finalization')
+    assert.equal(state.loads[0].testedMoisture, 28)
+    assert.notEqual(JSON.stringify(state.loads), before)
+    assert.equal(store.updateLoad('old', { contractId: 'ok' }).ok, true, 'moving it to a ready contract works')
+    const third = makeStore([bad, hmcContract({ id: 'bad2', name: 'Other', tranches: [] })], [saved])
+    const refused = third.store.updateLoad('old', { contractId: 'bad2' })
+    assert.equal(refused.ok, false)
+    assert.match(refused.message, /Other is not ready to price loads: it has no pricing options/)
+    assert.equal(third.state.loads[0].contractId, 'c1', 'the load is not moved')
+  }
+  // no scale-by-total: shares are used as saved
+  const run = (tranches) => math.calculateLoad({ testedBushelWeight: 56, testedMoisture: 29.8, foreignMaterial: 0.8, deliveredTons: 25.1, tranches })
+  const short = run(bad.tranches)
+  assert.equal(M.money(short.blendedPricePerBu), 3.92, 'before: 4.35, the 3.915 scaled up by 1 / 0.9')
+  assert.equal(M.money(short.grossPayout), M.money(0.9 * (4.35 * short.correctedBushels + short.premiumPerLoad)), 'pay is the 90% that was actually assigned, as before')
+  const dairy = math.dairyRows([{ id: 'g1', name: 'G' }], [bad], [{ ...SPLIT_LOAD(), contractId: 'c1' }], normalSettings(math))
+  assert.equal(M.money(dairy.reduce((sum, row) => sum + row.grossPayout, 0)), M.money(short.grossPayout))
+  // Audit all: flagged on the contract with the saved loads listed, loads untouched
+  const loads = [{ ...SPLIT_LOAD(), id: 'a', ticketNumber: '6001', contractId: 'c1' }, { ...SPLIT_LOAD(), id: 'b', ticketNumber: '6002', contractId: 'c1' }]
+  const snapshot = JSON.stringify(loads)
+  const report = auditAll(cleanInput(math, { hmc: { loads, contracts: [bad], settings: normalSettings(math) } }))
+  const finding = report.findings.find((row) => row.title === 'Pricing options do not add up to 100%')
+  assert.equal(finding.severity, 'error')
+  assert.match(finding.message, /add up to 90%, not 100%/)
+  assert.match(finding.message, /2 saved loads are on it \(tickets 6001, 6002\); they were not changed or unfinalized/)
+  assert.equal(JSON.stringify(loads), snapshot)
+  const incomplete = auditAll(cleanInput(math, { hmc: { loads, contracts: [contractWith([option({ cmePrice: 0, payoutDueDate: '' })])], settings: normalSettings(math) } }))
+  assert.ok(titles(incomplete).includes('Pricing option has no price'))
+  assert.ok(titles(incomplete).includes('Pricing option has no payout date'))
+  const emptyContract = auditAll(cleanInput(math, { hmc: { loads, contracts: [contractWith([])], settings: normalSettings(math) } }))
+  assert.ok(titles(emptyContract).includes('Contract has no pricing options'))
+  // the walkthrough says whether the contract is ready
+  const trace = T.traceHmcLoad({ load: loads[0], contracts: [bad], growers: [], settings: normalSettings(math), asOf: '2026-11-25', ...math })
+  const rows = trace.inputs.flatMap((group) => group.rows)
+  assert.match(rows.find((row) => row[0] === 'Ready to finalize loads')[1], /^No: the pricing options add up to 90%, not 100%/)
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+})
+
+test('finding 4: the corn silage miles deduct applies only to fields more than 80 miles from home', () => {
+  // the amount is the existing calculation: miles past the included 80, $ / wet ton / mile
+  const pricing = { includedMiles: 80, extraMileDeductPerTon: 0.15 }
+  assert.equal(M.mileageDeduct(40, 92, pricing, 92), 72, '12 miles past 80 x $0.15 x 40 wet tons')
+  assert.equal(M.mileageDeduct(40, 92, pricing, 80), 0, 'a field exactly 80 miles from home has no deduct')
+  assert.equal(M.mileageDeduct(40, 92, pricing, 79.9), 0)
+  assert.equal(M.mileageDeduct(40, 92, pricing, 80.01), 72, 'over 80 means the deduct applies')
+  assert.equal(M.mileageDeduct(40, 92, pricing, 0), 0)
+  assert.equal(M.mileageDeduct(40, 92, pricing, null), 72, 'no home distance yet: figured as before, and flagged')
+  assert.equal(M.mileageDeduct(40, 70, pricing, 95), 0, 'delivery miles under 80 still pay nothing')
+  assert.equal(M.mileageDeduct(40, 92, { includedMiles: 80, extraMileDeductPerTon: 0 }, 92), 0, 'a $0 rate is $0')
+  // the forced 80 mi / $0.15 is gone: a stored 0 / 0 stays 0 / 0
+  const zero = M.normalizePricing('corn_silage', { includedMiles: 0, extraMileDeductPerTon: 0 })
+  assert.equal(zero.includedMiles, 0)
+  assert.equal(zero.extraMileDeductPerTon, 0)
+  assert.equal(M.normalizePricing('corn_silage', { includedMiles: 80, extraMileDeductPerTon: 0 }).extraMileDeductPerTon, 0)
+  assert.equal(M.normalizePricing('corn_silage', {}).extraMileDeductPerTon, 0.15, 'a pricing record that never set the deduct still starts at the contract default')
+  assert.equal(M.normalizePricing('corn_silage', { includedMiles: 60, extraMileDeductPerTon: 0.2 }).extraMileDeductPerTon, 0.2)
+
+  // the app's own line figuring
+  const settle = (field, extra = {}) => M.presentHarvest(cleanCass({ fields: [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, active: true, ...field }], ...extra }))
+  const total = (presented) => presented.lines.reduce((sum, line) => sum + (line.mileageDeduct || 0), 0)
+  const far = settle({ homeMiles: 92 })
+  const near = settle({ homeMiles: 80 })
+  const typed = settle({ homeMiles: 120, homeMilesManual: 70 })
+  const unknown = settle({})
+  assert.ok(total(far) > 0)
+  assert.equal(total(near), 0)
+  assert.equal(total(typed), 0, 'a typed distance from home wins over the route')
+  assert.equal(total(unknown), total(far), 'no home distance: unchanged from before')
+  assert.equal(far.lines[0].homeMilesSource, 'route')
+  assert.equal(typed.lines[0].homeMilesSource, 'manual')
+  assert.equal(unknown.lines[0].homeMilesSource, 'unset')
+  const zeroRate = settle({ homeMiles: 92 }, { pricing: { includedMiles: 0, extraMileDeductPerTon: 0 } })
+  assert.equal(total(zeroRate), 0)
+
+  // the walkthrough
+  const nearCtx = cleanCass({ fields: [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, homeMiles: 80, active: true }] })
+  const nearTrace = T.traceCassLoad(nearCtx, '5001')
+  const nearStep = nearTrace.steps.find((step) => step.id === 'mileageDeduct')
+  assert.equal(nearStep.result, 0)
+  assert.match(nearStep.plugged, /80\.00 miles from home, 80 or under: no deduct/)
+  assert.equal(nearStep.ok, true)
+  const farTrace = T.traceCassLoad(cleanCass(), '5001')
+  const farStep = farTrace.steps.find((step) => step.id === 'mileageDeduct')
+  assert.ok(farStep.result > 0)
+  assert.match(farStep.plugged, /92\.00 miles from home, over 80/)
+  assert.equal(farStep.ok, true)
+  assert.equal(farTrace.ok, true, JSON.stringify(farTrace.steps.filter((row) => !row.ok)))
+
+  // Audit all flags what is missing
+  const flagged = (ctx) => auditAll({ cassContexts: { corn_silage: ctx }, growers: ctx.growers, truckUnits: [], truckingCompanies: ctx.truckingCompanies, asOf: '2026-11-25' })
+  const clean = flagged(cleanCass())
+  assert.ok(!titles(clean).includes('Home location not set'))
+  assert.ok(!titles(clean).includes('Field has no distance from home'))
+  const noHome = flagged(cleanCass({ homeLocation: { name: '', lat: null, lng: null } }))
+  assert.ok(titles(noHome).includes('Home location not set'))
+  const noDistance = flagged(cleanCass({ fields: [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, active: true }] }))
+  const missing = noDistance.findings.find((row) => row.title === 'Field has no distance from home')
+  assert.match(missing.message, /Hoogland 3T has no distance from the home location \(3 loads\)/)
+  const noRate = flagged({ ...cleanCass({ pricing: { includedMiles: 80, extraMileDeductPerTon: 0 }, homeLocation: { name: '', lat: null, lng: null } }) })
+  assert.ok(!titles(noRate).includes('Home location not set'), 'nothing to flag when there is no deduct')
+})
+
+test('finding 5: the information premium is a setting, and the Dashboard uses the shared HMC bushel math', async () => {
+  const math = await hmcMath()
+  const fs = require('node:fs')
+  // the premium: default $0.50, so default results do not change
+  assert.equal(M.defaultPricing('corn_silage').infoPremiumPerPayTon, 0.5)
+  assert.equal(M.defaultPricing('small_grains_silage').infoPremiumPerPayTon, 0)
+  assert.equal(M.normalizePricing('corn_silage', {}).infoPremiumPerPayTon, 0.5)
+  assert.equal(M.normalizePricing('corn_silage', { growerPerPayTon: 40 }).infoPremiumPerPayTon, 0.5, 'saved pricing from before the setting existed reads $0.50')
+  assert.equal(M.normalizePricing('corn_silage', { infoPremiumPerPayTon: 0.75 }).infoPremiumPerPayTon, 0.75)
+  assert.equal(M.normalizePricing('corn_silage', { infoPremiumPerPayTon: 0 }).infoPremiumPerPayTon, 0, 'a typed $0 stays $0')
+  assert.equal(M.normalizePricing('corn_silage', { infoPremiumPerPayTon: -1 }).infoPremiumPerPayTon, 0)
+  const lines = (pricing) => M.presentHarvest(cleanCass({ pricing })).lines
+  const base = lines({})
+  assert.ok(base.every((line) => line.growerPrice === 40.5), 'default: $40 + $0.50')
+  assert.ok(lines({ infoPremiumPerPayTon: 0.5 }).every((line, index) => line.growerGross === base[index].growerGross))
+  assert.ok(lines({ infoPremiumPerPayTon: 0.75 }).every((line) => line.growerPrice === 40.75))
+  assert.ok(lines({ infoPremiumPerPayTon: 0 }).every((line) => line.growerPrice === 40))
+  const trace = T.traceCassLoad(cleanCass({ pricing: { infoPremiumPerPayTon: 0.75 } }), '5001')
+  const price = trace.steps.find((step) => step.id === 'price')
+  assert.match(price.formula, /\$0\.75 information premium/)
+  assert.equal(price.ok, true)
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+  const withoutAddon = M.presentHarvest(cleanCass({ pricing: { infoPremiumPerPayTon: 0.75 }, contracts: [{ id: 'c1', growerId: 'g1', commodity: 'corn_silage', pricePerPayTon: 40, infoPremiumAddon: false, harvestYear: '2026', active: true }] })).lines
+  assert.ok(withoutAddon.every((line) => line.growerPrice === 40), 'no add-on on the contract, no premium')
+
+  // the Dashboard shows the Load audit's bushels
+  const loads = [
+    hmcLoad({ id: 'a', testedMoisture: 29.8, deliveredTons: 25.1 }),
+    hmcLoad({ id: 'b', testedMoisture: 1, deliveredTons: 10 }),
+    hmcLoad({ id: 'c', testedMoisture: 35, deliveredTons: 24.5, nightBefore: true }),
+    hmcLoad({ id: 'd', testedMoisture: 0.8, deliveredTons: 3 }),
+    hmcLoad({ id: 'e', testedMoisture: undefined, deliveredTons: 12 }),
+    hmcLoad({ id: 'f', testedMoisture: '', deliveredTons: 5 }),
+  ]
+  const settings = normalSettings(math)
+  for (const load of loads) {
+    const dashboard = M.hmcLoadBushels(load, math.calculateLoad)
+    const loadAudit = T.hmcLoadResult(load, { contracts: [SPLIT_CONTRACT()], settings, ...math }).result.correctedBushels
+    assert.ok(Math.abs(dashboard - loadAudit) < 1e-9, `${load.id}: ${dashboard} vs ${loadAudit}`)
+  }
+  const old = (load) => (Number(load.deliveredTons) || 0) * (1 - ((Number.isFinite(Number(load.testedMoisture ?? load.moisturePct)) ? Number(load.testedMoisture ?? load.moisturePct) / 100 : 0) - 0.155)) * 35.71
+  for (const load of loads) assert.ok(Math.abs(old(load) - M.hmcLoadBushels(load, math.calculateLoad)) < 1e-9, 'no change to the Dashboard numbers')
+  assert.equal(M.hmcLoadBushels(loads[0], undefined), 0)
+  const dashboardSource = fs.readFileSync(path.join(__dirname, '../src/cass/dashboard.jsx'), 'utf8')
+  assert.match(dashboardSource, /M\.hmcLoadBushels\(load, D\.calculateLoad\)/)
+  assert.ok(!dashboardSource.includes('35.71') && !dashboardSource.includes('0.155'), 'the Dashboard has no bushel math of its own')
 })
 
 test('rule 4: saved loads that now read differently are flagged, each with a one-click fix', async () => {

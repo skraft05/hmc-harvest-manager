@@ -9,6 +9,7 @@
 
 const M = require('./cassMath.cjs')
 const T = require('./auditTrace.cjs')
+const R = require('./hmcRules.cjs')
 
 const { num, money } = M
 const { fixed, usd, pct } = T.format
@@ -134,6 +135,25 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
     mathFindings(add, section, trace, to)
   })
 
+  if (commodity === 'corn_silage' && num(pricing.extraMileDeductPerTon) > 0) {
+    const home = ctx.homeLocation || {}
+    const homeSet = home.lat != null && home.lng != null && Number.isFinite(Number(home.lat)) && Number.isFinite(Number(home.lng))
+    steps += 1
+    if (!homeSet) {
+      add(section, 'warn', 'Home location not set', `The extra-mile deduct applies only to fields more than ${fixed(pricing.includedMiles, 0)} miles from the company's home location, but no home location is set (CASS, Fields). Until it is set, the deduct is figured on delivery miles alone.`, { link: { kind: 'screen', screen: 'cass' } })
+    }
+    const missing = new Map()
+    for (const line of lines) {
+      if (!line.fieldId || line.homeMiles != null) continue
+      const entry = missing.get(line.fieldId) || { name: line.fieldName || line.fieldId, count: 0 }
+      entry.count += 1
+      missing.set(line.fieldId, entry)
+    }
+    for (const entry of missing.values()) {
+      add(section, 'warn', 'Field has no distance from home', `${entry.name} has no distance from the home location (${entry.count} load${entry.count === 1 ? '' : 's'}). Its extra-mile deduct is figured on delivery miles. Use Home route on the field, or type the distance.`, { link: { kind: 'screen', screen: 'cass' } })
+    }
+  }
+
   const groups = new Map()
   for (const [ticket, rec] of records) {
     for (const row of rec.acreSpread) {
@@ -212,19 +232,24 @@ function auditHmc(add, input, shared) {
     const name = contract.name || 'An HMC contract'
     const grower = byId(growers, contract.growerId)
     if (!grower) add('growers', 'error', 'Contract grower not found', `${name} points at a grower that is no longer on file.`, { link: { kind: 'screen', screen: 'growers' } })
-    const tranches = contract.tranches || []
     if (contract.active === false) continue
-    if (tranches.length) {
-      const share = tranches.reduce((sum, tranche) => sum + num(tranche.percentOfTons), 0)
-      if (Math.abs(share - 1) > 0.001) {
-        add('hmc', 'error', 'Pricing options do not add up to 100%', `${name}${grower ? ` (${grower.name})` : ''}: the pricing options cover ${pct(share * 100, 1)} of tons. Dairy Analytics pays each option's share, so the grower is ${share < 1 ? 'under' : 'over'}paid.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null })
-      }
-      tranches.forEach((tranche, index) => {
-        const price = typeof input.tranchePrice === 'function' ? num(input.tranchePrice(tranche)) : num(tranche.cmePrice) + num(tranche.basis)
-        if (!(price > 0)) add('hmc', 'warn', 'Pricing option has no price', `${name}${grower ? ` (${grower.name})` : ''}: pricing option ${index + 1} is $0 / bu.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null })
-      })
-    } else if (loads.some((load) => load.growerId === contract.growerId)) {
-      add('hmc', 'warn', 'Contract has no pricing options', `${name}${grower ? ` (${grower.name})` : ''} has loads but no pricing options, so its loads are priced at $0 / bu.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null })
+    const problems = R.hmcRuleContractProblems(contract)
+    if (!problems.length) continue
+    const mineLoads = loads.filter((load) => load.contractId === contract.id)
+    const saved = mineLoads.length
+      ? ` ${mineLoads.length} saved load${mineLoads.length === 1 ? ' is' : 's are'} on it (ticket${mineLoads.length === 1 ? '' : 's'} ${mineLoads.slice(0, 8).map((load) => load.ticketNumber || '?').join(', ')}${mineLoads.length > 8 ? ', …' : ''}); they were not changed or unfinalized.`
+      : ''
+    const to = grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null
+    const where = `${name}${grower ? ` (${grower.name})` : ''}`
+    const total = problems.find((problem) => problem.code === 'total')
+    if (total) {
+      add('hmc', 'error', 'Pricing options do not add up to 100%', `${where}: ${total.message}. A load cannot be finalized on a contract until they add up to exactly 100%.${saved}`, { link: to })
+    }
+    const none = problems.find((problem) => problem.code === 'no-options')
+    if (none) add('hmc', 'error', 'Contract has no pricing options', `${where} ${none.message}, so loads cannot be finalized on it and its saved loads are priced at $0 / bu.${saved}`, { link: to })
+    for (const problem of problems.filter((item) => ['price', 'share', 'due'].includes(item.code))) {
+      const title = problem.code === 'price' ? 'Pricing option has no price' : problem.code === 'share' ? 'Pricing option has no share' : 'Pricing option has no payout date'
+      add('hmc', 'error', title, `${where}: ${problem.message}. A load cannot be finalized on this contract until it is filled in.${saved}`, { link: to })
     }
   }
 
@@ -264,13 +289,14 @@ function auditHmc(add, input, shared) {
     if (!(num(load.testedBushelWeight) > 0)) add('hmc', 'warn', 'No bushel weight', `${where} has no tested bushel weight.`, { link: to })
     const mine = contracts.filter((contract) => contract.growerId === load.growerId)
     const picked = load.contractId ? byId(contracts, load.contractId) : null
+    const onlyOne = mine.length === 1 ? mine[0] : null
+    const pickIt = onlyOne ? { loadId: load.id, field: 'contractId', value: onlyOne.id, label: `Pick ${onlyOne.name || 'the grower’s contract'}` } : undefined
     if (load.contractId && !picked) {
-      add('loadAudit', 'warn', 'Picked contract not found', `${where} points at a contract that is gone. The Load audit prices it on the grower's first contract; Dairy Analytics leaves it unpriced.`, { link: to })
+      add('loadAudit', 'error', 'Picked contract not found', `${where} points at a contract that is gone, so it is unpriced: the Load audit and Dairy Analytics both leave it out of the dollars.`, { link: to, fix: pickIt })
     } else if (picked && load.growerId && picked.growerId !== load.growerId) {
-      add('hmc', 'error', 'Contract belongs to another grower', `${where} is on ${picked.name || 'a contract'} for a different grower.`, { link: to })
-    }
-    if (load.growerId && !mine.length && !picked) {
-      add('hmc', 'warn', 'No HMC contract', `${where}: the grower has no HMC contract, so the Load audit net payout uses $0 / bu.`, { link: to })
+      add('hmc', 'error', 'Contract belongs to another grower', `${where} is on ${picked.name || 'a contract'} for a different grower, so it is unpriced.`, { link: to, fix: pickIt })
+    } else if (!load.contractId && load.growerId) {
+      add('loadAudit', 'error', 'No contract picked on the load', `${where} has no contract picked${mine.length ? '' : ' and the grower has no HMC contract'}, so it is unpriced: the Load audit and Dairy Analytics both leave it out of the dollars.`, { link: to, fix: pickIt })
     }
     for (const key of ['padDock', 'pullOut']) {
       if (!T.feeOn(load, key)) continue

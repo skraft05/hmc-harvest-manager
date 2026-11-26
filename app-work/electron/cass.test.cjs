@@ -627,7 +627,10 @@ test('high moisture corn joins each commodity statement and the one-sheet total'
     asOf: '2026-10-01',
   })
   assert.equal(loose.loads, 1)
-  assert.ok(loose.grower.total > statement.grower.total)
+  assert.equal(loose.wetTons, 20, 'tons still count')
+  assert.equal(loose.grower.total, 0, 'a load with no picked contract is unpriced')
+  const gone = M.hmcCommodityStatement({ loads: [{ ...load, contractId: 'deleted' }], contracts: [other, contract], settings, asOf: '2026-10-01' })
+  assert.equal(gone.grower.total, 0)
   const silage = M.commodityStatement(
     [
       {

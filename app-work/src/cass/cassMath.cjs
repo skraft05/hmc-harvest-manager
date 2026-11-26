@@ -58,6 +58,7 @@ function defaultPricing(commodity) {
     maxMoisturePct: rule.maxMoisturePct || 68,
     includedMiles: commodity === 'small_grains_silage' || commodity === 'corn_silage' ? 80 : 0,
     extraMileDeductPerTon: commodity === 'small_grains_silage' || commodity === 'corn_silage' ? 0.15 : 0,
+    infoPremiumPerPayTon: commodity === 'corn_silage' ? 0.5 : 0,
     defaultChopperId: '',
     defaultTruckingCompanyId: '',
     privatePacker: false,
@@ -73,8 +74,9 @@ function normalizePricing(commodity, input) {
     growerPerPayTon: num(src.growerPerPayTon ?? base.growerPerPayTon),
     payTargetDmPct: num(src.payTargetDmPct) > 0 ? num(src.payTargetDmPct) : base.payTargetDmPct,
     maxMoisturePct: num(src.maxMoisturePct) > 0 ? num(src.maxMoisturePct) : base.maxMoisturePct,
-    includedMiles: src.includedMiles == null || (commodity === 'corn_silage' && num(src.includedMiles) === 0 && num(src.extraMileDeductPerTon) === 0) ? base.includedMiles : num(src.includedMiles),
-    extraMileDeductPerTon: src.extraMileDeductPerTon == null || (commodity === 'corn_silage' && num(src.includedMiles) === 0 && num(src.extraMileDeductPerTon) === 0) ? base.extraMileDeductPerTon : num(src.extraMileDeductPerTon),
+    includedMiles: src.includedMiles == null ? base.includedMiles : num(src.includedMiles),
+    extraMileDeductPerTon: src.extraMileDeductPerTon == null ? base.extraMileDeductPerTon : num(src.extraMileDeductPerTon),
+    infoPremiumPerPayTon: src.infoPremiumPerPayTon == null ? base.infoPremiumPerPayTon : Math.max(0, num(src.infoPremiumPerPayTon)),
     defaultChopperId: String(src.defaultChopperId || ''),
     defaultTruckingCompanyId: String(src.defaultTruckingCompanyId || ''),
     privatePacker: src.privatePacker === true,
@@ -133,13 +135,46 @@ function moistureStatus(moisturePct, pricing) {
   return Number(moisturePct) > num(pricing.maxMoisturePct) ? 'refused' : 'accepted'
 }
 
-/** Small grains: $/wet ton/mile past the included radius comes off the grower check. */
-function mileageDeduct(wetTons, miles, pricing) {
+/**
+ * Silage mileage deduct: $ / wet ton / mile past the included miles (80) comes off the
+ * grower check, and only when the field is more than the included miles from the
+ * company's home location. At or under that distance there is no deduct, whatever the
+ * delivery miles are. With no home distance on the field the deduct is figured on the
+ * delivery miles as before (Audit all flags the missing distance).
+ */
+function mileageDeduct(wetTons, miles, pricing, homeMiles) {
   const included = num(pricing?.includedMiles)
   const rate = num(pricing?.extraMileDeductPerTon)
   const extra = Math.max(0, num(miles) - included)
   if (!(rate > 0) || !(extra > 0) || !(num(wetTons) > 0)) return 0
+  if (homeMiles != null && Number.isFinite(Number(homeMiles)) && Number(homeMiles) <= included) return 0
   return money(extra * rate * num(wetTons))
+}
+
+/** A field's road distance from the company's home location: a typed distance wins over the route. */
+function homeMilesOf(field) {
+  if (!field) return { miles: null, source: 'unmapped' }
+  if (field.homeMilesManual !== '' && field.homeMilesManual != null && Number.isFinite(Number(field.homeMilesManual))) {
+    return { miles: Number(field.homeMilesManual), source: 'manual' }
+  }
+  if (field.homeMiles != null && Number.isFinite(Number(field.homeMiles))) return { miles: Number(field.homeMiles), source: 'route' }
+  return { miles: null, source: 'unset' }
+}
+
+/**
+ * Corrected bushels for one high moisture corn load, from the same calculateLoad the Load
+ * audit and Dairy Analytics use. The Dashboard shows these; it keeps no bushel math of its own.
+ */
+function hmcLoadBushels(load, calculateLoad) {
+  if (!load || typeof calculateLoad !== 'function') return 0
+  const result = calculateLoad({
+    testedBushelWeight: load.testedBushelWeight,
+    testedMoisture: load.testedMoisture,
+    foreignMaterial: load.foreignMaterial,
+    deliveredTons: load.deliveredTons,
+    nightBefore: load.nightBefore,
+  })
+  return num(result && result.correctedBushels)
 }
 
 function nameTokens(value) {
@@ -423,11 +458,12 @@ function presentHarvestLines(ctx) {
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
     const rated = growerRate(contract, pricing, cutting)
     let price = rated.rate
-    const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? 0.5 : 0
+    const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
     price += infoPremium
     note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
     const growerGross = line.payTons != null && price > 0 ? money(line.payTons * price) : null
-    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing) : 0
+    const home = homeMilesOf(field)
+    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles) : 0
     const growerAmount = growerGross == null ? null : money(growerGross - deduct)
     const holdGrower = Boolean(holds[line.ticketNumber])
     const chopperId = chopperFor(full, field, assigned)
@@ -502,6 +538,8 @@ function presentHarvestLines(ctx) {
       growerPrice: price,
       growerGross,
       mileageDeduct: deduct,
+      homeMiles: home.miles,
+      homeMilesSource: home.source,
       growerAmount,
       holdGrower,
       growerOnCheck: !holdGrower && growerAmount != null ? growerAmount : null,
@@ -977,8 +1015,7 @@ function hmcCommodityStatement(input = {}) {
   const loose = []
   for (const load of loads) {
     const mine = contracts.filter((contract) => contract && contract.growerId && contract.growerId === load.growerId)
-    let contract = mine.find((item) => item.id && item.id === load.contractId)
-    if (!contract && !load.contractId) contract = mine[0]
+    const contract = mine.find((item) => item.id && item.id === load.contractId)
     if (!contract) {
       loose.push(load)
       continue
@@ -1459,7 +1496,7 @@ function payoutCalendar(input = {}) {
       const payments = []
       const used = new Set()
       for (const contract of mine) {
-        const priced = growerLoads.filter((load) => load.contractId === contract.id || (!load.contractId && mine[0] === contract))
+        const priced = growerLoads.filter((load) => load.contractId === contract.id)
         if (!priced.length) continue
         priced.forEach((load) => used.add(load))
         const pool = hmcPool(priced, bands, fees)
@@ -2236,6 +2273,8 @@ module.exports = {
   payTons,
   moistureStatus,
   mileageDeduct,
+  homeMilesOf,
+  hmcLoadBushels,
   contractFor,
   bestGrower,
   proposeGrowers,

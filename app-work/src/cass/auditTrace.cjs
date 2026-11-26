@@ -177,7 +177,7 @@ function cassInputs(ctx, present, line, raw, rec) {
         ['Grower', text(growerNameFor(ctx, line))],
         ['Contract', contract ? `${text(growerNameFor(ctx, line))} · ${M.commodityLabel(contract.commodity)}${contract.harvestYear ? ` ${contract.harvestYear}` : ''}${line.contractPinned ? ' (picked on the load)' : ' (matched by scale name)'}` : 'No contract'],
         ['Contract $ / pay ton', contract ? usd(contract.pricePerPayTon) : '—'],
-        ['Information premium add-on', contract?.infoPremiumAddon ? 'Yes (+$0.50 / pay ton on corn silage)' : 'No'],
+        ['Information premium add-on', contract?.infoPremiumAddon ? `Yes (+${usd(pricing.infoPremiumPerPayTon)} / pay ton on corn silage)` : 'No'],
         ...(ctx.commodity === 'alfalfa_silage' ? [['Cutting', text(grower.cutting || line.cutting)]] : []),
         ['Field', text(line.fieldName)],
         ['Field acres', field ? fixed(field.acres, 2) : '—'],
@@ -201,6 +201,7 @@ function cassInputs(ctx, present, line, raw, rec) {
         ['Default grower $ / pay ton', usd(pricing.growerPerPayTon)],
         ['Included miles', fixed(pricing.includedMiles, 0)],
         ['Extra-mile deduct ($ / wet ton / mile)', usd(pricing.extraMileDeductPerTon, 3)],
+        ['Field distance from home (miles)', line.homeMiles == null ? 'Not set' : `${fixed(line.homeMiles, 2)} (${line.homeMilesSource})`],
       ],
     },
     {
@@ -344,7 +345,7 @@ function cassSteps(ctx, present, line, rec) {
     id: 'price',
     group: 'Grower pay',
     title: 'Grower price',
-    formula: grower.infoPremium ? 'Price = Base $ / pay ton + $0.50 information premium' : `Price = ${SOURCE_LABEL[grower.priceSource] || 'grower $ / pay ton'}`,
+    formula: grower.infoPremium ? `Price = Base $ / pay ton + ${usd(grower.infoPremium)} information premium (Pricing Rules)` : `Price = ${SOURCE_LABEL[grower.priceSource] || 'grower $ / pay ton'}`,
     plugged: grower.infoPremium ? `${usd(basePrice)} + ${usd(grower.infoPremium)}` : usd(basePrice),
     result: line.growerPrice,
     shown: `${usd(line.growerPrice)} / pay ton`,
@@ -359,16 +360,20 @@ function cassSteps(ctx, present, line, rec) {
     }
     const extra = Math.max(0, num(line.miles) - num(pricing.includedMiles))
     if (num(pricing.extraMileDeductPerTon) > 0) {
+      const homeKnown = line.homeMiles != null
+      const underHome = homeKnown && num(line.homeMiles) <= num(pricing.includedMiles)
       add({
         id: 'mileageDeduct',
         group: 'Grower pay',
         title: 'Extra-mile deduct',
-        formula: 'Deduct = max(0, Miles − Included miles) × $ / wet ton / mile × Wet tons',
-        plugged: `max(0, ${fixed(line.miles, 2)} − ${fixed(pricing.includedMiles, 0)}) × ${usd(pricing.extraMileDeductPerTon, 3)} × ${fixed(line.wetTons, 3)}`,
+        formula: 'Deduct = 0 unless the field is more than the included miles from home; then max(0, Miles − Included miles) × $ / wet ton / mile × Wet tons',
+        plugged: underHome
+          ? `Field is ${fixed(line.homeMiles, 2)} miles from home, ${fixed(pricing.includedMiles, 0)} or under: no deduct`
+          : `${homeKnown ? `Field is ${fixed(line.homeMiles, 2)} miles from home, over ${fixed(pricing.includedMiles, 0)}. ` : 'No distance from home on the field. '}max(0, ${fixed(line.miles, 2)} − ${fixed(pricing.includedMiles, 0)}) × ${usd(pricing.extraMileDeductPerTon, 3)} × ${fixed(line.wetTons, 3)}`,
         result: line.mileageDeduct,
         shown: usd(line.mileageDeduct),
-        expected: money(extra * num(pricing.extraMileDeductPerTon) * num(line.wetTons)),
-        note: line.miles == null ? 'No miles on this load, so nothing is deducted.' : '',
+        expected: underHome ? 0 : money(extra * num(pricing.extraMileDeductPerTon) * num(line.wetTons)),
+        note: line.miles == null ? 'No miles on this load, so nothing is deducted.' : homeKnown ? '' : 'The field has no distance from home, so the deduct is figured on the delivery miles. Set the home location and the field distance.',
       })
     }
     if (line.growerGross != null) {
@@ -564,13 +569,13 @@ function asFraction(value) {
   return R.hmcRuleEntryFraction(value)
 }
 
-/** The contract the Load audit uses: the load's contract, else the grower's first. */
+/** The contract the Load audit uses: the one picked on the load, for that grower. No picked contract, or one that is missing, means the load is unpriced. */
 function hmcLoadContract(load, contracts) {
   const list = contracts || []
-  return { contract: list.find((item) => item.id === load.contractId) ?? list.find((item) => item.growerId === load.growerId) ?? null }
+  return { contract: list.find((item) => item.id && item.id === load.contractId && item.growerId === load.growerId) ?? null }
 }
 
-/** The same call the Load audit makes for one row. Every pricing option pays its share of the load. */
+/** The same call the Load audit makes for one row. Every pricing option pays its share of the load; an unpriced load pays nothing. */
 function hmcLoadResult(load, input) {
   const { contract } = hmcLoadContract(load, input.contracts)
   const result = input.calculateLoad({
@@ -583,7 +588,10 @@ function hmcLoadResult(load, input) {
     tranches: contract?.tranches,
     moistureBands: input.settings?.moistureBands,
   })
-  return { contract, result }
+  if (!contract) {
+    return { contract, unpriced: true, result: { ...result, grossPayout: 0, netPayout: 0, premiumPerLoad: 0, coloradoCornAssessment: 0, blendedPricePerBu: 0, tranchePayouts: [] } }
+  }
+  return { contract, unpriced: false, result }
 }
 
 /** Pricing Rules fees. A per-load pad dock rate wins; the per-ton rate is used when there is no per-load rate. */
@@ -657,7 +665,8 @@ function hmcInputs(load, input, contract) {
     {
       title: 'Contract',
       rows: [
-        ['Contract', contract ? `${text(contract.name)}${contract.id === load.contractId ? '' : ' (grower’s first contract — none picked on the load)'}` : 'No contract'],
+        ['Contract', contract ? text(contract.name) : load.contractId ? `Missing contract (${load.contractId}) — the load is unpriced` : 'No contract picked — the load is unpriced'],
+        ['Ready to finalize loads', contract ? (R.hmcRuleContractProblems(contract).length ? `No: ${R.hmcRuleContractProblems(contract).map((problem) => problem.message).join('; ')}` : 'Yes: every option has a share, a price and a payout date, and the shares add up to 100%') : 'No'],
         ['Bushel weight correction slope', fixed(contract?.correctionSlope ?? 0.25, 2)],
         ...((contract?.tranches || []).map((tranche, index) => [`Pricing option ${index + 1}`, trancheLabel(tranche, tranchePriceOf(input, tranche))])),
       ],
@@ -685,11 +694,16 @@ function hmcSteps(load, input, contract, r) {
   }
   add({ id: 'dryMatter', group: 'Moisture', title: 'Dry matter', formula: 'Dry matter = 1 − Moisture', plugged: `1 − ${fixed(r.moisture, 4)}`, result: r.dryMatter, shown: pct(r.dryMatter * 100), expected: 1 - r.moisture, tolerance: 1e-9 })
   add({ id: 'shrink', group: 'Corrected tons', title: 'Shrink factor to 15.5% moisture', formula: 'Factor = 1 − (Moisture − 0.155)', plugged: `1 − (${fixed(r.moisture, 4)} − 0.155)`, result: r.bushelWeightAdjFactor, shown: fixed(r.bushelWeightAdjFactor, 4), expected: 1 - (r.moisture - 0.155), tolerance: 1e-9 })
-  const bwGap = r.moisture - 0.155
   const slope = contract?.correctionSlope ?? 0.25
-  add({ id: 'bushelWeight', group: 'Corrected tons', title: 'Corrected bushel weight', formula: 'Corrected BW = Tested BW + Slope ÷ (Moisture − 0.155); passes at 54 lb or more', plugged: `${text(load.testedBushelWeight)} + ${fixed(slope, 2)} ÷ (${fixed(r.moisture, 4)} − 0.155)`, result: r.correctedBushelWeight, shown: `${fixed(r.correctedBushelWeight, 2)} lb (${r.bushelWeightPass ? 'pass' : 'fail'})`, expected: bwGap === 0 ? num(load.testedBushelWeight) : num(load.testedBushelWeight) + slope / bwGap, tolerance: 1e-6, note: 'Shown on the Load audit only; it does not change pay.' })
+  add({ id: 'bushelWeight', group: 'Corrected tons', title: 'Corrected bushel weight', formula: 'Corrected BW = Tested BW + Slope × (Moisture % − 15.5); passes at 54 lb or more', plugged: `${text(load.testedBushelWeight)} + ${fixed(slope, 2)} × (${fixed(r.moisture * 100, 2)} − 15.5)`, result: r.correctedBushelWeight, shown: `${fixed(r.correctedBushelWeight, 2)} lb (${r.bushelWeightPass ? 'pass' : 'fail'})`, expected: R.hmcRuleCorrectedBushelWeight(load.testedBushelWeight, r.moisture, slope), tolerance: 1e-6, note: 'Shown on the Load audit only. It does not change pay: pay uses corrected bushels, which come from moisture and delivered tons.' })
   add({ id: 'correctedTons', group: 'Corrected tons', title: 'Corrected tons', formula: 'Corrected tons = Delivered tons × Factor', plugged: `${fixed(load.deliveredTons, 3)} × ${fixed(r.bushelWeightAdjFactor, 4)}`, result: r.correctedTons, shown: `${fixed(r.correctedTons, 3)} tons`, expected: num(load.deliveredTons) * r.bushelWeightAdjFactor, tolerance: 1e-6 })
   add({ id: 'correctedBushels', group: 'Corrected tons', title: 'Corrected bushels', formula: 'Corrected bushels = Corrected tons × 35.71', plugged: `${fixed(r.correctedTons, 3)} × 35.71`, result: r.correctedBushels, shown: `${fixed(r.correctedBushels, 2)} bu`, expected: r.correctedTons * 35.71, tolerance: 1e-6 })
+  if (!contract) {
+    add({ id: 'unpriced', group: 'Grower pay', title: 'No pricing contract', formula: 'A load whose picked contract is missing is unpriced: it is paid nothing and left out of the totals in the Load audit and in Dairy Analytics', plugged: load.contractId ? `Contract ${text(load.contractId)} was not found for this grower` : 'No contract is picked on this load', result: r.netPayout, shown: 'UNPRICED', expected: 0, tolerance: 0.005 })
+    const unpricedStatement = M.hmcCommodityStatement({ loads: [load], contracts: input.contracts, growers: input.growers, settings: input.settings, asOf: input.asOf })
+    add({ id: 'dairy', group: 'Dairy Analytics', title: 'Grower dollars in Dairy Analytics', formula: 'Dairy Analytics leaves a load with no contract unpriced', plugged: 'No pricing option to pay', result: unpricedStatement.grower.total, shown: usd(unpricedStatement.grower.total), expected: 0, tolerance: 0.005 })
+    return steps
+  }
   const dairyBand = M.hmcBandPayout(r.moistureForPremium, input.settings?.moistureBands)
   add({ id: 'band', group: 'Grower pay', title: 'Moisture premium band', formula: 'Find the band holding the moisture (rounded to 4 places)', plugged: `${fixed(r.moistureForPremium, 4)} → ${text(r.statusLabel)}`, result: r.moisturePayoutPerBu, shown: `${r.payoutLabel} / bu`, expected: dairyBand, tolerance: 1e-9, note: 'Checked against the band table Dairy Analytics uses.' })
   add({ id: 'premium', group: 'Grower pay', title: 'Moisture premium / dock', formula: 'Premium = Corrected bushels × Band $ / bu', plugged: `${fixed(r.correctedBushels, 2)} × ${usd(r.moisturePayoutPerBu)}`, result: r.premiumPerLoad, shown: usd(r.premiumPerLoad), expected: r.correctedBushels * r.moisturePayoutPerBu, tolerance: 0.0001 })
@@ -698,11 +712,11 @@ function hmcSteps(load, input, contract, r) {
   const options = contract?.tranches?.length ? contract.tranches : [{ option: 'none', cmePrice: 0, basis: 0, percentOfTons: 1 }]
   const priced = options.map((tranche) => ({ tranche, share: num(tranche.percentOfTons), price: tranchePriceOf(input, tranche) }))
   const shareTotal = priced.reduce((sum, row) => sum + row.share, 0)
-  const blended = shareTotal > 0 ? priced.reduce((sum, row) => sum + row.share * row.price, 0) / shareTotal : 0
+  const blended = priced.reduce((sum, row) => sum + row.share * row.price, 0)
   const rowGross = (row) => row.price * r.correctedBushels + r.premiumPerLoad
   const rowNet = (row) => rowGross(row) + r.coloradoCornAssessment
   const optionNote = priced.length > 1 ? `This load is split across ${priced.length} pricing options by the contract’s shares, the same way Dairy Analytics splits it.` : ''
-  add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price). Blended = Σ Share × Price ÷ Σ Share', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
+  add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price). Blended = Σ Share × Price', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
   add({ id: 'gross', group: 'Grower pay', title: 'Gross payout', formula: 'Gross = Σ over pricing options: Share × (Price × Corrected bushels + Premium)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)})`).join(' + '), result: r.grossPayout, shown: usd(r.grossPayout), expected: priced.reduce((sum, row) => sum + row.share * rowGross(row), 0), tolerance: 0.0001 })
   add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium + CCA)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
 
@@ -721,7 +735,7 @@ function hmcSteps(load, input, contract, r) {
   const statement = M.hmcCommodityStatement({ loads: [load], contracts: input.contracts, growers: input.growers, settings: input.settings, asOf: input.asOf })
   const feeShare = charged.padDock + charged.pullOut
   const expected = priced.reduce((sum, row) => sum + row.share * (rowNet(row) - feeShare), 0)
-  const pricedHere = Boolean(contract && contract.growerId === load.growerId && (load.contractId ? contract.id === load.contractId : true))
+  const pricedHere = Boolean(contract)
   add({
     id: 'dairy',
     group: 'Dairy Analytics',
@@ -736,7 +750,7 @@ function hmcSteps(load, input, contract, r) {
   })
   const loadAuditNet = money(r.netPayout - feeShare)
   const gap = statement.grower.total - loadAuditNet
-  add({ id: 'compare', group: 'Dairy Analytics', title: 'Load audit vs Dairy Analytics', formula: 'Difference = Dairy Analytics grower $ − (Load audit net − fees)', plugged: `${usd(statement.grower.total)} − (${usd(r.netPayout)} − ${usd(feeShare)})`, result: money(gap), shown: usd(gap), note: Math.abs(gap) <= 0.01 ? 'Both screens agree.' : pricedHere && Math.abs(shareTotal - 1) > 0.001 ? `These differ because the pricing options add up to ${pct(shareTotal * 100, 1)}, not 100%.` : pricedHere ? 'These differ.' : 'These differ because Dairy Analytics leaves this load unpriced.' })
+  add({ id: 'compare', group: 'Dairy Analytics', title: 'Load audit vs Dairy Analytics', formula: 'Difference = Dairy Analytics grower $ − (Load audit net − fees)', plugged: `${usd(statement.grower.total)} − (${usd(r.netPayout)} − ${usd(feeShare)})`, result: money(gap), shown: usd(gap), note: Math.abs(gap) <= 0.01 ? 'Both screens agree.' : pricedHere && Math.abs(shareTotal - 1) > 0.001 ? `The pricing options add up to ${pct(shareTotal * 100, 1)}, not 100%, so this contract cannot finalize loads.` : pricedHere ? 'These differ.' : 'These differ because Dairy Analytics leaves this load unpriced.' })
   return steps
 }
 
