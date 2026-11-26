@@ -393,3 +393,27 @@ test('the real CASS blank state matches what a reset restores', async () => {
     assert.deepEqual(cass[key], blank[key], key)
   }
 })
+
+test('seasonIpc exportFileName collapses repeated hyphens and trailing duplicate date', () => {
+  const { exportFileName } = require('./seasonIpc.cjs')
+  assert.equal(
+    exportFileName('Season 2026 - archived 2026-11-26', '2026-11-26'),
+    'HMC-Season-2026-archived-2026-11-26.hmcseason.json',
+  )
+  assert.equal(
+    exportFileName('Manual Snapshot', '2026-11-26'),
+    'HMC-Manual-Snapshot-2026-11-26.hmcseason.json',
+  )
+})
+
+test('Help tutorial video path, Updates error banner, and Archive UI/recall fixes are active', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../dist/index.html'), 'utf8')
+  const mainName = html.match(/assets\/(main-[\w-]+\.js)/)?.[1]
+  const main = fs.readFileSync(path.join(__dirname, '../dist/assets', mainName), 'utf8')
+  assert.match(main, /wn=`\.\/tutorial\/hmc-guided-tour\.mp4`/)
+  assert.equal(main.includes('wn=`/tutorial/hmc-guided-tour.mp4`'), false)
+  assert.match(main, /yErr\?`banner bad`:`banner ok`/)
+  assert.equal(main.includes('grower-list'), false)
+  assert.match(main, /list-item is-active/)
+  assert.match(main, /n\.some\(c=>c\.growerId===t&&c\.name\.trim\(\)\.toLowerCase\(\)===nm\.trim\(\)\.toLowerCase\(\)/)
+})
