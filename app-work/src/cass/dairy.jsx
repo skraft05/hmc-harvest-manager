@@ -293,6 +293,7 @@ function AllAnalytics() {
   const company = D.useStore((st) => st.companyProfile)
   const dairySettings = D.useStore((st) => st.dairySettings)
   const truckUnits = D.useStore((st) => st.truckUnits)
+  const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   const asOf = new Date().toISOString().slice(0, 10)
   const rows = R.useMemo(
     () =>
@@ -306,10 +307,14 @@ function AllAnalytics() {
           growers,
           fields: s.fields,
           truckUnits,
+          truckingCompanies,
+          choppers: s.choppers,
+          pileScales: s.pileScales,
+          homeLocation: s.homeLocation,
         })
         return { id, lines, statement: M.commodityStatement(lines, statementOptions(dairySettings)) }
       }),
-    [s, growers, truckUnits, dairySettings],
+    [s, growers, truckUnits, truckingCompanies, dairySettings],
   )
   const hmc = R.useMemo(
     () => M.hmcCommodityStatement({ loads: hmcLoads, contracts, growers, settings: dairySettings, asOf }),
@@ -437,8 +442,8 @@ export function DairyScreen({ Hmc }) {
       </CommodityBar>
       {commodity === 'hmc' ? (
         <Fragment>
-          <HmcStatementBar />
           {Hmc ? <Hmc /> : null}
+          <HmcStatementBar />
         </Fragment>
       ) : (
         <Fragment>

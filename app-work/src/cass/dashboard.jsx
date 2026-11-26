@@ -63,6 +63,7 @@ export function DashboardScreen() {
         truckingCompanies,
         choppers: cass.choppers,
         pileScales: cass.pileScales,
+        homeLocation: cass.homeLocation,
       }).lines
     }
     return out

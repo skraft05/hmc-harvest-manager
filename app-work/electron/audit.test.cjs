@@ -1277,3 +1277,42 @@ test('landowner: Settlements shows the landowner checks, and a missing percent s
   assert.ok(source.includes('Landowner percent of each payout (default for this grower'), 'the Growers screen has the percent')
   assert.ok(source.includes('Landowner split — this contract'), 'the contract editor has the split, percent and payee')
 })
+
+test('auditDoc: findingsHtml singularizes 1 problem and 1 note and Audit All forwards homeLocation', () => {
+  const html = findingsHtml(
+    {
+      loadsChecked: 3,
+      stepsChecked: 20,
+      errors: 1,
+      warnings: 1,
+      notes: 1,
+      sections: [
+        {
+          id: 'hmc',
+          label: 'HMC harvest',
+          errors: 1,
+          warnings: 1,
+          notes: 1,
+          groups: [
+            {
+              title: 'Contracts',
+              findings: [{ severity: 'error', message: 'Missing price' }],
+            },
+          ],
+        },
+      ],
+    },
+    { scope: 'all', company: 'Kraft Family Dairies' },
+  )
+  assert.match(html, /1 problem · 1 to check · 1 note/)
+  assert.doesNotMatch(html, /1 problems|1 notes/)
+
+  const auditAllSrc = require('node:fs').readFileSync(path.join(__dirname, '../src/cass/auditAll.jsx'), 'utf8')
+  assert.match(auditAllSrc, /homeLocation:\s*cass\.homeLocation/)
+  const ctx = cleanCass({ homeLocation: { name: 'Yard', lat: 40.25, lng: -103.8 } })
+  const cassReport = auditAll({ cassContexts: { corn_silage: ctx }, growers: ctx.growers, truckUnits: [], truckingCompanies: ctx.truckingCompanies, asOf: '2026-11-25' })
+  const cornSec = cassReport.sections.find((s) => s.id.includes('corn_silage'))
+  assert.ok(cornSec)
+  const homeMissing = cornSec.groups.flatMap((g) => g.findings).filter((f) => /Home location not set/.test(f.message))
+  assert.equal(homeMissing.length, 0)
+})

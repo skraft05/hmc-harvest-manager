@@ -1,3 +1,12 @@
+.app-shell {
+  grid-template-columns: var(--nav-width) minmax(0, 1fr);
+}
+
+.main,
+.cass-page {
+  min-width: 0;
+}
+
 .cass-commodity-bar {
   margin-bottom: var(--space-4, 16px);
   border-left: 4px solid var(--accent, #b8862d);

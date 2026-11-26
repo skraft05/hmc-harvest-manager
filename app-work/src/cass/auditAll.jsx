@@ -38,6 +38,7 @@ function cassContext(cass, commodity, main) {
     truckingCompanies: main.truckingCompanies,
     choppers: cass.choppers,
     pileScales: cass.pileScales,
+    homeLocation: cass.homeLocation,
   }
 }
 

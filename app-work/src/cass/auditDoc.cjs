@@ -109,7 +109,7 @@ function findingsHtml(report, opts = {}) {
     .join('')
   return `${STYLE}<div class="audit-walk">
   <h2>Audit all — ${esc(head)}</h2>
-  <p class="aw-sub">${opts.company ? `${esc(opts.company)} · ` : ''}${report.loadsChecked} loads and ${report.stepsChecked} math steps checked · ${report.errors} problems · ${report.warnings} to check · ${report.notes} notes${opts.generatedAt ? ` · Printed ${esc(opts.generatedAt)}` : ''}</p>
+  <p class="aw-sub">${opts.company ? `${esc(opts.company)} · ` : ''}${report.loadsChecked} loads and ${report.stepsChecked} math steps checked · ${report.errors} problem${report.errors === 1 ? '' : 's'} · ${report.warnings} to check · ${report.notes} note${report.notes === 1 ? '' : 's'}${opts.generatedAt ? ` · Printed ${esc(opts.generatedAt)}` : ''}</p>
   ${sections || '<p>No findings.</p>'}
 </div>`
 }

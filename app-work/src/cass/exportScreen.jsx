@@ -25,6 +25,7 @@ function packetInputs(cass, commodity, extras) {
       truckingCompanies: extras.truckingCompanies,
       choppers: cass.choppers,
       pileScales: cass.pileScales,
+      homeLocation: cass.homeLocation,
     })
     return {
       commodity: id,
@@ -68,6 +69,10 @@ function CassExportPanel({ commodity }) {
   const [busy, setBusy] = R.useState(false)
   const [note, setNote] = R.useState('')
   const [error, setError] = R.useState('')
+  R.useEffect(() => {
+    setNote('')
+    setError('')
+  }, [commodity])
   const selected = CASS_EXPORT_KINDS.map((kind) => kind.id).filter((id) => kinds[id])
   const built = R.useMemo(() => {
     const inputs = packetInputs(cass, commodity, { growers, truckUnits, truckingCompanies, company, dairySettings })

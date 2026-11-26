@@ -1335,3 +1335,35 @@ test('the same legal piece cannot be contracted twice, and a second crop has to 
   assert.equal(recalled[0].splitCrop, true)
   assert.equal(sameCrop.findings.length > 0, true)
 })
+
+test('Dairy AllAnalytics forwards choppers and homeLocation and sheets avoid Fuel/Net overlap', async () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const { pathToFileURL } = require('node:url')
+  const dairySrc = fs.readFileSync(path.join(__dirname, '../src/cass/dairy.jsx'), 'utf8')
+  assert.match(dairySrc, /choppers:\s*s\.choppers/)
+  assert.match(dairySrc, /truckingCompanies/)
+  assert.match(dairySrc, /homeLocation:\s*s\.homeLocation/)
+  assert.ok(dairySrc.indexOf('{Hmc ? <Hmc /> : null}') < dairySrc.indexOf('<HmcStatementBar />'))
+
+  const settSrc = fs.readFileSync(path.join(__dirname, '../src/cass/settlements.jsx'), 'utf8')
+  assert.ok(settSrc.indexOf('<Header kicker="Settlements"') < settSrc.lastIndexOf('<PayoutCalendar commodity={commodity} />'))
+  assert.ok(settSrc.indexOf('{Hmc ? <Hmc /> : null}') < settSrc.indexOf('<PayoutCalendar commodity={commodity} />'))
+
+  const { packerSettlementSheet, commodityStatementBoard } = await import(pathToFileURL(path.join(__dirname, '../src/cass/docs.js')).href)
+  const packerHtml = packerSettlementSheet({
+    commodity: 'corn_silage',
+    bill: { operatorType: 'custom', tons: 85.4, pay: 150, mobilization: 50, red: 0, def: 0, net: 200, service: { payBasis: 'ton', rate: 1.75, comeFullLeaveFull: true } },
+    party: { name: 'Custom Packer LLC' },
+    company: { legalName: 'Kraft Family Dairies' },
+  })
+  assert.doesNotMatch(packerHtml, /class="xl val"[^>]*>Come full, leave full/)
+  assert.match(packerHtml, /colspan="6"[^>]*white-space:normal[^>]*>Come full, leave full/)
+  assert.match(packerHtml, /Net payment due/)
+
+  const boardHtml = commodityStatementBoard({
+    company: { legalName: 'Kraft Family Dairies' },
+    rows: [{ commodity: 'corn_silage', statement: M.commodityStatement([], {}) }],
+  })
+  assert.match(boardHtml, /font-size:6\.8pt/)
+})
