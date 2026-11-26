@@ -1,0 +1,401 @@
+{
+ "growers": [
+  {
+   "id": "g1",
+   "name": "Bernie Hoogland"
+  },
+  {
+   "id": "g2",
+   "name": "Keith Bath"
+  },
+  {
+   "id": "g3",
+   "name": "Unpriced Farm"
+  },
+  {
+   "id": "g4",
+   "name": "Basis Only LLC"
+  }
+ ],
+ "contracts": [
+  {
+   "id": "c1",
+   "growerId": "g1",
+   "name": "Bernie 60/40",
+   "correctionSlope": 0.25,
+   "tranches": [
+    {
+     "option": "opt2_dec_2026",
+     "cmePrice": 4.1,
+     "basis": 0.25,
+     "percentOfTons": 0.6,
+     "payoutDueDate": "2026-12-10",
+     "id": "t0"
+    },
+    {
+     "option": "opt3_mar_2027",
+     "cmePrice": 4.5,
+     "basis": 0.35,
+     "percentOfTons": 0.4,
+     "payoutDueDate": "2027-03-10",
+     "id": "t1"
+    }
+   ]
+  },
+  {
+   "id": "c2",
+   "growerId": "g2",
+   "name": "Keith single",
+   "correctionSlope": 0.25,
+   "tranches": [
+    {
+     "option": "opt2_dec_2026",
+     "cmePrice": 4.1,
+     "basis": 0.25,
+     "percentOfTons": 1,
+     "payoutDueDate": "2026-12-10",
+     "id": "t0"
+    }
+   ]
+  },
+  {
+   "id": "c3",
+   "growerId": "g3",
+   "name": "No CME",
+   "correctionSlope": 0.25,
+   "tranches": [
+    {
+     "id": "t0",
+     "option": "opt2_dec_2026",
+     "cmePrice": 0,
+     "basis": 0.25,
+     "percentOfTons": 1,
+     "payoutDueDate": "2026-12-10"
+    }
+   ]
+  },
+  {
+   "id": "c4",
+   "growerId": "g4",
+   "name": "Basis only",
+   "correctionSlope": 0.25,
+   "tranches": [
+    {
+     "id": "t0",
+     "option": "opt2_dec_2026",
+     "basis": 0.4,
+     "percentOfTons": 1,
+     "payoutDueDate": "2026-12-10"
+    }
+   ]
+  }
+ ],
+ "loads": [
+  {
+   "id": "l33000",
+   "ticketNumber": "33000",
+   "growerId": "g1",
+   "contractId": "c1",
+   "date": "2026-10-01",
+   "testedMoisture": 31.8,
+   "testedBushelWeight": 52.9,
+   "foreignMaterial": 1,
+   "deliveredTons": 20.56,
+   "nightBefore": true,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33001",
+   "ticketNumber": "33001",
+   "growerId": "g1",
+   "contractId": "c1",
+   "date": "2026-10-02",
+   "testedMoisture": 32.5,
+   "testedBushelWeight": 54.2,
+   "foreignMaterial": 1,
+   "deliveredTons": 20.31,
+   "nightBefore": false,
+   "padDockApplied": false,
+   "pullOutApplied": true
+  },
+  {
+   "id": "l33002",
+   "ticketNumber": "33002",
+   "growerId": "g1",
+   "contractId": "c1",
+   "date": "2026-10-03",
+   "testedMoisture": 26.9,
+   "testedBushelWeight": 54.9,
+   "foreignMaterial": 1,
+   "deliveredTons": 25.74,
+   "nightBefore": false,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33003",
+   "ticketNumber": "33003",
+   "growerId": "g1",
+   "contractId": "c1",
+   "date": "2026-10-04",
+   "testedMoisture": 30.4,
+   "testedBushelWeight": 52.6,
+   "foreignMaterial": 1,
+   "deliveredTons": 20.48,
+   "nightBefore": true,
+   "padDockApplied": false,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33004",
+   "ticketNumber": "33004",
+   "growerId": "g1",
+   "contractId": "c1",
+   "date": "2026-10-05",
+   "testedMoisture": 27.5,
+   "testedBushelWeight": 52.9,
+   "foreignMaterial": 1,
+   "deliveredTons": 23.93,
+   "nightBefore": false,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33005",
+   "ticketNumber": "33005",
+   "growerId": "g1",
+   "contractId": "c1",
+   "date": "2026-10-06",
+   "testedMoisture": 34.7,
+   "testedBushelWeight": 54.7,
+   "foreignMaterial": 1,
+   "deliveredTons": 21.01,
+   "nightBefore": false,
+   "padDockApplied": false,
+   "pullOutApplied": true
+  },
+  {
+   "id": "l33006",
+   "ticketNumber": "33006",
+   "growerId": "g1",
+   "contractId": "c1",
+   "date": "2026-10-07",
+   "testedMoisture": 31.8,
+   "testedBushelWeight": 52.8,
+   "foreignMaterial": 1,
+   "deliveredTons": 20.36,
+   "nightBefore": true,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33007",
+   "ticketNumber": "33007",
+   "growerId": "g1",
+   "contractId": "c1",
+   "date": "2026-10-08",
+   "testedMoisture": 30.6,
+   "testedBushelWeight": 53.1,
+   "foreignMaterial": 1,
+   "deliveredTons": 25.81,
+   "nightBefore": false,
+   "padDockApplied": false,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33008",
+   "ticketNumber": "33008",
+   "growerId": "g1",
+   "contractId": "c1",
+   "date": "2026-10-09",
+   "testedMoisture": 30.8,
+   "testedBushelWeight": 56.2,
+   "foreignMaterial": 1,
+   "deliveredTons": 21.39,
+   "nightBefore": false,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33009",
+   "ticketNumber": "33009",
+   "growerId": "g2",
+   "contractId": "c2",
+   "date": "2026-10-01",
+   "testedMoisture": 35.3,
+   "testedBushelWeight": 52.6,
+   "foreignMaterial": 1,
+   "deliveredTons": 24.19,
+   "nightBefore": true,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33010",
+   "ticketNumber": "33010",
+   "growerId": "g2",
+   "contractId": "c2",
+   "date": "2026-10-02",
+   "testedMoisture": 26.5,
+   "testedBushelWeight": 54.8,
+   "foreignMaterial": 1,
+   "deliveredTons": 24.6,
+   "nightBefore": false,
+   "padDockApplied": false,
+   "pullOutApplied": true
+  },
+  {
+   "id": "l33011",
+   "ticketNumber": "33011",
+   "growerId": "g2",
+   "contractId": "c2",
+   "date": "2026-10-03",
+   "testedMoisture": 31.3,
+   "testedBushelWeight": 55.4,
+   "foreignMaterial": 1,
+   "deliveredTons": 26.74,
+   "nightBefore": false,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33012",
+   "ticketNumber": "33012",
+   "growerId": "g2",
+   "contractId": "c2",
+   "date": "2026-10-04",
+   "testedMoisture": 25.6,
+   "testedBushelWeight": 56,
+   "foreignMaterial": 1,
+   "deliveredTons": 27.42,
+   "nightBefore": true,
+   "padDockApplied": false,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33013",
+   "ticketNumber": "33013",
+   "growerId": "g2",
+   "contractId": "c2",
+   "date": "2026-10-05",
+   "testedMoisture": 28.4,
+   "testedBushelWeight": 55,
+   "foreignMaterial": 1,
+   "deliveredTons": 26.33,
+   "nightBefore": false,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33014",
+   "ticketNumber": "33014",
+   "growerId": "g2",
+   "contractId": "c2",
+   "date": "2026-10-06",
+   "testedMoisture": 32.9,
+   "testedBushelWeight": 56.1,
+   "foreignMaterial": 1,
+   "deliveredTons": 22.41,
+   "nightBefore": false,
+   "padDockApplied": false,
+   "pullOutApplied": true
+  },
+  {
+   "id": "l33015",
+   "ticketNumber": "33015",
+   "growerId": "g2",
+   "contractId": "c2",
+   "date": "2026-10-07",
+   "testedMoisture": 31.8,
+   "testedBushelWeight": 53.2,
+   "foreignMaterial": 1,
+   "deliveredTons": 27.16,
+   "nightBefore": true,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33016",
+   "ticketNumber": "33016",
+   "growerId": "g3",
+   "contractId": "c3",
+   "date": "2026-10-01",
+   "testedMoisture": 26.4,
+   "testedBushelWeight": 56.3,
+   "foreignMaterial": 1,
+   "deliveredTons": 23.77,
+   "nightBefore": true,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33017",
+   "ticketNumber": "33017",
+   "growerId": "g3",
+   "contractId": "c3",
+   "date": "2026-10-02",
+   "testedMoisture": 26.4,
+   "testedBushelWeight": 53.4,
+   "foreignMaterial": 1,
+   "deliveredTons": 24.92,
+   "nightBefore": false,
+   "padDockApplied": false,
+   "pullOutApplied": true
+  },
+  {
+   "id": "l33018",
+   "ticketNumber": "33018",
+   "growerId": "g3",
+   "contractId": "c3",
+   "date": "2026-10-03",
+   "testedMoisture": 27.8,
+   "testedBushelWeight": 54.8,
+   "foreignMaterial": 1,
+   "deliveredTons": 23.57,
+   "nightBefore": false,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33019",
+   "ticketNumber": "33019",
+   "growerId": "g4",
+   "contractId": "c4",
+   "date": "2026-10-01",
+   "testedMoisture": 29.5,
+   "testedBushelWeight": 55.8,
+   "foreignMaterial": 1,
+   "deliveredTons": 22.58,
+   "nightBefore": true,
+   "padDockApplied": true,
+   "pullOutApplied": false
+  },
+  {
+   "id": "l33020",
+   "ticketNumber": "33020",
+   "growerId": "g4",
+   "contractId": "c4",
+   "date": "2026-10-02",
+   "testedMoisture": 31.2,
+   "testedBushelWeight": 53.7,
+   "foreignMaterial": 1,
+   "deliveredTons": 23.94,
+   "nightBefore": false,
+   "padDockApplied": false,
+   "pullOutApplied": true
+  }
+ ],
+ "fees": {
+  "padDockPerLoad": 25,
+  "pullOutPerLoad": 15
+ },
+ "pgcil": {
+  "packingPerTon": 2,
+  "grindingPerTon": 0,
+  "coveringPerTon": 1,
+  "inoculantPerTon": 1,
+  "labourPerTon": 1,
+  "electricityPerTon": 0
+ }
+}
