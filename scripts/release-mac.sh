@@ -10,10 +10,14 @@
 #   6. builds the Apple Silicon app and zips it as HMC-Harvest-Manager-<version>-mac.zip
 #   7. checks the version inside the built app and zip
 #   8. publishes GitHub release v<version> with the zip (or opens the browser to do it by hand)
+#   9. only after a successful publish: removes older unzipped HMC_Harvest_Manager_Desktop
+#      folders (Downloads and release-*/) and replaces an older app in /Applications with this
+#      build (skipped if that app is running). Older zips and everything else are never touched.
 #
 # Options:
-#   --dry-run     print every step without doing anything
-#   --no-publish  build and check the zip, but do not publish
+#   --dry-run     print every step without doing anything (cleanup lists what it would remove)
+#   --no-publish  build and check the zip, but do not publish (and so do not clean up)
+#   --no-cleanup  publish as usual but leave all older copies alone
 #   --help        show this text
 #
 # Nothing here prints or changes the saved GitHub token, or touches your HMC data.
@@ -32,12 +36,14 @@ PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$
 
 DRY=0
 PUBLISH=1
+CLEANUP=1
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY=1 ;;
     --no-publish) PUBLISH=0 ;;
+    --no-cleanup) CLEANUP=0 ;;
     -h | --help)
-      sed -n '2,22p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
+      sed -n '2,26p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -68,7 +74,7 @@ else
 fi
 
 STEP=0
-TOTAL_STEPS=8
+TOTAL_STEPS=9
 step() {
   STEP=$((STEP + 1))
   echo ""
@@ -450,6 +456,8 @@ if [ "$DRY" = 1 ]; then
   plan "check the zip has HMC_Harvest_Manager_Desktop/$APP_BUNDLE and the bundled Python"
 else
   VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hmc-verify.XXXXXX")"
+  remove_verify_dir() { [ -n "${VERIFY_DIR:-}" ] && rm -rf "$VERIFY_DIR"; return 0; }
+  trap remove_verify_dir EXIT
   if command -v ditto >/dev/null 2>&1; then
     ditto -x -k "$ZIP" "$VERIFY_DIR"
   else
@@ -486,7 +494,7 @@ else
   if command -v codesign >/dev/null 2>&1 && ! codesign --verify --deep "$V_APP" >/dev/null 2>&1; then
     warn "macOS says the app signature is not valid. An unsigned local build usually still opens (right-click, Open the first time)."
   fi
-  rm -rf "$VERIFY_DIR" "$PACK_DIR" "$EXTRAS_DIR" "$DESK_DIR"
+  rm -rf "$PACK_DIR" "$EXTRAS_DIR" "$DESK_DIR"
 fi
 
 # ---------------------------------------------------------------- 8. publish
@@ -592,6 +600,231 @@ elif [ "$CAN_PUBLISH" = 1 ]; then
   publish_with_gh
 else
   manual_publish
+fi
+
+# ---------------------------------------------------------------- 9. clean up
+# BEGIN cleanup functions (kept together so they can be tested on their own)
+APPS_DIR="${HMC_APPLICATIONS_DIR:-/Applications}"
+DOWNLOADS_DIR="${HMC_DOWNLOADS_DIR:-$HOME/Downloads}"
+DESKTOP_FOLDER_NAME="HMC_Harvest_Manager_Desktop"
+CLEANUP_REMOVED=0
+
+is_version() { printf '%s' "$1" | grep -Eq '^[0-9]+(\.[0-9]+)*$'; }
+
+# Succeeds when version $1 is older than version $2.
+version_lt() {
+  local IFS=. a b n i x y
+  a=($1)
+  b=($2)
+  n=${#a[@]}
+  [ "${#b[@]}" -gt "$n" ] && n=${#b[@]}
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    x=${a[$i]:-0}
+    y=${b[$i]:-0}
+    x=$((10#$x))
+    y=$((10#$y))
+    [ "$x" -lt "$y" ] && return 0
+    [ "$x" -gt "$y" ] && return 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# Prints CFBundleShortVersionString of the app bundle $1; fails if it cannot be read.
+bundle_version() {
+  local plist="$1/Contents/Info.plist" v=""
+  [ -f "$plist" ] || return 1
+  if [ -x /usr/libexec/PlistBuddy ]; then
+    v="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist" 2>/dev/null)"
+  fi
+  if [ -z "$v" ]; then
+    v="$(grep -A1 '<key>CFBundleShortVersionString</key>' "$plist" 2>/dev/null | tail -1 | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p')"
+  fi
+  v="$(printf '%s' "$v" | tr -d '[:space:]')"
+  [ -n "$v" ] || return 1
+  printf '%s' "$v"
+}
+
+# Succeeds when any process was started from inside the app bundle $1. If the process list
+# cannot be read, assume it is running (so nothing is replaced on a guess).
+app_running() {
+  local procs
+  procs="$(ps -axo command= 2>/dev/null)" || return 0
+  [ -n "$procs" ] || return 0
+  printf '%s\n' "$procs" | grep -qF "$1/Contents/"
+}
+
+# Removes the folder $1 (never a symlink), or only prints it in --dry-run mode.
+remove_path() {
+  local p="$1" why="$2"
+  [ -n "$p" ] && [ -d "$p" ] && [ ! -L "$p" ] || return 1
+  if [ "$DRY" = 1 ]; then
+    plan "would remove: $p ($why)"
+  elif rm -rf "$p"; then
+    echo "  ${GREEN}Removed:${RESET} $p ($why)"
+  else
+    warn "could not remove $p"
+    return 1
+  fi
+  CLEANUP_REMOVED=$((CLEANUP_REMOVED + 1))
+}
+
+# Unzipped HMC_Harvest_Manager_Desktop folders from earlier builds, in Downloads and in
+# the release-*/ folders. $1 = version of the new build.
+clean_desktop_folders() {
+  local new_ver="$1" d app v fallback rel running
+  for d in "$DOWNLOADS_DIR/$DESKTOP_FOLDER_NAME" "$REPO_DIR"/release-*/"$DESKTOP_FOLDER_NAME"; do
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    [ "$(basename "$d")" = "$DESKTOP_FOLDER_NAME" ] || continue
+    fallback=""
+    case "$d" in
+      "$REPO_DIR"/release-*/*)
+        rel="${d#"$REPO_DIR"/release-}"
+        fallback="${rel%%/*}"
+        ;;
+    esac
+    v=""
+    running=0
+    for app in "$d"/*.app; do
+      [ -d "$app" ] || continue
+      [ -n "$v" ] || v="$(bundle_version "$app")"
+      app_running "$app" && running=1
+    done
+    [ -n "$v" ] || v="$fallback"
+    if ! is_version "$v"; then
+      say "Kept: $d (could not tell which version it is)"
+    elif ! version_lt "$v" "$new_ver"; then
+      say "Kept: $d (version $v is not older than $new_ver)"
+    elif [ "$running" = 1 ]; then
+      warn "Kept: $d (version $v) because the app inside it is running. Quit it and run the cleanup again."
+    elif [ -n "$(find "$d" -iname '*.xlsx' 2>/dev/null | head -1)" ]; then
+      warn "Kept: $d (version $v) because it contains .xlsx files, which are never removed. Move them out and run the cleanup again."
+    else
+      remove_path "$d" "unzipped build $v, older than $new_ver"
+    fi
+  done
+}
+
+# Replaces the app bundle $1 with a copy of $2, keeping $1's name. The old copy is only
+# deleted once the new one is in place.
+replace_app() {
+  local target="$1" src="$2" old_ver="$3" new_ver="$4" tmp bak tags
+  if [ "$DRY" = 1 ]; then
+    plan "would replace: $target (version $old_ver) with the new build $new_ver, same name"
+    CLEANUP_REMOVED=$((CLEANUP_REMOVED + 1))
+    return 0
+  fi
+  tmp="${target%.app}.hmc-new"
+  bak="${target%.app}.hmc-old"
+  rm -rf "$tmp" "$bak"
+  if command -v ditto >/dev/null 2>&1; then
+    ditto "$src" "$tmp" || { rm -rf "$tmp"; warn "could not copy the new app to $APPS_DIR. The old one was left as it is."; return 1; }
+  else
+    cp -R "$src" "$tmp" || { rm -rf "$tmp"; warn "could not copy the new app to $APPS_DIR. The old one was left as it is."; return 1; }
+  fi
+  mv "$target" "$bak" || { rm -rf "$tmp"; warn "could not move the old $target aside. The old one was left as it is."; return 1; }
+  if ! mv "$tmp" "$target"; then
+    mv "$bak" "$target"
+    rm -rf "$tmp"
+    warn "could not put the new app in place. The old one was restored."
+    return 1
+  fi
+  if command -v xattr >/dev/null 2>&1; then
+    tags="$(xattr -px com.apple.metadata:_kMDItemUserTags "$bak" 2>/dev/null | tr -d ' \n')"
+    [ -z "$tags" ] || xattr -wx com.apple.metadata:_kMDItemUserTags "$tags" "$target" 2>/dev/null || true
+  fi
+  rm -rf "$bak"
+  echo "  ${GREEN}Removed:${RESET} the old copy of $target (version $old_ver)"
+  echo "  ${GREEN}Installed:${RESET} $target (version $new_ver)"
+  CLEANUP_REMOVED=$((CLEANUP_REMOVED + 1))
+}
+
+# HMC app bundles in the Applications folder. $1 = freshly unzipped new app, $2 = its version.
+clean_applications() {
+  local new_src="$1" new_ver="$2" app v have_current=0 target="" i
+  local old_apps=() old_vers=()
+  for app in "$APPS_DIR"/"$APP_NAME"*.app; do
+    [ -d "$app" ] && [ ! -L "$app" ] || continue
+    if ! v="$(bundle_version "$app")" || ! is_version "$v"; then
+      say "Kept: $app (could not read its version from Info.plist)"
+    elif version_lt "$v" "$new_ver"; then
+      old_apps[${#old_apps[@]}]="$app"
+      old_vers[${#old_vers[@]}]="$v"
+    else
+      have_current=1
+      say "Kept: $app (version $v is not older than $new_ver)"
+    fi
+  done
+  [ "${#old_apps[@]}" -gt 0 ] || { say "Nothing older than $new_ver in $APPS_DIR."; return 0; }
+
+  i=0
+  while [ "$i" -lt "${#old_apps[@]}" ]; do
+    if app_running "${old_apps[$i]}"; then
+      warn "Skipped: ${old_apps[$i]} (version ${old_vers[$i]}) is running. Quit HMC Harvest Manager, then run the cleanup again. Nothing in $APPS_DIR was changed."
+      return 0
+    fi
+    i=$((i + 1))
+  done
+
+  if [ "$have_current" = 0 ]; then
+    if [ "$DRY" = 0 ] && [ ! -d "$new_src" ]; then
+      warn "The new app is not available to install, so the old app in $APPS_DIR was left as it is."
+      return 0
+    fi
+    i=0
+    while [ "$i" -lt "${#old_apps[@]}" ]; do
+      [ -n "$target" ] || target="${old_apps[$i]}"
+      [ "${old_apps[$i]}" = "$APPS_DIR/$APP_BUNDLE" ] && target="${old_apps[$i]}"
+      i=$((i + 1))
+    done
+  fi
+
+  i=0
+  while [ "$i" -lt "${#old_apps[@]}" ]; do
+    if [ "${old_apps[$i]}" = "$target" ]; then
+      replace_app "${old_apps[$i]}" "$new_src" "${old_vers[$i]}" "$new_ver"
+    else
+      remove_path "${old_apps[$i]}" "version ${old_vers[$i]}, older than $new_ver"
+    fi
+    i=$((i + 1))
+  done
+}
+
+# $1 = freshly unzipped new app (empty in a dry run), $2 = the new version.
+cleanup_old_copies() {
+  local new_src="$1" new_ver="$2" z
+  if ! is_version "$new_ver"; then
+    plan "the new version is not known in a dry run, so older copies cannot be told apart. What exists now:"
+    for z in "$DOWNLOADS_DIR/$DESKTOP_FOLDER_NAME" "$REPO_DIR"/release-*/"$DESKTOP_FOLDER_NAME" "$APPS_DIR"/"$APP_NAME"*.app; do
+      [ -d "$z" ] && [ ! -L "$z" ] && plan "would check (removed only if older than the new build): $z"
+    done
+    return 0
+  fi
+  clean_desktop_folders "$new_ver"
+  clean_applications "$new_src" "$new_ver"
+  say "Kept: $ZIP (the newest zip, as a backup). Zips and .xlsx files are never removed; ~/Library/Application Support is never touched."
+  [ "$DRY" = 0 ] || say "(dry run: that zip is only built in a real run)"
+  if [ "$CLEANUP_REMOVED" = 0 ]; then
+    say "Nothing older found, nothing removed."
+  elif [ "$DRY" = 0 ]; then
+    ok "cleanup done: $CLEANUP_REMOVED older copy/copies removed or replaced"
+  fi
+}
+# END cleanup functions
+
+step "Cleaning up older copies"
+if [ "$CLEANUP" = 0 ]; then
+  say "Skipped (--no-cleanup). Older copies were left alone."
+elif [ "$PUBLISH" = 0 ]; then
+  say "Skipped: --no-publish, so nothing was published. Older copies were left alone."
+elif [ "$DRY" = 1 ]; then
+  plan "after a successful publish only (never after a failed or manual one), this would clean up:"
+  cleanup_old_copies "" "$VERSION"
+elif [ "$PUBLISHED_OK" = 1 ]; then
+  cleanup_old_copies "$V_APP" "$VERSION"
+else
+  say "Skipped: the release was not confirmed as published by this script, so older copies were left alone (your last working copy is safe). After you finish publishing by hand, you can tidy up by running this script again."
 fi
 
 echo ""
