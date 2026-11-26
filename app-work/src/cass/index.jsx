@@ -13,6 +13,10 @@ import { ResellScreen } from './resell.jsx'
 import { SettlementsScreen } from './settlements.jsx'
 import { ExportScreen } from './exportScreen.jsx'
 import { AuditAllScreen } from './auditAll.jsx'
+import { RfvPricingScreen } from './rfvPricing.jsx'
+import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
+import rfvMath from './rfvMath.cjs'
+import CmeSync from './cmeSync.cjs'
 
 let installed = null
 
@@ -25,6 +29,7 @@ function install(deps) {
   setReact(deps.React)
   setDeps(deps)
   settleExamples()
+  bootstrapCmeMarket()
   installed = {
     Cass: CassScreen,
     Dashboard: DashboardScreen,
@@ -32,6 +37,7 @@ function install(deps) {
     ScaleImport: ScaleImportScreen,
     Pgcil: PgcilScreen,
     Pricing: PricingScreen,
+    RfvPricing: RfvPricingScreen,
     Growers: GrowersScreen,
     Dairy: DairyScreen,
     Resell: ResellScreen,
@@ -39,8 +45,22 @@ function install(deps) {
     Export: ExportScreen,
     AuditAll: AuditAllScreen,
     Facilities,
+    CmeSettings: CmeSettingsPanel,
+    cme: cmeApi,
   }
   return installed
 }
 
-window.HmcCass = { install, getCass, updateCass, flushCass, blankState, math: M, pdfToText, FieldGround }
+window.HmcCass = {
+  install,
+  getCass,
+  updateCass,
+  flushCass,
+  blankState,
+  math: M,
+  rfvMath,
+  cmeSync: CmeSync,
+  cme: cmeApi,
+  pdfToText,
+  FieldGround,
+}

@@ -168,6 +168,8 @@ export function AuditAllScreen() {
       truckingCompanies,
       calculateLoad: D.calculateLoad,
       tranchePrice: D.tranchePrice,
+      rfv: cass.rfv,
+      cmeMarket: cass.cmeMarket,
       asOf: today(),
     })
     // runs re-runs the audit on demand even when nothing changed
