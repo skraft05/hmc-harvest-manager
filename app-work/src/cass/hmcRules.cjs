@@ -1,0 +1,238 @@
+/**
+ * High moisture corn pay rules that more than one screen has to agree on.
+ *
+ * Every function here is copied, as source text, into the shipped main-window
+ * chunk by scripts/patch-main-audit-fixes.mjs. That is how the Load audit,
+ * Dairy Analytics, and the Audit all walkthrough run the very same code. So a
+ * function here may only use its own arguments, Math, Number, and the other
+ * hmcRule functions in this file.
+ *
+ * The rules (Stratton, Nov 2026):
+ *  1. A load is split across every pricing option by the contract's shares.
+ *  2. A pad dock per-ton rate charges rate × that load's tons.
+ *  3. A fee saved on the load is charged when the current rate is $0.
+ *  4. Moisture and foreign material are percents exactly as typed.
+ *  5. A landowner split is a percent of each payout (net after CCA and fees),
+ *     per contract with the grower's setting as the default; the landowner is
+ *     rounded to the cent and the grower gets the remainder.
+ */
+
+'use strict'
+
+/** A moisture or foreign material entry as a fraction. 35 is 35%, 1 is 1%, .8 is 0.8%. */
+function hmcRuleEntryFraction(value) {
+  const n = Number(value)
+  return Number.isFinite(n) && n !== 0 ? n / 100 : 0
+}
+
+function hmcRuleTranchePrice(tranche) {
+  if (tranche && tranche.option === 'opt7_set_offer') return Number(tranche.setPricePerBu) || 0
+  return (Number(tranche && tranche.cmePrice) || 0) + (Number(tranche && tranche.basis) || 0)
+}
+
+/**
+ * Pay for one load. With pricing options, each option pays its share of the
+ * load: share × (price × bushels + premium + CCA). Without any, the single price.
+ * `cca` is the Colorado Corn Assessment already figured on the bushels (negative).
+ */
+function hmcRuleBlend(tranches, singlePrice, bushels, premium, cca) {
+  const list = Array.isArray(tranches) ? tranches.filter(Boolean) : []
+  if (!list.length) {
+    const price = Number(singlePrice) || 0
+    const gross = price * bushels + premium
+    return { price, gross, net: gross + cca, rows: [] }
+  }
+  let gross = 0
+  let net = 0
+  let weighted = 0
+  const rows = []
+  for (const tranche of list) {
+    const share = Number(tranche.percentOfTons) || 0
+    const price = hmcRuleTranchePrice(tranche)
+    const rowGross = price * bushels + premium
+    const rowNet = rowGross + cca
+    gross += share * rowGross
+    net += share * rowNet
+    weighted += share * price
+    rows.push({ option: tranche.option, label: tranche.label, share, price, gross: rowGross, net: rowNet })
+  }
+  return { price: weighted, gross, net, rows }
+}
+
+function hmcRuleMoney(value) {
+  return Math.round(Math.max(0, Number(value) || 0) * 100) / 100
+}
+
+/**
+ * Pad dock on a load that has it applied. A per-load rate wins (the old
+ * per-ton field is treated as a per-load amount, as the settings screen always
+ * has). Otherwise the per-ton rate times this load's tons. With no rate, the
+ * fee saved on the load.
+ */
+function hmcRulePadDock(load, fees) {
+  const rates = fees || {}
+  const flat = Number(rates.padDockPerLoad) || Number(rates.padDockPerTon) || 0
+  if (flat > 0) return hmcRuleMoney(flat)
+  const perTon = Number(rates.padDockRatePerTon) || 0
+  if (perTon > 0) return hmcRuleMoney(perTon * Math.max(0, Number(load && load.deliveredTons) || 0))
+  return Number(load && load.padDockFee) || 0
+}
+
+/** Pull-out on a load that has it applied: the current rate, else the fee saved on the load. */
+function hmcRulePullOut(load, fees) {
+  const rate = Number(fees && fees.pullOutPerLoad) || 0
+  if (rate > 0) return hmcRuleMoney(rate)
+  return Number(load && load.pullOutFee) || 0
+}
+
+/**
+ * A moisture or FM spreadsheet cell as a percent. Excel keeps 24.7% as .247 and
+ * shows "24.7%", so a cell that shows a percent sign is scaled. Anything else is as typed.
+ */
+function hmcRulePercentCell(cell) {
+  if (!cell) return 0
+  const raw = cell.v
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw)) ? Number(raw) : 0
+  if (typeof cell.w === 'string' && cell.w.indexOf('%') >= 0) return Math.round(n * 100 * 1e6) / 1e6
+  return n
+}
+
+/**
+ * What stops a contract from finalizing loads. An empty list means it is ready:
+ * it has pricing options, each has a share, a price and a payout date, and the
+ * shares add up to exactly 100%. Shares are fractions of tons (0.6 = 60%).
+ */
+function hmcRuleContractProblems(contract) {
+  if (!contract) return [{ code: 'missing', option: null, message: 'no contract is picked' }]
+  const list = Array.isArray(contract.tranches) ? contract.tranches.filter(Boolean) : []
+  if (!list.length) return [{ code: 'no-options', option: null, message: 'it has no pricing options' }]
+  const problems = []
+  let total = 0
+  list.forEach((tranche, index) => {
+    const number = index + 1
+    const share = Number(tranche.percentOfTons) || 0
+    total += share
+    if (!(share > 0)) problems.push({ code: 'share', option: number, message: `pricing option ${number} has no share of tons` })
+    const setOffer = tranche.option === 'opt7_set_offer'
+    if (!((setOffer ? Number(tranche.setPricePerBu) : Number(tranche.cmePrice)) > 0)) {
+      problems.push({ code: 'price', option: number, message: `pricing option ${number} has no ${setOffer ? 'set price' : 'CME price'}` })
+    }
+    if (!String(tranche.payoutDueDate || '').trim()) problems.push({ code: 'due', option: number, message: `pricing option ${number} has no payout date` })
+  })
+  if (Math.round(total * 1e6) / 1e6 !== 1) {
+    problems.push({ code: 'total', option: null, message: `the pricing options add up to ${Math.round(total * 10000) / 100}%, not 100%` })
+  }
+  return problems
+}
+
+/** The message that blocks saving a load on its contract, or '' when the load can be saved. */
+function hmcRuleLoadBlock(contracts, load) {
+  const list = Array.isArray(contracts) ? contracts : []
+  const contract = list.find((item) => item && item.id && item.id === load.contractId && item.growerId === load.growerId) || null
+  const ticket = String(load.ticketNumber || '').trim()
+  const who = ticket ? `Ticket ${ticket}` : 'This load'
+  if (!contract) return `${who} cannot be saved: pick one of the grower's contracts first. A load with no contract is unpriced.`
+  const problems = hmcRuleContractProblems(contract)
+  if (!problems.length) return ''
+  return `${who} cannot be saved: ${contract.name || 'the contract'} is not ready to price loads: ${problems.map((problem) => problem.message).join('; ')}. Finish the contract under Growers, then save the load.`
+}
+
+/**
+ * Corrected bushel weight: Tested BW + Slope x (moisture % - 15.5). Moisture is the
+ * fraction the app carries (35% = 0.35). A blank moisture leaves the weight as tested.
+ * Display and the 54 lb flag only; it is never used in pay.
+ */
+function hmcRuleCorrectedBushelWeight(testedBushelWeight, moisture, slope) {
+  const weight = Number(testedBushelWeight) || 0
+  const fraction = Number(moisture)
+  if (!Number.isFinite(fraction) || fraction === 0) return weight
+  const points = Math.round((fraction * 100 - 15.5) * 1e6) / 1e6
+  return weight + (Number.isFinite(Number(slope)) ? Number(slope) : 0) * points
+}
+
+/** Round to the cent. Keeps the sign, so a negative net stays negative. */
+function hmcRuleCents(value) {
+  const cents = Math.round((Number(value) || 0) * 100) / 100
+  return cents === 0 ? 0 : cents
+}
+
+/**
+ * The landowner split that applies to a contract. The contract decides when it
+ * says so; otherwise the grower's setting is the default, including the
+ * grower's percent. One landowner payee per contract: the contract's payee, else
+ * the grower's, else the first field that names a landowner.
+ */
+function hmcRuleLandowner(contract, grower) {
+  const c = contract || {}
+  const g = grower || {}
+  const flag = c.landownerSplit === true || c.landownerSplit === false ? c.landownerSplit : null
+  const on = flag === null ? Boolean(g.landownerSplit) : flag
+  const own = c.landownerSplitPercent
+  const hasOwn = own !== null && own !== undefined && own !== '' && Number.isFinite(Number(own))
+  const raw = hasOwn ? Number(own) : Number(g.landownerSplitPercent) || 0
+  const percent = Math.min(100, Math.max(0, raw))
+  const fields = Array.isArray(c.fields) ? c.fields : []
+  const pick = (key) => {
+    const fromField = fields.find((field) => field && String(field[key] || '').trim())
+    return String(c[key] || g[key] || (fromField && fromField[key]) || '').trim()
+  }
+  return {
+    on,
+    percent,
+    percentMissing: on && !(percent > 0),
+    outOfRange: on && (raw < 0 || raw > 100),
+    percentInherited: !hasOwn,
+    flagInherited: flag === null,
+    name: pick('landownerName') || 'Landowner',
+    hasName: Boolean(pick('landownerName')),
+    phone: pick('landownerPhone'),
+    address: pick('landownerAddress'),
+  }
+}
+
+/**
+ * Split one payout. The landowner is the percent of the amount, to the cent, and
+ * the grower is the remainder, so the two checks equal the payout exactly. With
+ * no split, or no percent, the grower is paid all of it.
+ */
+function hmcRuleSplit(amount, owner) {
+  const total = hmcRuleCents(amount)
+  const percent = owner && owner.on ? Number(owner.percent) || 0 : 0
+  const landowner = hmcRuleCents((total * percent) / 100)
+  return { amount: total, landowner, grower: hmcRuleCents(total - landowner), percent, percentMissing: Boolean(owner && owner.on && !(percent > 0)) }
+}
+
+/**
+ * Round each payout to the cent and let the last one take the remainder, so the
+ * rows add up to the cent-rounded total of the unrounded rows.
+ */
+function hmcRuleReconcile(amounts) {
+  const list = Array.isArray(amounts) ? amounts : []
+  const rounded = list.map((value) => hmcRuleCents(value))
+  if (rounded.length > 1) {
+    const total = hmcRuleCents(list.reduce((sum, value) => sum + (Number(value) || 0), 0))
+    const before = rounded.slice(0, -1).reduce((sum, value) => sum + value, 0)
+    rounded[rounded.length - 1] = hmcRuleCents(total - before)
+  }
+  return rounded
+}
+
+const SHARED_FUNCTIONS = [hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
+
+module.exports = {
+  hmcRuleEntryFraction,
+  hmcRuleTranchePrice,
+  hmcRuleBlend,
+  hmcRuleMoney,
+  hmcRulePadDock,
+  hmcRulePullOut,
+  hmcRulePercentCell,
+  hmcRuleCorrectedBushelWeight,
+  hmcRuleContractProblems,
+  hmcRuleLoadBlock,
+  hmcRuleCents,
+  hmcRuleLandowner,
+  hmcRuleSplit,
+  hmcRuleReconcile,
+  SHARED_FUNCTIONS,
+}

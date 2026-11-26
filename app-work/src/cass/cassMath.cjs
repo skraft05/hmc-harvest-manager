@@ -13,6 +13,7 @@
 
 const F = require('../harvest-day/figuring.cjs')
 const forms = require('./contractForms.cjs')
+const R = require('./hmcRules.cjs')
 
 const COMMODITIES = [
   { id: 'hmc', label: 'High Moisture Corn', short: 'HMC', cass: false },
@@ -57,6 +58,7 @@ function defaultPricing(commodity) {
     maxMoisturePct: rule.maxMoisturePct || 68,
     includedMiles: commodity === 'small_grains_silage' || commodity === 'corn_silage' ? 80 : 0,
     extraMileDeductPerTon: commodity === 'small_grains_silage' || commodity === 'corn_silage' ? 0.15 : 0,
+    infoPremiumPerPayTon: commodity === 'corn_silage' ? 0.5 : 0,
     defaultChopperId: '',
     defaultTruckingCompanyId: '',
     privatePacker: false,
@@ -72,8 +74,9 @@ function normalizePricing(commodity, input) {
     growerPerPayTon: num(src.growerPerPayTon ?? base.growerPerPayTon),
     payTargetDmPct: num(src.payTargetDmPct) > 0 ? num(src.payTargetDmPct) : base.payTargetDmPct,
     maxMoisturePct: num(src.maxMoisturePct) > 0 ? num(src.maxMoisturePct) : base.maxMoisturePct,
-    includedMiles: src.includedMiles == null || (commodity === 'corn_silage' && num(src.includedMiles) === 0 && num(src.extraMileDeductPerTon) === 0) ? base.includedMiles : num(src.includedMiles),
-    extraMileDeductPerTon: src.extraMileDeductPerTon == null || (commodity === 'corn_silage' && num(src.includedMiles) === 0 && num(src.extraMileDeductPerTon) === 0) ? base.extraMileDeductPerTon : num(src.extraMileDeductPerTon),
+    includedMiles: src.includedMiles == null ? base.includedMiles : num(src.includedMiles),
+    extraMileDeductPerTon: src.extraMileDeductPerTon == null ? base.extraMileDeductPerTon : num(src.extraMileDeductPerTon),
+    infoPremiumPerPayTon: src.infoPremiumPerPayTon == null ? base.infoPremiumPerPayTon : Math.max(0, num(src.infoPremiumPerPayTon)),
     defaultChopperId: String(src.defaultChopperId || ''),
     defaultTruckingCompanyId: String(src.defaultTruckingCompanyId || ''),
     privatePacker: src.privatePacker === true,
@@ -92,11 +95,18 @@ function alfalfaCutting(assigned, contract) {
 function growerRate(contract, pricing, cutting) {
   if (cutting) {
     const row = forms.cuttingRecord(contract?.cuttings?.[cutting])
-    if (num(row.price) > 0) return num(row.price)
-    if (num(pricing.cuttings?.[cutting]) > 0) return num(pricing.cuttings[cutting])
+    if (num(row.price) > 0) return { rate: num(row.price), source: 'contract_cutting' }
+    if (num(pricing.cuttings?.[cutting]) > 0) return { rate: num(pricing.cuttings[cutting]), source: 'pricing_cutting' }
   }
-  if (contract && num(contract.pricePerPayTon) > 0) return num(contract.pricePerPayTon)
-  return num(pricing.growerPerPayTon)
+  if (contract && num(contract.pricePerPayTon) > 0) return { rate: num(contract.pricePerPayTon), source: 'contract' }
+  return { rate: num(pricing.growerPerPayTon), source: 'pricing' }
+}
+
+/** Optional step recorder for Audit all. Set only while presentHarvest runs with ctx.trace. */
+let tracer = null
+
+function note(ticket, key, data) {
+  if (tracer) tracer(String(ticket || ''), key, data)
 }
 
 function acreBasis(cutting, field, contract, customer) {
@@ -125,13 +135,46 @@ function moistureStatus(moisturePct, pricing) {
   return Number(moisturePct) > num(pricing.maxMoisturePct) ? 'refused' : 'accepted'
 }
 
-/** Small grains: $/wet ton/mile past the included radius comes off the grower check. */
-function mileageDeduct(wetTons, miles, pricing) {
+/**
+ * Silage mileage deduct: $ / wet ton / mile past the included miles (80) comes off the
+ * grower check, and only when the field is more than the included miles from the
+ * company's home location. At or under that distance there is no deduct, whatever the
+ * delivery miles are. With no home distance on the field the deduct is figured on the
+ * delivery miles as before (Audit all flags the missing distance).
+ */
+function mileageDeduct(wetTons, miles, pricing, homeMiles) {
   const included = num(pricing?.includedMiles)
   const rate = num(pricing?.extraMileDeductPerTon)
   const extra = Math.max(0, num(miles) - included)
   if (!(rate > 0) || !(extra > 0) || !(num(wetTons) > 0)) return 0
+  if (homeMiles != null && Number.isFinite(Number(homeMiles)) && Number(homeMiles) <= included) return 0
   return money(extra * rate * num(wetTons))
+}
+
+/** A field's road distance from the company's home location: a typed distance wins over the route. */
+function homeMilesOf(field) {
+  if (!field) return { miles: null, source: 'unmapped' }
+  if (field.homeMilesManual !== '' && field.homeMilesManual != null && Number.isFinite(Number(field.homeMilesManual))) {
+    return { miles: Number(field.homeMilesManual), source: 'manual' }
+  }
+  if (field.homeMiles != null && Number.isFinite(Number(field.homeMiles))) return { miles: Number(field.homeMiles), source: 'route' }
+  return { miles: null, source: 'unset' }
+}
+
+/**
+ * Corrected bushels for one high moisture corn load, from the same calculateLoad the Load
+ * audit and Dairy Analytics use. The Dashboard shows these; it keeps no bushel math of its own.
+ */
+function hmcLoadBushels(load, calculateLoad) {
+  if (!load || typeof calculateLoad !== 'function') return 0
+  const result = calculateLoad({
+    testedBushelWeight: load.testedBushelWeight,
+    testedMoisture: load.testedMoisture,
+    foreignMaterial: load.foreignMaterial,
+    deliveredTons: load.deliveredTons,
+    nightBefore: load.nightBefore,
+  })
+  return num(result && result.correctedBushels)
 }
 
 function nameTokens(value) {
@@ -350,6 +393,17 @@ function matchedLoads(harvest) {
  * @param {object[]} [ctx.truckingCompanies]
  */
 function presentHarvest(ctx) {
+  if (typeof ctx?.trace !== 'function') return presentHarvestLines(ctx)
+  const previous = tracer
+  tracer = ctx.trace
+  try {
+    return presentHarvestLines(ctx)
+  } finally {
+    tracer = previous
+  }
+}
+
+function presentHarvestLines(ctx) {
   const commodity = ctx.commodity
   const pricing = normalizePricing(commodity, ctx.pricing)
   const harvest = ctx.harvest || {}
@@ -402,10 +456,14 @@ function presentHarvest(ctx) {
       : contractFor(line, ctx.contracts, ctx.growers, commodity)
     const cutting = commodity === 'alfalfa_silage' ? alfalfaCutting(assigned, contract) : ''
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
-    let price = commodity === 'alfalfa_silage' ? growerRate(contract, pricing, cutting) : contract && num(contract.pricePerPayTon) > 0 ? num(contract.pricePerPayTon) : pricing.growerPerPayTon
-    if (price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage') price += 0.5
+    const rated = growerRate(contract, pricing, cutting)
+    let price = rated.rate
+    const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
+    price += infoPremium
+    note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
     const growerGross = line.payTons != null && price > 0 ? money(line.payTons * price) : null
-    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing) : 0
+    const home = homeMilesOf(field)
+    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles) : 0
     const growerAmount = growerGross == null ? null : money(growerGross - deduct)
     const holdGrower = Boolean(holds[line.ticketNumber])
     const chopperId = chopperFor(full, field, assigned)
@@ -418,24 +476,42 @@ function presentHarvest(ctx) {
       merging: commodity === 'alfalfa_silage' ? card.merging : { basis: 'adjusted_ton', rate: 0 },
     }
     const ownedChop = inhouse && rateCard.chopping?.costMode === 'owned'
-    const costs = F.calculateSilagePgcil(
-      {
-        adjustedTons: line.payTons || 0,
-        straightTons: line.wetTons || 0,
-        acres: shares.get(line.ticketNumber) || 0,
-        miles: mileage.miles || 0,
-      },
-      {
-        ...program,
-        chopping: ownedChop ? { basis: 'adjusted_ton', rate: 0 } : { basis: rateCard.chopping?.basis || 'adjusted_ton', rate: num(rateCard.chopping?.rate) },
-        swathing: rateCard.swathing,
-        merging: rateCard.merging,
-        supportVehicles: card.own ? { rate: 0 } : program.supportVehicles,
-      },
-    )
+    const metrics = {
+      adjustedTons: line.payTons || 0,
+      straightTons: line.wetTons || 0,
+      acres: shares.get(line.ticketNumber) || 0,
+      miles: mileage.miles || 0,
+    }
+    const used = {
+      ...program,
+      chopping: ownedChop ? { basis: 'adjusted_ton', rate: 0 } : { basis: rateCard.chopping?.basis || 'adjusted_ton', rate: num(rateCard.chopping?.rate) },
+      swathing: rateCard.swathing,
+      merging: rateCard.merging,
+      supportVehicles: card.own ? { rate: 0 } : program.supportVehicles,
+    }
+    const costs = F.calculateSilagePgcil(metrics, used)
     const supportConfig = card.own ? card.support : inhouse ? program.supportVehiclesInhouse || {} : null
     const supportInhouse = inhouse && supportConfig && supportConfig.costMode !== 'owned' ? money((line.payTons || 0) * num(supportConfig.rate)) : 0
     const customSupport = !inhouse && card.own ? money(num(card.support?.rate)) : 0
+    if (tracer) {
+      note(line.ticketNumber, 'pgcil', {
+        metrics,
+        chopping: used.chopping,
+        swathing: used.swathing,
+        merging: used.merging,
+        supportVehicles: used.supportVehicles,
+        trucking: { ...program.trucking },
+        fuelSurcharge: { ...program.fuelSurcharge },
+        extras: (program.extras || []).map((row) => ({ ...row })),
+        ownedChop,
+        ownRates: card.own,
+        inhouse,
+        supportRate: supportInhouse ? num(supportConfig.rate) : 0,
+        supportInhouse,
+        customSupport,
+        costs: { ...costs, extras: (costs.extras || []).map((row) => ({ ...row })) },
+      })
+    }
     if (supportInhouse) {
       costs.supportVehiclesInhouse = supportInhouse
       costs.supportVehicles = money(num(costs.supportVehicles) + supportInhouse)
@@ -462,6 +538,8 @@ function presentHarvest(ctx) {
       growerPrice: price,
       growerGross,
       mileageDeduct: deduct,
+      homeMiles: home.miles,
+      homeMilesSource: home.source,
       growerAmount,
       holdGrower,
       growerOnCheck: !holdGrower && growerAmount != null ? growerAmount : null,
@@ -505,6 +583,7 @@ function spreadOwnedCost(lines, predicate, config, field, also) {
   group.forEach((line, index) => {
     const share = tons > 0 ? cost * (num(line.payTons) / tons) : cost / group.length
     const amount = index === group.length - 1 ? money(cost - running) : money(share)
+    note(line.ticketNumber, 'ownedSpread', { field, cost, config: F.normalizeOwnedCost(config), groupPayTons: tons, groupLoads: group.length, last: index === group.length - 1, running, amount, before: num(line.pgcil[field]) })
     if (index !== group.length - 1) running += amount
     line.pgcil[field] = money(num(line.pgcil[field]) + amount)
     if (also) line.pgcil[also] = money(num(line.pgcil[also]) + amount)
@@ -538,15 +617,18 @@ function spreadAcreCharge(lines, fields, rate, read, write) {
     groups.get(key).push(line)
   }
   for (const group of groups.values()) {
-    const target = money(acreTargetFor(group, fields) * num(rate))
+    const acres = acreTargetFor(group, fields)
+    const target = money(acres * num(rate))
     const tons = group.reduce((sum, line) => sum + num(line.payTons), 0)
     let running = 0
     group.forEach((line, index) => {
       const share = tons > 0 ? target * (num(line.payTons) / tons) : group.length ? target / group.length : 0
       const current = read(line)
-      const amount = index === group.length - 1 ? money(target - running) : money(share)
-      if (index !== group.length - 1) running += amount
-      write(line, amount, money(amount - current))
+      const last = index === group.length - 1
+      const info = { acres, rate: num(rate), target, groupPayTons: tons, groupLoads: group.length, last, running, before: current }
+      const amount = last ? money(target - running) : money(share)
+      if (!last) running += amount
+      write(line, amount, money(amount - current), info)
     })
   }
 }
@@ -628,7 +710,8 @@ function spreadAcreCharges(lines, fields, program) {
         fields,
         bucket.rate,
         (line) => line.pgcil[key] || 0,
-        (line, amount, delta) => {
+        (line, amount, delta, info) => {
+          note(line.ticketNumber, 'acreSpread', { key, amount, ...info })
           line.pgcil[key] = amount
           line.pgcil.total = money(line.pgcil.total + delta)
         },
@@ -642,7 +725,8 @@ function spreadAcreCharges(lines, fields, program) {
       fields,
       extra.rate,
       (line) => line.pgcil.extras?.find((row) => row.id === extra.id)?.amount || 0,
-      (line, amount, delta) => {
+      (line, amount, delta, info) => {
+        note(line.ticketNumber, 'acreSpread', { key: 'extra', extraId: extra.id, name: extra.name || 'Other', amount, ...info })
         const row = line.pgcil.extras?.find((item) => item.id === extra.id)
         if (row) row.amount = amount
         line.pgcil.other = money((line.pgcil.other || 0) + delta)
@@ -780,10 +864,9 @@ const HMC_BANDS = [
   { minMoisture: 0.3501, maxMoisture: 1, payoutPerBu: -0.05 },
 ]
 
+/** Moisture is a percent as typed: 35 is 35%, 1 is 1%. */
 function asFraction(value) {
-  const n = Number(value)
-  if (!Number.isFinite(n) || n === 0) return 0
-  return n > 1 ? n / 100 : n
+  return R.hmcRuleEntryFraction(value)
 }
 
 function hmcBandPayout(moisture, bands) {
@@ -822,15 +905,7 @@ function hmcPgcilPerTon(pgcil) {
 }
 
 function hmcTranchePrice(tranche) {
-  if (tranche?.option === 'opt7_set_offer') return num(tranche.setPricePerBu)
-  return num(tranche?.cmePrice) + num(tranche?.basis)
-}
-
-function hmcLoadFee(applied, stored, rate) {
-  if (!applied) return 0
-  const raw = num(rate)
-  if (!(raw > 0)) return num(stored)
-  return Math.round(Math.max(0, raw) * 100) / 100
+  return R.hmcRuleTranchePrice(tranche)
 }
 
 function hmcPool(loads, bands, fees) {
@@ -854,12 +929,8 @@ function hmcPool(loads, bands, fees) {
     pool.correctedTons += corrected
     pool.correctedBushels += bushels
     pool.premium += bushels * hmcBandPayout(premiumMoisture, bands)
-    pool.padDock += hmcLoadFee(
-      load.padDockApplied ?? num(load.padDockFee) > 0,
-      load.padDockFee,
-      num(fees?.padDockPerLoad) || num(fees?.padDockPerTon),
-    )
-    pool.pullOut += hmcLoadFee(load.pullOutApplied ?? num(load.pullOutFee) > 0, load.pullOutFee, fees?.pullOutPerLoad)
+    if (load.padDockApplied ?? num(load.padDockFee) > 0) pool.padDock += R.hmcRulePadDock(load, fees)
+    if (load.pullOutApplied ?? num(load.pullOutFee) > 0) pool.pullOut += R.hmcRulePullOut(load, fees)
     if (moisture > 0 && corrected > 0) {
       pool.moistureWeighted += moisture * corrected
       pool.moistureW += corrected
@@ -944,8 +1015,7 @@ function hmcCommodityStatement(input = {}) {
   const loose = []
   for (const load of loads) {
     const mine = contracts.filter((contract) => contract && contract.growerId && contract.growerId === load.growerId)
-    let contract = mine.find((item) => item.id && item.id === load.contractId)
-    if (!contract && !load.contractId) contract = mine[0]
+    const contract = mine.find((item) => item.id && item.id === load.contractId)
     if (!contract) {
       loose.push(load)
       continue
@@ -1328,22 +1398,6 @@ function addCell(cells, key, amount) {
   cells[id] = money(num(cells[id]) + num(amount))
 }
 
-function landownerOf(grower, contracts) {
-  if (grower?.landownerName) return grower.landownerName
-  for (const contract of contracts || []) {
-    const field = (contract.fields || []).find((item) => item && item.landownerName)
-    if (field) return field.landownerName
-  }
-  return ''
-}
-
-function splitShare(amount, grower) {
-  const on = Boolean(grower && grower.landownerSplit)
-  const percent = on ? Math.min(100, Math.max(0, num(grower.landownerSplitPercent))) : 0
-  const landowner = money((num(amount) * percent) / 100)
-  return { percent, landowner, growerAmount: money(num(amount) - landowner), percentMissing: on && !(percent > 0) }
-}
-
 /**
  * One row per grower. Columns are payout dates from the contract tranches.
  * A landowner split, when the contract asks for separate checks, is a sub row.
@@ -1361,33 +1415,52 @@ function payoutCalendar(input = {}) {
 
   function pushRow(grower, contracts, payments) {
     const growerCells = {}
-    const ownerCells = {}
-    let percent = 0
-    let percentMissing = false
+    const owners = new Map()
     for (const payment of payments) {
-      const share = splitShare(payment.amount, grower)
-      percent = share.percent
-      percentMissing = percentMissing || share.percentMissing
+      const owner = R.hmcRuleLandowner(payment.contract, grower)
+      const share = R.hmcRuleSplit(payment.amount, owner)
       const key = payment.date || 'unscheduled'
       remember(key, key === 'unscheduled' ? 'Not scheduled' : payment.label || payment.date)
-      addCell(growerCells, key, share.growerAmount)
-      if (grower?.landownerSplit) addCell(ownerCells, key, share.landowner)
+      addCell(growerCells, key, share.grower)
+      if (!owner.on) continue
+      const id = payment.contract?.id || ''
+      if (!owners.has(id)) {
+        owners.set(id, {
+          contractId: id,
+          contractName: payment.contract?.name || '',
+          name: owner.name,
+          percent: share.percent,
+          percentMissing: owner.percentMissing,
+          phone: owner.phone,
+          address: owner.address,
+          cells: {},
+        })
+      }
+      addCell(owners.get(id).cells, key, share.landowner)
     }
+    const landowners = [...owners.values()].map((owner) => ({
+      ...owner,
+      total: money(Object.values(owner.cells).reduce((sum, value) => sum + num(value), 0)),
+    }))
+    const combinedCells = {}
+    for (const owner of landowners) for (const [key, value] of Object.entries(owner.cells)) addCell(combinedCells, key, value)
+    const names = [...new Set(landowners.map((owner) => owner.name))]
     const lienName = String(grower?.lienHolder || '').trim()
     rows.push({
       growerId: grower?.id || '',
       growerName: grower?.name || 'Grower',
       cells: growerCells,
       total: money(Object.values(growerCells).reduce((sum, value) => sum + num(value), 0)),
-      landowner: grower?.landownerSplit
+      landowners,
+      landowner: landowners.length
         ? {
-            name: landownerOf(grower, contracts) || 'Landowner',
-            percent,
-            percentMissing,
-            phone: grower?.landownerPhone || '',
-            address: grower?.landownerAddress || '',
-            cells: ownerCells,
-            total: money(Object.values(ownerCells).reduce((sum, value) => sum + num(value), 0)),
+            name: names.join(' / ') || 'Landowner',
+            percent: landowners[0].percent,
+            percentMissing: landowners.some((owner) => owner.percentMissing),
+            phone: landowners[0].phone,
+            address: landowners[0].address,
+            cells: combinedCells,
+            total: money(landowners.reduce((sum, owner) => sum + owner.total, 0)),
           }
         : null,
       lien: lienName
@@ -1426,7 +1499,7 @@ function payoutCalendar(input = {}) {
       const payments = []
       const used = new Set()
       for (const contract of mine) {
-        const priced = growerLoads.filter((load) => load.contractId === contract.id || (!load.contractId && mine[0] === contract))
+        const priced = growerLoads.filter((load) => load.contractId === contract.id)
         if (!priced.length) continue
         priced.forEach((load) => used.add(load))
         const pool = hmcPool(priced, bands, fees)
@@ -1437,9 +1510,13 @@ function payoutCalendar(input = {}) {
           const bushels = pool.correctedBushels * share
           const netAfter = price * bushels + pool.premium * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
           const date = String(tranche.payoutDueDate || '').slice(0, 10)
-          payments.push({ date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', amount: netAfter })
+          payments.push({ date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', amount: netAfter, contract })
         }
       }
+      const rounded = R.hmcRuleReconcile(payments.map((payment) => payment.amount))
+      payments.forEach((payment, index) => {
+        payment.amount = rounded[index]
+      })
       const loose = growerLoads.filter((load) => !used.has(load))
       if (loose.length) {
         const pool = hmcPool(loose, bands, fees)
@@ -1478,6 +1555,7 @@ function payoutCalendar(input = {}) {
             date,
             label: date ? forms.formatLong(date) : tranche.label || 'Payout',
             amount: net * num(tranche.percentOfTons),
+            contract,
           })
         }
       }
@@ -2203,6 +2281,8 @@ module.exports = {
   payTons,
   moistureStatus,
   mileageDeduct,
+  homeMilesOf,
+  hmcLoadBushels,
   contractFor,
   bestGrower,
   proposeGrowers,
@@ -2216,6 +2296,7 @@ module.exports = {
   summarize,
   commodityStatement,
   hmcCommodityStatement,
+  hmcBandPayout,
   combineCommodityStatements,
   groupBy,
   truckKey,

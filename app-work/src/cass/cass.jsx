@@ -4,6 +4,7 @@ import { useCass, updateCass, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
 import { ProfileFlags } from './haulers.jsx'
 import { HandLoad } from './handLoad.jsx'
+import { takeCassFocus } from './auditFocus.js'
 
 /** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
 function linkScaleHaulers(loads) {
@@ -42,6 +43,7 @@ export function useHarvestLines(commodity) {
       truckingCompanies,
       choppers: s.choppers,
       pileScales: s.pileScales,
+      homeLocation: s.homeLocation,
     })
   }, [s, commodity, growers, truckUnits, truckingCompanies])
 }
@@ -76,7 +78,12 @@ export function CassScreen() {
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   const setScreen = D.useStore((st) => st.setScreen)
   const [filter, setFilter] = R.useState('all')
-  const [search, setSearch] = R.useState('')
+  const [search, setSearch] = R.useState(() => takeCassFocus(commodity))
+  const searchBox = R.useRef(null)
+  const openedOnTicket = R.useRef(search !== '')
+  R.useEffect(() => {
+    if (openedOnTicket.current) searchBox.current?.scrollIntoView({ block: 'center' })
+  }, [])
   const [busy, setBusy] = R.useState('')
   const [picked, setPicked] = R.useState(() => new Set())
   const [placeId, setPlaceId] = R.useState('')
@@ -440,7 +447,7 @@ export function CassScreen() {
           </div>
           <div className="field" style={{ minWidth: 240 }}>
             <label>Customer, ticket, or truck</label>
-            <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter" />
+            <input ref={searchBox} type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Filter" />
           </div>
           <div className="field" style={{ minWidth: 220 }}>
             <label>Delivery location</label>
@@ -754,6 +761,21 @@ function FieldsPanel() {
     }
   }
 
+  async function routeHome(field) {
+    const home = s.homeLocation || {}
+    if (field.lat == null || field.lng == null || home.lat == null || home.lng == null) {
+      setNote('The distance from home needs the field entrance and the home location latitude and longitude.')
+      return
+    }
+    try {
+      const miles = await routeMiles(field, home)
+      setField(field.id, 'homeMiles', miles)
+      setNote(`${field.name || 'Field'} to ${home.name || 'home'}: ${miles.toFixed(2)} miles by road.`)
+    } catch (error) {
+      setNote(`Could not calculate the road miles from home for ${field.name || 'that field'}. Type the distance. ${error.message || ''}`)
+    }
+  }
+
   return (
     <section className="panel panel-pad cass-section">
       <h2 className="section-title">Fields and loaded miles</h2>
@@ -766,6 +788,24 @@ function FieldsPanel() {
           Scales and pits
         </button>
       </p>
+      <h3 className="cass-subhead">Home location</h3>
+      <p className="muted">
+        The extra-mile deduct on corn silage applies only to a field more than the included miles (80) from home. At or under that distance there is no deduct. Enter the home location, then use Home route on each field, or type the distance.
+      </p>
+      <div className="field-grid cols-3" style={{ marginBottom: 12 }}>
+        <div className="field">
+          <label htmlFor="homeName">Home location name</label>
+          <input id="homeName" value={s.homeLocation?.name || ''} onChange={(e) => updateCass((d) => { d.homeLocation = { ...(d.homeLocation || {}), name: e.target.value } })} />
+        </div>
+        <div className="field">
+          <label htmlFor="homeLat">Home latitude</label>
+          <input id="homeLat" type="number" step="0.000001" value={s.homeLocation?.lat ?? ''} onChange={(e) => updateCass((d) => { d.homeLocation = { ...(d.homeLocation || {}), lat: coord(e.target.value) }; for (const f of d.fields) f.homeMiles = null })} />
+        </div>
+        <div className="field">
+          <label htmlFor="homeLng">Home longitude</label>
+          <input id="homeLng" type="number" step="0.000001" value={s.homeLocation?.lng ?? ''} onChange={(e) => updateCass((d) => { d.homeLocation = { ...(d.homeLocation || {}), lng: coord(e.target.value) }; for (const f of d.fields) f.homeMiles = null })} />
+        </div>
+      </div>
       <h3 className="cass-subhead">Fields</h3>
       <div className="dairy-table-scroll">
         <table className="data-table">
@@ -781,6 +821,8 @@ function FieldsPanel() {
               <th>Pile scale</th>
               <th>Road miles</th>
               <th>Manual miles</th>
+              <th>Home road miles</th>
+              <th>Home miles (typed)</th>
               <th>Hauler</th>
               <th>Chopper</th>
               <th />
@@ -815,6 +857,10 @@ function FieldsPanel() {
                 <td>
                   <input type="number" min="0" step="0.01" placeholder="Manual" value={field.milesManual === '' || field.milesManual == null ? '' : field.milesManual} onChange={(e) => setField(field.id, 'milesManual', e.target.value === '' ? '' : Number(e.target.value))} style={{ width: 90 }} />
                 </td>
+                <td>{field.homeMiles == null ? '—' : Number(field.homeMiles).toFixed(2)}</td>
+                <td>
+                  <input type="number" min="0" step="0.01" placeholder="Typed" aria-label={`Typed miles from home for ${field.name || 'field'}`} value={field.homeMilesManual === '' || field.homeMilesManual == null ? '' : field.homeMilesManual} onChange={(e) => setField(field.id, 'homeMilesManual', e.target.value === '' ? '' : Number(e.target.value))} style={{ width: 90 }} />
+                </td>
                 <td>
                   <select value={field.truckingCompanyId || ''} onChange={(e) => setField(field.id, 'truckingCompanyId', e.target.value)}>
                     <option value="">—</option>
@@ -833,6 +879,7 @@ function FieldsPanel() {
                 </td>
                 <td style={{ whiteSpace: 'nowrap' }}>
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeOne(field)}>Route</button>{' '}
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeHome(field)}>Home route</button>{' '}
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => updateCass((d) => { d.fields = d.fields.filter((f) => f.id !== field.id) })}>Remove</button>
                 </td>
               </tr>
@@ -847,7 +894,7 @@ function FieldsPanel() {
           className="btn btn-secondary"
           onClick={() =>
             updateCass((d) => {
-              d.fields.push({ id: newId('field'), name: '', acres: 0, year: String(new Date().getFullYear()), lat: null, lng: null, pileScaleId: d.pileScales[0]?.id || '', routeMiles: null, milesManual: '', active: true, truckingCompanyId: '', chopperId: '' })
+              d.fields.push({ id: newId('field'), name: '', acres: 0, year: String(new Date().getFullYear()), lat: null, lng: null, pileScaleId: d.pileScales[0]?.id || '', routeMiles: null, milesManual: '', homeMiles: null, homeMilesManual: '', active: true, truckingCompanyId: '', chopperId: '' })
             })
           }
         >

@@ -5,6 +5,9 @@ export const D = {
   DocViewer: null,
   printHtml: null,
   newGrower: null,
+  /** HMC load math from the main window (the Load audit's calculateLoad). */
+  calculateLoad: null,
+  tranchePrice: null,
 }
 
 export function setDeps(deps) {
