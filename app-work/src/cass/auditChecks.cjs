@@ -237,7 +237,7 @@ function auditHmc(add, input, shared) {
     if (!problems.length) continue
     const mineLoads = loads.filter((load) => load.contractId === contract.id)
     const saved = mineLoads.length
-      ? ` ${mineLoads.length} saved load${mineLoads.length === 1 ? ' is' : 's are'} on it (ticket${mineLoads.length === 1 ? '' : 's'} ${mineLoads.slice(0, 8).map((load) => load.ticketNumber || '?').join(', ')}${mineLoads.length > 8 ? ', …' : ''}); they were not changed or unfinalized.`
+      ? ` ${mineLoads.length} saved load${mineLoads.length === 1 ? ' is' : 's are'} on it (ticket${mineLoads.length === 1 ? '' : 's'} ${mineLoads.slice(0, 8).map((load) => load.ticketNumber || '?').join(', ')}${mineLoads.length > 8 ? ', …' : ''}); they were not changed or unfinalized.${R.hmcRuleContractPriced(contract) ? '' : ' Loads on a contract with no CME price are shown as UNPRICED and left out of the payout totals.'}`
       : ''
     const to = grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null
     const where = `${name}${grower ? ` (${grower.name})` : ''}`
@@ -246,7 +246,7 @@ function auditHmc(add, input, shared) {
       add('hmc', 'error', 'Pricing options do not add up to 100%', `${where}: ${total.message}. A load cannot be finalized on a contract until they add up to exactly 100%.${saved}`, { link: to })
     }
     const none = problems.find((problem) => problem.code === 'no-options')
-    if (none) add('hmc', 'error', 'Contract has no pricing options', `${where} ${none.message}, so loads cannot be finalized on it and its saved loads are priced at $0 / bu.${saved}`, { link: to })
+    if (none) add('hmc', 'error', 'Contract has no pricing options', `${where} ${none.message}, so loads cannot be finalized on it and its saved loads are UNPRICED.${saved}`, { link: to })
     for (const problem of problems.filter((item) => ['price', 'share', 'due'].includes(item.code))) {
       const title = problem.code === 'price' ? 'Pricing option has no price' : problem.code === 'share' ? 'Pricing option has no share' : 'Pricing option has no payout date'
       add('hmc', 'error', title, `${where}: ${problem.message}. A load cannot be finalized on this contract until it is filled in.${saved}`, { link: to })
@@ -368,6 +368,7 @@ function auditHmc(add, input, shared) {
     }
     for (const { contract, rows: mine } of byContract.values()) {
       const loadAudit = mine.reduce((sum, row) => {
+        if (row.unpriced) return sum
         const charged = T.hmcLoadFees(row.load, settings)
         return sum + row.result.netPayout - charged.padDock - charged.pullOut
       }, 0)

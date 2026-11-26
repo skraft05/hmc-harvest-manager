@@ -569,7 +569,7 @@ function asFraction(value) {
   return R.hmcRuleEntryFraction(value)
 }
 
-/** The contract the Load audit uses: the one picked on the load, for that grower. No picked contract, or one that is missing, means the load is unpriced. */
+/** The contract the Load audit uses: the one picked on the load, for that grower. No picked contract, one that is missing, or one with no CME price means the load is unpriced. */
 function hmcLoadContract(load, contracts) {
   const list = contracts || []
   return { contract: list.find((item) => item.id && item.id === load.contractId && item.growerId === load.growerId) ?? null }
@@ -588,8 +588,8 @@ function hmcLoadResult(load, input) {
     tranches: contract?.tranches,
     moistureBands: input.settings?.moistureBands,
   })
-  if (!contract) {
-    return { contract, unpriced: true, result: { ...result, grossPayout: 0, netPayout: 0, premiumPerLoad: 0, coloradoCornAssessment: 0, blendedPricePerBu: 0, tranchePayouts: [] } }
+  if (!contract || !R.hmcRuleContractPriced(contract)) {
+    return { contract, unpriced: true, result: R.hmcRuleUnpriced(result) }
   }
   return { contract, unpriced: false, result }
 }
@@ -698,10 +698,11 @@ function hmcSteps(load, input, contract, r) {
   add({ id: 'bushelWeight', group: 'Corrected tons', title: 'Corrected bushel weight', formula: 'Corrected BW = Tested BW + Slope × (Moisture % − 15.5); passes at 54 lb or more', plugged: `${text(load.testedBushelWeight)} + ${fixed(slope, 2)} × (${fixed(r.moisture * 100, 2)} − 15.5)`, result: r.correctedBushelWeight, shown: `${fixed(r.correctedBushelWeight, 2)} lb (${r.bushelWeightPass ? 'pass' : 'fail'})`, expected: R.hmcRuleCorrectedBushelWeight(load.testedBushelWeight, r.moisture, slope), tolerance: 1e-6, note: 'Shown on the Load audit only. It does not change pay: pay uses corrected bushels, which come from moisture and delivered tons.' })
   add({ id: 'correctedTons', group: 'Corrected tons', title: 'Corrected tons', formula: 'Corrected tons = Delivered tons × Factor', plugged: `${fixed(load.deliveredTons, 3)} × ${fixed(r.bushelWeightAdjFactor, 4)}`, result: r.correctedTons, shown: `${fixed(r.correctedTons, 3)} tons`, expected: num(load.deliveredTons) * r.bushelWeightAdjFactor, tolerance: 1e-6 })
   add({ id: 'correctedBushels', group: 'Corrected tons', title: 'Corrected bushels', formula: 'Corrected bushels = Corrected tons × 35.71', plugged: `${fixed(r.correctedTons, 3)} × 35.71`, result: r.correctedBushels, shown: `${fixed(r.correctedBushels, 2)} bu`, expected: r.correctedTons * 35.71, tolerance: 1e-6 })
-  if (!contract) {
-    add({ id: 'unpriced', group: 'Grower pay', title: 'No pricing contract', formula: 'A load whose picked contract is missing is unpriced: it is paid nothing and left out of the totals in the Load audit and in Dairy Analytics', plugged: load.contractId ? `Contract ${text(load.contractId)} was not found for this grower` : 'No contract is picked on this load', result: r.netPayout, shown: 'UNPRICED', expected: 0, tolerance: 0.005 })
+  if (!contract || !R.hmcRuleContractPriced(contract)) {
+    const noPrice = Boolean(contract)
+    add({ id: 'unpriced', group: 'Grower pay', title: noPrice ? 'No CME price on the contract' : 'No pricing contract', formula: noPrice ? 'A basis alone is never a price. A load on a contract whose pricing options have no CME price (or set price) is unpriced: it is paid nothing and left out of the totals in the Load audit, Settlements and Dairy Analytics' : 'A load whose picked contract is missing is unpriced: it is paid nothing and left out of the totals in the Load audit and in Dairy Analytics', plugged: noPrice ? `${text(contract.name)} has no CME price on a pricing option that takes a share of tons` : load.contractId ? `Contract ${text(load.contractId)} was not found for this grower` : 'No contract is picked on this load', result: r.netPayout, shown: 'UNPRICED', expected: 0, tolerance: 0.005, note: noPrice ? 'The saved load is not changed or unfinalized. It stays UNPRICED until the contract has a CME price.' : '' })
     const unpricedStatement = M.hmcCommodityStatement({ loads: [load], contracts: input.contracts, growers: input.growers, settings: input.settings, asOf: input.asOf })
-    add({ id: 'dairy', group: 'Dairy Analytics', title: 'Grower dollars in Dairy Analytics', formula: 'Dairy Analytics leaves a load with no contract unpriced', plugged: 'No pricing option to pay', result: unpricedStatement.grower.total, shown: usd(unpricedStatement.grower.total), expected: 0, tolerance: 0.005 })
+    add({ id: 'dairy', group: 'Dairy Analytics', title: 'Grower dollars in Dairy Analytics', formula: noPrice ? 'Dairy Analytics leaves a load on a contract with no CME price unpriced' : 'Dairy Analytics leaves a load with no contract unpriced', plugged: 'No pricing option to pay', result: unpricedStatement.grower.total, shown: usd(unpricedStatement.grower.total), expected: 0, tolerance: 0.005 })
     return steps
   }
   const dairyBand = M.hmcBandPayout(r.moistureForPremium, input.settings?.moistureBands)
