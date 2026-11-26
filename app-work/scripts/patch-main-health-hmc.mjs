@@ -20,8 +20,9 @@ let main = fs.readFileSync(mainPath, 'utf8')
 
 const changes = []
 
-function once(label, text, from, to, file) {
-  if (text.includes(to)) {
+// `done` is text that shows the change is in even after a later patch script rewrote it.
+function once(label, text, from, to, file, done) {
+  if (text.includes(to) || (done && text.includes(done))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -53,6 +54,7 @@ main = once(
   'children:`Contract $/bu`}),(0,X.jsx)(`div`,{className:`value`,children:q(ee)})',
   'children:`Contract $/bu`}),(0,X.jsx)(`div`,{className:`value`,children:q(B?.tranches?.length?G.blendedPricePerBu:ee)})',
   mainName,
+  ':q(B?.tranches?.length?G.blendedPricePerBu:ee)})',
 )
 
 main = once(
@@ -61,6 +63,7 @@ main = once(
   'function VS(e){let t={};return e.forEach((e,n)=>{let r=RS(e).toLowerCase();r&&(/ticket|ticket\\s*#|ticket\\s*no|ticket\\s*number/.test(r)?t.ticket=n:/commodity|product|crop|material|item|description/.test(r)?t.commodity=n:/^tons$|net\\s*tons|delivered\\s*tons|tonnage/.test(r)?t.tons=n:/net\\s*(wt|weight|lbs|pounds)|netlbs/.test(r)?t.netLbs=n:/gross/.test(r)&&/lb|pound|wt|weight/.test(r)?t.grossLbs=n:/tare/.test(r)?t.tareLbs=n:/^date$|ticket\\s*date|weigh\\s*date/.test(r)&&(t.date=n))}),t}',
   'function VS(e){let t={};return e.forEach((e,n)=>{let r=RS(e).toLowerCase();r&&(/ticket|ticket\\s*#|ticket\\s*no|ticket\\s*number/.test(r)?t.ticket=n:/commodity|product|crop|material|item|description/.test(r)?t.commodity=n:/^tons$|net\\s*tons|delivered\\s*tons|tonnage/.test(r)?t.tons=n:/^net$|net\\s*(wt|weight|lbs|pounds)|netlbs/.test(r)?t.netLbs=n:/^gross$/.test(r)||/gross/.test(r)&&/lb|pound|wt|weight/.test(r)?t.grossLbs=n:/tare/.test(r)?t.tareLbs=n:/^qty$|^quantity$/.test(r)?t.quantity=n:/^unit$|^units$/.test(r)?t.units=n:/^date$|ticket\\s*date|weigh\\s*date/.test(r)&&(t.date=n))}),t}',
   mainName,
+  '/^qty$|^quantity$/.test(r)?t.quantity=n:/^unit$|^units$/.test(r)',
 )
 
 main = once(

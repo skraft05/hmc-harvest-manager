@@ -41,8 +41,9 @@ if (!chunk.includes('function hmcRulePadDock') || !chunk.includes('blendedPriceP
 
 const changes = []
 
-function once(label, text, from, to, file) {
-  if (text.includes(to)) {
+// `done` is text that shows the change is in even after a later patch script rewrote it.
+function once(label, text, from, to, file, done) {
+  if (text.includes(to) || (done && text.includes(done))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -51,11 +52,11 @@ function once(label, text, from, to, file) {
   changes.push(`patched: ${label}`)
   return text.replace(from, () => to)
 }
-const inChunk = (label, from, to) => {
-  chunk = once(label, chunk, from, to, chunkName)
+const inChunk = (label, from, to, done) => {
+  chunk = once(label, chunk, from, to, chunkName, done)
 }
-const inMain = (label, from, to) => {
-  main = once(label, main, from, to, mainName)
+const inMain = (label, from, to, done) => {
+  main = once(label, main, from, to, mainName, done)
 }
 
 function share(name, alias) {
@@ -122,16 +123,19 @@ inChunk(
   'campaign totals add the fees',
   'e.net+=i.netPayout,e.gross+=i.grossPayout,e},{del:0,corrT:0,corrB:0,prem:0,cca:0,net:0,gross:0});',
   'e.net+=i.netPayout,e.gross+=i.grossPayout,e.fee+=hmcLoadFee(n,__f),e},{del:0,corrT:0,corrB:0,prem:0,cca:0,net:0,gross:0,fee:0});',
+  'e.net+=i.netPayout,e.gross+=i.grossPayout,e.fee+=hmcLoadFee(n,__f),e},{del:0,corrT:0,corrB:0,prem:0,cca:0,net:0,gross:0,fee:0})',
 )
 inChunk(
   'campaign totals header',
   '          <th>Net payout</th>\n        </tr>',
   '          <th>Net payout</th>\n          <th>Pad dock / pull-out</th>\n          <th>Net after fees</th>\n        </tr>',
+  '          <th>Net payout</th>\n          <th>Pad dock / pull-out</th>\n          <th>Net after fees</th>',
 )
 inChunk(
   'campaign totals cells',
   '          <td class="n">${M(me(a.net))}</td>\n        </tr>',
   '          <td class="n">${M(me(a.net))}</td>\n          <td class="n">${M(0-a.fee)}</td>\n          <td class="n">${M(me(a.net-a.fee))}</td>\n        </tr>',
+  '          <td class="n">${M(me(a.net))}</td>\n          <td class="n">${M(0-a.fee)}</td>\n          <td class="n">${M(me(a.net-a.fee))}</td>',
 )
 inChunk(
   'progress extras pass the fee settings to campaign totals',
@@ -160,11 +164,13 @@ inChunk(
   'settlement sheet option payments are after fees and add up to the net',
   've=``;if(!d.length||d.length===1){',
   've=``,__nf=me(v.net-v.fee),__pr=d.map(t=>me((v.opt[`${t.contract.id}:${t.contract.tranches.indexOf(t.tranche)}`]||0)-(t.tranche.percentOfTons||0)*(v.feeBy[t.contract.id]||0)));__pr.length>1&&(__pr[__pr.length-1]=me(__nf-__pr.slice(0,-1).reduce((a,b)=>a+b,0)));if(!d.length||d.length===1){',
+  've=``,__nf=me(v.net-v.fee),__',
 )
 inChunk(
   'settlement sheet single option pays the net after fees',
   '${P(M(me(se)),{border:`br bb`,className:`val`})}',
   '${P(M(__nf),{border:`br bb`,className:`val`})}',
+  '__nf),{border:',
 )
 inChunk(
   'settlement sheet option rows use the rounded, reconciled payments',
@@ -175,6 +181,7 @@ inChunk(
   'settlement sheet payout totals show the fees and the net after fees',
   '${E(`Total Moisture Premium`,M(v.prem),`Grower Payout with CCA Deduct/ bushel weight (lbs/bu)`,M(se),`bot`)}',
   '${E(`Total Moisture Premium`,M(v.prem),`Grower Payout with CCA Deduct/ bushel weight (lbs/bu)`,M(se),`mid`)}\n      ${E(`Pad Dock and Pull-out Fees`,M(0-v.fee),`Grower Payout after Pad Dock and Pull-out`,M(__nf),`bot`)}',
+  '${E(`Total Moisture Premium`,M(v.prem),`Grower Payout with CCA Deduct/ bushel weight (lbs/bu)`,M(se),`mid`)}\n      ${E(`Pad Dock and Pull-out Fees`,M(0-v.fee),`',
 )
 inChunk(
   'settlement sheet passes the fee settings to the campaign totals',

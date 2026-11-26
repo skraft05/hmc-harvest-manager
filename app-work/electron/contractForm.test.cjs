@@ -343,6 +343,37 @@ test('HMC scale import handles plain Net/Gross and Quantity+Units headers withou
   assert.deepEqual(emptyRes.warnings, [])
 })
 
+test('HMC scale import finds the ticket column by name, whatever the column order', async () => {
+  const XLSX = require('xlsx')
+  const main = loadMainBundle()
+  const slice = main.slice(main.indexOf('function RS('), main.indexOf('function US('))
+  const { VS, HS } = new Function('_S', 'LS', `${slice}; return { VS, HS };`)(XLSX.read, XLSX.utils)
+
+  assert.equal(VS(['Ticket Time', 'Ticket Number', 'Product', 'Net']).ticket, 1)
+  assert.equal(VS(['Ticket Number', 'Ticket Time', 'Product', 'Net']).ticket, 0)
+  assert.deepEqual(VS(['Ticket Number', 'Ticket Date', 'Product', 'Net']), { ticket: 0, date: 1, commodity: 2, netLbs: 3 })
+  assert.equal(VS(['Ticket', 'Ticket #', 'Product']).ticket, 1)
+  assert.equal(VS(['Ticket No.', 'Ticket', 'Product']).ticket, 0)
+
+  const rows = [
+    { 'Ticket Time': 46290.4, 'Ticket Number': '33066', 'Ticket Date': '2026-10-01', Product: 'HMC', Net: 55000, Quantity: 27.5, Units: 'TON' },
+    { 'Ticket Time': 46290.5, 'Ticket Number': '33067', 'Ticket Date': '2026-10-01', Product: 'High Moisture Corn', Net: 53900, Quantity: 26.95, Units: 'TON' },
+  ]
+  for (const columns of [
+    ['Ticket Time', 'Ticket Number', 'Product', 'Net', 'Quantity', 'Units'],
+    ['Ticket Number', 'Ticket Time', 'Product', 'Net', 'Quantity', 'Units'],
+    ['Units', 'Quantity', 'Net', 'Product', 'Ticket Number', 'Ticket Time'],
+    ['Ticket Number', 'Ticket Date', 'Product', 'Net', 'Units'],
+  ]) {
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([columns, ...rows.map((row) => columns.map((column) => row[column]))]), 'Scale')
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
+    const res = await HS({ arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) })
+    assert.deepEqual(res.hmcRows.map((row) => row.ticketNumber), ['33066', '33067'], columns.join(', '))
+    assert.deepEqual(res.hmcRows.map((row) => row.deliveredTons), [27.5, 26.95], columns.join(', '))
+  }
+})
+
 test('HMC Harvest and Growers UI fixes are active in main bundle', () => {
   const main = loadMainBundle()
   assert.match(main, /accept:`\.docx,\.pdf,.*application\/pdf/)

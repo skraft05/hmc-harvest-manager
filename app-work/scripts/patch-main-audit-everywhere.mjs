@@ -38,8 +38,9 @@ if (!chunk.includes('function hmcRuleBlend') || !chunk.includes('function hmcRul
 
 const changes = []
 
-function once(label, text, from, to, file) {
-  if (text.includes(to)) {
+// `done` is text that shows the change is in even after a later patch script rewrote it.
+function once(label, text, from, to, file, done) {
+  if (text.includes(to) || (done && text.includes(done))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -48,11 +49,11 @@ function once(label, text, from, to, file) {
   changes.push(`patched: ${label}`)
   return text.replace(from, () => to)
 }
-const inChunk = (label, from, to) => {
-  chunk = once(label, chunk, from, to, chunkName)
+const inChunk = (label, from, to, done) => {
+  chunk = once(label, chunk, from, to, chunkName, done)
 }
-const inMain = (label, from, to) => {
-  main = once(label, main, from, to, mainName)
+const inMain = (label, from, to, done) => {
+  main = once(label, main, from, to, mainName, done)
 }
 
 const UNPRICED_ZERO =
@@ -75,11 +76,13 @@ inChunk(
   'load sheet header shows the blended price, rows are priced on their own contract',
   'function Zt(e,t,n,r=zt){let i=t?.tranches[0]?xe(t.tranches[0]):0,a=n.map(e=>{let n=Kt(e,t,i),r=w(e.foreignMaterial);return`<tr>',
   'function Zt(e,t,n,r=zt){let i=hmcRuleBlend(t?.tranches,0,0,0,0).price,a=n.map(e=>{let n=Kt(e,t&&e.contractId===t.id?t:null),r=w(e.foreignMaterial);return`<tr>',
+  '){let i=hmcRuleBlend(t?.tranches,0,0,0,0).price,a=n.map(e=>{let n=Kt(e,t&&e.contractId===t.id?t:null),r=w(e.foreignMaterial);return`<tr>',
 )
 inChunk(
   'load sheet header says UNPRICED when there is no contract',
   'Contract $/bu: ${T(i)}</th>',
   'Contract $/bu: ${t?T(i):`UNPRICED`}</th>',
+  '?T(i):`UNPRICED`}</th>',
 )
 inChunk(
   'load sheet row: each load shows its own blended price and UNPRICED when it has no contract',
@@ -106,6 +109,7 @@ inChunk(
   'settlement sheet prices each load on its own contract',
   'u=t[0],d=t.flatMap((e,t)=>e.tranches.map(n=>({contract:e,contractIndex:t+1,tranche:n,price:xe(n)}))),f=d[0]?.price??0,',
   'u=t[0],__cm=new Map(t.map(e=>[e.id,e])),__kc=e=>__cm.get(e.contractId)??null,d=t.flatMap((e,t)=>e.tranches.map(n=>({contract:e,contractIndex:t+1,tranche:n,price:xe(n)}))),f=d[0]?.price??0,',
+  ',__cm=new Map(t.map(e=>[e.id,e])),__kc=e=>__cm.get(e.contractId)??null,d=t.flatMap((e,t)=>e.tranches.map(n=>({contract:e,contractIndex:t+1,tranche:n,price:xe(n)',
 )
 inChunk(
   'settlement sheet over-contract cut uses the load contract',
@@ -116,21 +120,25 @@ inChunk(
   'settlement sheet totals use the load contract and keep each option payout',
   'let n=Kt(t,u,f),r=w(t.foreignMaterial);return e.del+=t.deliveredTons,',
   'let n=Kt(t,__kc(t)),r=w(t.foreignMaterial);for(let __i=0;__i<(n.tranchePayouts||[]).length;__i++){let __k=`${t.contractId}:${__i}`;e.opt[__k]=(e.opt[__k]||0)+n.tranchePayouts[__i].share*n.tranchePayouts[__i].net}return e.del+=t.deliveredTons,',
+  ';for(let __i=0;__i<(n.tranchePayouts||[]).length;__i++){let __k=`${t.contractId}:${__i}`;e.opt[__k]=(e.opt[__k]||0)+n.tranchePayouts[__i].share*n.tranchePayouts',
 )
 inChunk(
   'settlement sheet totals carry the per-option payout',
   '{del:0,corrT:0,corrB:0,prem:0,cca:0,gross:0,net:0,mSum:0,bwSum:0,tbw:0,fmSum:0,adjSum:0,fmFail:0,delBu:0}',
   '{del:0,corrT:0,corrB:0,prem:0,cca:0,gross:0,net:0,mSum:0,bwSum:0,tbw:0,fmSum:0,adjSum:0,fmFail:0,delBu:0,opt:{}}',
+  '{del:0,corrT:0,corrB:0,prem:0,cca:0,gross:0,net:0,mSum:0,bwSum:0,tbw:0,fmSum:0,adjSum:0,fmFail:0,delBu:0,opt:{}',
 )
 inChunk(
   'settlement sheet single option pays the whole net',
   '${P(M(me(se*n)),{border:`br bb`,className:`val`})}',
   '${P(M(me(se)),{border:`br bb`,className:`val`})}',
+  '__nf),{border:',
 )
 inChunk(
   'settlement sheet shows what each option actually pays',
   'let r=t.tranche.percentOfTons||0,i=me(se*r),a=`Contract ${t.contractIndex}`',
   'let r=t.tranche.percentOfTons||0,i=me(v.opt[`${t.contract.id}:${t.contract.tranches.indexOf(t.tranche)}`]||0),a=`Contract ${t.contractIndex}`',
+  'let r=t.tranche.percentOfTons||0,i=__pr[n]',
 )
 
 /* ---------------------------------- grower portal feed ---------------------------------- */
@@ -172,6 +180,7 @@ inMain(
   'Settlements totals: weight the price by priced bushels only and count unpriced loads',
   'let n=P(t),r=N(t.contractId);return e.deliveredTons+=t.deliveredTons,e.correctedTons+=n.correctedTons,e.correctedBushels+=n.correctedBushels,e.premium+=n.premiumPerLoad,e.cca+=n.coloradoCornAssessment,e.gross+=n.grossPayout,e.net+=n.netPayout,e.moistureSum+=n.moisture,e.priceWeight+=r*n.correctedBushels,e},{deliveredTons:0,correctedTons:0,correctedBushels:0,premium:0,cca:0,gross:0,net:0,moistureSum:0,priceWeight:0})',
   'let n=P(t);return e.deliveredTons+=t.deliveredTons,e.correctedTons+=n.correctedTons,e.correctedBushels+=n.correctedBushels,e.premium+=n.premiumPerLoad,e.cca+=n.coloradoCornAssessment,e.gross+=n.grossPayout,e.net+=n.netPayout,e.moistureSum+=n.moisture,e.priceWeight+=n.unpriced?0:n.blendedPricePerBu*n.correctedBushels,e.pricedBushels+=n.unpriced?0:n.correctedBushels,e.unpriced+=n.unpriced?1:0,e},{deliveredTons:0,correctedTons:0,correctedBushels:0,premium:0,cca:0,gross:0,net:0,moistureSum:0,priceWeight:0,pricedBushels:0,unpriced:0})',
+  'let n=P(t);return e.deliveredTons+=t.deliveredTons,e.correctedTons+=n.correctedTons,e.correctedBushels+=n.correctedBushels,e.premium+=n.premiumPerLoad,e.cca+=n.',
 )
 inMain(
   'Settlements average price is the blended price of the priced loads',
@@ -182,6 +191,7 @@ inMain(
   'Settlements header says how many loads are unpriced',
   ' tons) not in this payout`:``]})',
   ' tons) not in this payout`:``,V.unpriced?` · ${V.unpriced} unpriced load${V.unpriced===1?``:`s`} (no contract) not in the dollars`:``]})',
+  ' tons) not in this payout`:``,V.unpriced?` · ${V.unpriced} unpriced load${V.unpriced===1?``:`s`} (no contract',
 )
 
 /* -------------- main: printed load sheets, one sheet per contract plus unpriced -------------- */
@@ -190,11 +200,13 @@ inMain(
   'Settlements load sheet: one sheet per contract plus one for loads with no contract',
   'ie=(0,J.useMemo)(()=>O?i(O,j,A,h):``,[O,j,A,h])',
   'ie=(0,J.useMemo)(()=>O?k.filter(c=>A.some(l=>l.contractId===c.id)).map(c=>i(O,c,A.filter(l=>l.contractId===c.id),h)).join(``)+((u=>u.length?i(O,null,u,h):``)(A.filter(l=>!k.some(c=>c.id===l.contractId)))):``,[O,k,A,h])',
+  'ie=(0,J.useMemo)(()=>O?__hrSheets(O,k,A,h,__fe)',
 )
 inMain(
   'All grower load sheets: one sheet per contract plus one for loads with no contract',
   'return a.length?i(e,r[0],a,h):``}).join(``)',
   'return a.length?r.filter(c=>a.some(l=>l.contractId===c.id)).map(c=>i(e,c,a.filter(l=>l.contractId===c.id),h)).join(``)+((u=>u.length?i(e,null,u,h):``)(a.filter(l=>!r.some(c=>c.id===l.contractId)))):``}).join(``)',
+  ')):``}).join(``)',
 )
 
 /* ------------------------------- main: portal feed fee settings ------------------------------- */

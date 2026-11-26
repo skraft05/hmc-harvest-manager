@@ -8,10 +8,10 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
-    "lint": "oxlint",
+    "build": "node scripts/build-cass.mjs && node scripts/build-season.mjs",
+    "lint": "oxlint src/ electron/",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "node --test electron/*.test.cjs",
     "electron:dev": "npm run build && electron .",
     "desktop:pack": "node scripts/pack-desktop.mjs",
     "python:ensure": "node scripts/ensure-embedded-python.mjs",

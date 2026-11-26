@@ -832,10 +832,10 @@ export function HaulersScreen() {
 export function ScaleImportScreen({ Hmc }) {
   return (
     <Fragment>
-      <div className="page cass-page" style={{ paddingBottom: 0 }}>
+      {Hmc ? <Hmc /> : null}
+      <div className="page cass-page" style={{ paddingTop: 0 }}>
         <ProfileFlags />
       </div>
-      {Hmc ? <Hmc /> : null}
     </Fragment>
   )
 }

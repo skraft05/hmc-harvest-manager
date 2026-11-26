@@ -4,7 +4,8 @@ import { M } from './store.js'
 
 export function fmtMoney(value) {
   if (value == null || !Number.isFinite(Number(value))) return '—'
-  return Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+  const n = Number(value)
+  return (Math.abs(n) < 0.005 ? 0 : n).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
 }
 
 export function fmtTons(value, digits = 2) {

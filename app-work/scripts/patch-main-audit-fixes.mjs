@@ -36,8 +36,9 @@ let chunk = fs.readFileSync(chunkPath, 'utf8')
 
 const changes = []
 
-function once(label, text, from, to, file) {
-  if (text.includes(to)) {
+// `done` is text that shows the change is in even after a later patch script rewrote it.
+function once(label, text, from, to, file, done) {
+  if (text.includes(to) || (done && text.includes(done))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -139,6 +140,7 @@ const edits = [
     'Load audit splits each load across pricing options and charges fees the shared way',
     'contractPricePerBu:o||void 0,moistureBands:a}),l=Jr(n),u=Yr(n);return{load:n,growerName:r?.name??`Unknown grower`,contractName:i?.name??`—`,fieldLabel:qr(n,t),price:o,result:c,padOn:l,pullOn:u,padFee:l?Mt(s.padDockPerLoad):0,pullFee:u?Nt(s.pullOutPerLoad):0}',
     'contractPricePerBu:o||void 0,tranches:i?.tranches,moistureBands:a}),l=Jr(n),u=Yr(n);return{load:n,growerName:r?.name??`Unknown grower`,contractName:i?.name??`—`,fieldLabel:qr(n,t),price:c.blendedPricePerBu,result:c,padOn:l,pullOn:u,padFee:l?__hrPad(n,s):0,pullFee:u?__hrPull(n,s):0}',
+    ',fieldLabel:qr(n,t),price:c.blendedPricePerBu,result:c,padOn:l,pullOn:u,padFee:l?__hrPad(n,s):0,pullFee:u?__hrPull(n,s):0}',
   ],
   ['Load audit refreshes on the per-ton rate', 'a,s.padDockPerLoad,s.pullOutPerLoad]', 'a,s.padDockPerLoad,s.padDockRatePerTon,s.pullOutPerLoad]'],
   [
@@ -152,6 +154,7 @@ const edits = [
     'Load audit contract price column',
     '(0,X.jsx)(`td`,{children:q(e.price)})',
     '(0,X.jsx)(`td`,{title:e.result.tranchePayouts?.length>1?e.result.tranchePayouts.map(t=>`${Math.round(t.share*100)}% × ${q(t.price)}`).join(` + `):void 0,children:q(e.price)})',
+    '(0,X.jsx)(`td`,{title:e.result.tranchePayouts?.length>1?e.result.tranchePayouts.map(t=>`${Math.round(t.share*100)}% × ${q(t.price)}`).join(` + `):void 0,childre',
   ],
   ['Load audit CSV foreign material', 'r=t.load.foreignMaterial>1?t.load.foreignMaterial:t.load.foreignMaterial*100', 'r=Number(t.load.foreignMaterial)||0'],
   ['Load editor fee rates', 'c={padDockPerLoad:Number(s?.padDockPerLoad)||Number(s?.padDockPerTon)||0,pullOutPerLoad:Number(s?.pullOutPerLoad)||0}', 'c={padDockPerLoad:Number(s?.padDockPerLoad)||Number(s?.padDockPerTon)||0,padDockRatePerTon:Number(s?.padDockRatePerTon)||0,pullOutPerLoad:Number(s?.pullOutPerLoad)||0}'],
@@ -168,7 +171,7 @@ const edits = [
     'Moisture is a percent as typed (`,h.testedMoisture||`—`,h.testedMoisture?`%`:``,`).`',
   ],
   ['HMC entry preview splits options', 'contractPricePerBu:ee||void 0,moistureBands:o})},[y,B,ee,ne,o])', 'contractPricePerBu:ee||void 0,tranches:B?.tranches,moistureBands:o})},[y,B,ee,ne,o])'],
-  ['HMC entry table splits options', 'contractPricePerBu:r||void 0,moistureBands:o}),a=[e.truckingCompanyName', 'contractPricePerBu:r||void 0,tranches:n?.tranches,moistureBands:o}),a=[e.truckingCompanyName'],
+  ['HMC entry table splits options', 'contractPricePerBu:r||void 0,moistureBands:o}),a=[e.truckingCompanyName', 'contractPricePerBu:r||void 0,tranches:n?.tranches,moistureBands:o}),a=[e.truckingCompanyName', 'contractPricePerBu:r||void 0,tranches:n?.tranches,moistureBands:o}),'],
   [
     'Scale tons recompute saved fees',
     'padDockFee:n?Mt(i.padDockPerLoad):0,pullOutFee:o?Nt(i.pullOutPerLoad):0',
@@ -201,7 +204,7 @@ const edits = [
   ],
 ]
 
-for (const [label, from, to] of edits) main = once(label, main, from, to, mainName)
+for (const [label, from, to, done] of edits) main = once(label, main, from, to, mainName, done)
 
 fs.writeFileSync(chunkPath, chunk)
 fs.writeFileSync(mainPath, main)
