@@ -120,7 +120,7 @@ function CommoditySettlements({ commodity }) {
                 <button key={p.id || 'none'} type="button" className={`list-item${current && p.id === current.id ? ' is-active' : ''}`} onClick={() => setSelected(p.id)}>
                   <div className="list-title">{p.id ? p.party?.name || p.id : unassignedLabel}</div>
                   <div className="list-meta">
-                    {p.s.totals.loads} loads
+                    {p.s.totals.loads} load{p.s.totals.loads === 1 ? '' : 's'}
                     {kind === 'trucking' && p.s.trucks ? ` · ${p.s.trucks.filter((truck) => truck.key).length} trucks` : ''}
                     {kind === 'truck' && p.party?.contactName ? ` · ${p.party.contactName}` : ''} · {fmtTons(p.s.totals.payTons)} pay tons · {fmtMoney(p.s.net)}
                   </div>
@@ -403,14 +403,18 @@ export function SettlementsScreen({ Hmc }) {
       <CommodityBar note="The payout calendar lists every grower, the contract payout dates, a landowner split when the contract asks for separate checks, and the lien holder on the grower’s check.">
         <CommodityPicker value={commodity} onChange={setCommodity} label="Settlements for commodity" />
       </CommodityBar>
-      <PayoutCalendar commodity={commodity} />
-      <PackerSettlements commodity={commodity} />
       {commodity === 'hmc' ? (
-        Hmc ? <Hmc /> : null
+        <Fragment>
+          {Hmc ? <Hmc /> : null}
+          <PayoutCalendar commodity={commodity} />
+          <PackerSettlements commodity={commodity} />
+        </Fragment>
       ) : (
         <Fragment>
           <Header kicker="Settlements" title={`Settlements — ${M.commodityLabel(commodity)}`} lead="Every matched load is paid from its lab-adjusted tons. Hauler sheets list each truck in its own section. Truck sheets do the same for one truck number. Held loads stay off the grower check only." />
           <CommoditySettlements commodity={commodity} />
+          <PayoutCalendar commodity={commodity} />
+          <PackerSettlements commodity={commodity} />
         </Fragment>
       )}
     </div>

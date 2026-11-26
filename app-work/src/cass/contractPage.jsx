@@ -108,7 +108,7 @@ function ExhibitSection({ commodity, contract, patch }) {
             const row = cuttings[cutting.id]
             const rule = Number(pricing?.cuttings?.[cutting.id]) || 0
             return (
-              <div key={cutting.id} className="field-grid cols-4" style={{ marginTop: 8 }}>
+              <div key={cutting.id} className="field-grid cols-3" style={{ marginTop: 8, alignItems: 'start' }}>
                 <label className="check-row">
                   <input type="checkbox" checked={row.on} onChange={(event) => setCutting(cutting.id, { on: event.target.checked })} />
                   {cutting.label}

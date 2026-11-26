@@ -71,7 +71,7 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
   const link = (line) => ({ kind: 'cass-load', commodity, ticket: line.ticketNumber })
 
   for (const [ticket, count] of duplicates(lines.map((line) => line.ticketNumber))) {
-    add(section, 'error', 'Duplicate ticket number', `Ticket ${ticket} is on ${count} ${label} loads. Each scale ticket should be entered once.`, { link: { kind: 'cass-load', commodity, ticket } })
+    add(section, 'error', 'Duplicate ticket number', `Ticket ${ticket} is on ${count} ${label} load${count === 1 ? '' : 's'}. Each scale ticket should be entered once.`, { link: { kind: 'cass-load', commodity, ticket } })
   }
   const usesMiles = num(program.trucking?.perMile) > 0 || num(pricing.extraMileDeductPerTon) > 0 || ['mile'].includes(program.fuelSurcharge?.basis)
 

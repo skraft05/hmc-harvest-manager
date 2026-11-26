@@ -175,7 +175,10 @@ function SilagePgcil({ commodity }) {
   const cass = useCass()
   const [program, edit] = useProgramEditor(commodity)
   const { lines } = useHarvestLines(commodity)
-  const privatePacker = M.normalizePricing(commodity, cass.pricing[commodity]).privatePacker
+  const pricing = M.normalizePricing(commodity, cass.pricing[commodity])
+  const privatePacker = pricing.privatePacker
+  const defaultChopper = pricing.defaultChopperId ? (cass.choppers || []).find((c) => c.id === pricing.defaultChopperId) : null
+  const activeChopping = (defaultChopper ? M.describeChopperRates(program, defaultChopper, commodity).chopping : null) || program.chopping
   const setScreen = D.useStore((st) => st.setScreen)
   const live = F.normalizeProgram(program)
   if (live.labourDetail.useActualCampaign) live.campaign = { ...live.campaign, ...F.campaignFromLines(lines) }
@@ -229,8 +232,9 @@ function SilagePgcil({ commodity }) {
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Chopping and trucking</h2>
         <p className="muted">
-          Set on Pricing Rules for {M.commodityLabel(commodity)}. Chopping is {fmtMoney(program.chopping.rate)} per{' '}
-          {program.chopping.basis === 'acre' ? 'acre' : program.chopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'}.
+          Set on Pricing Rules for {M.commodityLabel(commodity)}. Chopping is {fmtMoney(activeChopping.rate)} per{' '}
+          {activeChopping.basis === 'acre' ? 'acre' : activeChopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'}
+          {defaultChopper ? ` (${defaultChopper.name || 'default chopper'})` : ''}.
           {commodity === 'alfalfa_silage'
             ? ` Swathing is ${fmtMoney(program.swathing.rate)} and merging is ${fmtMoney(program.merging.rate)}, on the same kind of basis.`
             : ''}{' '}
@@ -426,8 +430,31 @@ function SilagePricing({ commodity }) {
           <Num label="Harvest stop over moisture %" step="0.1" value={pricing.maxMoisturePct} onChange={(v) => setPricing('maxMoisturePct', v)} />
         </div>
         <div className="field-grid cols-4" style={{ marginTop: 12 }}>
-          <Num label="Mileage deduct starts after (miles)" step="1" value={pricing.includedMiles} onChange={(v) => setPricing('includedMiles', v)} hint="Small grains contract: 80 miles from the KFD yard. The deduct applies only to a field more than this far from the home location (CASS, Fields)." />
-          <Num label="Mileage deduct $ / wet ton / mile" value={pricing.extraMileDeductPerTon} onChange={(v) => setPricing('extraMileDeductPerTon', v)} hint="Small grains contract: $0.15. Leave 0 for none." />
+          <Num
+            label="Mileage deduct starts after (miles)"
+            step="1"
+            value={pricing.includedMiles}
+            onChange={(v) => setPricing('includedMiles', v)}
+            hint={
+              commodity === 'corn_silage'
+                ? 'Corn silage contract: 80 miles from the KFD yard. The deduct applies only to a field more than this far from the home location (CASS, Fields).'
+                : commodity === 'small_grains_silage'
+                  ? 'Small grains contract: 80 miles from the KFD yard. The deduct applies only to a field more than this far from the home location (CASS, Fields).'
+                  : 'Distance allowance before mileage deduction applies (only to a field farther than this from the home location in CASS, Fields).'
+            }
+          />
+          <Num
+            label="Mileage deduct $ / wet ton / mile"
+            value={pricing.extraMileDeductPerTon}
+            onChange={(v) => setPricing('extraMileDeductPerTon', v)}
+            hint={
+              commodity === 'corn_silage'
+                ? 'Corn silage contract: $0.15. Leave 0 for none.'
+                : commodity === 'small_grains_silage'
+                  ? 'Small grains contract: $0.15. Leave 0 for none.'
+                  : 'Per-mile deduct above included miles. Leave 0 for none.'
+            }
+          />
           {commodity === 'corn_silage' ? (
             <Num label="Information premium $ / pay ton" step="0.01" value={pricing.infoPremiumPerPayTon} onChange={(v) => setPricing('infoPremiumPerPayTon', v)} hint="Added to the price when the contract has the Information Premium add-on. The contract form says $0.50." />
           ) : null}

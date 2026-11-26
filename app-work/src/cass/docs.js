@@ -31,8 +31,9 @@ function dateText(iso) {
 
 function cell(html, opts = {}) {
   const span = opts.colspan ? ` colspan="${opts.colspan}"` : ''
+  const style = opts.style ? ` style="${opts.style}"` : ''
   const cls = ['xl', opts.className || '', opts.border || ''].filter(Boolean).join(' ')
-  return `<td class="${cls}"${span}>${html}</td>`
+  return `<td class="${cls}"${span}${style}>${html}</td>`
 }
 
 const gap = '<tr class="r-gap"><td colspan="7"></td></tr>'
@@ -298,7 +299,8 @@ function boardMoney(value) {
 function boardCell(text, opts = {}) {
   const weight = opts.strong ? 'font-weight:700;' : ''
   const align = opts.left ? 'text-align:left;' : 'text-align:right;font-variant-numeric:tabular-nums;'
-  return `<td style="border:1px solid #222;padding:3px 4px;${align}${weight}">${opts.raw ? text : esc(text)}</td>`
+  const wrap = opts.head ? 'white-space:normal;' : 'white-space:nowrap;'
+  return `<td style="border:1px solid #222;padding:2px 3px;${align}${weight}${wrap}">${opts.raw ? text : esc(text)}</td>`
 }
 
 /**
@@ -373,8 +375,8 @@ export function commodityStatementBoard(opts) {
       </tr>
       <tr>${cell(esc(total.carryNote || 'Totalized at the bottom'), { colspan: 7, className: 'party left' })}</tr>
     </table>
-    <table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:8pt">
-      <thead><tr>${heads.map((head) => boardCell(head, { strong: true, left: head === 'Commodity' })).join('')}</tr></thead>
+    <table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:6.8pt;line-height:1.15">
+      <thead><tr>${heads.map((head) => boardCell(head, { strong: true, left: head === 'Commodity', head: true })).join('')}</tr></thead>
       <tbody>
         ${rows.map((row) => line(row.statement, M.commodityLabel(row.commodity))).join('')}
         ${line(total, 'Total', true)}
@@ -612,7 +614,16 @@ export function packerSettlementSheet({ commodity, bill, party, company, tonLabe
       ${pair('Operator pay', usd(bill.pay), 'Mobilization fee', usd(bill.mobilization))}
       ${pair('Red diesel charged back', usd(-(bill.red || 0)), 'DEF charged back', usd(-(bill.def || 0)), 'bot')}
       ${gap}
-      ${pair('Fuel', fuelText, 'Net payment due', `<strong>${usd(bill.net)}</strong>`, 'both')}
+      <tr>
+        ${cell('Fuel', { border: 'bl bt bb', style: 'text-align:left;padding-left:6px;white-space:nowrap' })}
+        ${cell(esc(fuelText), { colspan: 6, border: 'br bt bb', style: 'text-align:left;padding-left:6px;white-space:normal' })}
+      </tr>
+      ${gap}
+      <tr>
+        ${cell('', { colspan: 4 })}
+        ${cell('Net payment due', { colspan: 2, border: 'bl bt bb' })}
+        ${cell(`<strong>${usd(bill.net)}</strong>`, { border: 'br bt bb', className: 'val' })}
+      </tr>
     </table>
     ${company?.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
   </div>`
