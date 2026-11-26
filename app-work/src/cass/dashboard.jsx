@@ -27,9 +27,7 @@ function rowSummary(row) {
 }
 
 function hmcBushels(load) {
-  const moisture = Number(load?.testedMoisture ?? load?.moisturePct)
-  const fraction = Number.isFinite(moisture) ? moisture / 100 : 0
-  return (Number(load?.deliveredTons) || 0) * (1 - (fraction - 0.155)) * 35.71
+  return M.hmcLoadBushels(load, D.calculateLoad)
 }
 
 function openGrower(growerId, commodity) {

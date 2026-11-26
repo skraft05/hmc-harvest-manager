@@ -58,6 +58,7 @@ function defaultPricing(commodity) {
     maxMoisturePct: rule.maxMoisturePct || 68,
     includedMiles: commodity === 'small_grains_silage' || commodity === 'corn_silage' ? 80 : 0,
     extraMileDeductPerTon: commodity === 'small_grains_silage' || commodity === 'corn_silage' ? 0.15 : 0,
+    infoPremiumPerPayTon: commodity === 'corn_silage' ? 0.5 : 0,
     defaultChopperId: '',
     defaultTruckingCompanyId: '',
     privatePacker: false,
@@ -75,6 +76,7 @@ function normalizePricing(commodity, input) {
     maxMoisturePct: num(src.maxMoisturePct) > 0 ? num(src.maxMoisturePct) : base.maxMoisturePct,
     includedMiles: src.includedMiles == null ? base.includedMiles : num(src.includedMiles),
     extraMileDeductPerTon: src.extraMileDeductPerTon == null ? base.extraMileDeductPerTon : num(src.extraMileDeductPerTon),
+    infoPremiumPerPayTon: src.infoPremiumPerPayTon == null ? base.infoPremiumPerPayTon : Math.max(0, num(src.infoPremiumPerPayTon)),
     defaultChopperId: String(src.defaultChopperId || ''),
     defaultTruckingCompanyId: String(src.defaultTruckingCompanyId || ''),
     privatePacker: src.privatePacker === true,
@@ -157,6 +159,22 @@ function homeMilesOf(field) {
   }
   if (field.homeMiles != null && Number.isFinite(Number(field.homeMiles))) return { miles: Number(field.homeMiles), source: 'route' }
   return { miles: null, source: 'unset' }
+}
+
+/**
+ * Corrected bushels for one high moisture corn load, from the same calculateLoad the Load
+ * audit and Dairy Analytics use. The Dashboard shows these; it keeps no bushel math of its own.
+ */
+function hmcLoadBushels(load, calculateLoad) {
+  if (!load || typeof calculateLoad !== 'function') return 0
+  const result = calculateLoad({
+    testedBushelWeight: load.testedBushelWeight,
+    testedMoisture: load.testedMoisture,
+    foreignMaterial: load.foreignMaterial,
+    deliveredTons: load.deliveredTons,
+    nightBefore: load.nightBefore,
+  })
+  return num(result && result.correctedBushels)
 }
 
 function nameTokens(value) {
@@ -440,7 +458,7 @@ function presentHarvestLines(ctx) {
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
     const rated = growerRate(contract, pricing, cutting)
     let price = rated.rate
-    const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? 0.5 : 0
+    const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
     price += infoPremium
     note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
     const growerGross = line.payTons != null && price > 0 ? money(line.payTons * price) : null
@@ -2256,6 +2274,7 @@ module.exports = {
   moistureStatus,
   mileageDeduct,
   homeMilesOf,
+  hmcLoadBushels,
   contractFor,
   bestGrower,
   proposeGrowers,

@@ -426,8 +426,11 @@ function SilagePricing({ commodity }) {
           <Num label="Harvest stop over moisture %" step="0.1" value={pricing.maxMoisturePct} onChange={(v) => setPricing('maxMoisturePct', v)} />
         </div>
         <div className="field-grid cols-4" style={{ marginTop: 12 }}>
-          <Num label="Mileage deduct starts after (miles)" step="1" value={pricing.includedMiles} onChange={(v) => setPricing('includedMiles', v)} hint="Small grains contract: 80 miles from the KFD yard." />
+          <Num label="Mileage deduct starts after (miles)" step="1" value={pricing.includedMiles} onChange={(v) => setPricing('includedMiles', v)} hint="Small grains contract: 80 miles from the KFD yard. The deduct applies only to a field more than this far from the home location (CASS, Fields)." />
           <Num label="Mileage deduct $ / wet ton / mile" value={pricing.extraMileDeductPerTon} onChange={(v) => setPricing('extraMileDeductPerTon', v)} hint="Small grains contract: $0.15. Leave 0 for none." />
+          {commodity === 'corn_silage' ? (
+            <Num label="Information premium $ / pay ton" step="0.01" value={pricing.infoPremiumPerPayTon} onChange={(v) => setPricing('infoPremiumPerPayTon', v)} hint="Added to the price when the contract has the Information Premium add-on. The contract form says $0.50." />
+          ) : null}
         </div>
         {commodity === 'alfalfa_silage' ? (
           <div className="field-grid cols-4" style={{ marginTop: 12 }}>

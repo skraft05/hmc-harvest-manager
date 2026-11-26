@@ -620,6 +620,54 @@ test('finding 4: the corn silage miles deduct applies only to fields more than 8
   assert.ok(!titles(noRate).includes('Home location not set'), 'nothing to flag when there is no deduct')
 })
 
+test('finding 5: the information premium is a setting, and the Dashboard uses the shared HMC bushel math', async () => {
+  const math = await hmcMath()
+  const fs = require('node:fs')
+  // the premium: default $0.50, so default results do not change
+  assert.equal(M.defaultPricing('corn_silage').infoPremiumPerPayTon, 0.5)
+  assert.equal(M.defaultPricing('small_grains_silage').infoPremiumPerPayTon, 0)
+  assert.equal(M.normalizePricing('corn_silage', {}).infoPremiumPerPayTon, 0.5)
+  assert.equal(M.normalizePricing('corn_silage', { growerPerPayTon: 40 }).infoPremiumPerPayTon, 0.5, 'saved pricing from before the setting existed reads $0.50')
+  assert.equal(M.normalizePricing('corn_silage', { infoPremiumPerPayTon: 0.75 }).infoPremiumPerPayTon, 0.75)
+  assert.equal(M.normalizePricing('corn_silage', { infoPremiumPerPayTon: 0 }).infoPremiumPerPayTon, 0, 'a typed $0 stays $0')
+  assert.equal(M.normalizePricing('corn_silage', { infoPremiumPerPayTon: -1 }).infoPremiumPerPayTon, 0)
+  const lines = (pricing) => M.presentHarvest(cleanCass({ pricing })).lines
+  const base = lines({})
+  assert.ok(base.every((line) => line.growerPrice === 40.5), 'default: $40 + $0.50')
+  assert.ok(lines({ infoPremiumPerPayTon: 0.5 }).every((line, index) => line.growerGross === base[index].growerGross))
+  assert.ok(lines({ infoPremiumPerPayTon: 0.75 }).every((line) => line.growerPrice === 40.75))
+  assert.ok(lines({ infoPremiumPerPayTon: 0 }).every((line) => line.growerPrice === 40))
+  const trace = T.traceCassLoad(cleanCass({ pricing: { infoPremiumPerPayTon: 0.75 } }), '5001')
+  const price = trace.steps.find((step) => step.id === 'price')
+  assert.match(price.formula, /\$0\.75 information premium/)
+  assert.equal(price.ok, true)
+  assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+  const withoutAddon = M.presentHarvest(cleanCass({ pricing: { infoPremiumPerPayTon: 0.75 }, contracts: [{ id: 'c1', growerId: 'g1', commodity: 'corn_silage', pricePerPayTon: 40, infoPremiumAddon: false, harvestYear: '2026', active: true }] })).lines
+  assert.ok(withoutAddon.every((line) => line.growerPrice === 40), 'no add-on on the contract, no premium')
+
+  // the Dashboard shows the Load audit's bushels
+  const loads = [
+    hmcLoad({ id: 'a', testedMoisture: 29.8, deliveredTons: 25.1 }),
+    hmcLoad({ id: 'b', testedMoisture: 1, deliveredTons: 10 }),
+    hmcLoad({ id: 'c', testedMoisture: 35, deliveredTons: 24.5, nightBefore: true }),
+    hmcLoad({ id: 'd', testedMoisture: 0.8, deliveredTons: 3 }),
+    hmcLoad({ id: 'e', testedMoisture: undefined, deliveredTons: 12 }),
+    hmcLoad({ id: 'f', testedMoisture: '', deliveredTons: 5 }),
+  ]
+  const settings = normalSettings(math)
+  for (const load of loads) {
+    const dashboard = M.hmcLoadBushels(load, math.calculateLoad)
+    const loadAudit = T.hmcLoadResult(load, { contracts: [SPLIT_CONTRACT()], settings, ...math }).result.correctedBushels
+    assert.ok(Math.abs(dashboard - loadAudit) < 1e-9, `${load.id}: ${dashboard} vs ${loadAudit}`)
+  }
+  const old = (load) => (Number(load.deliveredTons) || 0) * (1 - ((Number.isFinite(Number(load.testedMoisture ?? load.moisturePct)) ? Number(load.testedMoisture ?? load.moisturePct) / 100 : 0) - 0.155)) * 35.71
+  for (const load of loads) assert.ok(Math.abs(old(load) - M.hmcLoadBushels(load, math.calculateLoad)) < 1e-9, 'no change to the Dashboard numbers')
+  assert.equal(M.hmcLoadBushels(loads[0], undefined), 0)
+  const dashboardSource = fs.readFileSync(path.join(__dirname, '../src/cass/dashboard.jsx'), 'utf8')
+  assert.match(dashboardSource, /M\.hmcLoadBushels\(load, D\.calculateLoad\)/)
+  assert.ok(!dashboardSource.includes('35.71') && !dashboardSource.includes('0.155'), 'the Dashboard has no bushel math of its own')
+})
+
 test('rule 4: saved loads that now read differently are flagged, each with a one-click fix', async () => {
   const math = await hmcMath()
   const loads = [
