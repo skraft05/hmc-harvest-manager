@@ -13,9 +13,15 @@ function safeFileName(text) {
     String(text || 'season')
       .replace(/[^a-z0-9._ -]+/gi, '')
       .trim()
-      .replace(/\s+/g, '-')
+      .replace(/[\s-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
       .slice(0, 60) || 'season'
   )
+}
+
+function exportFileName(label, stamp) {
+  const baseName = safeFileName(label)
+  return baseName.endsWith(`-${stamp}`) ? `HMC-${baseName}.hmcseason.json` : `HMC-${baseName}-${stamp}.hmcseason.json`
 }
 
 function failure(error) {
@@ -67,7 +73,7 @@ function register({ app, ipcMain, dialog, getWindow }) {
       const win = getWindow()
       const options = {
         title: 'Save a copy of this season archive',
-        defaultPath: path.join(app.getPath('documents'), `HMC-${safeFileName(manifest.label)}-${stamp}.hmcseason.json`),
+        defaultPath: path.join(app.getPath('documents'), exportFileName(manifest.label, stamp)),
         filters: [{ name: 'HMC season archive', extensions: ['json'] }],
       }
       const { canceled, filePath } = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
@@ -124,4 +130,4 @@ function seasonMenu(getWindow) {
   }
 }
 
-module.exports = { register, seasonMenu }
+module.exports = { register, seasonMenu, safeFileName, exportFileName }
