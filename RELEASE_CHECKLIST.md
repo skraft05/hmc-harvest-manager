@@ -1,5 +1,22 @@
 # HMC Harvest Manager — Release checklist
 
+## Easiest way: one paste in Terminal (Mac)
+
+`scripts/release-mac.sh` does steps 1 to 3 below for you: it gets the latest `main`, runs `npm install`,
+builds the Apple Silicon app, zips it as `HMC-Harvest-Manager-X.Y.Z-mac.zip`, checks the version inside the
+built app, and publishes GitHub release `vX.Y.Z`. (Raise the version in `app-work/package.json` and the
+sidebar version first, and merge that to `main`.)
+
+Open **Terminal** and paste this one line, then press Return:
+
+```bash
+f=$(mktemp) && { gh api -H 'Accept: application/vnd.github.raw' 'repos/skraft05/hmc-harvest-manager/contents/scripts/release-mac.sh?ref=main' 2>/dev/null || curl -fsSL -H "Authorization: Bearer $(tr -d '[:space:]' < "$HOME/Library/Application Support/hmc-harvest-manager/github-token.txt")" -H 'Accept: application/vnd.github.raw' 'https://api.github.com/repos/skraft05/hmc-harvest-manager/contents/scripts/release-mac.sh?ref=main'; } > "$f" && bash "$f"
+```
+
+Add `--dry-run` (print the steps only) or `--no-publish` (build, do not publish) by changing the last part to
+`bash "$f" --dry-run`. If `gh` is missing or not logged in, the script builds the zip, then opens GitHub's new-release
+page and shows the zip in Finder with the exact tag and title to use. The manual steps below still work.
+
 Use this every time you ship a fix while the GitHub repo is **private**.
 
 ## Before you start
