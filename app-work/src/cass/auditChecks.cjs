@@ -135,6 +135,25 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
     mathFindings(add, section, trace, to)
   })
 
+  if (commodity === 'corn_silage' && num(pricing.extraMileDeductPerTon) > 0) {
+    const home = ctx.homeLocation || {}
+    const homeSet = home.lat != null && home.lng != null && Number.isFinite(Number(home.lat)) && Number.isFinite(Number(home.lng))
+    steps += 1
+    if (!homeSet) {
+      add(section, 'warn', 'Home location not set', `The extra-mile deduct applies only to fields more than ${fixed(pricing.includedMiles, 0)} miles from the company's home location, but no home location is set (CASS, Fields). Until it is set, the deduct is figured on delivery miles alone.`, { link: { kind: 'screen', screen: 'cass' } })
+    }
+    const missing = new Map()
+    for (const line of lines) {
+      if (!line.fieldId || line.homeMiles != null) continue
+      const entry = missing.get(line.fieldId) || { name: line.fieldName || line.fieldId, count: 0 }
+      entry.count += 1
+      missing.set(line.fieldId, entry)
+    }
+    for (const entry of missing.values()) {
+      add(section, 'warn', 'Field has no distance from home', `${entry.name} has no distance from the home location (${entry.count} load${entry.count === 1 ? '' : 's'}). Its extra-mile deduct is figured on delivery miles. Use Home route on the field, or type the distance.`, { link: { kind: 'screen', screen: 'cass' } })
+    }
+  }
+
   const groups = new Map()
   for (const [ticket, rec] of records) {
     for (const row of rec.acreSpread) {

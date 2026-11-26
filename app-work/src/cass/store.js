@@ -26,6 +26,7 @@ function blankState() {
     parts: F.normalizeParts({}),
     fields: [],
     pileScales: [],
+    homeLocation: { name: '', lat: null, lng: null },
     choppers: [],
     packers: [],
     contracts: [],
@@ -77,9 +78,16 @@ function load() {
   }
   next.pileScales = (saved.pileScales || []).map(normalizePlace)
   next.fields = Array.isArray(saved.fields) ? saved.fields : []
+  next.homeLocation = normalizeHome(saved.homeLocation)
   next.profileDismissals = Array.isArray(saved.profileDismissals) ? saved.profileDismissals : []
   next.profileFocus = null
   return next
+}
+
+function normalizeHome(home) {
+  const row = home || {}
+  const coordinate = (value) => (value === '' || value == null || !Number.isFinite(Number(value)) ? null : Number(value))
+  return { name: String(row.name || ''), lat: coordinate(row.lat), lng: coordinate(row.lng) }
 }
 
 function normalizePlace(place) {

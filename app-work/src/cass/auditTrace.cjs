@@ -201,6 +201,7 @@ function cassInputs(ctx, present, line, raw, rec) {
         ['Default grower $ / pay ton', usd(pricing.growerPerPayTon)],
         ['Included miles', fixed(pricing.includedMiles, 0)],
         ['Extra-mile deduct ($ / wet ton / mile)', usd(pricing.extraMileDeductPerTon, 3)],
+        ['Field distance from home (miles)', line.homeMiles == null ? 'Not set' : `${fixed(line.homeMiles, 2)} (${line.homeMilesSource})`],
       ],
     },
     {
@@ -359,16 +360,20 @@ function cassSteps(ctx, present, line, rec) {
     }
     const extra = Math.max(0, num(line.miles) - num(pricing.includedMiles))
     if (num(pricing.extraMileDeductPerTon) > 0) {
+      const homeKnown = line.homeMiles != null
+      const underHome = homeKnown && num(line.homeMiles) <= num(pricing.includedMiles)
       add({
         id: 'mileageDeduct',
         group: 'Grower pay',
         title: 'Extra-mile deduct',
-        formula: 'Deduct = max(0, Miles − Included miles) × $ / wet ton / mile × Wet tons',
-        plugged: `max(0, ${fixed(line.miles, 2)} − ${fixed(pricing.includedMiles, 0)}) × ${usd(pricing.extraMileDeductPerTon, 3)} × ${fixed(line.wetTons, 3)}`,
+        formula: 'Deduct = 0 unless the field is more than the included miles from home; then max(0, Miles − Included miles) × $ / wet ton / mile × Wet tons',
+        plugged: underHome
+          ? `Field is ${fixed(line.homeMiles, 2)} miles from home, ${fixed(pricing.includedMiles, 0)} or under: no deduct`
+          : `${homeKnown ? `Field is ${fixed(line.homeMiles, 2)} miles from home, over ${fixed(pricing.includedMiles, 0)}. ` : 'No distance from home on the field. '}max(0, ${fixed(line.miles, 2)} − ${fixed(pricing.includedMiles, 0)}) × ${usd(pricing.extraMileDeductPerTon, 3)} × ${fixed(line.wetTons, 3)}`,
         result: line.mileageDeduct,
         shown: usd(line.mileageDeduct),
-        expected: money(extra * num(pricing.extraMileDeductPerTon) * num(line.wetTons)),
-        note: line.miles == null ? 'No miles on this load, so nothing is deducted.' : '',
+        expected: underHome ? 0 : money(extra * num(pricing.extraMileDeductPerTon) * num(line.wetTons)),
+        note: line.miles == null ? 'No miles on this load, so nothing is deducted.' : homeKnown ? '' : 'The field has no distance from home, so the deduct is figured on the delivery miles. Set the home location and the field distance.',
       })
     }
     if (line.growerGross != null) {

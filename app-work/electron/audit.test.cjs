@@ -90,7 +90,8 @@ function cleanCass(overrides = {}) {
     pricing: { ...M.defaultPricing('corn_silage'), ...(overrides.pricing || {}) },
     contracts: overrides.contracts || [{ id: 'c1', growerId: 'g1', commodity: 'corn_silage', pricePerPayTon: 40, infoPremiumAddon: true, harvestYear: '2026', active: true }],
     growers: overrides.growers || [{ id: 'g1', name: 'Bernie Hoogland', active: true }],
-    fields: overrides.fields || [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, active: true }],
+    fields: overrides.fields || [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, homeMiles: 92, active: true }],
+    homeLocation: overrides.homeLocation || { name: 'Yard', lat: 43.1, lng: -89.4 },
     choppers: overrides.choppers || [{ id: 'ch1', name: 'Valley Custom', operatorType: 'custom' }],
     truckUnits: [],
     truckingCompanies: overrides.truckingCompanies || [{ id: 'tc1', name: 'Badger Trucking', active: true }],
@@ -553,6 +554,70 @@ test('finding 3: a load cannot be finalized unless the contract is complete and 
   const rows = trace.inputs.flatMap((group) => group.rows)
   assert.match(rows.find((row) => row[0] === 'Ready to finalize loads')[1], /^No: the pricing options add up to 90%, not 100%/)
   assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
+})
+
+test('finding 4: the corn silage miles deduct applies only to fields more than 80 miles from home', () => {
+  // the amount is the existing calculation: miles past the included 80, $ / wet ton / mile
+  const pricing = { includedMiles: 80, extraMileDeductPerTon: 0.15 }
+  assert.equal(M.mileageDeduct(40, 92, pricing, 92), 72, '12 miles past 80 x $0.15 x 40 wet tons')
+  assert.equal(M.mileageDeduct(40, 92, pricing, 80), 0, 'a field exactly 80 miles from home has no deduct')
+  assert.equal(M.mileageDeduct(40, 92, pricing, 79.9), 0)
+  assert.equal(M.mileageDeduct(40, 92, pricing, 80.01), 72, 'over 80 means the deduct applies')
+  assert.equal(M.mileageDeduct(40, 92, pricing, 0), 0)
+  assert.equal(M.mileageDeduct(40, 92, pricing, null), 72, 'no home distance yet: figured as before, and flagged')
+  assert.equal(M.mileageDeduct(40, 70, pricing, 95), 0, 'delivery miles under 80 still pay nothing')
+  assert.equal(M.mileageDeduct(40, 92, { includedMiles: 80, extraMileDeductPerTon: 0 }, 92), 0, 'a $0 rate is $0')
+  // the forced 80 mi / $0.15 is gone: a stored 0 / 0 stays 0 / 0
+  const zero = M.normalizePricing('corn_silage', { includedMiles: 0, extraMileDeductPerTon: 0 })
+  assert.equal(zero.includedMiles, 0)
+  assert.equal(zero.extraMileDeductPerTon, 0)
+  assert.equal(M.normalizePricing('corn_silage', { includedMiles: 80, extraMileDeductPerTon: 0 }).extraMileDeductPerTon, 0)
+  assert.equal(M.normalizePricing('corn_silage', {}).extraMileDeductPerTon, 0.15, 'a pricing record that never set the deduct still starts at the contract default')
+  assert.equal(M.normalizePricing('corn_silage', { includedMiles: 60, extraMileDeductPerTon: 0.2 }).extraMileDeductPerTon, 0.2)
+
+  // the app's own line figuring
+  const settle = (field, extra = {}) => M.presentHarvest(cleanCass({ fields: [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, active: true, ...field }], ...extra }))
+  const total = (presented) => presented.lines.reduce((sum, line) => sum + (line.mileageDeduct || 0), 0)
+  const far = settle({ homeMiles: 92 })
+  const near = settle({ homeMiles: 80 })
+  const typed = settle({ homeMiles: 120, homeMilesManual: 70 })
+  const unknown = settle({})
+  assert.ok(total(far) > 0)
+  assert.equal(total(near), 0)
+  assert.equal(total(typed), 0, 'a typed distance from home wins over the route')
+  assert.equal(total(unknown), total(far), 'no home distance: unchanged from before')
+  assert.equal(far.lines[0].homeMilesSource, 'route')
+  assert.equal(typed.lines[0].homeMilesSource, 'manual')
+  assert.equal(unknown.lines[0].homeMilesSource, 'unset')
+  const zeroRate = settle({ homeMiles: 92 }, { pricing: { includedMiles: 0, extraMileDeductPerTon: 0 } })
+  assert.equal(total(zeroRate), 0)
+
+  // the walkthrough
+  const nearCtx = cleanCass({ fields: [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, homeMiles: 80, active: true }] })
+  const nearTrace = T.traceCassLoad(nearCtx, '5001')
+  const nearStep = nearTrace.steps.find((step) => step.id === 'mileageDeduct')
+  assert.equal(nearStep.result, 0)
+  assert.match(nearStep.plugged, /80\.00 miles from home, 80 or under: no deduct/)
+  assert.equal(nearStep.ok, true)
+  const farTrace = T.traceCassLoad(cleanCass(), '5001')
+  const farStep = farTrace.steps.find((step) => step.id === 'mileageDeduct')
+  assert.ok(farStep.result > 0)
+  assert.match(farStep.plugged, /92\.00 miles from home, over 80/)
+  assert.equal(farStep.ok, true)
+  assert.equal(farTrace.ok, true, JSON.stringify(farTrace.steps.filter((row) => !row.ok)))
+
+  // Audit all flags what is missing
+  const flagged = (ctx) => auditAll({ cassContexts: { corn_silage: ctx }, growers: ctx.growers, truckUnits: [], truckingCompanies: ctx.truckingCompanies, asOf: '2026-11-25' })
+  const clean = flagged(cleanCass())
+  assert.ok(!titles(clean).includes('Home location not set'))
+  assert.ok(!titles(clean).includes('Field has no distance from home'))
+  const noHome = flagged(cleanCass({ homeLocation: { name: '', lat: null, lng: null } }))
+  assert.ok(titles(noHome).includes('Home location not set'))
+  const noDistance = flagged(cleanCass({ fields: [{ id: 'f1', name: 'Hoogland 3T', acres: 40, year: '2026', milesManual: 92, active: true }] }))
+  const missing = noDistance.findings.find((row) => row.title === 'Field has no distance from home')
+  assert.match(missing.message, /Hoogland 3T has no distance from the home location \(3 loads\)/)
+  const noRate = flagged({ ...cleanCass({ pricing: { includedMiles: 80, extraMileDeductPerTon: 0 }, homeLocation: { name: '', lat: null, lng: null } }) })
+  assert.ok(!titles(noRate).includes('Home location not set'), 'nothing to flag when there is no deduct')
 })
 
 test('rule 4: saved loads that now read differently are flagged, each with a one-click fix', async () => {
