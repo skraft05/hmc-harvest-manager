@@ -21,11 +21,38 @@ const mainPath = path.join(dist, 'assets', mainName)
 let main = fs.readFileSync(mainPath, 'utf8')
 const changes = []
 
-const HELPERS = `function __hmcDemoFoot(s){if(!s||s.pending||s.unlocked||!s.machineCode)return null;let n=s.daysLeft,days=s.demo&&n>0?(n===1?\`1 day left\`:\`\${n} days left\`):null;return(0,X.jsxs)(X.Fragment,{children:[days?(0,X.jsx)(\`br\`,{}):null,days?(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:days}):null,(0,X.jsx)(\`br\`,{}),(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:\`Computer \${s.machineCode}\`})]})}`
-  + `function __hmcDemoLock(s,setDemo){let[code,setCode]=(0,J.useState)(\`\`),[msg,setMsg]=(0,J.useState)(\`\`),[busy,setBusy]=(0,J.useState)(!1);async function submit(e){e.preventDefault();let desk=window.hmcDesktop;if(!desk||!desk.demoLicenseUnlock){setMsg(\`Could not check that code.\`);return}setBusy(!0),setMsg(\`\`);try{let r=await desk.demoLicenseUnlock(code);if(r&&r.ok&&r.status){setDemo(r.status);return}setMsg(r&&r.message||\`That code does not match this computer.\`)}catch(err){setMsg(err&&err.message||\`That code does not match this computer.\`)}finally{setBusy(!1)}}return(0,X.jsx)(\`div\`,{className:\`page\`,children:(0,X.jsxs)(\`section\`,{className:\`panel panel-pad\`,children:[(0,X.jsx)(\`p\`,{children:s.lockMessage}),(0,X.jsxs)(\`p\`,{className:\`muted\`,children:[\`This computer: \`,s.machineCode]}),(0,X.jsx)(\`p\`,{className:\`muted\`,children:\`Import company data here if you moved from another computer. The license does not come with it.\`}),(0,X.jsxs)(\`form\`,{onSubmit:submit,children:[(0,X.jsxs)(\`label\`,{className:\`field\`,children:[\`Purchase code\`,(0,X.jsx)(\`input\`,{value:code,onChange:e=>setCode(e.target.value),autoComplete:\`off\`,spellCheck:!1,disabled:busy})]}),(0,X.jsx)(\`button\`,{type:\`submit\`,className:\`btn btn-primary\`,disabled:busy,children:busy?\`Checking…\`:\`Unlock\`}),msg?(0,X.jsx)(\`p\`,{className:\`banner warn\`,style:{marginTop:12},children:msg}):null]})]})})}`
+const HELPERS = `function __hmcDemoFoot(s){if(!s||s.pending||s.unlocked||!s.machineCode)return null;let n=s.daysLeft,days=s.demo&&n>0?(n===1?\`1 day left\`:\`\${n} days left\`):null;return(0,X.jsxs)(X.Fragment,{children:[days?(0,X.jsx)(\`br\`,{}):null,days?(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:days}):null,(0,X.jsx)(\`br\`,{}),(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:\`Computer \${s.machineCode}\`}),(s.demo&&s.demoOffer)?(0,X.jsx)(\`br\`,{}):null,(s.demo&&s.demoOffer)?(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:s.demoOffer}):null]})}`
+  + `function __hmcDemoLock(s,setDemo){let[code,setCode]=(0,J.useState)(\`\`),[msg,setMsg]=(0,J.useState)(\`\`),[busy,setBusy]=(0,J.useState)(!1);async function submit(e){e.preventDefault();let desk=window.hmcDesktop;if(!desk||!desk.demoLicenseUnlock){setMsg(\`Could not check that code.\`);return}setBusy(!0),setMsg(\`\`);try{let r=await desk.demoLicenseUnlock(code);if(r&&r.ok&&r.status){setDemo(r.status);return}setMsg(r&&r.message||\`That code does not match this computer.\`)}catch(err){setMsg(err&&err.message||\`That code does not match this computer.\`)}finally{setBusy(!1)}}return(0,X.jsx)(\`div\`,{className:\`page\`,children:(0,X.jsxs)(\`section\`,{className:\`panel panel-pad\`,children:[(0,X.jsx)(\`p\`,{children:s.lockMessage}),s.buyOffer?(0,X.jsx)(\`p\`,{children:s.buyOffer}):null,(0,X.jsxs)(\`p\`,{className:\`muted\`,children:[\`This computer: \`,s.machineCode]}),(0,X.jsx)(\`p\`,{className:\`muted\`,children:\`Import company data here if you moved from another computer. The license does not come with it.\`}),(0,X.jsxs)(\`form\`,{onSubmit:submit,children:[(0,X.jsxs)(\`label\`,{className:\`field\`,children:[\`Purchase code\`,(0,X.jsx)(\`input\`,{value:code,onChange:e=>setCode(e.target.value),autoComplete:\`off\`,spellCheck:!1,disabled:busy})]}),(0,X.jsx)(\`button\`,{type:\`submit\`,className:\`btn btn-primary\`,disabled:busy,children:busy?\`Checking…\`:\`Unlock\`}),msg?(0,X.jsx)(\`p\`,{className:\`banner warn\`,style:{marginTop:12},children:msg}):null]})]})})}`
   + `function __hmcUseDemo(){let desk=typeof window<\`u\`?window.hmcDesktop:null,live=!!(desk&&desk.demoLicenseStatus),[s,set]=(0,J.useState)(live?{pending:!0}:null);(0,J.useEffect)(()=>{if(!live)return;let alive=!0;desk.demoLicenseStatus().then(r=>{alive&&set(r)}).catch(()=>{alive&&set({locked:!1,pending:!1})});return()=>{alive=!1}},[]);return[s,set]}`
 
 const MOVE = `function __hmcMoveButtons(){let[msg,setMsg]=(0,J.useState)(\`\`);async function exp(){let desk=window.hmcDesktop;if(!desk||!desk.companyExport){setMsg(\`Export is only in the desktop app.\`);return}let stores={},keys=[\`hmc-harvest-manager-v1\`,\`hmc-cass-v1\`,\`hmc-harvest-day-v2\`,\`hmc-selfcheck-backup-v1\`];for(let k of keys){let raw=localStorage.getItem(k);if(!raw)continue;try{stores[k]=JSON.parse(raw)}catch{stores[k]=raw}}try{let r=await desk.companyExport(stores);setMsg(r&&r.ok?\`Saved company data.\`:(r&&r.cancelled?\`\`:(r&&r.message)||\`Could not export.\`))}catch(e){setMsg(e&&e.message||\`Could not export.\`)}}async function imp(){let desk=window.hmcDesktop;if(!desk||!desk.companyImport){setMsg(\`Import is only in the desktop app.\`);return}try{let r=await desk.companyImport();if(!r||!r.ok){setMsg(r&&r.cancelled?\`\`:(r&&r.message)||\`Could not import.\`);return}let stores=r.stores||{};for(let k of Object.keys(stores)){let v=stores[k];localStorage.setItem(k,typeof v===\`string\`?v:JSON.stringify(v))}location.reload()}catch(e){setMsg(e&&e.message||\`Could not import.\`)}}return(0,X.jsxs)(\`div\`,{className:\`btn-row\`,style:{margin:\`0 12px 8px\`,gap:8},children:[(0,X.jsx)(\`button\`,{type:\`button\`,className:\`btn btn-secondary btn-sm\`,style:{width:\`100%\`},onClick:exp,children:\`Export company data\`}),(0,X.jsx)(\`button\`,{type:\`button\`,className:\`btn btn-secondary btn-sm\`,style:{width:\`100%\`},onClick:imp,children:\`Import company data\`}),msg?(0,X.jsx)(\`p\`,{className:\`muted\`,style:{fontSize:11,margin:0},children:msg}):null]})}`
+
+function replaceIfPresent(label, from, to) {
+  if (main.includes(to)) {
+    changes.push(`already applied: ${label}`)
+    return
+  }
+  if (!main.includes(from)) {
+    changes.push(`not needed: ${label}`)
+    return
+  }
+  const count = main.split(from).length - 1
+  if (count !== 1) throw new Error(`${label}: expected exactly one match in ${mainName}, found ${count}`)
+  main = main.replace(from, () => to)
+  changes.push(`patched: ${label}`)
+}
+
+replaceIfPresent(
+  'quiet prices during the demo',
+  'children:`Computer ${s.machineCode}`})]})}',
+  'children:`Computer ${s.machineCode}`}),(s.demo&&s.demoOffer)?(0,X.jsx)(`br`,{}):null,(s.demo&&s.demoOffer)?(0,X.jsx)(`span`,{className:`nav-version`,children:s.demoOffer}):null]})}',
+)
+
+replaceIfPresent(
+  'two ways to buy on the lock screen',
+  'children:[(0,X.jsx)(`p`,{children:s.lockMessage}),(0,X.jsxs)(`p`,{className:`muted`,children:[`This computer: `,s.machineCode]})',
+  'children:[(0,X.jsx)(`p`,{children:s.lockMessage}),s.buyOffer?(0,X.jsx)(`p`,{children:s.buyOffer}):null,(0,X.jsxs)(`p`,{className:`muted`,children:[`This computer: `,s.machineCode]})',
+)
 
 function once(label, from, to) {
   if (main.includes(to)) {
