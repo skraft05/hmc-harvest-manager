@@ -1,0 +1,96 @@
+#!/usr/bin/env node
+/**
+ * Shows the demo days left under the sidebar version and copyright, and locks
+ * the working screens when the demo has ended. The price and the lock sentence
+ * come from electron/demoLicense.cjs (the desktop bridge), not from this file.
+ *
+ * Safe to run more than once (idempotent no-op once applied).
+ * Usage: node scripts/patch-main-demo-license.mjs
+ */
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const dist = path.join(here, '../dist')
+const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
+const mainName = html.match(/assets\/(main-[\w-]+\.js)/)?.[1]
+if (!mainName) throw new Error('index.html has no main bundle')
+const mainPath = path.join(dist, 'assets', mainName)
+let main = fs.readFileSync(mainPath, 'utf8')
+const changes = []
+
+const HELPERS = `function __hmcDemoFoot(s){if(!s||s.pending||s.unlocked||!s.machineCode)return null;let n=s.daysLeft,days=s.demo&&n>0?(n===1?\`1 day left\`:\`\${n} days left\`):null;return(0,X.jsxs)(X.Fragment,{children:[days?(0,X.jsx)(\`br\`,{}):null,days?(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:days}):null,(0,X.jsx)(\`br\`,{}),(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:\`Computer \${s.machineCode}\`})]})}`
+  + `function __hmcDemoLock(s,setDemo){let[code,setCode]=(0,J.useState)(\`\`),[msg,setMsg]=(0,J.useState)(\`\`),[busy,setBusy]=(0,J.useState)(!1);async function submit(e){e.preventDefault();let desk=window.hmcDesktop;if(!desk||!desk.demoLicenseUnlock){setMsg(\`Could not check that code.\`);return}setBusy(!0),setMsg(\`\`);try{let r=await desk.demoLicenseUnlock(code);if(r&&r.ok&&r.status){setDemo(r.status);return}setMsg(r&&r.message||\`That code does not match this computer.\`)}catch(err){setMsg(err&&err.message||\`That code does not match this computer.\`)}finally{setBusy(!1)}}return(0,X.jsx)(\`div\`,{className:\`page\`,children:(0,X.jsxs)(\`section\`,{className:\`panel panel-pad\`,children:[(0,X.jsx)(\`p\`,{children:s.lockMessage}),(0,X.jsxs)(\`p\`,{className:\`muted\`,children:[\`This computer: \`,s.machineCode]}),(0,X.jsx)(\`p\`,{className:\`muted\`,children:\`Import company data here if you moved from another computer. The license does not come with it.\`}),(0,X.jsxs)(\`form\`,{onSubmit:submit,children:[(0,X.jsxs)(\`label\`,{className:\`field\`,children:[\`Purchase code\`,(0,X.jsx)(\`input\`,{value:code,onChange:e=>setCode(e.target.value),autoComplete:\`off\`,spellCheck:!1,disabled:busy})]}),(0,X.jsx)(\`button\`,{type:\`submit\`,className:\`btn btn-primary\`,disabled:busy,children:busy?\`Checking…\`:\`Unlock\`}),msg?(0,X.jsx)(\`p\`,{className:\`banner warn\`,style:{marginTop:12},children:msg}):null]})]})})}`
+  + `function __hmcUseDemo(){let desk=typeof window<\`u\`?window.hmcDesktop:null,live=!!(desk&&desk.demoLicenseStatus),[s,set]=(0,J.useState)(live?{pending:!0}:null);(0,J.useEffect)(()=>{if(!live)return;let alive=!0;desk.demoLicenseStatus().then(r=>{alive&&set(r)}).catch(()=>{alive&&set({locked:!1,pending:!1})});return()=>{alive=!1}},[]);return[s,set]}`
+
+const MOVE = `function __hmcMoveButtons(){let[msg,setMsg]=(0,J.useState)(\`\`);async function exp(){let desk=window.hmcDesktop;if(!desk||!desk.companyExport){setMsg(\`Export is only in the desktop app.\`);return}let stores={},keys=[\`hmc-harvest-manager-v1\`,\`hmc-cass-v1\`,\`hmc-harvest-day-v2\`,\`hmc-selfcheck-backup-v1\`];for(let k of keys){let raw=localStorage.getItem(k);if(!raw)continue;try{stores[k]=JSON.parse(raw)}catch{stores[k]=raw}}try{let r=await desk.companyExport(stores);setMsg(r&&r.ok?\`Saved company data.\`:(r&&r.cancelled?\`\`:(r&&r.message)||\`Could not export.\`))}catch(e){setMsg(e&&e.message||\`Could not export.\`)}}async function imp(){let desk=window.hmcDesktop;if(!desk||!desk.companyImport){setMsg(\`Import is only in the desktop app.\`);return}try{let r=await desk.companyImport();if(!r||!r.ok){setMsg(r&&r.cancelled?\`\`:(r&&r.message)||\`Could not import.\`);return}let stores=r.stores||{};for(let k of Object.keys(stores)){let v=stores[k];localStorage.setItem(k,typeof v===\`string\`?v:JSON.stringify(v))}location.reload()}catch(e){setMsg(e&&e.message||\`Could not import.\`)}}return(0,X.jsxs)(\`div\`,{className:\`btn-row\`,style:{margin:\`0 12px 8px\`,gap:8},children:[(0,X.jsx)(\`button\`,{type:\`button\`,className:\`btn btn-secondary btn-sm\`,style:{width:\`100%\`},onClick:exp,children:\`Export company data\`}),(0,X.jsx)(\`button\`,{type:\`button\`,className:\`btn btn-secondary btn-sm\`,style:{width:\`100%\`},onClick:imp,children:\`Import company data\`}),msg?(0,X.jsx)(\`p\`,{className:\`muted\`,style:{fontSize:11,margin:0},children:msg}):null]})}`
+
+function once(label, from, to) {
+  if (main.includes(to)) {
+    changes.push(`already applied: ${label}`)
+    return
+  }
+  const count = main.split(from).length - 1
+  if (count !== 1) throw new Error(`${label}: expected exactly one match in ${mainName}, found ${count}`)
+  main = main.replace(from, () => to)
+  changes.push(`patched: ${label}`)
+}
+
+once(
+  'demo helpers and shell state',
+  'function Pr({children:e}){let t=Y(e=>e.screen)',
+  `${HELPERS}${MOVE}function Pr({children:e}){let __hmcDemoState=(0,__hmcUseDemo)(),__hmcDemo=__hmcDemoState[0],__hmcSetDemo=__hmcDemoState[1],t=Y(e=>e.screen)`,
+)
+
+once(
+  'days left under the copyright and locked working screens',
+  'children:Nn})]})]}),(0,X.jsx)(`main`,{className:`main`,children:e})',
+  'children:Nn}),__hmcDemoFoot(__hmcDemo)]})]}),(0,X.jsx)(`main`,{className:`main`,children:(__hmcDemo&&(__hmcDemo.pending||__hmcDemo.locked))?(__hmcDemo.locked?__hmcDemoLock(__hmcDemo,__hmcSetDemo):null):e})',
+)
+
+once(
+  'welcome tour stays behind the lock',
+  '(0,X.jsx)(Tn,{offerWelcome:h&&!l&&!u,onDismissWelcome:()=>g(!1)})',
+  '(0,X.jsx)(Tn,{offerWelcome:h&&!l&&!u&&!(__hmcDemo&&(__hmcDemo.locked||__hmcDemo.pending)),onDismissWelcome:()=>g(!1)})',
+)
+
+once(
+  'company data move controls',
+  'function Pr({children:e}){let __hmcDemoState=',
+  `${MOVE}function Pr({children:e}){let __hmcDemoState=`,
+)
+
+once(
+  'export and import in the sidebar',
+  '(0,X.jsx)(`button`,{type:`button`,className:`nav-btn help-nav-btn`,onClick:()=>f(!0),children:`Help`}),(0,X.jsxs)(`div`,{className:`nav-foot`',
+  '(0,X.jsx)(`button`,{type:`button`,className:`nav-btn help-nav-btn`,onClick:()=>f(!0),children:`Help`}),(0,X.jsx)(__hmcMoveButtons,{}),(0,X.jsxs)(`div`,{className:`nav-foot`',
+)
+
+once(
+  'import hint on the lock screen',
+  'children:[`This computer: `,s.machineCode]}),(0,X.jsxs)(`form`',
+  'children:[`This computer: `,s.machineCode]}),(0,X.jsx)(`p`,{className:`muted`,children:`Import company data here if you moved from another computer. The license does not come with it.`}),(0,X.jsxs)(`form`',
+)
+
+if (!main.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn}),__hmcDemoFoot(__hmcDemo)')) {
+  throw new Error('days left is not under the version and copyright line')
+}
+if (!main.includes('s.lockMessage') || !main.includes('This computer: ') || !main.includes('demoLicenseStatus') || !main.includes('demoLicenseUnlock')) {
+  throw new Error('lock screen is missing the purchase message or the unlock call')
+}
+if (main.includes('$4,000') || main.includes('Purchase Simple Harvest for $')) {
+  throw new Error('the bundle must not hardcode the price; it comes from PURCHASE_PRICE_USD')
+}
+
+const checked = spawnSync(process.execPath, ['--check', mainPath], { encoding: 'utf8' })
+if (main !== fs.readFileSync(mainPath, 'utf8')) {
+  fs.writeFileSync(mainPath, main)
+  const again = spawnSync(process.execPath, ['--check', mainPath], { encoding: 'utf8' })
+  if (again.status !== 0) throw new Error(again.stderr || 'patched bundle failed node --check')
+} else if (checked.status !== 0) {
+  throw new Error(checked.stderr || 'bundle failed node --check')
+}
+
+for (const line of changes) console.log(line)
