@@ -20,7 +20,6 @@ const {
 } = require('./embeddedPython.cjs')
 const progressEmailSchedule = require('./progressEmailSchedule.cjs')
 const paymentCalendar = require('./paymentCalendar.cjs')
-const portalServer = require('./portalServer.cjs')
 const security = require('./security.cjs')
 const githubReleases = require('./githubReleases.cjs')
 const macUpdate = require('./macUpdate.cjs')
@@ -31,7 +30,6 @@ const { parseScaleXls } = require('./scaleTickets.cjs')
 const { fillSilageContractDocx } = require('./silageContractDocx.cjs')
 const { readScannedPdf } = require('./scanContract.cjs')
 const seasonIpc = require('./seasonIpc.cjs')
-const seasonArchive = require('./seasonArchive.cjs')
 const cmeQuotes = require('./cmeQuotes.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 
@@ -413,12 +411,6 @@ app.whenReady().then(async () => {
   }
 
   security.applySessionHardening()
-  try {
-    seasonArchive.scrubArchiveSecrets(app.getPath('userData'))
-    portalServer.removeLegacyFeed()
-  } catch (e) {
-    console.error('[security] scrub failed', e instanceof Error ? e.message : e)
-  }
   installAppMenu()
   createWindow()
   startGacCsvWatcher()
@@ -3096,47 +3088,6 @@ ipcMain.handle('hmc:route-miles', async (_e, payload) => {
     }
   }
 })
-
-ipcMain.handle('hmc:write-portal-feed', (_e, feed) => {
-  try {
-    const p = portalServer.writeFeed(feed)
-    return { ok: true, path: p, message: 'Portal feed saved for LAN / publish.' }
-  } catch (e) {
-    return {
-      ok: false,
-      message: e instanceof Error ? e.message : 'Write failed',
-    }
-  }
-})
-
-ipcMain.handle('hmc:portal-server', (_e, enable) => {
-  try {
-    if (enable !== true && enable !== false && enable !== undefined) {
-      return { running: false, message: 'Invalid portal server request.' }
-    }
-    if (enable === false) return portalServer.stopPortalServer()
-    return portalServer.startPortalServer()
-  } catch (e) {
-    return {
-      running: false,
-      message: e instanceof Error ? e.message : 'Portal server failed',
-    }
-  }
-})
-
-ipcMain.handle('hmc:portal-status', () => portalServer.status())
-
-/**
- * Internet publishing of the grower feed is switched off: it used a public
- * file host (filebin.net) that anyone could read. The LAN portal keeps working;
- * a hosted grower portal with real logins is planned.
- */
-ipcMain.handle('hmc:publish-portal-feed', () => ({
-  ok: false,
-  disabled: true,
-  message:
-    'Internet publishing is off until the hosted grower portal is ready. Growers on the farm Wi-Fi use the LAN link.',
-}))
 
 ipcMain.handle('hmc:cme-quote-settings-get', () => {
   const userDataDir = app.getPath('userData')
