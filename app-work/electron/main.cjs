@@ -363,8 +363,15 @@ function installAppMenu() {
 }
 
 function createWindow() {
+  const buildDir = path.join(__dirname, '..', 'build')
+  const appIcon = path.join(buildDir, 'icon.png')
+  const dockIcon = path.join(buildDir, 'icon.icns')
+  if (process.platform === 'darwin' && app.dock && !app.isPackaged && fs.existsSync(dockIcon)) {
+    app.dock.setIcon(dockIcon)
+  }
   mainWindow = new BrowserWindow({
     width: 1280,
+    icon: appIcon,
     height: 860,
     minWidth: 960,
     minHeight: 640,
