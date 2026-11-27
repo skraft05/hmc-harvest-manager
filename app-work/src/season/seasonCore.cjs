@@ -8,9 +8,12 @@
  *                         contracts, resell sales, fields / scouting points
  *                 setup:  CPHT  = chopper + packer companies, scales and pits
  *                         PGCIL = programs, pricing rules, equipment parts
- *   HMC Harvest   season: growers, contracts, loads, GAC readings, portal PINs,
+ *   HMC Harvest   season: growers, contracts, loads, GAC readings,
  *                         progress-email sent log (+ the grower files kept in
  *                         app data: portal feed, progress-email packages)
+ *                 Grower Portal passwords are never archived: clearing the
+ *                 season wipes them (SECRET_KEYS) and a restored grower needs
+ *                 a new portal password.
  *                 setup:  CPHT  = trucking companies, trucks, drivers
  *                         PGCIL = dairy settings (PGCIL math, fees, moisture bands)
  *   Load Audit    season: loads and the last self-check report. Load Audit is a
@@ -41,7 +44,6 @@ const KEYS = {
       'selectedContractId',
       'gacReadings',
       'progressEmailLastSentByGrower',
-      'portalPinVault',
       'lastPortalPublishedAt',
       'lastSelfCheckReport',
     ],
@@ -60,6 +62,9 @@ const KEYS = {
   },
 }
 
+/** Grower Portal secrets: wiped with the season, never written into an archive. */
+const SECRET_KEYS = ['portalPinVault', 'portalKeyVault']
+
 /** localStorage keys outside the two main stores that hold season copies. */
 const EXTRA_KEYS = {
   hmc: ['hmc-selfcheck-backup-v1'],
@@ -76,6 +81,7 @@ const HMC_SEASON_BLANK = {
   gacReadings: [],
   progressEmailLastSentByGrower: {},
   portalPinVault: {},
+  portalKeyVault: {},
   lastPortalPublishedAt: '',
   lastSelfCheckReport: null,
 }
@@ -100,6 +106,17 @@ function pick(source, keys) {
   const out = {}
   for (const key of keys) {
     if (source && Object.prototype.hasOwnProperty.call(source, key)) out[key] = clone(source[key])
+  }
+  return out
+}
+
+/** Copy of archive data with every Grower Portal secret removed. */
+function stripSecrets(data) {
+  const out = clone(data) || {}
+  for (const part of ['hmc', 'audit']) {
+    if (out[part] && typeof out[part] === 'object') {
+      for (const key of SECRET_KEYS) delete out[part][key]
+    }
   }
   return out
 }
@@ -155,6 +172,7 @@ function buildArchive({ modules, hmc, cass, readExtra, label, kind, appVersion, 
     }
   }
   if (Object.keys(extras).length) data.extras = extras
+  if (data.hmc) for (const key of SECRET_KEYS) delete data.hmc[key]
 
   const counts = liveCounts(hmc, cass)
   const manifest = {
@@ -300,7 +318,9 @@ function describeCounts(moduleId, counts) {
 module.exports = {
   MODULES,
   KEYS,
+  SECRET_KEYS,
   EXTRA_KEYS,
+  stripSecrets,
   validModules,
   expandModules,
   liveCounts,

@@ -6,44 +6,26 @@ const { session, app } = require('electron')
 const path = require('path')
 const crypto = require('crypto')
 const fs = require('fs')
+const { fileURLToPath } = require('url')
 
 /**
- * Hosts allowed for update feeds and zip downloads.
- * filebin works for the in-app (curl) downloader; litter/catbox/gofile
- * work for normal browser clicks (filebin shows a terms interstitial).
+ * Hosts allowed for update feeds and zip downloads: GitHub Releases only.
+ * Public file hosts (filebin, catbox, gofile) let anyone upload a file, so an
+ * update from them could be anyone's code.
  */
 const UPDATE_HOSTS = new Set([
   'api.github.com',
   'github.com',
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
-  'filebin.net',
-  'storage.filebin.net',
-  'litter.catbox.moe',
-  'files.catbox.moe',
-  'gofile.io',
 ])
 
 /** Hosts the renderer may open via openExternal (https only). */
-const EXTERNAL_HTTPS_HOSTS = new Set([
-  'api.github.com',
-  'github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com',
-  'filebin.net',
-  'storage.filebin.net',
-  'litter.catbox.moe',
-  'files.catbox.moe',
-  'gofile.io',
-])
+const EXTERNAL_HTTPS_HOSTS = new Set(UPDATE_HOSTS)
 
 function isAllowedUpdateHost(hostname) {
   const h = String(hostname || '').toLowerCase()
   if (UPDATE_HOSTS.has(h)) return true
-  // gofile CDN nodes: store8.gofile.io, store-na-phx-1.gofile.io, …
-  if (h.endsWith('.gofile.io')) return true
-  // filebin signed download hosts
-  if (h.endsWith('.filebin.net')) return true
   if (h.endsWith('.githubusercontent.com')) return true
   return false
 }
@@ -58,7 +40,7 @@ const DESKTOP_CSP = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://server.arcgisonline.com https://services.arcgisonline.com https://*.arcgisonline.com",
-  "connect-src 'self' https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com https://*.githubusercontent.com https://filebin.net https://litter.catbox.moe https://files.catbox.moe https://gofile.io https://*.gofile.io https://nominatim.openstreetmap.org https://photon.komoot.io https://router.project-osrm.org http://127.0.0.1:5173 http://localhost:5173 http://127.0.0.1:8787 http://localhost:8787",
+  "connect-src 'self' https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com https://*.githubusercontent.com https://nominatim.openstreetmap.org https://photon.komoot.io https://router.project-osrm.org http://127.0.0.1:5173 http://localhost:5173 http://127.0.0.1:8787 http://localhost:8787",
   "worker-src 'self' blob:",
   "child-src 'self' blob:",
   "object-src 'none'",
@@ -67,18 +49,18 @@ const DESKTOP_CSP = [
   "frame-ancestors 'none'",
 ].join('; ')
 
-/** CSP for Grower Portal HTML served over LAN (stricter connect). */
+/** CSP for the Grower Portal served over LAN: talks only to the PC it came from, no inline script. */
 const PORTAL_CSP = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
+  "script-src 'self'",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob:",
-  "connect-src 'self' https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com https://*.githubusercontent.com https://filebin.net",
-  "worker-src 'self' blob:",
+  "connect-src 'self'",
+  "worker-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
-  "form-action 'self'",
+  "form-action 'none'",
   "frame-ancestors 'none'",
 ].join('; ')
 
@@ -87,8 +69,11 @@ const PORTAL_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
   'Cross-Origin-Resource-Policy': 'same-origin',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Origin-Agent-Cluster': '?1',
+  'X-Robots-Tag': 'noindex, nofollow',
   'Cache-Control': 'no-store',
 }
 
@@ -121,6 +106,7 @@ function isAllowedExternalHttps(raw) {
   const u = parseUrlSafe(raw)
   if (!u) return false
   if (u.protocol !== 'https:') return false
+  if (u.username || u.password) return false
   const h = u.hostname.toLowerCase()
   if (EXTERNAL_HTTPS_HOSTS.has(h)) return true
   return isAllowedUpdateHost(h)
@@ -150,18 +136,19 @@ function isDevNavUrl(url) {
   )
 }
 
-function isAppFileUrl(url) {
-  if (!url.startsWith('file://')) return false
-  const distHint = path.sep + 'dist' + path.sep
-  const normalized = decodeURIComponent(url.replace(/^file:\/\//, ''))
-  return (
-    normalized.includes(distHint) ||
-    normalized.includes('/dist/') ||
-    normalized.endsWith('index.html') ||
-    normalized.endsWith('grower.html') ||
-    normalized.includes(`${path.sep}harvest-day${path.sep}`) ||
-    normalized.includes('/harvest-day/')
-  )
+/** This app's own folder (app-work, or app.asar when packaged). */
+const APP_ROOT = path.resolve(__dirname, '..')
+
+/** Only files inside this app may load in an app window, not any file:// page. */
+function isAppFileUrl(url, appRoot = APP_ROOT) {
+  if (!String(url).startsWith('file://')) return false
+  let file = ''
+  try {
+    file = path.resolve(fileURLToPath(url))
+  } catch {
+    return false
+  }
+  return file.startsWith(appRoot + path.sep)
 }
 
 function lockNavigation(webContents) {
@@ -186,10 +173,11 @@ function lockNavigation(webContents) {
 function applySessionHardening() {
   const ses = session.defaultSession
 
-  ses.setPermissionRequestHandler((_wc, _permission, callback) => {
-    callback(false)
+  // Copy buttons need clipboard write; every other permission stays denied.
+  ses.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(permission === 'clipboard-sanitized-write')
   })
-  ses.setPermissionCheckHandler(() => false)
+  ses.setPermissionCheckHandler((_wc, permission) => permission === 'clipboard-sanitized-write')
 
   ses.webRequest.onHeadersReceived((details, callback) => {
     const headers = { ...(details.responseHeaders || {}) }
@@ -238,6 +226,51 @@ async function openExternalSafe(url) {
     return { ok: true }
   }
   return { ok: false, message: 'Blocked external open (not on allowlist).' }
+}
+
+/**
+ * PowerShell single-quoted literal. PowerShell also ends a single-quoted
+ * string at the curly quotes ‘ ’ ‚ ‛, so those are doubled too (a grower name
+ * like O’Brien must not break out of the string).
+ */
+function psQuote(s) {
+  return `'${String(s).replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`
+}
+
+/** A redirect may never move from https to http. */
+function isSafeRedirect(fromUrl, toUrl) {
+  const from = parseUrlSafe(fromUrl)
+  const to = parseUrlSafe(toUrl)
+  if (!from || !to) return false
+  if (to.protocol !== 'https:' && to.protocol !== 'http:') return false
+  if (from.protocol === 'https:' && to.protocol !== 'https:') return false
+  return !to.username && !to.password
+}
+
+/** Drop Authorization when a redirect leaves the host it was meant for. */
+function headersForRedirect(headers, fromUrl, toUrl) {
+  const from = parseUrlSafe(fromUrl)
+  const to = parseUrlSafe(toUrl)
+  const out = { ...headers }
+  if (!from || !to || from.host !== to.host) {
+    for (const k of Object.keys(out)) if (k.toLowerCase() === 'authorization') delete out[k]
+  }
+  return out
+}
+
+/** GitHub tokens are one line of letters, digits and underscores. */
+function isPlausibleGithubToken(token) {
+  const t = String(token || '')
+  return /^[A-Za-z0-9_]{20,255}$/.test(t)
+}
+
+/** Documents the app opens from temp with the default app. Never scripts or programs. */
+const TEMP_OPEN_EXTENSIONS = new Set(['.docx', '.doc', '.pdf', '.xlsx', '.xls', '.csv', '.txt', '.rtf', '.odt'])
+
+function isAllowedTempOpenName(fileName) {
+  const name = String(fileName || '')
+  if (!name || name !== path.basename(name) || name.startsWith('.')) return false
+  return TEMP_OPEN_EXTENSIONS.has(path.extname(name).toLowerCase())
 }
 
 function sha256File(filePath) {
@@ -296,6 +329,13 @@ module.exports = {
   isAllowedUpdateUrl,
   isAllowedMailto,
   isAllowedExternalHttps,
+  isAppFileUrl,
+  psQuote,
+  isSafeRedirect,
+  headersForRedirect,
+  isPlausibleGithubToken,
+  isAllowedTempOpenName,
+  TEMP_OPEN_EXTENSIONS,
   secureWebPreferences,
   lockNavigation,
   applySessionHardening,

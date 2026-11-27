@@ -13,6 +13,7 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
+const { stripSecrets, SECRET_KEYS } = require('../src/season/seasonCore.cjs')
 
 const ARCHIVE_DIR = 'season-archives'
 const FORMAT = 'hmc-season-archive'
@@ -65,7 +66,7 @@ function createArchive(userDataDir, { manifest, data, id } = {}) {
   const dir = archiveDir(userDataDir, archiveId)
   if (fs.existsSync(dir)) throw new Error('An archive with this id already exists.')
 
-  const dataText = JSON.stringify(data)
+  const dataText = JSON.stringify(stripSecrets(data))
   const stored = {
     ...manifest,
     format: FORMAT,
@@ -167,6 +168,44 @@ function importArchiveText(userDataDir, text) {
   })
 }
 
+function hasSecrets(data) {
+  return ['hmc', 'audit'].some((part) => data && data[part] && SECRET_KEYS.some((k) => k in data[part]))
+}
+
+/**
+ * Archives made by earlier versions copied the plain-text Grower Portal PIN vault.
+ * Rewrite any such archive without it (checksum updated). Returns the ids fixed.
+ */
+function scrubArchiveSecrets(userDataDir) {
+  const fixed = []
+  const root = archivesRoot(userDataDir)
+  let names = []
+  try {
+    names = fs.readdirSync(root)
+  } catch {
+    return fixed
+  }
+  for (const name of names) {
+    if (!isValidId(name)) continue
+    const dir = path.join(root, name)
+    const manifest = readManifest(dir)
+    if (!manifest) continue
+    let data
+    try {
+      data = JSON.parse(fs.readFileSync(path.join(dir, 'data.json'), 'utf8'))
+    } catch {
+      continue
+    }
+    if (!hasSecrets(data)) continue
+    const dataText = JSON.stringify(stripSecrets(data))
+    writeAtomic(path.join(dir, 'data.json'), dataText)
+    const next = { ...manifest, bytes: Buffer.byteLength(dataText, 'utf8'), sha256: sha256(dataText), secretsRemovedAt: new Date().toISOString() }
+    writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify(next, null, 2))
+    fixed.push(name)
+  }
+  return fixed
+}
+
 function removeIfExists(file) {
   try {
     fs.unlinkSync(file)
@@ -214,5 +253,6 @@ module.exports = {
   exportArchiveText,
   parseExportedFile,
   importArchiveText,
+  scrubArchiveSecrets,
   scrubHarvestDiskData,
 }

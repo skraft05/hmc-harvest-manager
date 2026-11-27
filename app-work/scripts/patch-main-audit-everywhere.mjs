@@ -215,11 +215,13 @@ inMain(
   'portal auto-publish passes the saved fee settings',
   'moistureBands:i,gacTempByTicket:s,pinsByGrowerId:o})',
   'moistureBands:i,fees:Y.getState().dairySettings.fees,gacTempByTicket:s,pinsByGrowerId:o})',
+  'moistureBands:i,fees:Y.getState().dairySettings.fees,gacTempByTicket:s,keysByGrowerId:o})',
 )
 inMain(
   'portal publish button passes the saved fee settings',
   'moistureBands:F,gacTempByTicket:n,pinsByGrowerId:P})',
   'moistureBands:F,fees:Y.getState().dairySettings.fees,gacTempByTicket:n,pinsByGrowerId:P})',
+  'moistureBands:F,fees:Y.getState().dairySettings.fees,gacTempByTicket:n,keysByGrowerId:P})',
 )
 
 /* ------------------------------ main: GAC / sample label moisture ------------------------------ */

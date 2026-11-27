@@ -136,7 +136,7 @@ read_token_file() {
 }
 
 version_of() {
-  node -p "require('$1/app-work/package.json').version" 2>/dev/null
+  node -p 'require(process.argv[1] + "/app-work/package.json").version' "$1" 2>/dev/null
 }
 
 echo "${BOLD}HMC Harvest Manager: Mac release${RESET}"
@@ -475,7 +475,7 @@ else
   [ "$PLIST_VERSION" = "$VERSION" ] || fail "The built app says it is version '$PLIST_VERSION', not $VERSION. Not publishing."
   ok "the app's own version is $PLIST_VERSION"
 
-  PKG_VERSION="$(node -p "require('$V_APP/Contents/Resources/app/package.json').version" 2>/dev/null)"
+  PKG_VERSION="$(node -p 'require(process.argv[1] + "/Contents/Resources/app/package.json").version' "$V_APP" 2>/dev/null)"
   [ "$PKG_VERSION" = "$VERSION" ] || fail "The package.json inside the built app says '$PKG_VERSION', not $VERSION. Not publishing."
 
   BUILT_BUNDLE="$V_APP/Contents/Resources/app/dist/$INDEX_BUNDLE"
