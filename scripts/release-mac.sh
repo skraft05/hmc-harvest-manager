@@ -442,7 +442,7 @@ else
     # helper "HMC Harvest Manager Helper". Setting CFBundleName to Simple
     # Harvest makes ElectronMain LOG(FATAL) ("Unable to find helper app"),
     # which is brk 0 about a millisecond after launch, before any window.
-    # That is what 1.20.70 and 1.20.71 did. The linker ad-hoc signature on
+    # That is what those two releases did. The linker ad-hoc signature on
     # the main executable is normal for this packager and is not the trap.
     "$PLIST_BUDDY" -c "Set :CFBundleDisplayName $DISPLAY_NAME" "$DESK_DIR/$APP_BUNDLE/Contents/Info.plist" || fail "Could not set the Dock name to $DISPLAY_NAME."
   else
