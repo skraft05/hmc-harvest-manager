@@ -420,11 +420,11 @@ PACK_DIR="$OUT_DIR/pack"
 DESK_DIR="$OUT_DIR/HMC_Harvest_Manager_Desktop"
 APP_BUNDLE="${APP_NAME} (Apple Silicon).app"
 if [ "$DRY" = 1 ]; then
-  plan "cd $REPO_DIR/app-work && node_modules/.bin/electron-packager . \"$APP_NAME\" --platform=darwin --arch=arm64 --out=$PACK_DIR --overwrite [--extra-resource=hmc-python]"
+  plan "cd $REPO_DIR/app-work && node_modules/.bin/electron-packager . \"$APP_NAME\" --platform=darwin --arch=arm64 --icon=build/icon.icns --out=$PACK_DIR --overwrite [--extra-resource=hmc-python]"
   plan "arrange $DESK_DIR/$APP_BUNDLE + READ ME + Start command"
   plan "ditto -c -k --keepParent $DESK_DIR $ZIP"
 else
-  PACK_ARGS=(. "$APP_NAME" --platform=darwin --arch=arm64 "--out=$PACK_DIR" --overwrite
+  PACK_ARGS=(. "$APP_NAME" --platform=darwin --arch=arm64 "--icon=$REPO_DIR/app-work/build/icon.icns" "--out=$PACK_DIR" --overwrite
     "--ignore=^/vendor($|/)" "--ignore=^/release")
   [ "$HAVE_PY" = 1 ] && PACK_ARGS+=("--extra-resource=$PY_STAGE")
   (cd "$REPO_DIR/app-work" && "$PACKAGER" "${PACK_ARGS[@]}" </dev/null) || fail "The app build failed. Scroll up for the red error. Check the internet connection (it downloads Electron) and try again."
