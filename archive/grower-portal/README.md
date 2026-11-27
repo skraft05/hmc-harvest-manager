@@ -34,9 +34,12 @@ Company & access, and in Help.
 
 ### Kept in the app on purpose
 
-- **Grower records** keep their `portalEnabled`, `portalAccessCode` and
-  `portalPinSet` fields (new growers still get them as `false`/empty). Nothing
-  reads them now.
+- **Existing grower records** keep their `portalEnabled`, `portalAccessCode`,
+  `portalPinSet` (and `portalPinSalt`) fields. Nothing reads them now.
+  **New growers no longer get these fields**, so a grower without them counts
+  as portal off with no access code. The portal code reads them that way
+  (`!!portalEnabled`, `portalAccessCode || ''`), so restoring needs no
+  clean-up of the records.
 - **Saved portal data** (`portalKeyVault`, `portalFeedUrl`,
   `portalAutoPublish`, `portalLanEnabled`, `lastPortalPublishedAt`) is still
   loaded and saved unchanged. The old plain-text `portalPinVault` is emptied,
@@ -65,7 +68,12 @@ Run these from the repository root.
    from the tag (step 6).
 3. **Restore:** `node archive/grower-portal/restore-grower-portal.mjs --apply`
    This does three things:
-   - undoes every bundle edit and source edit, last step first;
+   - undoes every bundle edit and source edit, last step first. That includes
+     giving the Add grower function (and the self-check sample grower) their
+     `portalEnabled: false`, `portalAccessCode: ''`, `portalPinSet: false`
+     fields back. Growers added while the portal was off stay without the
+     fields, which is fine: switching a grower on in Growers → Grower Portal
+     sets them;
    - copies the files under `archive/grower-portal/app-work/` and `docs/` back
      to the same paths at the repository root;
    - deletes `app-work/scripts/patch-main-remove-grower-portal.mjs` and its
