@@ -40,7 +40,7 @@ const DESKTOP_CSP = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://server.arcgisonline.com https://services.arcgisonline.com https://*.arcgisonline.com",
-  "connect-src 'self' https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com https://*.githubusercontent.com https://nominatim.openstreetmap.org https://photon.komoot.io https://router.project-osrm.org http://127.0.0.1:5173 http://localhost:5173 http://127.0.0.1:8787 http://localhost:8787",
+  "connect-src 'self' https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com https://*.githubusercontent.com https://nominatim.openstreetmap.org https://photon.komoot.io https://router.project-osrm.org http://127.0.0.1:5173 http://localhost:5173",
   "worker-src 'self' blob:",
   "child-src 'self' blob:",
   "object-src 'none'",
@@ -48,34 +48,6 @@ const DESKTOP_CSP = [
   "form-action 'self'",
   "frame-ancestors 'none'",
 ].join('; ')
-
-/** CSP for the Grower Portal served over LAN: talks only to the PC it came from, no inline script. */
-const PORTAL_CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
-  "img-src 'self' data: blob:",
-  "connect-src 'self'",
-  "worker-src 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'none'",
-  "frame-ancestors 'none'",
-].join('; ')
-
-const PORTAL_SECURITY_HEADERS = {
-  'Content-Security-Policy': PORTAL_CSP,
-  'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'no-referrer',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
-  'Cross-Origin-Resource-Policy': 'same-origin',
-  'Cross-Origin-Opener-Policy': 'same-origin',
-  'Origin-Agent-Cluster': '?1',
-  'X-Robots-Tag': 'noindex, nofollow',
-  'Cache-Control': 'no-store',
-}
 
 function parseUrlSafe(raw) {
   try {
@@ -316,7 +288,6 @@ function securityStatus() {
     csp: true,
     navigationLocked: true,
     updateHosts: [...UPDATE_HOSTS],
-    portalHeaders: true,
     version: require('../package.json').version,
   }
 }
@@ -324,8 +295,6 @@ function securityStatus() {
 module.exports = {
   UPDATE_HOSTS,
   DESKTOP_CSP,
-  PORTAL_CSP,
-  PORTAL_SECURITY_HEADERS,
   isAllowedUpdateUrl,
   isAllowedMailto,
   isAllowedExternalHttps,
