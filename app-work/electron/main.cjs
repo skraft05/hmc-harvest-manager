@@ -3174,6 +3174,7 @@ ipcMain.handle('hmc:cme-quote-settings-get', () => {
     ok: true,
     settings: cmeQuotes.publicSettings(settings),
     providers: cmeQuotes.PROVIDERS,
+    quotesBySymbol: cache.quotesBySymbol || {},
     quotesByYear: cache.quotesByYear || {},
   }
 })
@@ -3199,10 +3200,23 @@ ipcMain.handle('hmc:cme-quote-fetch', async (_e, payload) => {
   try {
     const userDataDir = app.getPath('userData')
     const p = payload && typeof payload === 'object' ? payload : {}
-    return await cmeQuotes.fetchDecemberCornQuote({
+    if (Array.isArray(p.contracts)) {
+      return await cmeQuotes.fetchCornQuotes({
+        contracts: p.contracts,
+        provider: p.provider,
+        apiKey: p.apiKey,
+        bypassCache: Boolean(p.bypassCache),
+        userDataDir,
+        appVersion: APP_VERSION,
+      })
+    }
+    return await cmeQuotes.fetchCornQuote({
       year: p.year,
+      monthCode: p.monthCode,
+      symbol: p.symbol,
       provider: p.provider,
       apiKey: p.apiKey,
+      bypassCache: Boolean(p.bypassCache),
       userDataDir,
       appVersion: APP_VERSION,
     })
