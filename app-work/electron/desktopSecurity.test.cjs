@@ -168,6 +168,7 @@ test('restore then remove again gives back the same app (round trip in a temp co
   assert.match(read('app-work/electron/main.cjs'), /ipcMain\.handle\('hmc:portal-server'/)
   assert.match(read('app-work/electron/preload.cjs'), /ensurePortalServer/)
   assert.match(read('app-work/electron/security.cjs'), /PORTAL_SECURITY_HEADERS/)
+  assert.match(read(`app-work/dist/assets/${mainName}`), /landownerSplit:!1,portalEnabled:!1,portalAccessCode:``,portalPinSet:!1,active:!0\}\}/, 'restore gives new growers their portal fields back')
 
   const again = execFileSync(process.execPath, [path.join(dir, 'app-work/scripts/patch-main-portal-security.mjs')], { encoding: 'utf8' })
   assert.doesNotMatch(again, /^patched:/m, 'the restored bundles are exactly what the portal patch script produces')

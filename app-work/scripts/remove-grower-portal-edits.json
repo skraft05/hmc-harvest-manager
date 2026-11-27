@@ -164,6 +164,18 @@
    "to": "email (Settlements → set send time)`]}),(0,X.jsxs)(`div`,{className:`field`,chil"
   },
   {
+   "label": "new growers: no portal fields on Add grower",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "landownerSplit:!1,portalEnabled:!1,portalAccessCode:``,portalPinSet:!1,active:!0}}function gn(",
+   "to": "landownerSplit:!1,active:!0}}function gn("
+  },
+  {
+   "label": "self-check sample grower: no portal fields",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "contractDate:`2026-03-15`,portalEnabled:!1,portalAccessCode:``,portalPinSet:!1},t=s.find(",
+   "to": "contractDate:`2026-03-15`},t=s.find("
+  },
+  {
    "label": "index.html CSP: no LAN portal port",
    "file": "index.html",
    "from": "5173 http://127.0.0.1:8787 http://localhost:8787; wo",
