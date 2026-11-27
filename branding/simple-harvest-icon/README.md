@@ -9,8 +9,10 @@ Source for the app icon. `simple-harvest-icon.svg` is the master (1024 grid, mac
   crop icons. The ribbon lettering is removed.
 - Crop icons: drawn as vector art in `make_icons.py` (corn kernel, corn plant, sorghum plant, wheat/barley/oats
   heads, alfalfa plant), in the logo's charcoal on the ribbon yellow.
+- Title: "Simple Harvest" set under the ribbon in the logo's lettering (Times-style serif, regular weight, charcoal),
+  converted to outlines so the SVG needs no font. Sizes of 48 px and below leave it out.
 
-Regenerate every shipped file (needs `pip install cairosvg pillow`):
+Regenerate every shipped file (needs `pip install cairosvg pillow fonttools` and a Times-style serif such as Liberation Serif):
 
     python3 branding/simple-harvest-icon/make_icons.py \
       --app-build app-work/build --favicon app-work/dist/favicon.svg \

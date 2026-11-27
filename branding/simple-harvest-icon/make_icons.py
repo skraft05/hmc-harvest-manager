@@ -210,8 +210,39 @@ def icon_alfalfa():
 ICONS = [(icon_kernel, (12, 88)), (icon_corn, (2, 98)), (icon_sorghum, (2, 98)), (icon_grains, (-12, 112)), (icon_alfalfa, (18, 82))]
 
 
+# ---------------------------------------------------------------- title
+TITLE = "Simple Harvest"
+TITLE_WIDTH_FRAC = 0.76     # title width as a fraction of the ribbon width (the logo's own line is 0.60)
+TITLE_CLEAR = 14.0          # minimum gap between ribbon outline and letter tops, logo points
+FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+    "/usr/share/fonts/liberation/LiberationSerif-Regular.ttf",
+    "/Library/Fonts/Times New Roman.ttf",
+    "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+]
+
+
+def text_path(text, size, x_center, baseline):
+    """Outlines of `text` in the logo's lettering (Times-style serif, regular weight, charcoal) as an SVG path."""
+    from fontTools.ttLib import TTFont
+    from fontTools.pens.svgPathPen import SVGPathPen
+    from fontTools.pens.transformPen import TransformPen
+    font = next(p for p in FONT_CANDIDATES if os.path.exists(p))
+    f = TTFont(font)
+    gs, cmap, hmtx = f.getGlyphSet(), f.getBestCmap(), f["hmtx"]
+    sc = size / f["head"].unitsPerEm
+    names = [cmap[ord(c)] for c in text]
+    width = sum(hmtx[n][0] for n in names) * sc
+    pen = SVGPathPen(gs, ntos=lambda v: ("%.2f" % v).rstrip("0").rstrip("."))
+    cur = x_center - width / 2
+    for n in names:
+        gs[n].draw(TransformPen(pen, (sc, 0, 0, -sc, cur, baseline)))
+        cur += hmtx[n][0] * sc
+    return pen.getCommands(), width
+
+
 # ---------------------------------------------------------------- composition
-def build_svg(margin, cows_b64, ribbon, tile=True, size=1024, icon_scale=1.0, tile_radius=0.2237, k=None, bold=0.0, gap=26.0):
+def build_svg(margin, cows_b64, ribbon, tile=True, size=1024, icon_scale=1.0, tile_radius=0.2237, k=None, bold=0.0, gap=26.0, title=False):
     K_ = K if k is None else k
     poly = flatten_band(ribbon_raw)
     tile_w = size - 2 * margin
@@ -226,6 +257,20 @@ def build_svg(margin, cows_b64, ribbon, tile=True, size=1024, icon_scale=1.0, ti
 
     top = COWS_PIVOT[1] + (COWS_BOX[1] - COWS_PIVOT[1]) * COWS_SCALE
     bottom = sy(952.43)
+    title_d = None
+    if title:
+        _, w1 = text_path(TITLE, 1.0, 0, 0)
+        fsize = TITLE_WIDTH_FRAC * 1292.312 / w1
+        asc, desc = 0.683 * fsize, 0.217 * fsize
+        half = TITLE_WIDTH_FRAC * 1292.312 / 2
+        edge = 0.0
+        for i in range(0, 101):
+            x = 646.156 - half + 2 * half * i / 100
+            _, hi = band_span(poly, x)
+            edge = max(edge, sy(hi + 7.0))
+        baseline = edge + TITLE_CLEAR + asc
+        title_d, _ = text_path(TITLE, fsize, 646.156, baseline)
+        bottom = max(bottom, baseline + desc)
     art_h = (bottom - top) * s
     oy = size / 2 - art_h / 2 - top * s + 0.0
     ox = cx_tile - 646.156 * s
@@ -257,6 +302,8 @@ def build_svg(margin, cows_b64, ribbon, tile=True, size=1024, icon_scale=1.0, ti
         fill, path, rect = ribbon[i]
         L.append(f'<path d="{path}" fill="{fill}"/>')
     L.append('</g>')
+    if title_d:
+        L.append(f'<path id="title" d="{title_d}" fill="{CHAR}"/>')
     # crop icons on the ribbon
     L.append('<g id="crops">')
     sc = ICON_SCALE * icon_scale
@@ -277,6 +324,7 @@ def build_svg(margin, cows_b64, ribbon, tile=True, size=1024, icon_scale=1.0, ti
 
 ribbon_raw = json.load(open(HERE / "ribbon.json"))
 
+# <= 48 px: no title (unreadable), bolder ribbon and crops
 SMALL = dict(k=1.75, icon_scale=1.04, bold=7, gap=18)   # bolder ribbon + crops for <= 48 px
 MARGIN_MAC = 100 / 1024      # macOS icon grid: 824 px tile inside 1024
 MARGIN_TIGHT = 0.03          # windows / linux / favicon / tiny sizes
@@ -327,7 +375,7 @@ if __name__ == "__main__":
     BIG = 1024
 
     def render(size, margin, small=False, bigw=BIG):
-        svg = build_svg(round(BIG * margin), cows, rib, **(SMALL if small else {}))
+        svg = build_svg(round(BIG * margin), cows, rib, **(SMALL if small else dict(title=True)))
         png = cairosvg.svg2png(bytestring=svg.encode(), output_width=bigw, output_height=bigw)
         im = Image.open(io.BytesIO(png)).convert("RGBA")
         return im if size == bigw else im.resize((size, size), Image.LANCZOS)
@@ -337,7 +385,7 @@ if __name__ == "__main__":
         margin = MARGIN_TIGHT if (tight or size <= 64) else MARGIN_MAC
         return render(size, margin, small)
 
-    master_svg = build_svg(round(BIG * MARGIN_MAC), cows, rib)
+    master_svg = build_svg(round(BIG * MARGIN_MAC), cows, rib, title=True)
     open(os.path.join(a.master_dir, "simple-harvest-icon.svg"), "w").write(master_svg)
     master = shipped(1024)
     master.save(os.path.join(a.master_dir, "simple-harvest-icon-1024.png"), optimize=True)
