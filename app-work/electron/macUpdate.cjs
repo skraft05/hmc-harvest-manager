@@ -53,7 +53,7 @@ function assertAppReplaceable(currentApp) {
  * The script strips the download quarantine flag and does not sign the bundle.
  * Electron 37 on macOS 26 and later aborts at ElectronMain with SIGTRAP
  * (brk 0) before the window opens when the app was ad-hoc sealed with
- * codesign --force --deep. That seal is what 1.20.70 quit on.
+ * codesign --force --deep. That seal is what made the signed build quit on launch.
  */
 function buildInstallScript({ appDst, appSrc, pid, logFile, tmpRoot }) {
   return `#!/bin/bash

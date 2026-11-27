@@ -442,9 +442,9 @@ else
   else
     warn "PlistBuddy not found; the app keeps its old display name."
   fi
-  # Leave the bundle unsigned. electron-packager does not sign it, and the
-  # releases before 1.20.70 opened that way. Ad-hoc `codesign --force --deep
-  # --sign -` (added in 1.20.70 to re-sign after this rename) makes Electron 37
+  # Leave the bundle unsigned. electron-packager does not sign it, and earlier
+  # releases opened that way. Ad-hoc `codesign --force --deep
+  # --sign -` (added when the Dock name was set to Simple Harvest) makes Electron 37
   # abort on macOS 26 and later: EXC_BREAKPOINT / SIGTRAP, brk 0, inside
   # ElectronMain, about a millisecond after launch, before any window.
   # Quarantine is stripped when the app is installed, which is what an
