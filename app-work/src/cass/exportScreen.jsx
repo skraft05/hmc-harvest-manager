@@ -3,6 +3,7 @@ import { D } from './deps.js'
 import { useCass, programFor, M } from './store.js'
 import { CommodityBar, Header } from './ui.jsx'
 import { CASS_EXPORT_KINDS, buildCassExport, buildCassExports, storeZip } from './cassExport.js'
+import { buildRfvExportFiles } from './rfvExport.js'
 
 const ALL = 'cass'
 
@@ -271,6 +272,61 @@ function HmcPackerExport() {
   )
 }
 
+function RfvScheduleExport() {
+  const cass = useCass()
+  const company = D.useStore((st) => st.companyProfile)
+  const [busy, setBusy] = R.useState(false)
+  const [note, setNote] = R.useState('')
+  const [error, setError] = R.useState('')
+  const desktop = typeof window !== 'undefined' && window.hmcDesktop?.isDesktop && typeof window.hmcDesktop.exportToFolder === 'function'
+  const files = R.useMemo(
+    () => buildRfvExportFiles({ rfv: cass.rfv, cmeMarket: cass.cmeMarket, company: company || {} }),
+    [cass.rfv, cass.cmeMarket, company],
+  )
+
+  async function run(mode) {
+    setBusy(true)
+    setNote('')
+    setError('')
+    try {
+      if (mode === 'folder') {
+        const result = await window.hmcDesktop.exportToFolder(files)
+        if (result?.cancelled) setNote('Export cancelled.')
+        else if (result?.ok) setNote(result.message)
+        else setError(result?.message || 'Export failed.')
+      } else {
+        downloadZip(storeZip(files), `RFV_Forage_Pricing_${todayStamp()}.zip`)
+        setNote('Downloaded RFV Forage Pricing Schedule (.html and .csv). Open the HTML file and Print -> Save as PDF, or open the CSV in Excel.')
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="panel panel-pad" style={{ margin: 16 }} data-rfv-export="1">
+      <h2 className="section-title">RFV forage pricing schedule</h2>
+      <p className="muted">
+        Exports the current RFV Forage Pricing calculator (printable HTML sheet and CSV spreadsheet with the active December CME quote, anchors, and all commodity rows).
+      </p>
+      <div className="btn-row">
+        {desktop ? (
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => run('folder')}>
+            {busy ? 'Exporting…' : 'Choose folder & export'}
+          </button>
+        ) : null}
+        <button type="button" className={desktop ? 'btn btn-secondary' : 'btn btn-primary'} disabled={busy} onClick={() => run('zip')}>
+          {busy ? 'Preparing…' : 'Download RFV schedule (.zip)'}
+        </button>
+      </div>
+      {error ? <div className="banner bad" style={{ marginTop: 12 }}>{error}</div> : null}
+      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+    </section>
+  )
+}
+
 export function ExportScreen({ Hmc }) {
   const [commodity, setCommodity] = R.useState('hmc')
   return (
@@ -295,9 +351,13 @@ export function ExportScreen({ Hmc }) {
         <Fragment>
           {Hmc ? <Hmc /> : null}
           <HmcPackerExport />
+          <RfvScheduleExport />
         </Fragment>
       ) : (
-        <CassExportPanel commodity={commodity} />
+        <Fragment>
+          <CassExportPanel commodity={commodity} />
+          <RfvScheduleExport />
+        </Fragment>
       )}
     </div>
   )

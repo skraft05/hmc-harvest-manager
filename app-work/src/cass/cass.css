@@ -298,3 +298,128 @@
 .import-undo .btn {
   margin-left: 8px;
 }
+
+.rfv-top-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+}
+
+.rfv-quote-box {
+  border: 1px solid var(--line, #d5d0c4);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--paper, #faf8f3);
+}
+
+.rfv-big-price {
+  font-size: 1.55rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink, #1d241c);
+}
+
+.rfv-input-yellow,
+.rfv-cell-input {
+  background: #fff9cc !important;
+  border: 1px solid #d4be4d !important;
+  border-radius: 6px;
+  padding: 5px 7px;
+  font: inherit;
+  font-size: 0.9rem;
+  color: #1f2318;
+}
+
+.rfv-cell-input {
+  text-align: right;
+  padding: 4px 6px;
+}
+
+.rfv-text-input {
+  text-align: left;
+}
+
+.rfv-input-readonly {
+  background: var(--paper, #f6f3eb) !important;
+  font-weight: 700;
+}
+
+.rfv-table-wrap {
+  overflow-x: auto;
+}
+
+.rfv-table th,
+.rfv-table td {
+  white-space: nowrap;
+  vertical-align: middle;
+  padding: 6px 7px;
+  font-size: 0.84rem;
+}
+
+.rfv-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid var(--line-strong, #c5beae);
+  background: var(--paper, #f4f1e8);
+  color: var(--ink, #1d241c);
+}
+
+.rfv-badge.ok {
+  background: #e3f1e7;
+  border-color: #9ec8ab;
+  color: #184e2c;
+}
+
+.rfv-badge.warn {
+  background: #fdf1d6;
+  border-color: #e0b965;
+  color: #7c4d06;
+}
+
+.rfv-badge.bad {
+  background: #fbe4e4;
+  border-color: #df9c9c;
+  color: #841e1e;
+}
+
+.rfv-badge-sm {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: #ece8dc;
+  color: #464e41;
+}
+
+.rfv-badge-sm.ok {
+  background: #e3f1e7;
+  color: #184e2c;
+}
+
+.rfv-notes-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: var(--paper, #faf8f3);
+  border: 1px solid var(--line, #d5d0c4);
+  border-radius: 8px;
+  font-size: 0.88rem;
+  color: var(--muted, #5c6157);
+}
+
+.rfv-notes-box ul {
+  margin: 6px 0 0 18px;
+  padding: 0;
+}
+
+.rfv-notes-box li + li {
+  margin-top: 4px;
+}
+

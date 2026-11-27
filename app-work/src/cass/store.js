@@ -1,4 +1,6 @@
 import M from './cassMath.cjs'
+import Rfv from './rfvMath.cjs'
+import CmeSync from './cmeSync.cjs'
 import { R } from './react.js'
 import { normalizeHistory } from './importUndo.cjs'
 import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
@@ -38,6 +40,8 @@ export function blankState() {
     profileFocus: null,
     nextQuoteNumber: 1001,
     nextSaleNumber: 1001,
+    rfv: Rfv.defaultRfvState(),
+    cmeMarket: CmeSync.defaultCmeMarket(),
     seededDemo: true,
     exampleTrucksApplied: true,
   }
@@ -85,6 +89,8 @@ function load() {
   next.profileDismissals = Array.isArray(saved.profileDismissals) ? saved.profileDismissals : []
   next.profileFocus = null
   next.importHistory = normalizeHistory(saved.importHistory, saved.contracts)
+  next.rfv = Rfv.normalizeRfvState(saved.rfv)
+  next.cmeMarket = CmeSync.normalizeCmeMarket(saved.cmeMarket)
   next.seededDemo = !!saved.seededDemo
   next.exampleTrucksApplied = !!saved.exampleTrucksApplied
   return next

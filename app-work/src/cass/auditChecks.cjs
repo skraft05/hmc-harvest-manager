@@ -10,6 +10,7 @@
 const M = require('./cassMath.cjs')
 const T = require('./auditTrace.cjs')
 const R = require('./hmcRules.cjs')
+const Rfv = require('./rfvMath.cjs')
 
 const { num, money } = M
 const { fixed, usd, pct } = T.format
@@ -455,6 +456,30 @@ const SECTION_LABEL = {
   growers: 'Growers and contracts',
   cpht: 'CPHT',
   pgcil: 'PGCIL',
+  rfv: 'RFV pricing & CME',
+}
+
+function auditRfv(add, input, shared) {
+  if (!input.rfv) return false
+  const evaluated = Rfv.evaluateRfv(input.rfv, input.cmeMarket)
+  const issues = Rfv.validateRfvState(evaluated)
+  const link = { kind: 'screen', screen: 'rfv' }
+  shared.steps += evaluated.rows.length
+  for (const issue of issues) {
+    const severity = issue.title === 'No CME corn price fetched for RFV pricing' ? 'info' : issue.severity
+    add('rfv', severity, issue.title, issue.message, { link })
+  }
+  const eff = evaluated.effective
+  if (eff.priced && !eff.stale && eff.mode === 'auto') {
+    add(
+      'rfv',
+      'info',
+      'CME December corn quote loaded',
+      `${eff.contract.symbol} is $${Number(eff.cornPricePerBu).toFixed(4)}/bu from ${eff.sourceLabel}${eff.updatedAt ? ` (${eff.updatedAt})` : ''}.`,
+      { link },
+    )
+  }
+  return true
 }
 
 function sectionLabel(id) {
@@ -507,6 +532,7 @@ function auditAll(input = {}) {
     truckingCompanies: input.truckingCompanies,
   })
   for (const id of ['growers', 'cpht', 'pgcil']) sections.push(id)
+  if (auditRfv(add, input, shared)) sections.push('rfv')
   for (const finding of findings) if (!sections.includes(finding.section)) sections.push(finding.section)
   findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
   const count = (severity, list = findings) => list.filter((row) => row.severity === severity).length

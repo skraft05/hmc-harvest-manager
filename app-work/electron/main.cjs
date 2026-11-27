@@ -31,6 +31,7 @@ const { parseScaleXls } = require('./scaleTickets.cjs')
 const { fillSilageContractDocx } = require('./silageContractDocx.cjs')
 const { readScannedPdf } = require('./scanContract.cjs')
 const seasonIpc = require('./seasonIpc.cjs')
+const cmeQuotes = require('./cmeQuotes.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 
 security.enableAppSandbox()
@@ -3161,6 +3162,55 @@ ipcMain.handle('hmc:publish-portal-feed', async (_e, feed) => {
     return {
       ok: false,
       message: e instanceof Error ? e.message : 'Publish failed',
+    }
+  }
+})
+
+ipcMain.handle('hmc:cme-quote-settings-get', () => {
+  const userDataDir = app.getPath('userData')
+  const settings = cmeQuotes.readSettings(userDataDir)
+  const cache = cmeQuotes.readCache(userDataDir)
+  return {
+    ok: true,
+    settings: cmeQuotes.publicSettings(settings),
+    providers: cmeQuotes.PROVIDERS,
+    quotesByYear: cache.quotesByYear || {},
+  }
+})
+
+ipcMain.handle('hmc:cme-quote-settings-set', (_e, payload) => {
+  try {
+    const userDataDir = app.getPath('userData')
+    const next = cmeQuotes.writeSettings(userDataDir, payload || {})
+    return {
+      ok: true,
+      settings: cmeQuotes.publicSettings(next),
+      providers: cmeQuotes.PROVIDERS,
+    }
+  } catch (e) {
+    return {
+      ok: false,
+      message: e instanceof Error ? e.message : 'Could not save CME quote settings',
+    }
+  }
+})
+
+ipcMain.handle('hmc:cme-quote-fetch', async (_e, payload) => {
+  try {
+    const userDataDir = app.getPath('userData')
+    const p = payload && typeof payload === 'object' ? payload : {}
+    return await cmeQuotes.fetchDecemberCornQuote({
+      year: p.year,
+      provider: p.provider,
+      apiKey: p.apiKey,
+      userDataDir,
+      appVersion: APP_VERSION,
+    })
+  } catch (e) {
+    return {
+      ok: false,
+      stale: false,
+      error: e instanceof Error ? e.message : 'CME quote fetch failed',
     }
   }
 })
