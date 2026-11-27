@@ -1,8 +1,9 @@
 /**
  * node --test app-work/electron/macUpdate.test.cjs
  *
- * Runs the generated macOS install script with stand-ins for ditto, xattr,
- * codesign and open, so it can be checked on any Unix machine.
+ * Runs the generated macOS install script with stand-ins for ditto, xattr
+ * and open, so it can be checked on any Unix machine. codesign is stubbed to
+ * fail: the install must not ad-hoc sign the bundle.
  */
 'use strict'
 
@@ -35,7 +36,7 @@ function setup() {
   }
   stub('ditto', 'mkdir -p "$(dirname "$2")" && cp -a "$1" "$2"')
   stub('xattr', 'exit 0')
-  stub('codesign', 'exit 0')
+  stub('codesign', 'echo "codesign must not run" >&2; exit 99')
   stub('open', `printf '%s\\n' "$*" >> "${path.join(root, 'open.log')}"`)
 
   const installed = path.join(root, 'Applications')
@@ -95,6 +96,18 @@ test('restores the old app when the new one cannot be moved into place', { skip:
   assert.equal(t.version(), '1.20.64')
   assert.equal(t.opened(), `${t.appDst} --args ${UPDATE_FAILED_ARG}`)
   assert.deepEqual(fs.readdirSync(t.installed), ['HMC Harvest Manager.app'])
+})
+
+test('strips quarantine and does not ad-hoc sign', { skip: !unix }, () => {
+  const t = setup()
+  const result = t.run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.doesNotMatch(result.stderr, /codesign must not run/)
+  const script = fs.readFileSync(path.join(t.root, 'install.sh'), 'utf8')
+  assert.match(script, /xattr -cr/)
+  assert.doesNotMatch(script, /codesign/)
+  const release = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'release-mac.sh'), 'utf8')
+  assert.doesNotMatch(release, /codesign\s+--force\s+--deep\s+--sign/)
 })
 
 test('refuses a translocated app before quitting', () => {
