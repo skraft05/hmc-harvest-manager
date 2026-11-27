@@ -24,8 +24,8 @@ function shellQuote(s) {
 function assertAppReplaceable(currentApp) {
   if (currentApp.includes('/AppTranslocation/')) {
     throw new Error(
-      'macOS is running this copy of HMC Harvest Manager from a temporary read-only location, so it cannot update itself. ' +
-        'Quit it, drag HMC Harvest Manager into Applications with Finder, open it from there, and try the update again.',
+      'macOS is running this copy of Simple Harvest from a temporary read-only location, so it cannot update itself. ' +
+        'Quit it, drag Simple Harvest into Applications with Finder, open it from there, and try the update again.',
     )
   }
   const probes = [
@@ -39,8 +39,8 @@ function assertAppReplaceable(currentApp) {
     } catch (e) {
       const code = e && e.code ? e.code : e instanceof Error ? e.message : 'error'
       throw new Error(
-        `macOS will not let HMC Harvest Manager replace ${currentApp} (${code}). ` +
-          'Open System Settings → Privacy & Security → App Management and turn on HMC Harvest Manager, then try again. ' +
+        `macOS will not let Simple Harvest replace ${currentApp} (${code}). ` +
+          'Open System Settings → Privacy & Security → App Management and turn on Simple Harvest, then try again. ' +
           'Or install the new version by hand from the release zip.',
       )
     }

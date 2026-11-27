@@ -161,7 +161,7 @@ function buildIcs(invite, opts = {}) {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//HMC Harvest Manager//Payment Reminders//EN',
+    'PRODID:-//Simple Harvest//Payment Reminders//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'BEGIN:VEVENT',

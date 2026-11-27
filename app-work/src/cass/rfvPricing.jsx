@@ -264,7 +264,7 @@ export function RfvPricingScreen() {
         <section className="panel panel-pad" data-rfv-cme-card="1">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <h2 className="section-title" style={{ margin: 0 }}>
-              B4 · December CME Corn Price ({contract.symbol})
+              December CME Corn Price ({contract.symbol})
             </h2>
             {eff.priced ? (
               <span className={`rfv-badge ${eff.stale ? 'warn' : eff.mode === 'manual' ? '' : 'ok'}`} data-rfv-cme-badge="1">
@@ -423,12 +423,12 @@ export function RfvPricingScreen() {
           )}
         </section>
 
-        {/* Card 2: Workbook Global Anchors B5:B8 */}
+        {/* Card 2: Workbook global anchors */}
         <section className="panel panel-pad" data-rfv-anchors-card="1">
-          <h2 className="section-title">B5–B8 · Workbook Anchor Parameters</h2>
+          <h2 className="section-title">Workbook Anchor Parameters</h2>
           <div className="field-grid cols-2">
             <div className="field">
-              <label>B5 · Corn Silage Anchor Multiplier</label>
+              <label>Corn Silage Anchor Multiplier</label>
               <input
                 type="number"
                 className="rfv-input-yellow"
@@ -443,7 +443,7 @@ export function RfvPricingScreen() {
               />
             </div>
             <div className="field">
-              <label>B6 · Corn Silage Anchor RFV</label>
+              <label>Corn Silage Anchor RFV</label>
               <input
                 type="number"
                 className="rfv-input-yellow"
@@ -458,7 +458,7 @@ export function RfvPricingScreen() {
               />
             </div>
             <div className="field">
-              <label>B7 · Corn Silage Anchor DM %</label>
+              <label>Corn Silage Anchor DM %</label>
               <input
                 type="number"
                 className="rfv-input-yellow"
@@ -474,7 +474,7 @@ export function RfvPricingScreen() {
               />
             </div>
             <div className="field">
-              <label>B8 · Corn Silage $/lb CP AF (anchor)</label>
+              <label>Corn Silage $/lb CP AF (anchor)</label>
               <input
                 readOnly
                 className="rfv-input-readonly"
@@ -484,17 +484,17 @@ export function RfvPricingScreen() {
             </div>
           </div>
           <p className="muted cass-hint" style={{ marginTop: 10 }}>
-            Formula: <code>Multiplier = B5 × (RFV ÷ B6) × (DM% ÷ B7)</code>, <code>$/ton = CME Corn $/bu × Multiplier</code>, <code>$/lb CP AF = Median ÷ (2000 × DM% × CP%)</code>. Workbook rows 12–14 contained drag-shifted formulas in G–K while L–M stored true self-referenced values; this tab evaluates every row cleanly on its own RFV and DM%.
+            Formula: <code>Multiplier = Anchor Multiplier × (RFV ÷ Anchor RFV) × (DM% ÷ Anchor DM%)</code>, <code>$/ton = CME Corn $/bu × Multiplier</code>, <code>$/lb CP AF = Median ÷ (2000 × DM% × CP%)</code>. Workbook rows 12–14 contained drag-shifted formulas in G–K while L–M stored true self-referenced values; this tab evaluates every row cleanly on its own RFV and DM%.
           </p>
         </section>
       </div>
 
-      {/* Main 14-Column Pricing Table matching A9:N18 */}
+      {/* Main 14-column pricing table */}
       <section className="panel panel-pad" style={{ marginTop: 16 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
           <div>
             <h2 className="section-title" style={{ margin: 0 }}>
-              A9–N18 · Forage &amp; Corn Valuation Schedule
+              Forage &amp; Corn Valuation Schedule
             </h2>
             <p className="muted" style={{ margin: '4px 0 0' }}>
               Yellow inputs update all multipliers, $/ton ranges, median prices, and $/lb CP AF immediately. Editing Moisture % updates DM % (= 100 − Moisture %) and vice versa.

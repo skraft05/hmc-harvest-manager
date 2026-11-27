@@ -1,4 +1,4 @@
-# HMC Harvest Manager
+# Simple Harvest
 
 Full desktop app. Current Mac release line: **1.20.36**.
 
@@ -16,3 +16,10 @@ Filebin feeds (`hmc-kfd-updates`, `hmc-kraft-kfd`) are retired.
 ./scripts/install-mac.sh
 ./scripts/publish-github-release.sh
 ```
+
+## Names
+
+The app is shown as **Simple Harvest**. Some internal names stay as they were so existing installs and
+their saved data keep working: the GitHub repo (`hmc-harvest-manager`), the saved-data folder
+(`hmc-harvest-manager`), the bundle id, the update feed, and the `.app` and folder names inside the
+Mac update zip.

@@ -112,7 +112,7 @@ test('refuses an app in a folder it cannot write', { skip: !unix || isRoot }, ()
   assert.doesNotThrow(() => assertAppReplaceable(t.appDst))
   fs.chmodSync(t.installed, 0o555)
   try {
-    assert.throws(() => assertAppReplaceable(t.appDst), /will not let HMC Harvest Manager replace/)
+    assert.throws(() => assertAppReplaceable(t.appDst), /will not let Simple Harvest replace/)
   } finally {
     fs.chmodSync(t.installed, 0o755)
   }
