@@ -35,6 +35,27 @@ test('renaming keeps the saved-data folder, storage keys and update feed', () =>
   assert.match(read('electron', 'githubReleases.cjs'), /GITHUB_REPO = 'hmc-harvest-manager'/)
 })
 
+test('copyright notice sits under the version and in Help', () => {
+  const html = read('dist', 'index.html')
+  const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
+  const bundle = read('dist', 'assets', entry)
+  const notice = '© 2026 Stratton Kraft'
+  assert.ok(bundle.includes('Nn=`' + notice + '`'), 'exact notice text')
+  assert.ok(
+    bundle.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn})'),
+    'sidebar line under the version',
+  )
+  assert.ok(
+    bundle.includes('children:[`App v`,zn,j?` · Desktop`:``,` — step-by-step guides, not a support ticket`]}),(0,X.jsx)(`p`,{className:`muted`,style:{margin:`2px 0 0`,fontSize:11},children:Nn})'),
+    'Help footer under the app version',
+  )
+  assert.ok(!bundle.includes('Stratton Roy Kraft'), 'longer name is not the visible copyright')
+  assert.ok(!bundle.includes('All rights reserved'), 'notice has no extra wording')
+  assert.match(read('electron', 'main.cjs'), /copyright: '© 2026 Stratton Kraft'/)
+  const version = JSON.parse(read('package.json')).version
+  assert.ok(bundle.includes('zn=`' + version + '`'), 'version string is unchanged')
+})
+
 test('Mac update zip layout still matches what installed copies look for', () => {
   const main = read('electron', 'main.cjs')
   assert.match(main, /'HMC_Harvest_Manager_Desktop',\s+`HMC Harvest Manager \(\$\{archLabel\}\)\.app`/)
