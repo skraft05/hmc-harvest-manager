@@ -1057,7 +1057,7 @@ document.querySelector('#profile').addEventListener('change', () => {
 
 document.querySelector('#reload').addEventListener('click', async () => {
   if (!window.hmcDesktop || !window.hmcDesktop.buildHarvestDay) {
-    fileNote.textContent = 'Open this screen from Harvest Manager to pick a new scale workbook and lab CSV.'
+    fileNote.textContent = 'Open this screen from Simple Harvest to pick a new scale workbook and lab CSV.'
     return
   }
   fileNote.textContent = 'Choose the scale workbook, then the lab CSV.'

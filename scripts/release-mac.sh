@@ -1,5 +1,5 @@
 #!/bin/bash
-# HMC Harvest Manager: build the Mac app and publish the GitHub release in one go.
+# Simple Harvest: build the Mac app and publish the GitHub release in one go.
 #
 # Run it on the Mac (Terminal). It:
 #   1. checks git, node/npm and gh, and says what to install if one is missing
@@ -28,7 +28,11 @@ REPO_SLUG="skraft05/hmc-harvest-manager"
 REPO_URL="https://github.com/${REPO_SLUG}.git"
 TOKEN_FILE="$HOME/Library/Application Support/hmc-harvest-manager/github-token.txt"
 INSTALLED_APP="/Applications/HMC Harvest Manager.app"
+# APP_NAME is what electron-packager builds, and it fixes the .app and folder names that already
+# installed copies look for in the update zip and the bundle id (com.electron.hmc-harvest-manager).
+# It is not the name people see: DISPLAY_NAME is set inside the app bundle after the build.
 APP_NAME="HMC Harvest Manager"
+DISPLAY_NAME="Simple Harvest"
 PY_TAG="20261013"
 PY_VERSION="3.12.15"
 PY_ASSET="cpython-${PY_VERSION}+${PY_TAG}-aarch64-apple-darwin-install_only_stripped.tar.gz"
@@ -139,7 +143,7 @@ version_of() {
   node -p 'require(process.argv[1] + "/app-work/package.json").version' "$1" 2>/dev/null
 }
 
-echo "${BOLD}HMC Harvest Manager: Mac release${RESET}"
+echo "${BOLD}Simple Harvest: Mac release${RESET}"
 [ "$DRY" = 1 ] && echo "(dry run: nothing will be changed)"
 
 # ---------------------------------------------------------------- 1. checks
@@ -296,7 +300,7 @@ fi
 ZIP_NAME="HMC-Harvest-Manager-${VERSION}-mac.zip"
 OUT_DIR="$REPO_DIR/release-${VERSION}"
 ZIP="$OUT_DIR/$ZIP_NAME"
-TITLE="HMC Harvest Manager ${VERSION}"
+TITLE="${DISPLAY_NAME} ${VERSION}"
 say "Version: ${BOLD}${VERSION}${RESET}   tag: ${TAG}   zip: ${ZIP_NAME}"
 
 if [ "$DRY" = 0 ]; then
@@ -430,14 +434,23 @@ else
 
   mkdir -p "$DESK_DIR"
   mv "$BUILT_APP" "$DESK_DIR/$APP_BUNDLE"
-  printf '%s %s (Apple Silicon desktop).\n' "$APP_NAME" "$VERSION" >"$DESK_DIR/READ ME — Desktop App.txt"
-  cat >"$DESK_DIR/Start HMC Harvest Manager.command" <<'EOF'
+  PLIST_BUDDY=/usr/libexec/PlistBuddy
+  if [ -x "$PLIST_BUDDY" ]; then
+    for key in CFBundleDisplayName CFBundleName; do
+      "$PLIST_BUDDY" -c "Set :$key $DISPLAY_NAME" "$DESK_DIR/$APP_BUNDLE/Contents/Info.plist" || fail "Could not set the app name to $DISPLAY_NAME."
+    done
+    codesign --force --deep --sign - "$DESK_DIR/$APP_BUNDLE" >/dev/null 2>&1 || warn "Could not re-sign the app after renaming it. It may need right-click, Open the first time."
+  else
+    warn "PlistBuddy not found; the app keeps its old display name."
+  fi
+  printf '%s %s (Apple Silicon desktop).\n' "$DISPLAY_NAME" "$VERSION" >"$DESK_DIR/READ ME — Desktop App.txt"
+  cat >"$DESK_DIR/Start Simple Harvest.command" <<'EOF'
 #!/bin/bash
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 open "$HERE/HMC Harvest Manager (Apple Silicon).app"
 EOF
-  chmod +x "$DESK_DIR/Start HMC Harvest Manager.command"
+  chmod +x "$DESK_DIR/Start Simple Harvest.command"
 
   rm -f "$ZIP"
   if command -v ditto >/dev/null 2>&1; then
@@ -761,7 +774,7 @@ clean_applications() {
   i=0
   while [ "$i" -lt "${#old_apps[@]}" ]; do
     if app_running "${old_apps[$i]}"; then
-      warn "Skipped: ${old_apps[$i]} (version ${old_vers[$i]}) is running. Quit HMC Harvest Manager, then run the cleanup again. Nothing in $APPS_DIR was changed."
+      warn "Skipped: ${old_apps[$i]} (version ${old_vers[$i]}) is running. Quit Simple Harvest, then run the cleanup again. Nothing in $APPS_DIR was changed."
       return 0
     fi
     i=$((i + 1))
@@ -832,7 +845,7 @@ echo "${BOLD}Done.${RESET}"
 if [ "$DRY" = 1 ]; then
   echo "  (dry run: nothing was changed)"
 elif [ "$PUBLISHED_OK" = 1 ]; then
-  echo "  On the Mac: open HMC Harvest Manager, then Help → Updates → Check for updates, and accept ${VERSION}."
+  echo "  On the Mac: open Simple Harvest, then Help → Updates → Check for updates, and accept ${VERSION}."
 else
   echo "  Zip: $ZIP"
 fi

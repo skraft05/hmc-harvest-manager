@@ -1,5 +1,5 @@
 /**
- * Desktop security hardening for HMC Harvest Manager.
+ * Desktop security hardening for Simple Harvest.
  * Not a claim of absolute safety — locks down the usual Electron/portal attack paths.
  */
 const { session, app } = require('electron')

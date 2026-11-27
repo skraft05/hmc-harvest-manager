@@ -37,6 +37,14 @@ const legacyPins = require('./legacyPins.cjs')
 security.enableAppSandbox()
 
 const APP_VERSION = require('../package.json').version
+const APP_DISPLAY_NAME = 'Simple Harvest'
+// Existing installs keep their data (saved settings, GitHub token, archives) under this
+// folder name. Pin it so renaming the app can never move or hide that data.
+const USER_DATA_DIR_NAME = 'hmc-harvest-manager'
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  app.setPath('userData', path.join(app.getPath('appData'), USER_DATA_DIR_NAME))
+}
+app.setAboutPanelOptions({ applicationName: APP_DISPLAY_NAME })
 const IS_EMAIL_WORKER = process.argv.includes('--progress-email-worker')
 
 /** @type {BrowserWindow | null} */
@@ -353,7 +361,24 @@ function downloadFile(url, dest) {
 
 function installAppMenu() {
   const template = [
-    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+    ...(process.platform === 'darwin'
+      ? [
+          {
+            label: APP_DISPLAY_NAME,
+            submenu: [
+              { role: 'about', label: `About ${APP_DISPLAY_NAME}` },
+              { type: 'separator' },
+              { role: 'services' },
+              { type: 'separator' },
+              { role: 'hide', label: `Hide ${APP_DISPLAY_NAME}` },
+              { role: 'hideOthers' },
+              { role: 'unhide' },
+              { type: 'separator' },
+              { role: 'quit', label: `Quit ${APP_DISPLAY_NAME}` },
+            ],
+          },
+        ]
+      : []),
     { role: 'editMenu' },
     { role: 'viewMenu' },
     seasonIpc.seasonMenu(() => mainWindow),
@@ -368,7 +393,7 @@ function createWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    title: 'HMC Harvest Manager',
+    title: APP_DISPLAY_NAME,
     webPreferences: security.secureWebPreferences({
       preload: path.join(__dirname, 'preload.cjs'),
     }),
@@ -379,7 +404,7 @@ function createWindow() {
   if (app.isPackaged || fs.existsSync(distIndex)) {
     if (!fs.existsSync(distIndex)) {
       dialog.showErrorBox(
-        'HMC Harvest Manager',
+        APP_DISPLAY_NAME,
         `Missing app files:\n${distIndex}\n\nReinstall from the desktop zip.`,
       )
       app.quit()
@@ -428,7 +453,7 @@ app.whenReady().then(async () => {
   if (process.argv.includes(macUpdate.UPDATE_FAILED_ARG)) {
     dialog.showErrorBox(
       'Update was not installed',
-      `macOS did not let the update replace HMC Harvest Manager, so this is still ${APP_VERSION}.\n\nDetails: ${macUpdateLogPath()}`,
+      `macOS did not let the update replace ${APP_DISPLAY_NAME}, so this is still ${APP_VERSION}.\n\nDetails: ${macUpdateLogPath()}`,
     )
     return
   }
@@ -766,6 +791,7 @@ async function applyDesktopUpdate(url, feedData) {
       await extractZip(zipPath, tmpRoot)
       const archLabel =
         process.arch === 'arm64' ? 'Apple Silicon' : 'Intel'
+      // The zip layout is what already-installed copies look for; keep these names.
       const preferred = path.join(
         tmpRoot,
         'HMC_Harvest_Manager_Desktop',
@@ -805,7 +831,7 @@ async function applyDesktopUpdate(url, feedData) {
         defaultId: 0,
         cancelId: 1,
         title: 'Update ready',
-        message: 'Update downloaded. Install and restart HMC Harvest Manager?',
+        message: `Update downloaded. Install and restart ${APP_DISPLAY_NAME}?`,
         detail: `Current: ${APP_VERSION}\nThe app will quit briefly, replace itself, and reopen.`,
       })
       if (response !== 0) {
@@ -859,7 +885,7 @@ start "" "%DST%\\${exeName.replace(/"/g, '')}"
         defaultId: 0,
         cancelId: 1,
         title: 'Update ready',
-        message: 'Update downloaded. Install and restart HMC Harvest Manager?',
+        message: `Update downloaded. Install and restart ${APP_DISPLAY_NAME}?`,
         detail: `Current: ${APP_VERSION}\nThe app will quit briefly, replace itself, and reopen.`,
       })
       if (response !== 0) {
@@ -962,7 +988,7 @@ async function autoCheckAndOfferUpdate() {
       cancelId: 1,
       title: 'Update available',
       message: `Version ${data.version} is available (you have ${APP_VERSION}).`,
-      detail: data.notes || 'Install to get the latest Harvest Manager fixes.',
+      detail: data.notes || 'Install to get the latest Simple Harvest fixes.',
     })
     if (response === 0) {
       const result = await applyDesktopUpdate(updateUrl, data)
@@ -1498,7 +1524,7 @@ async function sendPaymentCalendarEmail(payload) {
     if (offerAutomationHelp) {
       detailParts.push(
         '',
-        'Optional (auto-attach next time): System Settings → Privacy & Security → Automation → enable Mail for HMC Harvest Manager.',
+        'Optional (auto-attach next time): System Settings → Privacy & Security → Automation → enable Mail for Simple Harvest.',
       )
     }
     const buttons = offerAutomationHelp
@@ -2521,7 +2547,7 @@ ipcMain.handle('hmc:export-to-folder', async (_e, files) => {
     const stamp = new Date().toISOString().slice(0, 10)
     const defaultName = `HMC_Document_Export_${stamp}`
     const { canceled, filePaths } = await dialog.showOpenDialog({
-      title: 'Choose folder for HMC export',
+      title: 'Choose folder for Simple Harvest export',
       properties: ['openDirectory', 'createDirectory'],
       buttonLabel: 'Export here',
       defaultPath: app.getPath('documents'),

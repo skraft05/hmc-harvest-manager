@@ -1,4 +1,4 @@
-# HMC Harvest Manager — Release checklist
+# Simple Harvest — Release checklist
 
 ## Easiest way: one paste in Terminal (Mac)
 
@@ -59,7 +59,7 @@ Tip: run `bash "$f" --dry-run` first to preview the removals. (The one-paste lin
 ## 3. Publish on GitHub (private is fine)
 - [ ] Open https://github.com/skraft05/hmc-harvest-manager/releases/new
 - [ ] Tag: `vX.Y.Z` (same as version, with a `v`)
-- [ ] Title: `HMC Harvest Manager X.Y.Z`
+- [ ] Title: `Simple Harvest X.Y.Z`
 - [ ] Attach the Mac zip
 - [ ] Publish release (not draft)
 
