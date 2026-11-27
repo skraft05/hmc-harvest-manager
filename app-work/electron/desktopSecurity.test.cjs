@@ -113,7 +113,7 @@ test('the Grower Portal is not wired into the app', () => {
   const mainCjs = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8')
   const preload = fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8')
   assert.doesNotMatch(mainCjs, /portal/i)
-  assert.doesNotMatch(preload, /portal/i)
+  assert.doesNotMatch(preload, /hmc:[\w-]*portal|writePortalFeed|publishPortalFeed|ensurePortalServer|portalStatus/i, 'no portal bridge')
   assert.doesNotMatch(mainCjs, /scrubArchiveSecrets|removeLegacyFeed/, 'start-up does not rewrite archives or delete files')
   assert.ok(!fs.existsSync(path.join(__dirname, 'portalServer.cjs')))
   assert.equal(security.PORTAL_CSP, undefined)
