@@ -31,6 +31,7 @@ const { parseScaleXls } = require('./scaleTickets.cjs')
 const { fillSilageContractDocx } = require('./silageContractDocx.cjs')
 const { readScannedPdf } = require('./scanContract.cjs')
 const seasonIpc = require('./seasonIpc.cjs')
+const seasonArchive = require('./seasonArchive.cjs')
 const cmeQuotes = require('./cmeQuotes.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 
@@ -75,7 +76,10 @@ function writeGithubToken(token) {
     }
     return
   }
-  fs.writeFileSync(githubTokenPath(), `${next}\n`, 'utf8')
+  if (!security.isPlausibleGithubToken(next)) {
+    throw new Error('That does not look like a GitHub token (one line of letters, digits and _).')
+  }
+  fs.writeFileSync(githubTokenPath(), `${next}\n`, { encoding: 'utf8', mode: 0o600 })
   try {
     fs.chmodSync(githubTokenPath(), 0o600)
   } catch {
@@ -217,10 +221,14 @@ function githubDownloadHeaders(url) {
   return headers
 }
 
-function httpGetWithHeaders(url, extraHeaders = {}, redirectCount = 0) {
+function httpGetWithHeaders(url, extraHeaders = {}, redirectCount = 0, allowUrl = null) {
   return new Promise((resolve, reject) => {
     if (redirectCount > 8) {
       reject(new Error('Too many redirects'))
+      return
+    }
+    if (allowUrl && !allowUrl(url)) {
+      reject(new Error(`Download blocked — ${new URL(url).host} is not an allowed update host.`))
       return
     }
     const lib = String(url).startsWith('https') ? https : http
@@ -234,7 +242,16 @@ function httpGetWithHeaders(url, extraHeaders = {}, redirectCount = 0) {
       if (code >= 300 && code < 400 && res.headers.location) {
         const next = new URL(res.headers.location, url).href
         res.resume()
-        httpGetWithHeaders(next, extraHeaders, redirectCount + 1).then(
+        if (!security.isSafeRedirect(url, next)) {
+          reject(new Error('Blocked a redirect from HTTPS to an insecure address.'))
+          return
+        }
+        httpGetWithHeaders(
+          next,
+          security.headersForRedirect(extraHeaders, url, next),
+          redirectCount + 1,
+          allowUrl,
+        ).then(
           resolve,
           reject,
         )
@@ -314,7 +331,7 @@ function fetchJson(url) {
 }
 
 function downloadFile(url, dest) {
-  return httpGet(url).then(({ res }) => {
+  return httpGetWithHeaders(url, {}, 0, security.isAllowedUpdateUrl).then(({ res }) => {
     if (res.statusCode !== 200) {
       res.resume()
       return Promise.reject(new Error(`Download HTTP ${res.statusCode}`))
@@ -396,6 +413,12 @@ app.whenReady().then(async () => {
   }
 
   security.applySessionHardening()
+  try {
+    seasonArchive.scrubArchiveSecrets(app.getPath('userData'))
+    portalServer.removeLegacyFeed()
+  } catch (e) {
+    console.error('[security] scrub failed', e instanceof Error ? e.message : e)
+  }
   installAppMenu()
   createWindow()
   startGacCsvWatcher()
@@ -678,7 +701,7 @@ function pickUpdateUrl(data) {
 }
 
 function winPsQuote(s) {
-  return `'${String(s).replace(/'/g, "''")}'`
+  return security.psQuote(s)
 }
 
 async function extractZip(zipPath, destDir) {
@@ -967,18 +990,22 @@ async function sendEmailHtml(payload) {
     '_',
   )
   const send = Boolean(payload?.send)
+  // Emails that carry a password are sent as text only, so no copy is left in temp.
+  const attach = payload?.attach !== false
 
   if (!to || !to.includes('@')) {
     return { ok: false, message: 'Grower email address is missing.' }
   }
-  if (!html.trim()) {
+  if (attach && !html.trim()) {
     return { ok: false, message: 'Progress Sheet HTML is empty.' }
   }
 
   const outDir = path.join(app.getPath('temp'), 'hmc-progress-email')
-  fs.mkdirSync(outDir, { recursive: true })
-  const filePath = path.join(outDir, filename)
-  fs.writeFileSync(filePath, html, 'utf8')
+  const filePath = attach ? path.join(outDir, filename) : ''
+  if (attach) {
+    fs.mkdirSync(outDir, { recursive: true })
+    fs.writeFileSync(filePath, html, 'utf8')
+  }
 
   if (process.platform === 'win32') {
     try {
@@ -988,7 +1015,7 @@ $mail = $ol.CreateItem(0)
 $mail.To = ${winPsQuote(to)}
 $mail.Subject = ${winPsQuote(subject)}
 $mail.Body = ${winPsQuote(bodyText)}
-$mail.Attachments.Add(${winPsQuote(filePath)}) | Out-Null
+${attach ? `$mail.Attachments.Add(${winPsQuote(filePath)}) | Out-Null` : ''}
 ${send ? '$mail.Send()' : '$mail.Display()'}
 `
       await execFilePromise('powershell.exe', ['-NoProfile', '-Command', ps])
@@ -1004,13 +1031,13 @@ ${send ? '$mail.Send()' : '$mail.Display()'}
         `mailto:${encodeURIComponent(to)}` +
         `?subject=${encodeURIComponent(subject)}` +
         `&body=${encodeURIComponent(
-          `${bodyText}\n\n(Progress Sheet saved at: ${filePath} — attach that file)`,
+          attach ? `${bodyText}\n\n(Progress Sheet saved at: ${filePath} — attach that file)` : bodyText,
         )}`
       await security.openExternalSafe(mailto)
-      shell.showItemInFolder(filePath)
+      if (attach) shell.showItemInFolder(filePath)
       return {
         ok: true,
-        message: `Opened mail draft. Attach the Progress Sheet from ${filePath}`,
+        message: attach ? `Opened mail draft. Attach the Progress Sheet from ${filePath}` : `Opened mail draft for ${to}`,
         path: filePath,
       }
     }
@@ -1021,12 +1048,12 @@ ${send ? '$mail.Send()' : '$mail.Display()'}
       `mailto:${encodeURIComponent(to)}` +
       `?subject=${encodeURIComponent(subject)}` +
       `&body=${encodeURIComponent(
-        bodyText + '\n\n(Open attached Progress Sheet from: ' + filePath + ')',
+        attach ? bodyText + '\n\n(Open attached Progress Sheet from: ' + filePath + ')' : bodyText,
       )}`
     await security.openExternalSafe(mailto)
     return {
       ok: true,
-      message: `Opened mail draft. Attachment saved at ${filePath}`,
+      message: attach ? `Opened mail draft. Attachment saved at ${filePath}` : `Opened mail draft for ${to}`,
       path: filePath,
     }
   }
@@ -1043,9 +1070,9 @@ tell application "Mail"
   set newMessage to make new outgoing message with properties {subject:"${esc(subject)}", content:"${esc(bodyText)}", visible:${send ? 'false' : 'true'}}
   tell newMessage
     make new to recipient at end of to recipients with properties {address:"${esc(to)}"}
-    try
+    ${attach ? `try
       make new attachment with properties {file name:POSIX file "${esc(filePath)}"} at after the last paragraph
-    end try
+    end try` : ''}
   end tell
   ${send ? 'delay 1\nsend newMessage' : ''}
 end tell
@@ -1812,6 +1839,9 @@ ipcMain.handle('hmc:open-temp-file', async (_e, payload) => {
       /[^\w.\- ()]+/g,
       '_',
     )
+    if (!security.isAllowedTempOpenName(fileName)) {
+      return { ok: false, message: 'Only documents (Word, PDF, Excel, text) can be opened this way.' }
+    }
     const base64 = String(payload?.base64 || '')
     if (!base64) return { ok: false, message: 'No file data.' }
     const dir = path.join(os.tmpdir(), 'hmc-harvest-manager')
@@ -3081,6 +3111,9 @@ ipcMain.handle('hmc:write-portal-feed', (_e, feed) => {
 
 ipcMain.handle('hmc:portal-server', (_e, enable) => {
   try {
+    if (enable !== true && enable !== false && enable !== undefined) {
+      return { running: false, message: 'Invalid portal server request.' }
+    }
     if (enable === false) return portalServer.stopPortalServer()
     return portalServer.startPortalServer()
   } catch (e) {
@@ -3094,77 +3127,16 @@ ipcMain.handle('hmc:portal-server', (_e, enable) => {
 ipcMain.handle('hmc:portal-status', () => portalServer.status())
 
 /**
- * Publish encrypted grower feed to the stable filebin slot for this operation.
+ * Internet publishing of the grower feed is switched off: it used a public
+ * file host (filebin.net) that anyone could read. The LAN portal keeps working;
+ * a hosted grower portal with real logins is planned.
  */
-ipcMain.handle('hmc:publish-portal-feed', async (_e, feed) => {
-  try {
-    if (!feed || typeof feed !== 'object') {
-      return { ok: false, message: 'Invalid portal feed payload.' }
-    }
-    const body = JSON.stringify(feed)
-    if (body.length > 8_000_000) {
-      return { ok: false, message: 'Portal feed too large to publish.' }
-    }
-    const slug = String(feed?.operationId || 'hmc-portal')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 40) || 'hmc-portal'
-    const bin = `hmc-portal-${slug}`
-    const url = `https://filebin.net/${bin}/grower-feed.json`
-    if (!security.isAllowedUpdateUrl(url)) {
-      return { ok: false, message: 'Portal publish host blocked.' }
-    }
-    const result = await new Promise((resolve, reject) => {
-      const u = new URL(url)
-      const req = https.request(
-        {
-          method: 'POST',
-          hostname: u.hostname,
-          path: u.pathname,
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(body),
-            'User-Agent': 'HMC-Harvest-Manager',
-          },
-        },
-        (res) => {
-          const chunks = []
-          res.on('data', (c) => chunks.push(c))
-          res.on('end', () => {
-            resolve({
-              status: res.statusCode || 0,
-              text: Buffer.concat(chunks).toString('utf8'),
-            })
-          })
-        },
-      )
-      req.on('error', reject)
-      req.setTimeout(60_000, () => {
-        req.destroy(new Error('Portal publish timed out'))
-      })
-      req.write(body)
-      req.end()
-    })
-    if (result.status >= 200 && result.status < 300) {
-      return {
-        ok: true,
-        url,
-        message: `Published grower feed for remote phones/tablets.`,
-        portalHint: `Growers open the Grower Portal and paste: ${url}`,
-      }
-    }
-    return {
-      ok: false,
-      message: `Publish failed (HTTP ${result.status})`,
-    }
-  } catch (e) {
-    return {
-      ok: false,
-      message: e instanceof Error ? e.message : 'Publish failed',
-    }
-  }
-})
+ipcMain.handle('hmc:publish-portal-feed', () => ({
+  ok: false,
+  disabled: true,
+  message:
+    'Internet publishing is off until the hosted grower portal is ready. Growers on the farm Wi-Fi use the LAN link.',
+}))
 
 ipcMain.handle('hmc:cme-quote-settings-get', () => {
   const userDataDir = app.getPath('userData')
