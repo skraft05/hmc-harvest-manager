@@ -1,0 +1,59 @@
+{
+ "note": "Source edits made when the Grower Portal was removed. Paths are relative to app-work. restore-grower-portal.mjs undoes them in reverse order.",
+ "edits": [
+  {
+   "label": "main.cjs: no portal server module",
+   "file": "electron/main.cjs",
+   "from": "endar.cjs')\nconst portalServer = require('./portalServer.cjs')\nconst securi",
+   "to": "endar.cjs')\nconst securi"
+  },
+  {
+   "label": "main.cjs: no season-archive scrub module",
+   "file": "electron/main.cjs",
+   "from": "c.cjs')\nconst seasonArchive = require('./seasonArchive.cjs')\nconst cm",
+   "to": "c.cjs')\nconst cm"
+  },
+  {
+   "label": "main.cjs: start-up leaves archives and the old feed file alone",
+   "file": "electron/main.cjs",
+   "from": "g()\n  try {\n    seasonArchive.scrubArchiveSecrets(app.getPath('userData'))\n    portalServer.removeLegacyFeed()\n  } catch (e) {\n    console.error('[security] scrub failed', e instanceof Error ? e.message : e)\n  }\n  in",
+   "to": "g()\n  in"
+  },
+  {
+   "label": "main.cjs: no portal IPC handlers",
+   "file": "electron/main.cjs",
+   "from": " failed',\n    }\n  }\n})\n\nipcMain.handle('hmc:write-portal-feed', (_e, feed) => {\n  try {\n    const p = portalServer.writeFeed(feed)\n    return { ok: true, path: p, message: 'Portal feed saved for LAN / publish.' }\n  } catch (e) {\n    return {\n      ok: false,\n      message: e instanceof Error ? e.message : 'Write failed',\n    }\n  }\n})\n\nipcMain.handle('hmc:portal-server', (_e, enable) => {\n  try {\n    if (enable !== true && enable !== false && enable !== undefined) {\n      return { running: false, message: 'Invalid portal server request.' }\n    }\n    if (enable === false) return portalServer.stopPortalServer()\n    return portalServer.startPortalServer()\n  } catch (e) {\n    return {\n      running: false,\n      message: e instanceof Error ? e.message : 'Portal server failed',\n    }\n  }\n})\n\nipcMain.handle('hmc:portal-status', () => portalServer.status())\n\n/**\n * Internet publishing of the grower feed is switched off: it used a public\n * file host (filebin.net) that anyone could read. The LAN portal keeps working;\n * a hosted grower portal with real logins is planned.\n */\nipcMain.handle('hmc:publish-portal-feed', () => ({\n  ok: false,\n  disabled: true,\n  message:\n    'Internet publishing is off until the hosted grower portal is ready. Growers on the farm Wi-Fi use the LAN link.',\n}))\n\nipcMain.handle('hmc:cme-",
+   "to": " failed',\n    }\n  }\n})\n\nipcMain.handle('hmc:cme-"
+  },
+  {
+   "label": "preload.cjs: no portal bridge",
+   "file": "electron/preload.cjs",
+   "from": "nter'),\n  writePortalFeed: (feed) => ipcRenderer.invoke('hmc:write-portal-feed', feed),\n  publishPortalFeed: (feed) =>\n    ipcRenderer.invoke('hmc:publish-portal-feed', feed),\n  ensurePortalServer: (enable) => ipcRenderer.invoke('hmc:portal-server', enable),\n  portalStatus: () => ipcRenderer.invoke('hmc:portal-status'),\n  geocod",
+   "to": "nter'),\n  geocod"
+  },
+  {
+   "label": "security.cjs: desktop CSP has no LAN portal port",
+   "file": "electron/security.cjs",
+   "from": "5173 http://127.0.0.1:8787 http://localhost:8787\",\n ",
+   "to": "5173\",\n "
+  },
+  {
+   "label": "security.cjs: no portal CSP and headers",
+   "file": "electron/security.cjs",
+   "from": "')\n\n/** CSP for the Grower Portal served over LAN: talks only to the PC it came from, no inline script. */\nconst PORTAL_CSP = [\n  \"default-src 'self'\",\n  \"script-src 'self'\",\n  \"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com\",\n  \"font-src 'self' https://fonts.gstatic.com data:\",\n  \"img-src 'self' data: blob:\",\n  \"connect-src 'self'\",\n  \"worker-src 'self'\",\n  \"object-src 'none'\",\n  \"base-uri 'self'\",\n  \"form-action 'none'\",\n  \"frame-ancestors 'none'\",\n].join('; ')\n\nconst PORTAL_SECURITY_HEADERS = {\n  'Content-Security-Policy': PORTAL_CSP,\n  'X-Content-Type-Options': 'nosniff',\n  'X-Frame-Options': 'DENY',\n  'Referrer-Policy': 'no-referrer',\n  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',\n  'Cross-Origin-Resource-Policy': 'same-origin',\n  'Cross-Origin-Opener-Policy': 'same-origin',\n  'Origin-Agent-Cluster': '?1',\n  'X-Robots-Tag': 'noindex, nofollow',\n  'Cache-Control': 'no-store',\n}\n\nfunc",
+   "to": "')\n\nfunc"
+  },
+  {
+   "label": "security.cjs: status has no portal headers",
+   "file": "electron/security.cjs",
+   "from": "HOSTS],\n    portalHeaders: true,\n    vers",
+   "to": "HOSTS],\n    vers"
+  },
+  {
+   "label": "security.cjs: no portal exports",
+   "file": "electron/security.cjs",
+   "from": "SP,\n  PORTAL_CSP,\n  PORTAL_SECURITY_HEADERS,\n  is",
+   "to": "SP,\n  is"
+  }
+ ]
+}

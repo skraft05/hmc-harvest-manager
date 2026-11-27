@@ -44,11 +44,6 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   printHtmlSilent: (payload) => ipcRenderer.invoke('hmc:print-html', payload),
   listPrinters: () => ipcRenderer.invoke('hmc:list-printers'),
   setupLabelPrinter: () => ipcRenderer.invoke('hmc:setup-label-printer'),
-  writePortalFeed: (feed) => ipcRenderer.invoke('hmc:write-portal-feed', feed),
-  publishPortalFeed: (feed) =>
-    ipcRenderer.invoke('hmc:publish-portal-feed', feed),
-  ensurePortalServer: (enable) => ipcRenderer.invoke('hmc:portal-server', enable),
-  portalStatus: () => ipcRenderer.invoke('hmc:portal-status'),
   geocode: (query) => ipcRenderer.invoke('hmc:geocode', query),
   getCmeQuoteSettings: () => ipcRenderer.invoke('hmc:cme-quote-settings-get'),
   setCmeQuoteSettings: (payload) => ipcRenderer.invoke('hmc:cme-quote-settings-set', payload),

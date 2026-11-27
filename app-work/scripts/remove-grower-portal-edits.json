@@ -1,0 +1,173 @@
+{
+ "note": "Applied in order by scripts/patch-main-remove-grower-portal.mjs; undone in reverse order by archive/grower-portal/restore-grower-portal.mjs. Paths are relative to app-work/dist.",
+ "edits": [
+  {
+   "label": "main: stop importing the portal functions",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "llIn,hmcPortalNormCode,hmcPortalPasswordProblem,hmcPortalGeneratePassword,hmcPortalKeyFor,hmcPortalUpgradeVault,hmcPortalMakeRecord}from\"./jsx-runtime-BRFzGyzZ.js\";var",
+   "to": "llIn}from\"./jsx-runtime-BRFzGyzZ.js\";var"
+  },
+  {
+   "label": "store: drop the portal actions (saved portal data is kept as is)",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "setPortalPin:async(t,pw,code)=>{let g=n().growers.find(e=>e.id===t),rec=await hmcPortalMakeRecord(code??g?.portalAccessCode,pw);return e(e=>{let v={...e.portalPinVault};return delete v[t],{portalPinVault:v,portalKeyVault:{...e.portalKeyVault,[t]:rec},growers:e.growers.map(e=>e.id===t?{...e,portalPinSet:!0}:e)}}),rec},clearPortalPin:t=>e(e=>{let n={...e.portalPinVault},k={...e.portalKeyVault};return delete n[t],delete k[t],{portalPinVault:n,portalKeyVault:k,growers:e.growers.map(e=>e.id===t?{...e,portalPinSet:!1}:e)}}),upgradePortalVault:async()=>{let r=await hmcPortalUpgradeVault(n());return r.changed&&e(e=>({portalPinVault:{},portalKeyVault:{...e.portalKeyVault,...r.added},portalFeedUrl:r.clearFeedUrl?``:e.portalFeedUrl})),r},portalFeedUrl:``,setPortalFeedUrl:t=>e({portalFeedUrl:String(t||``).trim()}),portalAutoPublish:!0,setPortalAutoPublish:t=>e({portalAutoPublish:t}),portalLanEnabled:!0,setPortalLanEnabled:t=>e({portalLanEnabled:t}),lastPortalPublishedAt:``,setLastPortalPublishedAt:t=>e({lastPortalPublishedAt:t}),",
+   "to": "portalFeedUrl:``,portalAutoPublish:!0,portalLanEnabled:!0,lastPortalPublishedAt:``,"
+  },
+  {
+   "label": "startup: no portal password migration or prompt",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "??[],setTimeout(()=>{Y.getState().upgradePortalVault().then(r=>{if(!r.resetIds.length)return;let n=Y.getState().growers.filter(e=>r.resetIds.includes(e.id)).map(e=>e.name);window.alert(`Grower Portal security update\\n\\n${n.length} grower(s) had a short PIN that is no longer allowed: ${n.join(`, `)}.\\n\\nTheir portal sign-in is paused until you set a new password (at least 8 characters) on Growers → Grower Portal, then publish the portal again. Nothing else changed.`)}).catch(e=>console.error(`[portal] upgrade failed`,e))},0))},m",
+   "to": "??[])},m"
+  },
+  {
+   "label": "guided tour: no grower portal step",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "Optional: sample label printer, grower portal, Python/GAC tools",
+   "to": "Optional: sample label printer, Python/GAC tools"
+  },
+  {
+   "label": "help: remove \"Reset a forgotten Grower Portal PIN\"",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "-app.`},{id:`grower-pin-reset`,kind:`fix`,title:`Reset a forgotten Grower Portal PIN`,summary:`Grower verifies email on file; dairy emails a new PIN and re-publishes the portal.`,keywords:[`forgot`,`pin`,`portal`,`grower`,`reset`,`email`,`password`],screens:[`growers`,`admin`],areas:[`Security`],goToScreen:`growers`,steps:[`Grower: Grower Portal → select name → Forgot PIN… → enter the email the dairy has on file.`,`That opens a reset request email to the dairy company address.`,`Dairy: Unlock admin → Growers → that grower → Portal → Email new PIN (reset).`,`New PIN is emailed only to the grower’s email on file. Re-publish the Grower Portal feed.`,`Grower signs in with the new PIN.`],tip:`Both company email and grower email must be filled in correctly for resets to work.`},{id:`com",
+   "to": "-app.`},{id:`com"
+  },
+  {
+   "label": "help: remove \"Set up the Grower Portal\"",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "own.`]},{id:`grower-portal`,kind:`howto`,title:`Set up the Grower Portal (phone / tablet / computer)`,summary:`Read-only live loads, sheets, and charts for contracted growers only.`,keywords:[`grower`,`portal`,`mobile`,`phone`,`tablet`,`app`,`pin`,`chart`,`live`],screens:[`growers`,`admin`],areas:[`Security`],goToScreen:`admin`,steps:[`Unlock admin. On Growers, open a contracted grower and turn on Grower Portal.`,`Set an access code (or generate one) and save a portal password (at least 8 characters — Suggest strong password makes one). Give both to that grower only.`,`Open Company & Access → Grower Portal → Publish grower portal now.`,`On the farm Wi‑Fi: copy the LAN portal link for phones/tablets. Internet access is coming with the hosted grower portal.`,`Grower opens the LAN link and signs in with their access code and password. 5 wrong tries pause sign-in for 15 minutes.`,`On a phone: browser menu → Add to Home Screen for an app icon. Print sheets/charts from the portal.`,`Growers cannot edit loads, progress, or settlement — view and print only.`],tip:`Only growers you enable appear in the portal for that dairy operation. Re-publish (or keep auto-publish on) as loads arrive for live updates.`},{id:`sec",
+   "to": "own.`]},{id:`sec"
+  },
+  {
+   "label": "guided tour: no portal PIN on Add grower",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "s:[`Add grower → contact, email, optional portal PIN`,`A",
+   "to": "s:[`Add grower → contact, email`,`A"
+  },
+  {
+   "label": "help: security tip is desktop only",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "Hardening closes common Electron and portal attack paths; the PC and grower passwords still matter.",
+   "to": "Hardening closes common Electron attack paths; the PC and admin passwords still matter."
+  },
+  {
+   "label": "help: security topic is desktop only",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "Security hardening (desktop + Grower Portal)",
+   "to": "Security hardening (desktop)"
+  },
+  {
+   "label": "help: no portal password step",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "d.`,`Give each Grower Portal user their own access code and a strong password (8+ characters) — their loads are AES-encrypted with a key made from both.`,`Ins",
+   "to": "d.`,`Ins"
+  },
+  {
+   "label": "help: app health wording",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "(admin password, portal passwords, desktop sandbox)",
+   "to": "(admin password, desktop sandbox)"
+  },
+  {
+   "label": "self-check: no portal password finding",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "`});let e=p.portalEnabledWithoutPin??0;if(e>0?r.push({id:`sec-portal-pins`,severity:`warn`,area:`Security`,message:`${e} grower(s) have the portal enabled but no valid portal password (old 4-digit PINs must be reset) — set one on Growers before publishing.`}):r.push({id:`sec-portal-pins-ok`,severity:`ok`,area:`Security`,message:`Grower Portal passwords are set for enabled growers (or portal unused).`}),p.is",
+   "to": "`});if(p.is"
+  },
+  {
+   "label": "self-check: no portal count",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "let t=e.growers.filter(t=>t.portalEnabled&&!hmcPortalKeyFor(e.portalKeyVault||{},t)).length,n=typeof window",
+   "to": "let n=typeof window"
+  },
+  {
+   "label": "self-check: no portal field",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "ash),portalEnabledWithoutPin:t,isDesktop:!!n",
+   "to": "ash),isDesktop:!!n"
+  },
+  {
+   "label": "self-check caller (i): no portal keys",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "wers,portalKeyVault:i.portalKeyVault}),o=a",
+   "to": "wers}),o=a"
+  },
+  {
+   "label": "self-check caller (e): no portal keys",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "wers,portalKeyVault:e.portalKeyVault}),n=a",
+   "to": "wers}),n=a"
+  },
+  {
+   "label": "self-check caller (r): no portal keys",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "wers,portalKeyVault:r.portalKeyVault}),a=a",
+   "to": "wers}),a=a"
+  },
+  {
+   "label": "self-check: description wording",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "security basics (admin password, portal passwords, desktop hardening)",
+   "to": "security basics (admin password, desktop hardening)"
+  },
+  {
+   "label": "auto-publish: removed",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "function Ir(){let e=Y(e=>e.growers),t=Y(e=>e.contracts),n=Y(e=>e.loads),r=Y(e=>e.companyProfile),i=Y(e=>e.dairySettings.moistureBands),a=Y(e=>e.gacReadings),o=Y(e=>e.portalKeyVault),s=Y(e=>e.portalAutoPublish),c=Y(e=>e.portalLanEnabled),l=Y(e=>e.setPortalFeedUrl),u=Y(e=>e.setLastPortalPublishedAt),d=(0,J.useRef)(null),f=(0,J.useRef)(!1);return(0,J.useEffect)(()=>{if(window.hmcDesktop?.writePortalFeed&&s&&e.filter(e=>e.portalEnabled&&hmcPortalKeyFor(o,e)).length)return d.current&&window.clearTimeout(d.current),d.current=window.setTimeout(()=>{(async()=>{if(!f.current){f.current=!0;try{let s={};for(let e of a){let t=String(e.sampleId||``).replace(/\\D/g,``);t&&e.temperatureF&&(s[t]=e.temperatureF)}let d=await ie({operationId:r.shortName||r.legalName||`operation`,company:r,growers:e,contracts:t,loads:n,moistureBands:i,fees:Y.getState().dairySettings.fees,gacTempByTicket:s,keysByGrowerId:o}),f=window.hmcDesktop;if(!f?.writePortalFeed)return;(await f.writePortalFeed(d)).ok&&c&&f.ensurePortalServer&&await f.ensurePortalServer(!0),u(d.publishedAt)}finally{f.current=!1}}})()},2500),()=>{d.current&&window.clearTimeout(d.current)}},[e,t,n,r,i,a,o,s,c,l,u]),null}",
+   "to": "function Ir(){return null}"
+  },
+  {
+   "label": "auto-publish: not mounted",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": ".jsx)(Lr,{}),(0,X.jsx)(Ir,{}),(0,X.jsx)(z",
+   "to": ".jsx)(Lr,{}),(0,X.jsx)(z"
+  },
+  {
+   "label": "Company & access: no portal state",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "ate)(``),w=Y(e=>e.portalFeedUrl),T=Y(e=>e.setPortalFeedUrl),E=Y(e=>e.portalAutoPublish),D=Y(e=>e.setPortalAutoPublish),O=Y(e=>e.portalLanEnabled),k=Y(e=>e.setPortalLanEnabled),A=Y(e=>e.lastPortalPublishedAt),j=Y(e=>e.growers),M=Y(e=>e.contracts),N=Y(e=>e.loads),P=Y(e=>e.portalKeyVault),F=Y(e=>e.dairySettings.moistureBands),I=Y(e=>e.gacReadings),L=Y(e=>e.setLastPortalPublishedAt),[R,z]=(",
+   "to": "ate)(``),[R,z]=("
+  },
+  {
+   "label": "Company & access: no LAN status state",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "[B,V]=(0,J.useState)(!1),[ee,te]=(0,J.useState)(``),[H,U]=(0,J.useState)(``);(0,J.useEffect)(()=>{wi",
+   "to": "[B,V]=(0,J.useState)(!1);(0,J.useEffect)(()=>{wi"
+  },
+  {
+   "label": "Company & access: no LAN status check",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "nd`))})},[]),(0,J.useEffect)(()=>{window.hmcDesktop?.portalStatus&&window.hmcDesktop.portalStatus().then(e=>{U(e.lanUrl||``),te(e.running?`LAN portal running — ${e.lanUrl} (plain HTTP, farm network only)`:e.message||`LAN portal server is stopped`)})},[]);async funct",
+   "to": "nd`))})},[]);async funct"
+  },
+  {
+   "label": "Company & access: Grower Portal panel removed",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "int a sample label when a GAC reading is applied or a load is saved (requires printer name for silent print)`]})]}),(0,X.jsxs)(`section`,{className:`panel panel-pad`,children:[(0,X.jsx)(`h2`,{className:`section-title`,children:`Grower Portal (mobile / tablet / PC)`}),(0,X.jsx)(`p`,{className:`muted`,children:`Contracted growers get a read-only app: live loads, progress & settlement sheets, and charts. They sign in with their own access code and portal password. They cannot edit anything.`}),(0,X.jsxs)(`label`,{className:`check-row`,style:{marginTop:12},children:[(0,X.jsx)(`input`,{type:`checkbox`,checked:E,onChange:e=>D(e.target.checked)}),`Auto-update the LAN portal when loads change (growers with a portal password)`]}),(0,X.jsxs)(`label`,{className:`check-row`,children:[(0,X.jsx)(`input`,{type:`checkbox`,checked:O,onChange:e=>{k(e.target.checked),window.hmcDesktop?.ensurePortalServer?.(e.target.checked).then(e=>{U(e.lanUrl||``),te(e.running?`LAN portal running — ${e.lanUrl} (plain HTTP, farm network only)`:e.message||`LAN portal server is stopped`)})}}),`Run LAN portal server on this computer (phones on farm Wi‑Fi)`]}),(0,X.jsx)(`div`,{className:`banner warn`,style:{marginTop:12},children:`Internet access for growers is coming with the hosted grower portal. Nothing is published to the internet now: growers use the LAN link below while on the farm Wi-Fi. The LAN link is plain HTTP on your local network — loads stay encrypted, but only use it on a network you trust.`}),(0,X.jsxs)(`p`,{className:`muted`,style:{marginTop:8},children:[ee||`Portal status unknown (desktop app only).`,A?` Last published ${new Date(A).toLocaleString()}.`:``]}),(0,X.jsxs)(`div`,{className:`btn-row`,children:[(0,X.jsx)(`button`,{type:`button`,className:`btn btn-primary`,onClick:()=>{(async()=>{let{buildOperationPortalFeed:t}=await Gn(async()=>{let{buildOperationPortalFeed:e}=await import(`./jsx-runtime-BRFzGyzZ.js`).then(e=>e.o);return{buildOperationPortalFeed:e}},[],import.meta.url),n={};for(let e of I){let t=String(e.sampleId||``).replace(/\\D/g,``);t&&e.temperatureF&&(n[t]=e.temperatureF)}let r=await t({operationId:e.shortName||e.legalName||`operation`,company:e,growers:j,contracts:M,loads:N,moistureBands:F,fees:Y.getState().dairySettings.fees,gacTempByTicket:n,keysByGrowerId:P});let sk=j.filter(e=>e.portalEnabled&&!hmcPortalKeyFor(P,e)).length;if(!r.growers.length){p(`No portal-enabled growers with a portal password.${sk?` ${sk} grower(s) need a new password (old 4-digit PINs no longer work).`:``} Set one on Growers → Grower Portal.`);return}let i=await window.hmcDesktop?.writePortalFeed?.(r);L(r.publishedAt);let a=await window.hmcDesktop?.ensurePortalServer?.(!0);a?.lanUrl&&U(a.lanUrl),p(i?.ok===!1?i.message:`Published ${r.growers.length} grower(s) to the LAN portal on this computer.${sk?` ${sk} grower(s) skipped: they need a new portal password.`:``} Give each grower the LAN link plus their own access code and password.`),te(a?.running?`LAN portal running — ${a.lanUrl}`:ee)})()},children:`Publish grower portal now`}),(0,X.jsx)(`button`,{type:`button`,className:`btn btn-secondary`,disabled:!H,onClick:()=>{H?navigator.clipboard.writeText(H).then(()=>p(`Copied LAN link: ${H}`),()=>p(`Could not copy. The LAN link is: ${H}`)):p(`No LAN URL yet — publish first.`)},children:`Copy LAN portal link`})]}),(0,X.jsxs)(`p`,{className:`muted`,style:{marginTop:12},children:[`Growers open `,(0,X.jsx)(`strong`,{children:`the LAN portal link`}),` on the farm Wi-Fi and sign in with their own access code and password. 5 wrong tries pause sign-in for that code for 15 minutes. On a phone: browser menu → Add to Home Screen.`]})]}),(0,X.jsxs)(`section`,{className:`panel panel-pad`,children:[(0,X.jsx)(`h2`,{className:`section-title`,children:`Admi",
+   "to": "int a sample label when a GAC reading is applied or a load is saved (requires printer name for silent print)`]})]}),(0,X.jsxs)(`section`,{className:`panel panel-pad`,children:[(0,X.jsx)(`h2`,{className:`section-title`,children:`Admi"
+  },
+  {
+   "label": "Growers: no portal store hooks",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "ive),h=Y(e=>e.setPortalPin),g=Y(e=>e.portalKeyVault),_=Y",
+   "to": "ive),_=Y"
+  },
+  {
+   "label": "Growers: no portal form state",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "[M,N]=(0,J.useState)(!1),[P,F]=(0,J.useState)(``),[I,L]=(0,J.useState)(``),[R,B]=(0,J.useState)(!1),[V,ee]=(0,J.useState)(`",
+   "to": "[M,N]=(0,J.useState)(!1),[V,ee]=(0,J.useState)(`"
+  },
+  {
+   "label": "Growers: portal fields removed",
+   "file": "assets/main-BHgHi8zt.js",
+   "from": "email (Settlements → set send time)`]}),(0,X.jsxs)(`div`,{className:`field`,style:{gridColumn:`1 / -1`,marginTop:8},children:[(0,X.jsx)(`label`,{children:`Grower Portal (phone / tablet / computer — view only)`}),(0,X.jsxs)(`label`,{className:`check-row`,style:{marginTop:8},children:[(0,X.jsx)(`input`,{type:`checkbox`,checked:!!H.portalEnabled,onChange:e=>{let t=e.target.checked;c(H.id,{portalEnabled:t,portalAccessCode:H.portalAccessCode||(t?A(H.name):``)})}}),`Allow this grower to open the Grower Portal for their contracts only`]}),H.portalEnabled?(0,X.jsxs)(`div`,{className:`field-grid cols-2`,style:{marginTop:10},children:[(0,X.jsxs)(`div`,{className:`field`,children:[(0,X.jsx)(`label`,{children:`Access code`}),(0,X.jsx)(`input`,{value:H.portalAccessCode||``,onChange:e=>c(H.id,{portalAccessCode:e.target.value.toUpperCase().replace(/\\s+/g,``)})})]}),(0,X.jsxs)(`div`,{className:`field`,children:[(0,X.jsxs)(`label`,{children:[`Portal password`,` `,hmcPortalKeyFor(g,H)?`(set)`:H.portalPinSet?`(needs a new password)`:`(required to publish)`]}),(0,X.jsx)(`input`,{type:`text`,autoComplete:`off`,spellCheck:!1,value:P,placeholder:`At least 8 characters`,onChange:e=>F(e.target.value)})]}),(0,X.jsxs)(`div`,{className:`btn-row`,style:{gridColumn:`1 / -1`},children:[(0,X.jsx)(`button`,{type:`button`,className:`btn btn-secondary btn-sm`,onClick:()=>{c(H.id,{portalAccessCode:A(H.name)}),L(`New access code made. Set a new portal password too: the old one stops working with a new code.`)},children:`New access code`}),(0,X.jsx)(`button`,{type:`button`,className:`btn btn-secondary btn-sm`,onClick:()=>{F(hmcPortalGeneratePassword()),L(``)},children:`Suggest strong password`}),(0,X.jsx)(`button`,{type:`button`,className:`btn btn-primary btn-sm`,disabled:!P.trim(),onClick:()=>{(async()=>{let t=P.trim(),n=hmcPortalPasswordProblem(t);if(n){L(n);return}if(!hmcPortalNormCode(H.portalAccessCode)){L(`Set an access code first.`);return}try{await h(H.id,t,H.portalAccessCode),F(``),L(`Saved. Give ${H.name} access code ${H.portalAccessCode} and password ${t} now — the password is not kept on this computer and cannot be shown again. Then publish the portal.`)}catch(e){L(e instanceof Error?e.message:`Could not save the password.`)}})()},children:`Save password`}),(0,X.jsx)(`button`,{type:`button`,className:`btn btn-secondary btn-sm`,disabled:R||!O(H.email||``),onClick:()=>{(async()=>{B(!0),L(``);try{if(!O(H.email||``)){L(`Add the grower’s email on file first — reset is sent only to that address.`);return}let e=hmcPortalGeneratePassword(),t=String(H.portalAccessCode||``).trim()||A(H.name);H.portalAccessCode||c(H.id,{portalAccessCode:t}),await h(H.id,e,t);let n=z({companyName:_.shortName||_.legalName||`HMC`,growerName:H.name,password:e,accessCode:t}),r=await ye({to:H.email,subject:n.subject,bodyText:n.bodyText,html:n.html,attach:!1,filename:`HMC_Portal_Password.html`});L(r.ok?`New password set and a mail draft opened to ${he(H.email)}. Send it, then publish the Grower Portal so the new password works.`:r.message),F(``)}finally{B(!1)}})()},children:R?`Emailing…`:`Email new password (reset)`})]}),(0,X.jsxs)(`p`,{className:`muted`,style:{gridColumn:`1 / -1`},children:[`Give the grower their access code + portal password (at least 8 characters). Forgot password: the grower sends a reset request from the portal; check it came from the email on file, then use `,(0,X.jsx)(`strong`,{children:`Email new password`}),` `,`— it only sends to the grower email on file`,O(H.email||``)?` (${he(H.email)})`:` (add email above first)`,`. Publish the portal again after any password change.`]}),I?(0,X.jsx)(`div`,{className:`banner ok`,style:{gridColumn:`1 / -1`},children:I}):null,H.portalPinSet&&!hmcPortalKeyFor(g,H)?(0,X.jsx)(`div`,{className:`banner warn`,style:{gridColumn:`1 / -1`},children:`This grower needs a new portal password. Old 4-digit PINs no longer work, and a password stops working when the access code changes. Set one above (at least 8 characters), then publish the portal.`}):null]}):null]}),(0,X.jsxs)(`div`,{className:`field`,chil",
+   "to": "email (Settlements → set send time)`]}),(0,X.jsxs)(`div`,{className:`field`,chil"
+  },
+  {
+   "label": "index.html CSP: no LAN portal port",
+   "file": "index.html",
+   "from": "5173 http://127.0.0.1:8787 http://localhost:8787; wo",
+   "to": "5173; wo"
+  }
+ ]
+}

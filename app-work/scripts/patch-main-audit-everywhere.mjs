@@ -40,7 +40,7 @@ const changes = []
 
 // `done` is text that shows the change is in even after a later patch script rewrote it.
 function once(label, text, from, to, file, done) {
-  if (text.includes(to) || (done && text.includes(done))) {
+  if (text.includes(to) || [].concat(done || []).some((d) => text.includes(d))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -49,6 +49,8 @@ function once(label, text, from, to, file, done) {
   changes.push(`patched: ${label}`)
   return text.replace(from, () => to)
 }
+/** Present once the Grower Portal is taken out (patch-main-remove-grower-portal.mjs). */
+const PORTAL_REMOVED = 'function Ir(){return null}'
 const inChunk = (label, from, to, done) => {
   chunk = once(label, chunk, from, to, chunkName, done)
 }
@@ -215,13 +217,13 @@ inMain(
   'portal auto-publish passes the saved fee settings',
   'moistureBands:i,gacTempByTicket:s,pinsByGrowerId:o})',
   'moistureBands:i,fees:Y.getState().dairySettings.fees,gacTempByTicket:s,pinsByGrowerId:o})',
-  'moistureBands:i,fees:Y.getState().dairySettings.fees,gacTempByTicket:s,keysByGrowerId:o})',
+  ['moistureBands:i,fees:Y.getState().dairySettings.fees,gacTempByTicket:s,keysByGrowerId:o})', PORTAL_REMOVED],
 )
 inMain(
   'portal publish button passes the saved fee settings',
   'moistureBands:F,gacTempByTicket:n,pinsByGrowerId:P})',
   'moistureBands:F,fees:Y.getState().dairySettings.fees,gacTempByTicket:n,pinsByGrowerId:P})',
-  'moistureBands:F,fees:Y.getState().dairySettings.fees,gacTempByTicket:n,keysByGrowerId:P})',
+  ['moistureBands:F,fees:Y.getState().dairySettings.fees,gacTempByTicket:n,keysByGrowerId:P})', PORTAL_REMOVED],
 )
 
 /* ------------------------------ main: GAC / sample label moisture ------------------------------ */
