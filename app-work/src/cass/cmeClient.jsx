@@ -4,7 +4,7 @@ import { getCass, updateCass, useCass } from './store.js'
 import rfvMath from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
 
-const inFlightByYear = new Map()
+const inFlightByKey = new Map()
 let bootstrapped = false
 
 export function fmtQuotePrice(value) {
@@ -30,15 +30,19 @@ export function fmtQuoteTime(iso) {
   })
 }
 
-export function syncHmcStoreContracts(year, fetchResult, opts = {}) {
+export function syncHmcStoreContracts(targetOrYear, fetchResult, opts = {}) {
   const store = D.useStore
   if (!store || typeof store.getState !== 'function') return { updatedTranches: 0, skippedManual: 0 }
   const st = store.getState()
   if (!st || !Array.isArray(st.contracts) || typeof st.updateContract !== 'function') {
     return { updatedTranches: 0, skippedManual: 0 }
   }
-  const market = getCass().cmeMarket || CmeSync.defaultCmeMarket()
-  const plan = CmeSync.planHmcContractCmeSync(st.contracts, year, fetchResult, {
+  const market = CmeSync.normalizeCmeMarket(getCass().cmeMarket)
+  const payload = fetchResult || {
+    quotesBySymbol: market.quotesBySymbol,
+    quotesByYear: market.quotesByYear,
+  }
+  const plan = CmeSync.planHmcContractCmeSync(st.contracts, targetOrYear, payload, {
     autoPopulate: market.autoPopulateContracts,
     forceApply: opts.forceApply,
     allowStaleOnEmpty: opts.allowStaleOnEmpty,
@@ -58,20 +62,26 @@ export async function loadCmeSettingsFromDesktop() {
     updateCass((draft) => {
       const prev = CmeSync.normalizeCmeMarket(draft.cmeMarket)
       const s = res.settings || {}
-      const cached = res.quotesByYear && typeof res.quotesByYear === 'object' ? res.quotesByYear : {}
-      const mergedQuotes = { ...prev.quotesByYear }
-      for (const [yr, q] of Object.entries(cached)) {
-        if (q && Number(q.pricePerBu) > 0) mergedQuotes[yr] = q
+      const cachedBySym = res.quotesBySymbol && typeof res.quotesBySymbol === 'object' ? res.quotesBySymbol : {}
+      const cachedByYr = res.quotesByYear && typeof res.quotesByYear === 'object' ? res.quotesByYear : {}
+      const mergedBySymbol = { ...prev.quotesBySymbol }
+      for (const [sym, q] of Object.entries(cachedBySym)) {
+        if (q && Number(q.pricePerBu) > 0) mergedBySymbol[sym] = q
       }
-      draft.cmeMarket = {
+      const mergedByYear = { ...prev.quotesByYear }
+      for (const [yr, q] of Object.entries(cachedByYr)) {
+        if (q && Number(q.pricePerBu) > 0) mergedByYear[yr] = q
+      }
+      draft.cmeMarket = CmeSync.normalizeCmeMarket({
         ...prev,
         provider: s.provider || prev.provider,
         autoFetchOnLaunch: s.autoFetchOnLaunch !== false,
         autoPopulateContracts: s.autoPopulateContracts !== false,
         apiKeyConfigured: Boolean(s.apiKeyConfigured),
         apiKeyHint: String(s.apiKeyHint || ''),
-        quotesByYear: mergedQuotes,
-      }
+        quotesBySymbol: mergedBySymbol,
+        quotesByYear: mergedByYear,
+      })
     })
     return res
   } catch {
@@ -91,22 +101,110 @@ export async function saveCmeSettings(patch = {}) {
   }
   updateCass((draft) => {
     const cur = CmeSync.normalizeCmeMarket(draft.cmeMarket)
-    draft.cmeMarket = {
+    draft.cmeMarket = CmeSync.normalizeCmeMarket({
       ...cur,
-      ...(savedPublic || {}),
+      ...savedPublic,
       ...(patch.provider !== undefined && !savedPublic ? { provider: patch.provider } : {}),
       ...(patch.autoFetchOnLaunch !== undefined && !savedPublic ? { autoFetchOnLaunch: Boolean(patch.autoFetchOnLaunch) } : {}),
       ...(patch.autoPopulateContracts !== undefined && !savedPublic ? { autoPopulateContracts: Boolean(patch.autoPopulateContracts) } : {}),
-    }
+    })
   })
   return getCass().cmeMarket
 }
 
-export async function refreshCmeYear(yearInput, opts = {}) {
-  const targetYear = rfvMath.deriveSeasonYear(yearInput)
-  const key = `${targetYear}:${opts.provider || ''}`
-  if (inFlightByYear.has(key) && !opts.bypassDedupe) {
-    return inFlightByYear.get(key)
+function normalizeSpecsList(specInputs) {
+  const arr = Array.isArray(specInputs) ? specInputs : [specInputs]
+  const bySymbol = new Map()
+  for (const item of arr) {
+    if (!item) continue
+    let spec = null
+    if (typeof item === 'string') {
+      spec = rfvMath.parseCornSymbol(item)
+    } else if (typeof item === 'number') {
+      spec = rfvMath.decemberCornContractForYear(item)
+    } else if (typeof item === 'object') {
+      if (item.symbol && item.monthCode && item.year) spec = item
+      else if (item.symbol) spec = rfvMath.parseCornSymbol(item.symbol)
+      else spec = rfvMath.cornContractFor(item.monthCode || 'Z', item.year)
+    }
+    if (spec && !bySymbol.has(spec.symbol)) bySymbol.set(spec.symbol, spec)
+  }
+  return [...bySymbol.values()]
+}
+
+function applySingleResultToMarket(m, spec, result) {
+  const sym = spec.symbol
+  const isDec = spec.monthCode === 'Z'
+  const yrKey = String(spec.year)
+
+  if (result && result.quotesBySymbol && typeof result.quotesBySymbol === 'object') {
+    for (const [bSym, bQuote] of Object.entries(result.quotesBySymbol)) {
+      if (bQuote && Number(bQuote.pricePerBu) > 0 && !bQuote.stale) {
+        m.quotesBySymbol[bSym] = bQuote
+        if (!m.statusBySymbol[bSym] || m.statusBySymbol[bSym] === 'idle') {
+          m.statusBySymbol[bSym] = 'fresh'
+        }
+        m.lastErrorBySymbol[bSym] = ''
+        if (bQuote.monthCode === 'Z' && bQuote.year) {
+          const bYr = String(bQuote.year)
+          m.quotesByYear[bYr] = bQuote
+          if (!m.statusByYear[bYr] || m.statusByYear[bYr] === 'idle') m.statusByYear[bYr] = 'fresh'
+          m.lastErrorByYear[bYr] = ''
+        }
+      }
+    }
+  }
+
+  if (result && result.ok && result.quote) {
+    m.quotesBySymbol[sym] = result.quote
+    m.statusBySymbol[sym] = 'fresh'
+    m.lastErrorBySymbol[sym] = ''
+    if (isDec) {
+      m.quotesByYear[yrKey] = result.quote
+      m.statusByYear[yrKey] = 'fresh'
+      m.lastErrorByYear[yrKey] = ''
+    }
+  } else if (result && result.manualOnly) {
+    m.statusBySymbol[sym] = 'manual'
+    m.lastErrorBySymbol[sym] = result.message || 'Manual entry mode'
+    if (result.cachedQuote) m.quotesBySymbol[sym] = result.cachedQuote
+    if (isDec) {
+      m.statusByYear[yrKey] = 'manual'
+      m.lastErrorByYear[yrKey] = result.message || 'Manual entry mode'
+      if (result.cachedQuote) m.quotesByYear[yrKey] = result.cachedQuote
+    }
+  } else {
+    const existing = result?.cachedQuote || m.quotesBySymbol[sym] || (isDec ? m.quotesByYear[yrKey] : null) || null
+    const errMsg = (result && (result.error || result.message)) || 'Unable to reach CME quote feed'
+    m.lastErrorBySymbol[sym] = errMsg
+    if (isDec) m.lastErrorByYear[yrKey] = errMsg
+    if (existing) {
+      const staleQuote = {
+        ...existing,
+        stale: true,
+        lastError: errMsg,
+        lastFailedAt: new Date().toISOString(),
+      }
+      m.quotesBySymbol[sym] = staleQuote
+      m.statusBySymbol[sym] = 'stale'
+      if (isDec) {
+        m.quotesByYear[yrKey] = staleQuote
+        m.statusByYear[yrKey] = 'stale'
+      }
+    } else {
+      m.statusBySymbol[sym] = 'error'
+      if (isDec) m.statusByYear[yrKey] = 'error'
+    }
+  }
+}
+
+export async function refreshCmeSpecs(specInputs, opts = {}) {
+  const specs = normalizeSpecsList(specInputs)
+  if (!specs.length) return { ok: false, resultsBySymbol: {} }
+
+  const key = `${specs.map((s) => s.symbol).sort().join(',')}:${opts.provider || ''}`
+  if (inFlightByKey.has(key) && !opts.bypassDedupe) {
+    return inFlightByKey.get(key)
   }
 
   const run = (async () => {
@@ -116,94 +214,153 @@ export async function refreshCmeYear(yearInput, opts = {}) {
 
     updateCass((draft) => {
       const m = CmeSync.normalizeCmeMarket(draft.cmeMarket)
-      m.statusByYear[String(targetYear)] = 'loading'
+      for (const spec of specs) {
+        m.statusBySymbol[spec.symbol] = 'loading'
+        if (spec.monthCode === 'Z') m.statusByYear[String(spec.year)] = 'loading'
+      }
       draft.cmeMarket = m
     })
 
+    const resultsBySymbol = {}
     if (!desktop || typeof desktop.fetchCmeCornQuote !== 'function') {
-      const existing = market.quotesByYear[String(targetYear)] || null
       const msg = 'Live CME quote lookup requires the desktop app (Electron).'
-      const result = {
-        ok: false,
-        stale: Boolean(existing),
-        year: targetYear,
-        symbol: rfvMath.decemberCornContractForYear(targetYear).symbol,
-        quote: existing ? { ...existing, stale: true, lastError: msg } : null,
-        cachedQuote: existing ? { ...existing, stale: true, lastError: msg } : null,
-        error: msg,
+      for (const spec of specs) {
+        const existing = CmeSync.lookupQuoteForSpec(market, spec)
+        resultsBySymbol[spec.symbol] = {
+          ok: false,
+          stale: Boolean(existing),
+          year: spec.year,
+          monthCode: spec.monthCode,
+          symbol: spec.symbol,
+          quote: existing ? { ...existing, stale: true, lastError: msg } : null,
+          cachedQuote: existing ? { ...existing, stale: true, lastError: msg } : null,
+          error: msg,
+        }
       }
-      updateCass((draft) => {
-        const m = CmeSync.normalizeCmeMarket(draft.cmeMarket)
-        m.statusByYear[String(targetYear)] = existing ? 'stale' : 'error'
-        m.lastErrorByYear[String(targetYear)] = msg
-        if (result.quote) m.quotesByYear[String(targetYear)] = result.quote
-        draft.cmeMarket = m
-      })
-      syncHmcStoreContracts(targetYear, result, opts)
-      return result
-    }
-
-    let result
-    try {
-      result = await desktop.fetchCmeCornQuote({
-        year: targetYear,
-        provider,
-        apiKey: opts.apiKey,
-      })
-    } catch (err) {
-      result = {
-        ok: false,
-        stale: false,
-        year: targetYear,
-        symbol: rfvMath.decemberCornContractForYear(targetYear).symbol,
-        error: err instanceof Error ? err.message : 'CME fetch failed',
+    } else if (specs.length === 1 && !opts.forceBatch) {
+      const spec = specs[0]
+      try {
+        resultsBySymbol[spec.symbol] = await desktop.fetchCmeCornQuote({
+          symbol: spec.symbol,
+          year: spec.year,
+          monthCode: spec.monthCode,
+          provider,
+          apiKey: opts.apiKey,
+          bypassCache: Boolean(opts.bypassCache),
+        })
+      } catch (err) {
+        resultsBySymbol[spec.symbol] = {
+          ok: false,
+          stale: false,
+          year: spec.year,
+          monthCode: spec.monthCode,
+          symbol: spec.symbol,
+          error: err instanceof Error ? err.message : 'CME fetch failed',
+        }
+      }
+    } else {
+      try {
+        const batch = await desktop.fetchCmeCornQuote({
+          contracts: specs.map((s) => ({ symbol: s.symbol, year: s.year, monthCode: s.monthCode })),
+          provider,
+          apiKey: opts.apiKey,
+          bypassCache: Boolean(opts.bypassCache),
+        })
+        if (batch && batch.resultsBySymbol && typeof batch.resultsBySymbol === 'object') {
+          for (const spec of specs) {
+            resultsBySymbol[spec.symbol] = batch.resultsBySymbol[spec.symbol] || {
+              ok: false,
+              stale: false,
+              year: spec.year,
+              monthCode: spec.monthCode,
+              symbol: spec.symbol,
+              error: batch.error || 'No result returned',
+            }
+          }
+        } else {
+          for (const spec of specs) {
+            resultsBySymbol[spec.symbol] = {
+              ok: false,
+              stale: false,
+              year: spec.year,
+              monthCode: spec.monthCode,
+              symbol: spec.symbol,
+              error: (batch && batch.error) || 'CME batch fetch failed',
+            }
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'CME batch fetch failed'
+        for (const spec of specs) {
+          resultsBySymbol[spec.symbol] = {
+            ok: false,
+            stale: false,
+            year: spec.year,
+            monthCode: spec.monthCode,
+            symbol: spec.symbol,
+            error: msg,
+          }
+        }
       }
     }
 
     updateCass((draft) => {
       const m = CmeSync.normalizeCmeMarket(draft.cmeMarket)
-      const yrKey = String(targetYear)
-      if (result && result.ok && result.quote) {
-        m.quotesByYear[yrKey] = result.quote
-        m.statusByYear[yrKey] = 'fresh'
-        m.lastErrorByYear[yrKey] = ''
-      } else if (result && result.manualOnly) {
-        m.statusByYear[yrKey] = 'manual'
-        m.lastErrorByYear[yrKey] = result.message || 'Manual entry mode'
-        if (result.cachedQuote) m.quotesByYear[yrKey] = result.cachedQuote
-      } else {
-        const existing = result?.cachedQuote || m.quotesByYear[yrKey] || null
-        const errMsg = (result && (result.error || result.message)) || 'Unable to reach CME quote feed'
-        m.lastErrorByYear[yrKey] = errMsg
-        if (existing) {
-          m.quotesByYear[yrKey] = {
-            ...existing,
-            stale: true,
-            lastError: errMsg,
-            lastFailedAt: new Date().toISOString(),
-          }
-          m.statusByYear[yrKey] = 'stale'
-        } else {
-          m.statusByYear[yrKey] = 'error'
-        }
+      for (const spec of specs) {
+        applySingleResultToMarket(m, spec, resultsBySymbol[spec.symbol])
       }
-      draft.cmeMarket = m
+      draft.cmeMarket = CmeSync.normalizeCmeMarket(m)
     })
 
-    const syncedResult = result && !result.quote && getCass().cmeMarket?.quotesByYear?.[String(targetYear)]
-      ? { ...result, cachedQuote: getCass().cmeMarket.quotesByYear[String(targetYear)] }
-      : result
+    const nextMarket = CmeSync.normalizeCmeMarket(getCass().cmeMarket)
+    const enrichedResults = {}
+    for (const spec of specs) {
+      const r = resultsBySymbol[spec.symbol]
+      const cached = CmeSync.lookupQuoteForSpec(nextMarket, spec)
+      enrichedResults[spec.symbol] = r && !r.quote && cached ? { ...r, cachedQuote: cached } : r
+    }
 
-    syncHmcStoreContracts(targetYear, syncedResult, opts)
-    return syncedResult
+    syncHmcStoreContracts(
+      null,
+      {
+        resultsBySymbol: enrichedResults,
+        quotesBySymbol: nextMarket.quotesBySymbol,
+        quotesByYear: nextMarket.quotesByYear,
+      },
+      opts,
+    )
+
+    return {
+      ok: Object.values(enrichedResults).some((r) => r && r.ok),
+      resultsBySymbol: enrichedResults,
+      quotesBySymbol: nextMarket.quotesBySymbol,
+    }
   })()
 
-  inFlightByYear.set(key, run)
+  inFlightByKey.set(key, run)
   try {
     return await run
   } finally {
-    inFlightByYear.delete(key)
+    inFlightByKey.delete(key)
   }
+}
+
+export async function refreshCmeSpec(specOrSymbol, opts = {}) {
+  const [spec] = normalizeSpecsList(specOrSymbol)
+  if (!spec) return { ok: false, error: 'Invalid CME contract symbol' }
+  const res = await refreshCmeSpecs([spec], opts)
+  return res.resultsBySymbol[spec.symbol] || res
+}
+
+export async function refreshCmeYear(yearInput, opts = {}) {
+  const targetYear = rfvMath.deriveSeasonYear(yearInput)
+  return refreshCmeSpec(rfvMath.decemberCornContractForYear(targetYear), opts)
+}
+
+export async function refreshContractCme(contract, opts = {}) {
+  const specs = CmeSync.collectTrancheSpecsForContract(contract)
+  if (!specs.length) return { ok: false, resultsBySymbol: {} }
+  return refreshCmeSpecs(specs, { ...opts, bypassCache: opts.bypassCache !== false })
 }
 
 export async function bootstrapCmeMarket() {
@@ -216,19 +373,17 @@ export async function bootstrapCmeMarket() {
     const market = CmeSync.normalizeCmeMarket(cass.cmeMarket)
     const store = D.useStore
     const hmcContracts = store && typeof store.getState === 'function' ? store.getState().contracts : []
-    const years = CmeSync.collectContractYears(hmcContracts, cass.rfv)
+    const specs = CmeSync.collectContractSpecs(hmcContracts, cass.rfv)
 
-    // First sync any cached quotes to untouched auto/blank tranches cleanly
-    for (const yr of years) {
-      const cached = market.quotesByYear[String(yr)]
-      if (cached && Number(cached.pricePerBu) > 0) {
-        syncHmcStoreContracts(yr, { ok: !cached.stale, stale: Boolean(cached.stale), cachedQuote: cached })
-      }
-    }
+    // Sync any cached quotes immediately onto untouched auto/blank tranches
+    syncHmcStoreContracts(null, {
+      quotesBySymbol: market.quotesBySymbol,
+      quotesByYear: market.quotesByYear,
+    })
 
     if (!market.autoFetchOnLaunch || market.provider === 'manual') return
-    for (const yr of years) {
-      await refreshCmeYear(yr)
+    if (specs.length) {
+      await refreshCmeSpecs(specs)
     }
   }
 
@@ -254,7 +409,8 @@ export function CmeSettingsPanel({ compact = false }) {
 
   const seasonYear = rfvMath.deriveSeasonYear(cass.rfv?.seasonYear)
   const decContract = rfvMath.decemberCornContractForYear(seasonYear)
-  const currentQuote = market.quotesByYear[String(seasonYear)] || null
+  const currentQuote = CmeSync.lookupQuoteForSpec(market, decContract)
+  const cachedSymbols = Object.keys(market.quotesBySymbol || {}).sort()
 
   async function onProviderChange(nextProvider) {
     setError('')
@@ -301,13 +457,23 @@ export function CmeSettingsPanel({ compact = false }) {
     setNote('')
     setBusy(true)
     try {
-      const res = await refreshCmeYear(seasonYear, { bypassDedupe: true })
-      if (res && res.ok && res.quote) {
-        setNote(`Fetched ${res.quote.symbol} = ${fmtQuotePrice(res.quote.pricePerBu)}/bu from ${res.quote.providerLabel}.`)
-      } else if (res && res.manualOnly) {
-        setNote(res.message)
+      const store = D.useStore
+      const hmcContracts = store && typeof store.getState === 'function' ? store.getState().contracts : []
+      const specs = CmeSync.collectContractSpecs(hmcContracts, cass.rfv)
+      const res = await refreshCmeSpecs(specs, { bypassDedupe: true, bypassCache: true })
+      const decRes = res.resultsBySymbol && res.resultsBySymbol[decContract.symbol]
+      if (decRes && decRes.ok && decRes.quote) {
+        const fetchedCount = Object.values(res.resultsBySymbol || {}).filter((r) => r && r.ok).length
+        setNote(
+          `Fetched ${decRes.quote.symbol} = ${fmtQuotePrice(decRes.quote.pricePerBu)}/bu from ${decRes.quote.providerLabel} (${fetchedCount}/${specs.length} active contract month(s) updated).`,
+        )
+      } else if (decRes && decRes.manualOnly) {
+        setNote(decRes.message)
+      } else if (res.ok) {
+        const firstOk = Object.values(res.resultsBySymbol || {}).find((r) => r && r.ok && r.quote)
+        setNote(`Fetched ${firstOk.quote.symbol} = ${fmtQuotePrice(firstOk.quote.pricePerBu)}/bu from ${firstOk.quote.providerLabel}.`)
       } else {
-        setError((res && res.error) || 'Fetch failed')
+        setError((decRes && decRes.error) || 'Fetch failed')
       }
     } finally {
       setBusy(false)
@@ -316,9 +482,11 @@ export function CmeSettingsPanel({ compact = false }) {
 
   return (
     <section className="panel panel-pad" data-cme-settings="1" style={compact ? { marginTop: 16 } : undefined}>
-      <h2 className="section-title">CME Corn Futures quote feed (December contracts)</h2>
+      <h2 className="section-title">CME Corn Futures quote feed (all contract months)</h2>
       <p className="muted">
-        Fetches December CME/CBOT corn futures matching the contract year (for example, <strong>{decContract.symbol}</strong> for {decContract.year}). Settings and optional API keys are saved per installation on this computer — nothing is hardcoded to any company.
+        Primary feed loads official <strong>cmegroup.com</strong> delayed CBOT corn futures via Chromium session and caches every active delivery month (Sept, Dec, Mar, May, Jul — e.g. <strong>{decContract.symbol}</strong>,{' '}
+        <strong>{rfvMath.cornContractFor('H', seasonYear + 1).symbol}</strong>, <strong>{rfvMath.cornContractFor('K', seasonYear + 1).symbol}</strong>,{' '}
+        <strong>{rfvMath.cornContractFor('N', seasonYear + 1).symbol}</strong>) with TradingView, CNBC, and Yahoo fallbacks. Settings and optional API keys are saved per installation on this computer — nothing is hardcoded to any company.
       </p>
       <div className="field-grid cols-2">
         <div className="field">
@@ -344,6 +512,18 @@ export function CmeSettingsPanel({ compact = false }) {
         </div>
       </div>
 
+      {cachedSymbols.length ? (
+        <p className="muted cass-hint" style={{ marginTop: 8 }}>
+          Cached contract months ({cachedSymbols.length}):{' '}
+          {cachedSymbols
+            .map((sym) => {
+              const q = market.quotesBySymbol[sym]
+              return `${sym} ${fmtQuotePrice(q.pricePerBu)}${q.stale ? ' (stale)' : ''}`
+            })
+            .join(' · ')}
+        </p>
+      ) : null}
+
       <div style={{ marginTop: 12 }}>
         <label className="check-row" style={{ paddingTop: 0, minHeight: 32 }}>
           <input
@@ -351,7 +531,7 @@ export function CmeSettingsPanel({ compact = false }) {
             checked={market.autoFetchOnLaunch !== false}
             onChange={(e) => void saveCmeSettings({ autoFetchOnLaunch: e.target.checked })}
           />
-          Automatically fetch live December CME quote when the app opens
+          Automatically fetch live CME corn quotes when the app opens
         </label>
         <label className="check-row" style={{ paddingTop: 0, minHeight: 32 }}>
           <input
@@ -359,7 +539,7 @@ export function CmeSettingsPanel({ compact = false }) {
             checked={market.autoPopulateContracts !== false}
             onChange={(e) => void saveCmeSettings({ autoPopulateContracts: e.target.checked })}
           />
-          Auto-populate blank or auto-synced December options on HMC corn contracts (never overwrites hand-entered prices)
+          Auto-populate blank or auto-synced CME options (Options 1–6) on HMC corn contracts (never overwrites hand-entered or cleared prices)
         </label>
       </div>
 
@@ -396,7 +576,7 @@ export function CmeSettingsPanel({ compact = false }) {
 
       <div className="btn-row" style={{ marginTop: 14 }}>
         <button type="button" className="btn btn-secondary btn-sm" disabled={busy || market.provider === 'manual'} onClick={() => void onTestFetch()}>
-          {busy ? 'Fetching…' : `Refresh ${decContract.symbol} now`}
+          {busy ? 'Fetching…' : `Refresh CME quotes now`}
         </button>
       </div>
       {error ? (
@@ -410,7 +590,7 @@ export function CmeSettingsPanel({ compact = false }) {
         </div>
       ) : null}
       <p className="muted cass-hint" style={{ marginTop: 10 }}>
-        Data notice: Default feeds (TradingView Delayed CBOT, CNBC Quote Cache, Yahoo Finance CBOT) provide free ~10–15 minute delayed futures prices with no per-user API key. They are public web endpoints intended for informational / contract-planning pricing; if a feed rate-limits or changes, switch providers above or enter CME $/bu manually.
+        Data notice: Primary feed uses official CME Group delayed quotes (10 min delay) with TradingView, CNBC, and Yahoo Finance fallbacks — all free delayed CBOT quotes requiring zero per-user API keys.
       </p>
     </section>
   )
@@ -419,70 +599,87 @@ export function CmeSettingsPanel({ compact = false }) {
 export function HmcContractCmeBanner({ contract }) {
   const cass = useCass()
   const market = CmeSync.normalizeCmeMarket(cass.cmeMarket)
-  const year = CmeSync.contractCmeYear(contract)
-  const spec = rfvMath.decemberCornContractForYear(year)
-  const quote = market.quotesByYear[String(year)] || null
-  const status = market.statusByYear[String(year)] || 'idle'
-  const lastErr = market.lastErrorByYear[String(year)] || (quote && quote.lastError) || ''
+  const specs = R.useMemo(() => CmeSync.collectTrancheSpecsForContract(contract), [contract])
   const [busy, setBusy] = R.useState(false)
 
-  const hasDecTranche = Boolean(contract && Array.isArray(contract.tranches) && contract.tranches.some(CmeSync.isDecemberCornTranche))
+  const missingOrIdleKey = specs
+    .filter((spec) => !CmeSync.lookupQuoteForSpec(market, spec) && (market.statusBySymbol[spec.symbol] || 'idle') === 'idle')
+    .map((s) => s.symbol)
+    .join(',')
 
   R.useEffect(() => {
-    if (!hasDecTranche) return
+    if (!specs.length || !missingOrIdleKey) return
     if (!market.autoFetchOnLaunch || market.provider === 'manual') return
-    if (!quote && status === 'idle') {
-      void refreshCmeYear(year)
-    }
-  }, [year, hasDecTranche, market.autoFetchOnLaunch, market.provider, Boolean(quote), status])
+    const toFetch = specs.filter((s) => !CmeSync.lookupQuoteForSpec(market, s) && (market.statusBySymbol[s.symbol] || 'idle') === 'idle')
+    if (toFetch.length) void refreshCmeSpecs(toFetch)
+  }, [missingOrIdleKey, market.autoFetchOnLaunch, market.provider, specs.length])
 
-  if (!contract || !hasDecTranche) return null
+  if (!contract || !specs.length) return null
 
   async function handleRefresh() {
     setBusy(true)
     try {
-      await refreshCmeYear(year, { bypassDedupe: true })
+      await refreshCmeSpecs(specs, { bypassDedupe: true, bypassCache: true })
     } finally {
       setBusy(false)
     }
   }
 
+  const anyLoading = busy || specs.some((s) => market.statusBySymbol[s.symbol] === 'loading')
+  const anyStale = specs.some((s) => Boolean(CmeSync.lookupQuoteForSpec(market, s)?.stale))
+  const anyError = specs.some((s) => !CmeSync.lookupQuoteForSpec(market, s) && market.statusBySymbol[s.symbol] === 'error')
+  const allPriced = specs.every((s) => {
+    const q = CmeSync.lookupQuoteForSpec(market, s)
+    return q && Number(q.pricePerBu) > 0 && !q.stale
+  })
+
   return (
     <div
-      className={`banner ${quote?.stale || status === 'error' ? 'warn' : quote ? 'ok' : ''}`}
+      className={`banner ${anyStale || anyError ? 'warn' : allPriced ? 'ok' : ''}`}
       style={{ marginBottom: 14, display: 'flex', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between', alignItems: 'center' }}
       data-hmc-cme-banner="1"
-      data-cme-symbol={spec.symbol}
+      data-cme-symbol={specs.map((s) => s.symbol).join(',')}
     >
-      <div>
-        <strong>{spec.label}:</strong>{' '}
-        {quote ? (
-          <Fragment>
-            <strong>{fmtQuotePrice(quote.pricePerBu)} /bu</strong>{' '}
-            <span>
-              · {quote.providerLabel} ({quote.delayLabel || 'Delayed'}) · Last updated {fmtQuoteTime(quote.fetchedAt)}
-            </span>
-            {quote.stale ? (
-              <span style={{ marginLeft: 6, fontWeight: 700 }}>
-                — STALE (offline/fetch failed{lastErr ? `: ${lastErr}` : ''})
-              </span>
-            ) : null}
-          </Fragment>
-        ) : (
-          <span>
-            No CME quote fetched yet{lastErr ? ` (${lastErr})` : ''} — December options with no CME $/bu stay <strong>UNPRICED</strong> until a quote loads or you enter one manually.
-          </span>
-        )}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {specs.map((spec) => {
+          const quote = CmeSync.lookupQuoteForSpec(market, spec)
+          const st = market.statusBySymbol[spec.symbol] || 'idle'
+          const lastErr = market.lastErrorBySymbol[spec.symbol] || (quote && quote.lastError) || ''
+          return (
+            <div key={spec.symbol} data-cme-banner-symbol={spec.symbol}>
+              <strong>{spec.label}:</strong>{' '}
+              {quote ? (
+                <Fragment>
+                  <strong>{fmtQuotePrice(quote.pricePerBu)} /bu</strong>{' '}
+                  <span>
+                    · {quote.providerLabel} ({quote.delayLabel || 'Delayed'}) · Last updated {fmtQuoteTime(quote.fetchedAt)}
+                  </span>
+                  {quote.stale ? (
+                    <span style={{ marginLeft: 6, fontWeight: 700 }}>
+                      — STALE (offline/fetch failed{lastErr ? `: ${lastErr}` : ''})
+                    </span>
+                  ) : null}
+                </Fragment>
+              ) : (
+                <span>
+                  {st === 'loading' ? 'Fetching live quote…' : `No CME quote available${lastErr ? ` (${lastErr})` : ''} — loads stay `}
+                  {st === 'loading' ? null : <strong>UNPRICED</strong>}
+                  {st === 'loading' ? null : ' until a quote loads or you enter one manually.'}
+                </span>
+              )}
+            </div>
+          )
+        })}
       </div>
       <div className="btn-row" style={{ marginTop: 0 }}>
         <button
           type="button"
           className="btn btn-secondary btn-sm"
-          disabled={busy || status === 'loading' || market.provider === 'manual'}
+          disabled={anyLoading || market.provider === 'manual'}
           onClick={() => void handleRefresh()}
           data-cme-refresh-btn="1"
         >
-          {busy || status === 'loading' ? `Refreshing ${spec.symbol}…` : `Refresh ${spec.symbol}`}
+          {anyLoading ? 'Refreshing CME…' : specs.length === 1 ? `Refresh ${specs[0].symbol}` : 'Refresh CME quotes'}
         </button>
       </div>
     </div>
@@ -492,45 +689,43 @@ export function HmcContractCmeBanner({ contract }) {
 export function HmcTrancheCmeStatus({ contract, tranche, onPatchTranche }) {
   const cass = useCass()
   const market = CmeSync.normalizeCmeMarket(cass.cmeMarket)
-  const year = CmeSync.contractCmeYear(contract, tranche)
-  const spec = rfvMath.decemberCornContractForYear(year)
-  const quote = market.quotesByYear[String(year)] || null
-
   if (!tranche || tranche.option === 'opt7_set_offer') return null
 
-  const isDec = CmeSync.isDecemberCornTranche(tranche)
+  const spec = CmeSync.trancheContractSpec(contract, tranche)
+  if (!spec) return null
+
+  const quote = CmeSync.lookupQuoteForSpec(market, spec)
+  const symStatus = market.statusBySymbol[spec.symbol] || 'idle'
+  const lastErr = market.lastErrorBySymbol[spec.symbol] || (quote && quote.lastError) || ''
+
   const price = Number(tranche.cmePrice) || 0
   const isAuto = tranche.cmeSource === 'auto'
   const isManual = tranche.cmeSource === 'manual' || (!isAuto && price > 0)
-
-  if (!isDec) {
-    return (
-      <p className="muted cass-hint" style={{ marginTop: 6 }} data-tranche-cme-status="non-dec">
-        {price > 0
-          ? 'Manual contract month price (auto-import tracks December ' + spec.symbol + ').'
-          : 'No CME price entered — loads on this option stay UNPRICED until entered.'}
-      </p>
-    )
-  }
+  const delayNote = tranche.cmeDelayLabel || quote?.delayLabel || 'Delayed ~10 min'
 
   return (
     <div
       className="cass-hint"
       style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}
       data-tranche-cme-status={isAuto ? (tranche.cmeStale ? 'auto-stale' : 'auto') : isManual ? 'manual' : 'empty'}
+      data-tranche-cme-symbol={spec.symbol}
     >
       {isAuto && price > 0 ? (
         <span className="muted">
-          Auto ({tranche.cmeSymbol || spec.symbol} · {tranche.cmeProvider || quote?.providerLabel || 'CME'} · Updated{' '}
+          Auto ({tranche.cmeSymbol || spec.symbol} · {tranche.cmeProvider || quote?.providerLabel || 'CME'} · {delayNote} · Updated{' '}
           {fmtQuoteTime(tranche.cmeUpdatedAt || quote?.fetchedAt)})
+          {spec.fallbackToDecember ? ' · Uses Dec of season year' : null}
           {tranche.cmeStale ? <strong style={{ color: 'var(--warn)', marginLeft: 6 }}>· STALE (kept last good quote)</strong> : null}
         </span>
       ) : isManual && price > 0 ? (
-        <span className="muted">Manual override (auto-import will not overwrite)</span>
+        <span className="muted">Manual override ({spec.symbol} · auto-import will not overwrite)</span>
       ) : isManual && price <= 0 ? (
-        <span style={{ color: 'var(--warn)', fontWeight: 600 }}>Cleared manually — loads on this contract are UNPRICED</span>
+        <span style={{ color: 'var(--warn)', fontWeight: 600 }}>Cleared manually ({spec.symbol}) — loads on this contract are UNPRICED</span>
       ) : (
-        <span style={{ color: 'var(--warn)', fontWeight: 600 }}>No CME price — loads on this contract are UNPRICED</span>
+        <span style={{ color: 'var(--warn)', fontWeight: 600 }}>
+          No CME price ({spec.symbol}
+          {lastErr ? `: ${lastErr}` : ''}) — loads on this contract are UNPRICED
+        </span>
       )}
 
       {isAuto ? (
@@ -554,17 +749,36 @@ export function HmcTrancheCmeStatus({ contract, tranche, onPatchTranche }) {
           Use live {spec.symbol} ({fmtQuotePrice(quote.pricePerBu)})
         </button>
       ) : null}
+
+      {market.provider !== 'manual' ? (
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          style={{ minHeight: 28, padding: '2px 8px', fontSize: 12 }}
+          disabled={symStatus === 'loading'}
+          onClick={() => void refreshCmeSpec(spec, { bypassDedupe: true, bypassCache: true })}
+        >
+          {symStatus === 'loading' ? `Refreshing ${spec.symbol}…` : `Refresh ${spec.symbol}`}
+        </button>
+      ) : null}
     </div>
   )
 }
 
 export const cmeApi = {
   refreshYear: refreshCmeYear,
+  refreshSpec: refreshCmeSpec,
+  refreshSpecs: refreshCmeSpecs,
+  refreshContract: refreshContractCme,
   bootstrap: bootstrapCmeMarket,
   saveSettings: saveCmeSettings,
   newTrancheWithQuote: (baseTranche, contract) => CmeSync.newTrancheWithQuote(baseTranche, contract, getCass().cmeMarket),
+  switchTrancheOption: (tranche, nextOptDef, contract) => CmeSync.switchTrancheOption(tranche, nextOptDef, contract, getCass().cmeMarket),
+  resyncContractHarvestYear: (contract, nextHarvestYear) => CmeSync.resyncContractOnHarvestYearChange(contract, nextHarvestYear, getCass().cmeMarket),
+  optionBoardLabel: (optDef, contract) => CmeSync.optionBoardLabel(optDef, contract),
   contractYear: (contract, tranche) => CmeSync.contractCmeYear(contract, tranche),
   decemberContract: (year) => rfvMath.decemberCornContractForYear(year),
+  trancheContractSpec: (contract, tranche) => CmeSync.trancheContractSpec(contract, tranche),
   HmcContractBanner: HmcContractCmeBanner,
   HmcTrancheStatus: HmcTrancheCmeStatus,
   SettingsPanel: CmeSettingsPanel,

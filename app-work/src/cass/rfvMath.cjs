@@ -175,18 +175,158 @@ function deriveSeasonYear(input, now = new Date()) {
   return now instanceof Date && !Number.isNaN(now.getTime()) ? now.getFullYear() : new Date().getFullYear()
 }
 
-function decemberCornContractForYear(yearInput, now = new Date()) {
+/**
+ * Standard CBOT Corn futures month codes.
+ * Harvest year HMC corn tranches trade the active delivery months:
+ *   Sept (U, harvest year), Dec (Z, harvest year),
+ *   March (H, harvest year + 1), May (K, harvest year + 1), July (N, harvest year + 1).
+ */
+const CORN_MONTH_SPECS = {
+  F: { code: 'F', monthNumber: 1, shortName: 'Jan', cmeMonth: 'JAN' },
+  G: { code: 'G', monthNumber: 2, shortName: 'Feb', cmeMonth: 'FEB' },
+  H: { code: 'H', monthNumber: 3, shortName: 'March', cmeMonth: 'MAR' },
+  J: { code: 'J', monthNumber: 4, shortName: 'April', cmeMonth: 'APR' },
+  K: { code: 'K', monthNumber: 5, shortName: 'May', cmeMonth: 'MAY' },
+  M: { code: 'M', monthNumber: 6, shortName: 'June', cmeMonth: 'JUN' },
+  N: { code: 'N', monthNumber: 7, shortName: 'July', cmeMonth: 'JUL' },
+  Q: { code: 'Q', monthNumber: 8, shortName: 'Aug', cmeMonth: 'AUG' },
+  U: { code: 'U', monthNumber: 9, shortName: 'Sept', cmeMonth: 'SEP' },
+  V: { code: 'V', monthNumber: 10, shortName: 'Oct', cmeMonth: 'OCT' },
+  X: { code: 'X', monthNumber: 11, shortName: 'Nov', cmeMonth: 'NOV' },
+  Z: { code: 'Z', monthNumber: 12, shortName: 'Dec', cmeMonth: 'DEC' },
+}
+
+/**
+ * Explicit mapping of HMC Growers option tranches to CBOT Corn futures month + season rollover:
+ *   - opt1_sept_2026 -> U (Sept of harvest/season year, rollover +0 -> ZCU26 for 2026)
+ *   - opt2_dec_2026  -> Z (Dec of harvest/season year, rollover +0 -> ZCZ26 for 2026)
+ *   - opt3_mar_2027  -> H (March of harvest/season year + 1 -> ZCH27 for 2026)
+ *   - opt4_may_2027  -> K (May of harvest/season year + 1 -> ZCK27 for 2026)
+ *   - opt5_jul_2027  -> N (July of harvest/season year + 1 -> ZCN27 for 2026)
+ *   - opt6_average   -> Z (No single month; defaults to Dec of season year -> ZCZ26 for 2026)
+ *   - opt7_set_offer -> null (Fixed $/bu offer, not CME-indexed)
+ */
+const TRANCHE_OPTION_RULES = {
+  opt1_sept_2026: { optionId: 'opt1_sept_2026', monthCode: 'U', yearOffset: 0, monthLabel: 'Sept', cmeIndexed: true, fallbackToDecember: false },
+  opt2_dec_2026: { optionId: 'opt2_dec_2026', monthCode: 'Z', yearOffset: 0, monthLabel: 'Dec', cmeIndexed: true, fallbackToDecember: false },
+  opt3_mar_2027: { optionId: 'opt3_mar_2027', monthCode: 'H', yearOffset: 1, monthLabel: 'March', cmeIndexed: true, fallbackToDecember: false },
+  opt4_may_2027: { optionId: 'opt4_may_2027', monthCode: 'K', yearOffset: 1, monthLabel: 'May', cmeIndexed: true, fallbackToDecember: false },
+  opt5_jul_2027: { optionId: 'opt5_jul_2027', monthCode: 'N', yearOffset: 1, monthLabel: 'July', cmeIndexed: true, fallbackToDecember: false },
+  opt6_average: { optionId: 'opt6_average', monthCode: 'Z', yearOffset: 0, monthLabel: 'Dec', cmeIndexed: true, fallbackToDecember: true },
+  opt7_set_offer: { optionId: 'opt7_set_offer', monthCode: null, yearOffset: 0, monthLabel: null, cmeIndexed: false, fallbackToDecember: false },
+}
+
+function cornContractFor(monthCodeInput = 'Z', yearInput, now = new Date()) {
+  const rawCode = String(monthCodeInput || 'Z').trim().toUpperCase()
+  const spec = CORN_MONTH_SPECS[rawCode] || CORN_MONTH_SPECS.Z
   const year = deriveSeasonYear(yearInput, now)
   const yy = String(year).slice(-2)
+  const y1 = String(year).slice(-1)
+  const mm = String(spec.monthNumber).padStart(2, '0')
+  const symbol = `ZC${spec.code}${yy}`
   return {
     year,
     yy,
-    symbol: `ZCZ${yy}`,
-    tradingViewSymbol: `CBOT:ZCZ${year}`,
-    cnbcSymbol: `CZ${yy}`,
-    yahooSymbol: `ZCZ${yy}.CBT`,
-    barchartSymbol: `ZCZ${yy}`,
-    label: `Dec ${year} CME Corn (ZCZ${yy})`,
+    monthCode: spec.code,
+    monthNumber: spec.monthNumber,
+    monthName: spec.shortName,
+    cmeMonthLabel: `${spec.cmeMonth} ${year}`,
+    expirationYm: `${year}${mm}`,
+    symbol,
+    cmeQuoteCode: `ZC${spec.code}${y1}`,
+    tradingViewSymbol: `CBOT:ZC${spec.code}${year}`,
+    cnbcSymbol: `C${spec.code}${yy}`,
+    yahooSymbol: `${symbol}.CBT`,
+    barchartSymbol: symbol,
+    label: `${spec.shortName} ${year} CME Corn (${symbol})`,
+  }
+}
+
+function parseCornSymbol(symbolInput, now = new Date()) {
+  const s = String(symbolInput || '').trim().toUpperCase()
+  const m = /^ZC([FGHJKMNQUVXZ])(\d{2,4})$/.exec(s)
+  if (!m) return null
+  const monthCode = m[1]
+  const rawYear = m[2]
+  const year = rawYear.length === 4 ? Number(rawYear) : 2000 + Number(rawYear)
+  return cornContractFor(monthCode, year, now)
+}
+
+function decemberCornContractForYear(yearInput, now = new Date()) {
+  return cornContractFor('Z', yearInput, now)
+}
+
+function trancheMonthRule(tranche) {
+  if (!tranche || typeof tranche !== 'object') return null
+  const opt = String(tranche.option || '').trim()
+  if (opt === 'opt7_set_offer') return TRANCHE_OPTION_RULES.opt7_set_offer
+  if (TRANCHE_OPTION_RULES[opt]) return TRANCHE_OPTION_RULES[opt]
+  const text = `${opt} ${String(tranche.label || '')}`.toLowerCase()
+  if (/\bsep(t|tember)?\b|_sep(t)?(_|$)/i.test(text)) {
+    return { ...TRANCHE_OPTION_RULES.opt1_sept_2026, optionId: opt || 'custom_sept' }
+  }
+  if (/\bdec(ember)?\b|_dec(_|$)/i.test(text)) {
+    return { ...TRANCHE_OPTION_RULES.opt2_dec_2026, optionId: opt || 'custom_dec' }
+  }
+  if (/\bmar(ch)?\b|_mar(_|$)/i.test(text)) {
+    return { ...TRANCHE_OPTION_RULES.opt3_mar_2027, optionId: opt || 'custom_mar' }
+  }
+  if (/\bmay\b|_may(_|$)/i.test(text)) {
+    return { ...TRANCHE_OPTION_RULES.opt4_may_2027, optionId: opt || 'custom_may' }
+  }
+  if (/\bjul(y)?\b|_jul(y)?(_|$)/i.test(text)) {
+    return { ...TRANCHE_OPTION_RULES.opt5_jul_2027, optionId: opt || 'custom_jul' }
+  }
+  return {
+    optionId: opt || 'default_dec',
+    monthCode: 'Z',
+    yearOffset: 0,
+    monthLabel: 'Dec',
+    cmeIndexed: true,
+    fallbackToDecember: true,
+  }
+}
+
+function deriveTrancheSeasonYear(contract, tranche, opts = {}) {
+  const now = opts.now instanceof Date ? opts.now : new Date()
+  if (contract && contract.harvestYear) {
+    const match = /\b(20\d{2})\b/.exec(String(contract.harvestYear))
+    if (match) return Number(match[1])
+  }
+  const allTranches = contract && Array.isArray(contract.tranches) ? contract.tranches : []
+  for (const t of allTranches) {
+    const tRule = trancheMonthRule(t)
+    if (tRule && tRule.cmeIndexed && tRule.yearOffset === 0 && t.payoutDueDate) {
+      const m = /\b(20\d{2})\b/.exec(String(t.payoutDueDate))
+      if (m) return Number(m[1])
+    }
+  }
+  if (tranche && tranche.payoutDueDate) {
+    const m = /\b(20\d{2})-(\d{2})-\d{2}\b/.exec(String(tranche.payoutDueDate)) || /\b(20\d{2})\b/.exec(String(tranche.payoutDueDate))
+    if (m) {
+      const dueYear = Number(m[1])
+      const dueMonth = m[2] ? Number(m[2]) : null
+      const rule = trancheMonthRule(tranche)
+      if (rule && rule.yearOffset === 1 && dueMonth && dueMonth <= 8) {
+        return dueYear - 1
+      }
+      return dueYear
+    }
+  }
+  return deriveSeasonYear(opts.seasonYear, now)
+}
+
+function cornContractForTranche(contract, tranche, opts = {}) {
+  const rule = trancheMonthRule(tranche)
+  if (!rule || !rule.cmeIndexed || !rule.monthCode) return null
+  const now = opts.now instanceof Date ? opts.now : new Date()
+  const seasonYear = deriveTrancheSeasonYear(contract, tranche, opts)
+  const targetYear = seasonYear + rule.yearOffset
+  return {
+    ...cornContractFor(rule.monthCode, targetYear, now),
+    seasonYear,
+    yearOffset: rule.yearOffset,
+    fallbackToDecember: Boolean(rule.fallbackToDecember),
   }
 }
 
@@ -393,8 +533,9 @@ function resolveEffectiveCornPrice(rfvState, cmeMarket) {
   const state = normalizeRfvState(rfvState)
   const contract = decemberCornContractForYear(state.seasonYear)
   const market = cmeMarket && typeof cmeMarket === 'object' ? cmeMarket : {}
+  const quotesBySymbol = market.quotesBySymbol && typeof market.quotesBySymbol === 'object' ? market.quotesBySymbol : {}
   const quotesByYear = market.quotesByYear && typeof market.quotesByYear === 'object' ? market.quotesByYear : {}
-  const quote = quotesByYear[String(contract.year)] || quotesByYear[contract.year] || null
+  const quote = quotesBySymbol[contract.symbol] || quotesByYear[String(contract.year)] || quotesByYear[contract.year] || null
   const manualPrice = state.manualCornPricePerBu
   const isManual = state.cornPriceSource === 'manual'
 
@@ -584,10 +725,17 @@ module.exports = {
   WORKBOOK_EXAMPLE_CME_PRICE,
   WORKBOOK_NOTES,
   WORKBOOK_ROWS,
+  CORN_MONTH_SPECS,
+  TRANCHE_OPTION_RULES,
   roundPct,
   roundCents,
   deriveSeasonYear,
+  cornContractFor,
+  parseCornSymbol,
   decemberCornContractForYear,
+  trancheMonthRule,
+  deriveTrancheSeasonYear,
+  cornContractForTranche,
   defaultRfvState,
   normalizeRfvRow,
   normalizeRfvState,

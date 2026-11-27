@@ -39,12 +39,20 @@ function fmtDateTime(iso) {
   })
 }
 
+function fmtPricePerBu(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0) return 'UNPRICED'
+  const trimmed = n.toFixed(4).replace(/0+$/, '')
+  const decimals = trimmed.includes('.') ? trimmed.split('.')[1].length : 0
+  return decimals < 2 ? fmtUsd(n, 2) : `$${trimmed}`
+}
+
 export function rfvScheduleHtml({ evaluated, rfv, cmeMarket, company }) {
   const e = evaluated || rfvMath.evaluateRfv(rfv, cmeMarket)
   const eff = e.effective
   const comp = company || {}
   const companyLine = [comp.legalName || comp.shortName || '', comp.cityStateZip || ''].filter(Boolean).join(' · ')
-  const cornText = eff.priced ? `${fmtUsd(eff.cornPricePerBu, 4).replace(/0+$/, '').replace(/\.$/, '')}` : 'UNPRICED'
+  const cornText = eff.priced ? fmtPricePerBu(eff.cornPricePerBu) : 'UNPRICED'
   const statusText =
     eff.mode === 'manual'
       ? `Manual entry${eff.priced ? ` (${fmtUsd(eff.cornPricePerBu, 4)} /bu)` : ' (blank)'}`

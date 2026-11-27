@@ -78,8 +78,8 @@ export function RfvPricingScreen() {
   const [newRowRfvHigh, setNewRowRfvHigh] = R.useState(150)
   const [newRowNotes, setNewRowNotes] = R.useState('')
 
-  const seasonQuote = market.quotesByYear[String(contract.year)] || null
-  const seasonStatus = market.statusByYear[String(contract.year)] || 'idle'
+  const seasonQuote = CmeSync.lookupQuoteForSpec(market, contract)
+  const seasonStatus = market.statusBySymbol[contract.symbol] || market.statusByYear[String(contract.year)] || 'idle'
 
   R.useEffect(() => {
     if (eff.mode !== 'auto') return
@@ -109,7 +109,7 @@ export function RfvPricingScreen() {
   async function handleRefreshQuote() {
     setRefreshing(true)
     try {
-      await refreshCmeYear(contract.year, { bypassDedupe: true })
+      await refreshCmeYear(contract.year, { bypassDedupe: true, bypassCache: true })
     } finally {
       setRefreshing(false)
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Wires the RFV Forage Pricing tab, Company CME quote settings, and HMC December
- * corn futures auto-population + manual-override tracking into the built main bundle.
+ * Wires the RFV Forage Pricing tab, Company CME quote settings, and HMC all-tranche
+ * CME corn futures auto-population + manual-override tracking into the built main bundle.
  *
  * Safe to run more than once (idempotent no-op once applied).
  * Usage: node scripts/patch-main-rfv-pricing.mjs
@@ -23,10 +23,20 @@ function once(label, done, pattern, replace) {
     console.log(`already applied: ${label}`)
     return
   }
-  const matches = typeof pattern === 'string' ? code.split(pattern).length - 1 : (code.match(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g')) || []).length
-  if (matches !== 1) throw new Error(`${label}: expected 1 match in ${entry}, found ${matches}`)
-  code = code.replace(pattern, typeof replace === 'function' ? replace : () => replace)
-  console.log(`patched: ${label}`)
+  const patterns = Array.isArray(pattern) ? pattern : [pattern]
+  for (const pat of patterns) {
+    const matches =
+      typeof pat === 'string'
+        ? code.split(pat).length - 1
+        : (code.match(new RegExp(pat.source, pat.flags.includes('g') ? pat.flags : pat.flags + 'g')) || []).length
+    if (matches === 1) {
+      code = code.replace(pat, typeof replace === 'function' ? replace : () => replace)
+      console.log(`patched: ${label}`)
+      return
+    }
+    if (matches > 1) throw new Error(`${label}: expected 1 match in ${entry}, found ${matches}`)
+  }
+  throw new Error(`${label}: pattern not found in ${entry}`)
 }
 
 once(
@@ -58,14 +68,14 @@ once(
 )
 
 once(
-  'new contract default tranche uses cached/live Dec CME quote when enabled',
+  'new contract default tranche uses cached/live CME quote when enabled',
   'window.HmcCass?.cme?.newTrancheWithQuote',
   'tranches:[mn()],infoPremiumAddon:!1',
   'tranches:[((t)=>{let y=String(new Date().getFullYear());return window.HmcCass?.cme?.newTrancheWithQuote?window.HmcCass.cme.newTrancheWithQuote(t,{harvestYear:y}):t})(mn())],infoPremiumAddon:!1',
 )
 
 once(
-  'Add tranche button in Growers populates Dec CME quote cleanly',
+  'Add tranche button in Growers populates matched CME quote cleanly',
   '__cass?.cme?.newTrancheWithQuote',
   'if(!t.combinable){ce({tranches:[mn({option:e,label:t.shortLabel,percentOfTons:1,payoutDueDate:t.defaultDue})]});return}let n=W.tranches.filter(e=>e.option!==`opt6_average`&&e.option!==`opt7_set_offer`);ce({tranches:[...n,mn({option:e,label:t.shortLabel,percentOfTons:n.length?.25:1,payoutDueDate:t.defaultDue})]})',
   'let wrap=x=>__cass?.cme?.newTrancheWithQuote?__cass.cme.newTrancheWithQuote(x,W):x;if(!t.combinable){ce({tranches:[wrap(mn({option:e,label:t.shortLabel,percentOfTons:1,payoutDueDate:t.defaultDue}))]});return}let n=W.tranches.filter(e=>e.option!==`opt6_average`&&e.option!==`opt7_set_offer`);ce({tranches:[...n,wrap(mn({option:e,label:t.shortLabel,percentOfTons:n.length?.25:1,payoutDueDate:t.defaultDue}))]})',
@@ -79,10 +89,29 @@ once(
 )
 
 once(
-  'Option dropdown in Growers uses harvest year for Dec contract label and populates Dec CME if blank',
-  'e.id===`opt2_dec_2026`',
-  'onChange:t=>{let n=t.target.value,r=fe.find(e=>e.id===n);le(e.id,{option:n,label:r.shortLabel,payoutDueDate:e.payoutDueDate||r.defaultDue})},children:fe.map(e=>(0,X.jsxs)(`option`,{value:e.id,children:[e.shortLabel,`: `,e.boardLabel]},e.id))',
-  'onChange:t=>{let n=t.target.value,r=fe.find(e=>e.id===n),patch={option:n,label:r.shortLabel,payoutDueDate:e.payoutDueDate||r.defaultDue};!e.cmePrice&&e.cmeSource!==`manual`&&n.includes(`_dec_`)&&__cass?.cme?.newTrancheWithQuote&&(patch=__cass.cme.newTrancheWithQuote({...e,...patch},W));le(e.id,patch)},children:fe.map(e=>{let hy=String(W.harvestYear||``).trim(),lbl=e.id===`opt2_dec_2026`&&/^20\\d{2}$/.test(hy)?`${hy} Dec CME + Basis (ZCZ${hy.slice(-2)})`:e.boardLabel;return(0,X.jsxs)(`option`,{value:e.id,children:[e.shortLabel,`: `,lbl]},e.id)})',
+  'Tranche header uses dynamic contract month & symbol label',
+  '__cass?.cme?.optionBoardLabel?__cass.cme.optionBoardLabel(t,W):t?.boardLabel',
+  '[t?.shortLabel??e.label,` —`,` `,t?.boardLabel]',
+  '[t?.shortLabel??e.label,` —`,` `,__cass?.cme?.optionBoardLabel?__cass.cme.optionBoardLabel(t,W):t?.boardLabel]',
+)
+
+once(
+  'Option dropdown in Growers uses harvest year labels and syncs all CME options',
+  '__cass?.cme?.switchTrancheOption',
+  [
+    // From PR #51 Dec-only patch:
+    'onChange:t=>{let n=t.target.value,r=fe.find(e=>e.id===n),patch={option:n,label:r.shortLabel,payoutDueDate:e.payoutDueDate||r.defaultDue};!e.cmePrice&&e.cmeSource!==`manual`&&n.includes(`_dec_`)&&__cass?.cme?.newTrancheWithQuote&&(patch=__cass.cme.newTrancheWithQuote({...e,...patch},W));le(e.id,patch)},children:fe.map(e=>{let hy=String(W.harvestYear||``).trim(),lbl=e.id===`opt2_dec_2026`&&/^20\\d{2}$/.test(hy)?`${hy} Dec CME + Basis (ZCZ${hy.slice(-2)})`:e.boardLabel;return(0,X.jsxs)(`option`,{value:e.id,children:[e.shortLabel,`: `,lbl]},e.id)})',
+    // From unpatched base bundle:
+    'onChange:t=>{let n=t.target.value,r=fe.find(e=>e.id===n);le(e.id,{option:n,label:r.shortLabel,payoutDueDate:e.payoutDueDate||r.defaultDue})},children:fe.map(e=>(0,X.jsxs)(`option`,{value:e.id,children:[e.shortLabel,`: `,e.boardLabel]},e.id))',
+  ],
+  'onChange:t=>{let n=t.target.value,r=fe.find(e=>e.id===n),patch=__cass?.cme?.switchTrancheOption?__cass.cme.switchTrancheOption(e,r,W):{option:n,label:r.shortLabel,payoutDueDate:e.payoutDueDate||r.defaultDue};le(e.id,patch)},children:fe.map(e=>{let lbl=__cass?.cme?.optionBoardLabel?__cass.cme.optionBoardLabel(e,W):e.boardLabel;return(0,X.jsxs)(`option`,{value:e.id,children:[e.shortLabel,`: `,lbl]},e.id)})',
+)
+
+once(
+  'Harvest year edit resyncs auto-filled CME tranches cleanly',
+  '__cass?.cme?.resyncContractHarvestYear',
+  'onChange:e=>ce({harvestYear:e.target.value})',
+  'onChange:e=>{let hy=e.target.value,patch={harvestYear:hy};__cass?.cme?.resyncContractHarvestYear&&(patch.tranches=__cass.cme.resyncContractHarvestYear(W,hy));ce(patch)}',
 )
 
 once(

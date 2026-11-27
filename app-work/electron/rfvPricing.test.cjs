@@ -12,11 +12,7 @@ const hmcRules = require('../src/cass/hmcRules.cjs')
 const { auditAll } = require('../src/cass/auditChecks.cjs')
 
 const STORE_WORKBOOK = '/cursor/stores/bc-ea2d612f-8327-43b8-8dd6-a82ebf4da83f/internal/rfv-forage/RFV_Forage_Pricing_Calculator.xlsx'
-
-/* ---------- Exact intended workbook outputs at $4.60/bu across A10:M18 ---------- */
-/* Note: Workbook rows 12-14 had Excel drag-shifted G:K formulas (12->13, 13->14, 14->12),
-   while rows 10, 11, 15, 16, 17, 18 are 100% self-referenced and match down to 1e-12.
-   Rows 12-14 evaluate uniformly on each row's own RFV and DM% (matching the intended model). */
+const FIXED_WORKBOOK = '/cursor/stores/bc-ea2d612f-8327-43b8-8dd6-a82ebf4da83f/docs/RFV_Forage_Pricing_Calculator_fixed.xlsx'
 
 const WORKBOOK_REF_AT_460 = [
   { id: 'dry_corn', medianRfv: null, multiplierLow: null, multiplierHigh: null, priceLow: null, priceHigh: null, medianPrice: 4.6, cpAf: 1.0801164647318493 },
@@ -30,7 +26,20 @@ const WORKBOOK_REF_AT_460 = [
   { id: 'alfalfa_4', medianRfv: 165, multiplierLow: 27.979487179487176, multiplierHigh: 31.58974358974359, priceLow: 128.705641025641, priceHigh: 145.3128205128205, medianPrice: 137.00923076923075, cpAf: 0.3706959706959707 },
 ]
 
-test('RFV calculator matches exact workbook formulas & values at $4.60/bu across all 9 rows', () => {
+function evaluateSheetFormula(ws, ref, seen = new Set()) {
+  if (seen.has(ref)) throw new Error(`Formula cycle at ${ref}`)
+  seen.add(ref)
+  const cell = ws[ref]
+  if (!cell) return null
+  if (!cell.f) return cell.v
+  const expr = cell.f.replace(/\$([A-Z]+)\$(\d+)|([A-Z]+)(\d+)/g, (_, a, b, c2, d2) => {
+    const target = (a || c2) + (b || d2)
+    return String(Number(evaluateSheetFormula(ws, target, new Set(seen))))
+  })
+  return Function(`"use strict"; return (${expr})`)()
+}
+
+test('RFV calculator matches exact workbook formulas & values at $4.60/bu across all 9 rows (and fixed xlsx G12:L14 recomputation)', () => {
   const state = rfvMath.defaultRfvState({ workbookExample: true })
   const result = rfvMath.evaluateRfv(state)
   assert.equal(result.rows.length, 9)
@@ -40,8 +49,8 @@ test('RFV calculator matches exact workbook formulas & values at $4.60/bu across
     const ref = WORKBOOK_REF_AT_460[i]
     const row = result.rows[i]
     assert.equal(row.id, ref.id)
-    assert.ok(Math.abs(row.medianPrice - ref.medianPrice) < 1e-9, `${row.id} medianPrice mismatch: ${row.medianPrice} vs ${ref.medianPrice}`)
-    assert.ok(Math.abs(row.pricePerLbCpAf - ref.cpAf) < 1e-9, `${row.id} cpAf mismatch: ${row.pricePerLbCpAf} vs ${ref.cpAf}`)
+    assert.ok(Math.abs(row.medianPrice - ref.medianPrice) < 1e-9, `${row.id} medianPrice mismatch`)
+    assert.ok(Math.abs(row.pricePerLbCpAf - ref.cpAf) < 1e-9, `${row.id} cpAf mismatch`)
     if (ref.medianRfv != null) {
       assert.ok(Math.abs(row.medianRfv - ref.medianRfv) < 1e-9, `${row.id} medianRfv`)
       assert.ok(Math.abs(row.multiplierLow - ref.multiplierLow) < 1e-9, `${row.id} multLow`)
@@ -51,36 +60,52 @@ test('RFV calculator matches exact workbook formulas & values at $4.60/bu across
     }
   }
 
-  // If the source workbook is present, verify live cell agreement directly against the .xlsx
   if (fs.existsSync(STORE_WORKBOOK)) {
     const wb = XLSX.readFile(STORE_WORKBOOK)
     assert.deepEqual(wb.SheetNames, ['Forage Pricing Calculator'])
     const ws = wb.Sheets['Forage Pricing Calculator']
     assert.equal(ws.B4.v, 4.6)
-    assert.equal(ws.B5.v, 8)
-    assert.equal(ws.B6.v, 130)
-    assert.equal(ws.B7.v, 30)
     assert.ok(Math.abs(ws.B8.v - result.anchorCpCostPerLb) < 1e-12)
-    // Rows 12-14 L/M cells in the workbook match each commodity's true self-referenced value:
+  }
+
+  if (fs.existsSync(FIXED_WORKBOOK)) {
+    const wbFixed = XLSX.readFile(FIXED_WORKBOOK)
+    assert.deepEqual(wbFixed.SheetNames, ['Forage Pricing Calculator'])
+    const wsFixed = wbFixed.Sheets['Forage Pricing Calculator']
+    assert.equal(wsFixed.B4.v, 4.6)
+    assert.equal(wsFixed.B5.v, 8)
+    assert.equal(wsFixed.B6.v, 130)
+    assert.equal(wsFixed.B7.v, 30)
+    assert.ok(Math.abs(wsFixed.B8.v - result.anchorCpCostPerLb) < 1e-12)
+
+    // Verify every single fixed row 12-14 cell now carries self-referenced formulas & matches app math on recomputation:
+    for (const r of [12, 13, 14]) {
+      assert.equal(wsFixed[`G${r}`].f, `(E${r}+F${r})/2`)
+      assert.equal(wsFixed[`H${r}`].f, `$B$5*(E${r}/$B$6)*(C${r}/$B$7)`)
+      assert.equal(wsFixed[`I${r}`].f, `$B$5*(F${r}/$B$6)*(C${r}/$B$7)`)
+      assert.equal(wsFixed[`J${r}`].f, `H${r}*$B$4`)
+      assert.equal(wsFixed[`K${r}`].f, `I${r}*$B$4`)
+      assert.equal(wsFixed[`L${r}`].f, `(J${r}+K${r})/2`)
+    }
+
     for (let i = 0; i < 9; i += 1) {
       const r = 10 + i
       const row = result.rows[i]
-      assert.ok(Math.abs(ws[`L${r}`].v - row.medianPrice) < 1e-9, `Workbook L${r} mismatch`)
-      assert.ok(Math.abs(ws[`M${r}`].v - row.pricePerLbCpAf) < 1e-9, `Workbook M${r} mismatch`)
-    }
-    // Rows 11 and 15-18 have clean self-referenced G..K too:
-    for (const r of [11, 15, 16, 17, 18]) {
-      const row = result.rows[r - 10]
-      assert.ok(Math.abs(ws[`G${r}`].v - row.medianRfv) < 1e-9, `Workbook G${r} mismatch`)
-      assert.ok(Math.abs(ws[`H${r}`].v - row.multiplierLow) < 1e-9, `Workbook H${r} mismatch`)
-      assert.ok(Math.abs(ws[`I${r}`].v - row.multiplierHigh) < 1e-9, `Workbook I${r} mismatch`)
-      assert.ok(Math.abs(ws[`J${r}`].v - row.priceLow) < 1e-9, `Workbook J${r} mismatch`)
-      assert.ok(Math.abs(ws[`K${r}`].v - row.priceHigh) < 1e-9, `Workbook K${r} mismatch`)
+      assert.ok(Math.abs(wsFixed[`L${r}`].v - row.medianPrice) < 1e-12, `Fixed L${r} cached value mismatch`)
+      assert.ok(Math.abs(evaluateSheetFormula(wsFixed, `L${r}`) - row.medianPrice) < 1e-12, `Fixed L${r} formula recompute mismatch`)
+      assert.ok(Math.abs(wsFixed[`M${r}`].v - row.pricePerLbCpAf) < 1e-12, `Fixed M${r} cached value mismatch`)
+      if (r >= 11) {
+        assert.ok(Math.abs(evaluateSheetFormula(wsFixed, `G${r}`) - row.medianRfv) < 1e-12, `Fixed G${r} recompute mismatch`)
+        assert.ok(Math.abs(evaluateSheetFormula(wsFixed, `H${r}`) - row.multiplierLow) < 1e-12, `Fixed H${r} recompute mismatch`)
+        assert.ok(Math.abs(evaluateSheetFormula(wsFixed, `I${r}`) - row.multiplierHigh) < 1e-12, `Fixed I${r} recompute mismatch`)
+        assert.ok(Math.abs(evaluateSheetFormula(wsFixed, `J${r}`) - row.priceLow) < 1e-12, `Fixed J${r} recompute mismatch`)
+        assert.ok(Math.abs(evaluateSheetFormula(wsFixed, `K${r}`) - row.priceHigh) < 1e-12, `Fixed K${r} recompute mismatch`)
+      }
     }
   }
 })
 
-test('RFV Pricing Rules patch matches CASS pay bases (30% DM silage vs 88% DM dry hay)', () => {
+test('RFV Pricing Rules patch matches CASS pay bases (30% DM silage vs 88% DM / 12% moisture hay)', () => {
   const state = rfvMath.defaultRfvState({ workbookExample: true })
   const evaluated = rfvMath.evaluateRfv(state)
   const patch = rfvMath.buildCassPricingPatch(evaluated, {
@@ -97,26 +122,47 @@ test('RFV Pricing Rules patch matches CASS pay bases (30% DM silage vs 88% DM dr
   assert.equal(patch.alfalfa_silage.cuttings.third, 128.71)
   assert.equal(patch.alfalfa_silage.cuttings.fourth, 137.01)
 
-  // If a customer configures alfalfa payTargetDmPct to 30% DM instead of 88% hay basis, it scales accurately:
   const scaled = rfvMath.buildCassPricingPatch(evaluated, {
     alfalfa_silage: { payTargetDmPct: 30 },
   })
   assert.equal(scaled.alfalfa_silage.cuttings.first, 37.51)
 })
 
-test('Season year derives the December CME Corn Futures contract symbol cleanly', () => {
-  assert.deepEqual(rfvMath.decemberCornContractForYear(2026), {
-    year: 2026,
-    yy: '26',
-    symbol: 'ZCZ26',
-    tradingViewSymbol: 'CBOT:ZCZ2026',
-    cnbcSymbol: 'CZ26',
-    yahooSymbol: 'ZCZ26.CBT',
-    barchartSymbol: 'ZCZ26',
-    label: 'Dec 2026 CME Corn (ZCZ26)',
-  })
+test('Corn futures mapping resolves all HMC option tranches with year rollover and December fallback', () => {
+  const dec26 = rfvMath.decemberCornContractForYear(2026)
+  assert.equal(dec26.year, 2026)
+  assert.equal(dec26.monthCode, 'Z')
+  assert.equal(dec26.symbol, 'ZCZ26')
+  assert.equal(dec26.cmeQuoteCode, 'ZCZ6')
+  assert.equal(dec26.tradingViewSymbol, 'CBOT:ZCZ2026')
+  assert.equal(dec26.cnbcSymbol, 'CZ26')
+  assert.equal(dec26.yahooSymbol, 'ZCZ26.CBT')
+  assert.equal(dec26.barchartSymbol, 'ZCZ26')
+  assert.equal(dec26.label, 'Dec 2026 CME Corn (ZCZ26)')
   assert.equal(rfvMath.decemberCornContractForYear('2027-10-01').symbol, 'ZCZ27')
   assert.equal(rfvMath.deriveSeasonYear('Season 2028', 2026), 2028)
+
+  const c2026 = { harvestYear: '2026' }
+  assert.equal(rfvMath.cornContractForTranche(c2026, { option: 'opt1_sept_2026' }).symbol, 'ZCU26')
+  assert.equal(rfvMath.cornContractForTranche(c2026, { option: 'opt2_dec_2026' }).symbol, 'ZCZ26')
+  assert.equal(rfvMath.cornContractForTranche(c2026, { option: 'opt3_mar_2027' }).symbol, 'ZCH27')
+  assert.equal(rfvMath.cornContractForTranche(c2026, { option: 'opt4_may_2027' }).symbol, 'ZCK27')
+  assert.equal(rfvMath.cornContractForTranche(c2026, { option: 'opt5_jul_2027' }).symbol, 'ZCN27')
+  assert.equal(rfvMath.cornContractForTranche(c2026, { option: 'opt6_average' }).symbol, 'ZCZ26')
+  assert.equal(rfvMath.cornContractForTranche(c2026, { option: 'custom_unknown_tranche' }).symbol, 'ZCZ26')
+  assert.equal(rfvMath.cornContractForTranche(c2026, { option: 'opt7_set_offer' }), null)
+
+  const c2027 = { harvestYear: '2027' }
+  assert.equal(rfvMath.cornContractForTranche(c2027, { option: 'opt1_sept_2026' }).symbol, 'ZCU27')
+  assert.equal(rfvMath.cornContractForTranche(c2027, { option: 'opt2_dec_2026' }).symbol, 'ZCZ27')
+  assert.equal(rfvMath.cornContractForTranche(c2027, { option: 'opt3_mar_2027' }).symbol, 'ZCH28')
+  assert.equal(rfvMath.cornContractForTranche(c2027, { option: 'opt4_may_2027' }).symbol, 'ZCK28')
+  assert.equal(rfvMath.cornContractForTranche(c2027, { option: 'opt5_jul_2027' }).symbol, 'ZCN28')
+  assert.equal(rfvMath.cornContractForTranche(c2027, { option: 'opt6_average' }).symbol, 'ZCZ27')
+
+  // Contract missing harvestYear with a March due date in 2027 resolves to ZCH27 (not double-rolled to 2028)
+  const legacyNoHarvestYear = { tranches: [{ option: 'opt3_mar_2027', payoutDueDate: '2027-03-10' }] }
+  assert.equal(rfvMath.cornContractForTranche(legacyNoHarvestYear, legacyNoHarvestYear.tranches[0]).symbol, 'ZCH27')
 })
 
 test('RFV rows remain unpriced when no CME price or manual override exists', () => {
@@ -128,38 +174,96 @@ test('RFV rows remain unpriced when no CME price or manual override exists', () 
   assert.equal(rfvMath.buildCassPricingPatch(ev), null)
 })
 
-test('cmeQuotes.cjs parses TradingView, CNBC, Yahoo, and Barchart and falls back cleanly', async () => {
+test('cmeQuotes.cjs uses cmegroup.com primary with CBOT tick parser, populates all board months, and falls back in exact order', async () => {
+  assert.deepEqual(cmeQuotes.FALLBACK_CHAIN, ['cmegroup', 'tradingview', 'cnbc', 'yahoo'])
+  assert.equal(cmeQuotes.PROVIDERS[0].id, 'auto')
+  assert.equal(cmeQuotes.PROVIDERS[1].id, 'cmegroup')
+
+  assert.equal(cmeQuotes.parseCbotTickPrice("439'6"), 439.75)
+  assert.equal(cmeQuotes.parseCbotTickPrice("456'4"), 456.5)
+  assert.equal(cmeQuotes.parseCbotTickPrice("498'0"), 498)
+  assert.equal(cmeQuotes.parseCbotTickPrice('439-6'), 439.75)
+  assert.equal(cmeQuotes.parseCbotTickPrice('-'), null)
+  assert.deepEqual(cmeQuotes.normalizeCornPrice("439'6", 'USX'), { pricePerBu: 4.3975, rawQuoteCents: 439.75 })
   assert.deepEqual(cmeQuotes.normalizeCornPrice(439.75), { pricePerBu: 4.3975, rawQuoteCents: 439.75 })
   assert.deepEqual(cmeQuotes.normalizeCornPrice(4.3975), { pricePerBu: 4.3975, rawQuoteCents: 439.75 })
   assert.deepEqual(cmeQuotes.normalizeCornPrice('484.50'), { pricePerBu: 4.845, rawQuoteCents: 484.5 })
   assert.equal(cmeQuotes.normalizeCornPrice(0), null)
 
+  const sampleCmeBoard = JSON.stringify({
+    quoteDelayed: true,
+    quoteDelay: '10 minutes',
+    tradeDate: '27 Nov 2026',
+    quotes: [
+      { quoteCode: 'ZCZ6', expirationMonth: 'DEC 2026', expirationDate: '20261201', last: '-', close: '-', priorSettle: "439'6", updated: '2026-11-27T01:03:26.865Z', productName: 'Corn Futures' },
+      { quoteCode: 'ZCH7', expirationMonth: 'MAR 2027', expirationDate: '20270301', last: "456'4", close: '-', priorSettle: "456'0", updated: '2026-11-27T01:07:01.823Z', productName: 'Corn Futures' },
+      { quoteCode: 'ZCK7', expirationMonth: 'MAY 2027', expirationDate: '20270501', last: '-', close: '-', priorSettle: "465'6", updated: '2026-11-27T01:13:26.986Z', productName: 'Corn Futures' },
+      { quoteCode: 'ZCN7', expirationMonth: 'JUL 2027', expirationDate: '20270701', last: '-', close: '-', priorSettle: "473'6", updated: '2026-11-27T01:13:38.233Z', productName: 'Corn Futures' },
+      { quoteCode: 'ZCU7', expirationMonth: 'SEP 2027', expirationDate: '20270901', last: '-', close: '-', priorSettle: "469'4", updated: '2026-11-27T01:14:01.726Z', productName: 'Corn Futures' },
+      { quoteCode: 'ZCZ7', expirationMonth: 'DEC 2027', expirationDate: '20271201', last: '-', close: '-', priorSettle: "484'4", updated: '2026-11-27T01:14:16.781Z', productName: 'Corn Futures' },
+    ],
+  })
+
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hmc-cme-test-'))
   try {
-    // 1) Primary TradingView succeeds
-    const res1 = await cmeQuotes.fetchDecemberCornQuote({
-      year: 2026,
+    // 1) Primary CME Group succeeds and caches all active board months
+    const batch = await cmeQuotes.fetchCornQuotes({
+      contracts: [
+        { symbol: 'ZCU26' }, // expired — absent on active board and all fallbacks
+        { symbol: 'ZCZ26' },
+        { symbol: 'ZCH27' },
+        { symbol: 'ZCK27' },
+        { symbol: 'ZCN27' },
+      ],
       userDataDir: dir,
+      cmeGroupFetcher: async () => ({ status: 200, body: sampleCmeBoard }),
+      requestFn: async ({ url }) => {
+        // Only called for expired ZCU26 after cmegroup reports unlisted
+        if (url.includes('tradingview.com')) return { status: 200, body: JSON.stringify({ data: [] }) }
+        if (url.includes('quote.cnbc.com')) return { status: 200, body: JSON.stringify({ FormattedQuoteResult: { FormattedQuote: [{ code: '0', symbol: 'CU26' }] } }) }
+        return { status: 404, body: '{}' }
+      },
+    })
+    assert.equal(batch.ok, true)
+    assert.equal(batch.resultsBySymbol.ZCU26.ok, false)
+    assert.equal(batch.resultsBySymbol.ZCU26.quote, null)
+    assert.equal(batch.resultsBySymbol.ZCZ26.quote.provider, 'cmegroup')
+    assert.equal(batch.resultsBySymbol.ZCZ26.quote.pricePerBu, 4.3975)
+    assert.equal(batch.resultsBySymbol.ZCH27.quote.pricePerBu, 4.565)
+    assert.equal(batch.resultsBySymbol.ZCK27.quote.pricePerBu, 4.6575)
+    assert.equal(batch.resultsBySymbol.ZCN27.quote.pricePerBu, 4.7375)
+    assert.equal(batch.quotesBySymbol.ZCU27.pricePerBu, 4.695)
+    assert.equal(batch.quotesByYear['2026'].pricePerBu, 4.3975)
+
+    // 2) CME Group fails -> falls back to TradingView
+    const resTv = await cmeQuotes.fetchCornQuote({
+      symbol: 'ZCH27',
+      userDataDir: dir,
+      cmeGroupFetcher: async () => {
+        throw new Error('HTTP 403')
+      },
       requestFn: async ({ url }) => {
         assert.ok(url.includes('scanner.tradingview.com'))
         return {
           status: 200,
           body: JSON.stringify({
-            data: [{ s: 'CBOT:ZCZ2026', d: ['ZCZ2026', 'Corn Futures Dec 2026', 439.75, 438, 442, 437, -1.25, 1795709400, 'delayed_streaming_600', 400, 1, 'CBOT'] }],
+            data: [{ s: 'CBOT:ZCH2027', d: ['ZCH2027', 'Corn Futures Mar 2027', 456.5, 455, 458, 454, 0.5, 1795709400, 'delayed_streaming_600'] }],
           }),
         }
       },
     })
-    assert.equal(res1.ok, true)
-    assert.equal(res1.quote.provider, 'tradingview')
-    assert.equal(res1.quote.symbol, 'ZCZ26')
-    assert.equal(res1.quote.pricePerBu, 4.3975)
-    assert.equal(res1.quote.stale, false)
+    assert.equal(resTv.ok, true)
+    assert.equal(resTv.quote.provider, 'tradingview')
+    assert.equal(resTv.quote.symbol, 'ZCH27')
+    assert.equal(resTv.quote.pricePerBu, 4.565)
 
-    // 2) TradingView fails -> falls back to CNBC
+    // 3) CME Group + TradingView fail -> falls back to CNBC
     const res2 = await cmeQuotes.fetchDecemberCornQuote({
       year: 2027,
       userDataDir: dir,
+      cmeGroupFetcher: async () => {
+        throw new Error('Blocked')
+      },
       requestFn: async ({ url }) => {
         if (url.includes('tradingview.com')) throw new Error('HTTP 503')
         if (url.includes('quote.cnbc.com')) {
@@ -181,10 +285,13 @@ test('cmeQuotes.cjs parses TradingView, CNBC, Yahoo, and Barchart and falls back
     assert.equal(res2.quote.symbol, 'ZCZ27')
     assert.equal(res2.quote.pricePerBu, 4.845)
 
-    // 3) TradingView + CNBC fail -> falls back to Yahoo
+    // 4) CME Group + TradingView + CNBC fail -> falls back to Yahoo
     const res3 = await cmeQuotes.fetchDecemberCornQuote({
       year: 2026,
       userDataDir: dir,
+      cmeGroupFetcher: async () => {
+        throw new Error('Timeout')
+      },
       requestFn: async ({ url }) => {
         if (url.includes('yahoo.com')) {
           return {
@@ -201,10 +308,13 @@ test('cmeQuotes.cjs parses TradingView, CNBC, Yahoo, and Barchart and falls back
     assert.equal(res3.quote.provider, 'yahoo')
     assert.equal(res3.quote.pricePerBu, 4.4125)
 
-    // 4) Offline / all fail -> keeps cached quote for 2026 and marks it STALE
+    // 5) Offline / all fail -> keeps cached quote for 2026 and marks it STALE
     const offlineCached = await cmeQuotes.fetchDecemberCornQuote({
       year: 2026,
       userDataDir: dir,
+      cmeGroupFetcher: async () => {
+        throw new Error('ENOTFOUND offline')
+      },
       requestFn: async () => {
         throw new Error('ENOTFOUND offline')
       },
@@ -214,10 +324,13 @@ test('cmeQuotes.cjs parses TradingView, CNBC, Yahoo, and Barchart and falls back
     assert.equal(offlineCached.cachedQuote.pricePerBu, 4.4125)
     assert.equal(offlineCached.cachedQuote.stale, true)
 
-    // 5) Offline on a year with NO cached quote -> stays null (UNPRICED)
+    // 6) Offline on a year with NO cached quote -> stays null (UNPRICED)
     const offlineEmpty = await cmeQuotes.fetchDecemberCornQuote({
-      year: 2029,
+      year: 2031,
       userDataDir: dir,
+      cmeGroupFetcher: async () => {
+        throw new Error('ENOTFOUND offline')
+      },
       requestFn: async () => {
         throw new Error('ENOTFOUND offline')
       },
@@ -226,7 +339,7 @@ test('cmeQuotes.cjs parses TradingView, CNBC, Yahoo, and Barchart and falls back
     assert.equal(offlineEmpty.stale, false)
     assert.equal(offlineEmpty.cachedQuote, null)
 
-    // 6) Per-company Barchart key stored safely & never returned raw in public settings; manual mode makes 0 network calls
+    // 7) Per-company Barchart key & manual mode
     const barchartMissing = await cmeQuotes.fetchDecemberCornQuote({ year: 2026, userDataDir: dir, provider: 'barchart_ondemand' })
     assert.equal(barchartMissing.ok, false)
     assert.ok(barchartMissing.error.includes('API key'))
@@ -238,26 +351,29 @@ test('cmeQuotes.cjs parses TradingView, CNBC, Yahoo, and Barchart and falls back
     assert.equal(pub.apiKeyHint, '••••9988')
     assert.equal('barchartApiKey' in pub, false)
 
-    const barchartOk = await cmeQuotes.fetchDecemberCornQuote({
-      year: 2026,
+    const barchartOk = await cmeQuotes.fetchCornQuote({
+      symbol: 'ZCK27',
       userDataDir: dir,
       requestFn: async ({ url }) => {
         assert.ok(url.includes('apikey=bc-secret-9988'))
-        assert.ok(url.includes('ZCZ26'))
+        assert.ok(url.includes('ZCK27'))
         return {
           status: 200,
-          body: JSON.stringify({ status: { code: 200 }, results: [{ symbol: 'ZCZ26', lastPrice: 446.5, tradeTimestamp: '2026-11-26T16:15:00-06:00' }] }),
+          body: JSON.stringify({ status: { code: 200 }, results: [{ symbol: 'ZCK27', lastPrice: 465.75, tradeTimestamp: '2026-11-26T16:15:00-06:00' }] }),
         }
       },
     })
     assert.equal(barchartOk.ok, true)
     assert.equal(barchartOk.quote.provider, 'barchart_ondemand')
-    assert.equal(barchartOk.quote.pricePerBu, 4.465)
+    assert.equal(barchartOk.quote.pricePerBu, 4.6575)
 
     const manualMode = await cmeQuotes.fetchDecemberCornQuote({
       year: 2026,
       userDataDir: dir,
       provider: 'manual',
+      cmeGroupFetcher: async () => {
+        throw new Error('Manual mode must not hit CME Group')
+      },
       requestFn: async () => {
         throw new Error('Manual mode must not fetch network')
       },
@@ -269,54 +385,131 @@ test('cmeQuotes.cjs parses TradingView, CNBC, Yahoo, and Barchart and falls back
   }
 })
 
-test('HMC contract sync respects manual overrides, manual clear to $0 (UNPRICED), and year matching', () => {
-  const quote26 = {
-    year: 2026,
-    symbol: 'ZCZ26',
-    providerLabel: 'TradingView Delayed CBOT',
-    pricePerBu: 4.3975,
-    fetchedAt: '2026-11-26T22:00:00.000Z',
-    stale: false,
+test('HMC all-tranche sync auto-fills Options 1-6, protects manual overrides/clears, handles option & year switches, and keeps unpriced rules intact', () => {
+  const quotesBySymbol = {
+    ZCZ26: { year: 2026, monthCode: 'Z', symbol: 'ZCZ26', providerLabel: 'CME Group Delayed CBOT', delayLabel: 'Delayed 10 minutes', pricePerBu: 4.3975, fetchedAt: '2026-11-27T01:03:00.000Z', stale: false },
+    ZCH27: { year: 2027, monthCode: 'H', symbol: 'ZCH27', providerLabel: 'CME Group Delayed CBOT', delayLabel: 'Delayed 10 minutes', pricePerBu: 4.565, fetchedAt: '2026-11-27T01:07:00.000Z', stale: false },
+    ZCK27: { year: 2027, monthCode: 'K', symbol: 'ZCK27', providerLabel: 'CME Group Delayed CBOT', delayLabel: 'Delayed 10 minutes', pricePerBu: 4.6575, fetchedAt: '2026-11-27T01:13:00.000Z', stale: false },
+    ZCN27: { year: 2027, monthCode: 'N', symbol: 'ZCN27', providerLabel: 'CME Group Delayed CBOT', delayLabel: 'Delayed 10 minutes', pricePerBu: 4.7375, fetchedAt: '2026-11-27T01:13:00.000Z', stale: false },
+    ZCZ27: { year: 2027, monthCode: 'Z', symbol: 'ZCZ27', providerLabel: 'CME Group Delayed CBOT', delayLabel: 'Delayed 10 minutes', pricePerBu: 4.845, fetchedAt: '2026-11-27T01:14:00.000Z', stale: false },
+    ZCH28: { year: 2028, monthCode: 'H', symbol: 'ZCH28', providerLabel: 'CME Group Delayed CBOT', delayLabel: 'Delayed 10 minutes', pricePerBu: 4.98, fetchedAt: '2026-11-26T02:19:00.000Z', stale: false },
   }
+
   const contracts = [
     {
-      id: 'c_auto',
+      id: 'c_all_opts',
       harvestYear: '2026',
       tranches: [
-        { id: 't1', option: 'opt2_dec_2026', cmePrice: 0, basis: 0.35 },
-        { id: 't2', option: 'opt1_sept_2026', cmePrice: 0, basis: 0.35 },
+        { id: 't_sep', option: 'opt1_sept_2026', cmePrice: 0, basis: 0.35, percentOfTons: 0.1 }, // ZCU26 expired -> stays 0
+        { id: 't_dec', option: 'opt2_dec_2026', cmePrice: 0, basis: 0.35, percentOfTons: 0.2 },
+        { id: 't_mar', option: 'opt3_mar_2027', cmePrice: 0, basis: 0.35, percentOfTons: 0.2 },
+        { id: 't_may', option: 'opt4_may_2027', cmePrice: 0, basis: 0.35, percentOfTons: 0.2 },
+        { id: 't_jul', option: 'opt5_jul_2027', cmePrice: 0, basis: 0.35, percentOfTons: 0.2 },
+        { id: 't_avg', option: 'opt6_average', cmePrice: 0, basis: 0.35, percentOfTons: 0.1 },
+        { id: 't_set', option: 'opt7_set_offer', cmePrice: 0, setPricePerBu: 5.1, basis: 0, percentOfTons: 0 },
       ],
     },
     {
       id: 'c_manual',
       harvestYear: '2026',
       tranches: [
-        { id: 't3', option: 'opt2_dec_2026', cmePrice: 4.85, cmeSource: 'manual', basis: 0.35 },
-        { id: 't4', option: 'opt2_dec_2026', cmePrice: 0, cmeSource: 'manual', basis: 0.35 },
-        { id: 't5', option: 'opt2_dec_2026', cmePrice: 4.72, basis: 0.35 },
+        { id: 'tm1', option: 'opt3_mar_2027', cmePrice: 4.85, cmeSource: 'manual', basis: 0.35, percentOfTons: 0.5 },
+        { id: 'tm2', option: 'opt4_may_2027', cmePrice: 0, cmeSource: 'manual', basis: 0.35, percentOfTons: 0.3 },
+        { id: 'tm3', option: 'opt2_dec_2026', cmePrice: 4.72, basis: 0.35, percentOfTons: 0.2 }, // legacy pre-existing manual price
       ],
     },
     {
       id: 'c_2027',
       harvestYear: '2027',
       tranches: [
-        { id: 't6', option: 'opt2_dec_2026', cmePrice: 0, basis: 0.25 },
+        { id: 't27_dec', option: 'opt2_dec_2026', cmePrice: 0, basis: 0.25, percentOfTons: 0.5 },
+        { id: 't27_mar', option: 'opt3_mar_2027', cmePrice: 0, basis: 0.25, percentOfTons: 0.5 },
       ],
     },
   ]
 
-  const plan = cmeSync.planHmcContractCmeSync(contracts, 2026, { ok: true, quote: quote26 })
-  assert.equal(plan.updatedTranches, 1)
-  assert.equal(plan.updates.length, 1)
-  assert.equal(plan.updates[0].contractId, 'c_auto')
-  assert.equal(plan.updates[0].tranches[0].cmePrice, 4.3975)
-  assert.equal(plan.updates[0].tranches[0].cmeSource, 'auto')
-  assert.equal(plan.updates[0].tranches[0].cmeSymbol, 'ZCZ26')
-  assert.equal(plan.updates[0].tranches[1].cmePrice, 0)
-  assert.equal(hmcRules.hmcRuleContractPriced({ tranches: [plan.updates[0].tranches[1]] }), false)
-  assert.equal(hmcRules.hmcRuleContractPriced({ tranches: [contracts[1].tranches[1]] }), false)
+  const plan = cmeSync.planHmcContractCmeSync(contracts, null, { quotesBySymbol })
+  assert.equal(plan.updates.length, 2)
+  assert.equal(plan.updatedTranches, 7)
+
+  const u0 = plan.updates[0].tranches
+  assert.equal(u0[0].cmePrice, 0, 'Expired Sept ZCU26 stays 0 / UNPRICED')
+  assert.equal(u0[1].cmePrice, 4.3975)
+  assert.equal(u0[1].cmeSymbol, 'ZCZ26')
+  assert.equal(u0[2].cmePrice, 4.565)
+  assert.equal(u0[2].cmeSymbol, 'ZCH27')
+  assert.equal(u0[3].cmePrice, 4.6575)
+  assert.equal(u0[3].cmeSymbol, 'ZCK27')
+  assert.equal(u0[4].cmePrice, 4.7375)
+  assert.equal(u0[4].cmeSymbol, 'ZCN27')
+  assert.equal(u0[5].cmePrice, 4.3975, 'Average option falls back to Dec of season year (ZCZ26)')
+  assert.equal(u0[5].cmeSymbol, 'ZCZ26')
+  assert.equal(u0[6].cmePrice, 0, 'Set offer stays non-CME')
+  assert.equal(hmcRules.hmcRuleContractPriced({ tranches: [u0[0]] }), false, 'ZCU26 with $0 CME + basis stays UNPRICED')
+
+  const u1 = plan.updates[1].tranches
+  assert.equal(u1[0].cmePrice, 4.845)
+  assert.equal(u1[0].cmeSymbol, 'ZCZ27')
+  assert.equal(u1[1].cmePrice, 4.98)
+  assert.equal(u1[1].cmeSymbol, 'ZCH28')
+
+  // Protected manual & cleared $0 contract unchanged
+  assert.equal(contracts[1].tranches[0].cmePrice, 4.85)
+  assert.equal(contracts[1].tranches[1].cmePrice, 0)
   assert.equal(contracts[1].tranches[2].cmePrice, 4.72)
-  assert.equal(contracts[2].tranches[0].cmePrice, 0)
+
+  // Option switching on an auto tranche updates to the new month's price or clears when expired
+  const market = cmeSync.normalizeCmeMarket({ quotesBySymbol })
+  const switchedToMay = cmeSync.switchTrancheOption(
+    u0[1],
+    { id: 'opt4_may_2027', shortLabel: 'Option 4', defaultDue: '2027-05-10' },
+    contracts[0],
+    market,
+  )
+  assert.equal(switchedToMay.cmePrice, 4.6575)
+  assert.equal(switchedToMay.cmeSymbol, 'ZCK27')
+  assert.equal(switchedToMay.cmeSource, 'auto')
+
+  const switchedToExpiredSept = cmeSync.switchTrancheOption(
+    u0[1],
+    { id: 'opt1_sept_2026', shortLabel: 'Option 1', defaultDue: '2026-12-10' },
+    contracts[0],
+    market,
+  )
+  assert.equal(switchedToExpiredSept.cmePrice, 0)
+  assert.equal(switchedToExpiredSept.cmeSymbol, 'ZCU26')
+
+  // Switching option on a manual override OR manual clear NEVER overwrites user price
+  const manualSwitch = cmeSync.switchTrancheOption(
+    contracts[1].tranches[0],
+    { id: 'opt5_jul_2027', shortLabel: 'Option 5', defaultDue: '2027-07-10' },
+    contracts[1],
+    market,
+  )
+  assert.equal(manualSwitch.option, 'opt5_jul_2027')
+  assert.equal(manualSwitch.cmePrice, undefined, 'manual tranche patch omits cmePrice so existing manual value stays untouched')
+
+  // Harvest year edit resyncs auto tranches to 2027 while sparing manual tranches
+  const resynced2027 = cmeSync.resyncContractOnHarvestYearChange(
+    { harvestYear: '2026', tranches: [u0[1], u0[2], contracts[1].tranches[0]] },
+    '2027',
+    market,
+  )
+  assert.equal(resynced2027[0].cmePrice, 4.845)
+  assert.equal(resynced2027[0].cmeSymbol, 'ZCZ27')
+  assert.equal(resynced2027[1].cmePrice, 4.98)
+  assert.equal(resynced2027[1].cmeSymbol, 'ZCH28')
+  assert.equal(resynced2027[2].cmePrice, 4.85)
+  assert.equal(resynced2027[2].cmeSource, 'manual')
+
+  // Offline error marks previously auto-synced tranche STALE without discarding last good price
+  const stalePlan = cmeSync.planHmcContractCmeSync(
+    [{ id: 'c_stale', harvestYear: '2026', tranches: [u0[2]] }],
+    'ZCH27',
+    { ok: false, symbol: 'ZCH27', error: 'ENOTFOUND offline', cachedQuote: quotesBySymbol.ZCH27 },
+  )
+  assert.equal(stalePlan.updates[0].tranches[0].cmePrice, 4.565)
+  assert.equal(stalePlan.updates[0].tranches[0].cmeStale, true)
 })
 
 test('rfvExport.js builds printable HTML & CSV and auditChecks validates RFV state without breaking default audit', async () => {
@@ -330,11 +523,9 @@ test('rfvExport.js builds printable HTML & CSV and auditChecks validates RFV sta
   assert.ok(html.includes('$36.80'))
   assert.ok(csv.includes('Corn Silage,70,30,8.5,130,130,130,8,8,36.8,36.8,36.8,$/ton'))
 
-  // Omitting rfv preserves exact existing 6-section Audit all output
   const baselineAudit = auditAll({ growers: [], cassContexts: {}, hmc: { loads: [], contracts: [] } })
   assert.equal(baselineAudit.sections.some((s) => s.id === 'rfv'), false)
 
-  // Passing rfv with invalid RFV range reports an error in the rfv section
   const badState = rfvMath.defaultRfvState()
   badState.rows[5].rfvLow = 200
   badState.rows[5].rfvHigh = 140
