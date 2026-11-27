@@ -25,7 +25,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const appDir = path.resolve(here, '..')
 const repoDir = path.resolve(appDir, '..')
 const pkg = require(path.join(appDir, 'package.json'))
-const { DEMO_DAYS, lockMessage } = require(path.join(appDir, 'electron', 'demoLicense.cjs'))
+const { DEMO_DAYS, lockMessage, buyOffer } = require(path.join(appDir, 'electron', 'demoLicense.cjs'))
 
 const APP_NAME = 'HMC Harvest Manager'
 
@@ -71,6 +71,7 @@ function readmeText(version) {
     'Unzip this folder, then open "HMC Harvest Manager.exe".',
     `The window title is Simple Harvest. The first time it opens, a ${DEMO_DAYS}-day demo starts.`,
     `When the demo ends, the working screens lock. ${lockMessage()}`,
+    buyOffer(),
     'The computer code is in the sidebar under the version. Send that code to get a purchase code.',
     '',
   ].join('\n')
