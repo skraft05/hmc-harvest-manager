@@ -6,8 +6,10 @@ it needs is kept here so it can be brought back.
 - **Git tag:** `grower-portal-last-wired` is the last `main` commit with the
   portal wired in: `d2d8af5`, the merge of PR #54 (the hardened portal with
   passwords, the encrypted v3 feed and the locked-down LAN server).
-- **Nothing on disk is deleted or rewritten.** Saved portal settings, access
-  codes, old PINs, `grower-portal-feed.json` and season archives are left
+- **Only the old plain-text PINs are wiped.** At start-up the app empties
+  `portalPinVault` in the saved app data and removes it from season archives
+  (`app-work/electron/legacyPins.cjs`). Saved portal settings, access codes,
+  `portalKeyVault`, `grower-portal-feed.json` and everything else are left
   exactly as they are. The app just stops using them.
 
 ## What was removed, and where it lived
@@ -35,9 +37,11 @@ Company & access, and in Help.
 - **Grower records** keep their `portalEnabled`, `portalAccessCode` and
   `portalPinSet` fields (new growers still get them as `false`/empty). Nothing
   reads them now.
-- **Saved portal data** (`portalPinVault`, `portalKeyVault`, `portalFeedUrl`,
+- **Saved portal data** (`portalKeyVault`, `portalFeedUrl`,
   `portalAutoPublish`, `portalLanEnabled`, `lastPortalPublishedAt`) is still
-  loaded and saved unchanged, so a restore picks up where it left off.
+  loaded and saved unchanged. The old plain-text `portalPinVault` is emptied,
+  so after a restore any grower who only had an old PIN shows "needs a new
+  password" and must be given one.
 - **The shared chunk** `app-work/dist/assets/jsx-runtime-BRFzGyzZ.js` is
   unchanged. It still holds the grower snapshot builder, which
   `electron/audit.test.cjs` uses to check settlement and progress-sheet math,

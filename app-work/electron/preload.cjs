@@ -76,3 +76,38 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
     return () => ipcRenderer.removeListener('hmc:update-progress', handler)
   },
 })
+
+/**
+ * Older builds kept Grower Portal PINs in plain text in the saved app data.
+ * Empty that vault before the app loads it; everything else is left as is.
+ * Sandboxed preloads can't require local files, so this lives here
+ * (main-process side: legacyPins.cjs).
+ */
+const SAVED_STORE_KEY = 'hmc-harvest-manager-v1'
+
+function removeLegacyPins() {
+  let report = { removed: 0 }
+  try {
+    const raw = window.localStorage.getItem(SAVED_STORE_KEY)
+    let saved = null
+    if (raw) {
+      try {
+        saved = JSON.parse(raw)
+      } catch {
+        report = { removed: 0, skipped: 'it is not valid JSON' }
+      }
+    }
+    const vault = saved && saved.state && saved.state.portalPinVault
+    const removed = vault && typeof vault === 'object' && !Array.isArray(vault) ? Object.keys(vault).length : 0
+    if (removed) {
+      saved.state.portalPinVault = {}
+      window.localStorage.setItem(SAVED_STORE_KEY, JSON.stringify(saved))
+      report = { removed }
+    }
+  } catch (error) {
+    report = { removed: 0, skipped: String((error && error.message) || error) }
+  }
+  ipcRenderer.send('hmc:legacy-pins-removed', report)
+}
+
+removeLegacyPins()

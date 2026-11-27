@@ -32,6 +32,7 @@ const { readScannedPdf } = require('./scanContract.cjs')
 const seasonIpc = require('./seasonIpc.cjs')
 const cmeQuotes = require('./cmeQuotes.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
+const legacyPins = require('./legacyPins.cjs')
 
 security.enableAppSandbox()
 
@@ -415,6 +416,11 @@ app.whenReady().then(async () => {
   createWindow()
   startGacCsvWatcher()
   void startGacBridgeProcess()
+  try {
+    legacyPins.cleanArchives(app.getPath('userData'))
+  } catch (e) {
+    console.error('[legacy-pins]', e instanceof Error ? e.message : e)
+  }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
@@ -444,6 +450,7 @@ app.on('window-all-closed', () => {
 ipcMain.handle('hmc:get-version', () => APP_VERSION)
 
 seasonIpc.register({ app, ipcMain, dialog, getWindow: () => mainWindow })
+legacyPins.register({ ipcMain, getWindow: () => mainWindow })
 
 ipcMain.handle('hmc:security-status', () => security.securityStatus())
 

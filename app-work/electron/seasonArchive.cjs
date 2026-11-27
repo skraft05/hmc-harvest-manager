@@ -206,6 +206,62 @@ function scrubArchiveSecrets(userDataDir) {
   return fixed
 }
 
+/**
+ * Older builds copied the plain-text Grower Portal PIN vault into archives.
+ * Remove only that vault (checksum updated); every other field, portalKeyVault
+ * included, stays as it is. Archives that can't be read or fail their checksum
+ * are left alone and listed in skipped.
+ */
+function removeLegacyPins(userDataDir) {
+  const result = { checked: 0, removed: 0, archives: [], skipped: [] }
+  let names = []
+  try {
+    names = fs.readdirSync(archivesRoot(userDataDir))
+  } catch {
+    return result
+  }
+  for (const name of names.sort()) {
+    if (!isValidId(name)) continue
+    result.checked += 1
+    const dir = path.join(archivesRoot(userDataDir), name)
+    const manifest = readManifest(dir)
+    if (!manifest) {
+      result.skipped.push({ id: name, reason: 'manifest.json is missing or not valid JSON' })
+      continue
+    }
+    let dataText
+    let data
+    try {
+      dataText = fs.readFileSync(path.join(dir, 'data.json'), 'utf8')
+      data = JSON.parse(dataText)
+    } catch {
+      result.skipped.push({ id: name, reason: 'data.json is missing or not valid JSON' })
+      continue
+    }
+    const parts = ['hmc', 'audit'].filter((part) => {
+      const vault = data && data[part] && data[part].portalPinVault
+      return vault && typeof vault === 'object' && !Array.isArray(vault) && Object.keys(vault).length > 0
+    })
+    if (!parts.length) continue
+    if (manifest.sha256 && sha256(dataText) !== manifest.sha256) {
+      result.skipped.push({ id: name, reason: 'checksum does not match (archive may be damaged)' })
+      continue
+    }
+    let removed = 0
+    for (const part of parts) {
+      removed += Object.keys(data[part].portalPinVault).length
+      delete data[part].portalPinVault
+    }
+    const nextText = JSON.stringify(data)
+    writeAtomic(path.join(dir, 'data.json'), nextText)
+    const next = { ...manifest, bytes: Buffer.byteLength(nextText, 'utf8'), sha256: sha256(nextText), legacyPinsRemovedAt: new Date().toISOString() }
+    writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify(next, null, 2))
+    result.removed += removed
+    result.archives.push({ id: name, removed })
+  }
+  return result
+}
+
 function removeIfExists(file) {
   try {
     fs.unlinkSync(file)
@@ -254,5 +310,6 @@ module.exports = {
   parseExportedFile,
   importArchiveText,
   scrubArchiveSecrets,
+  removeLegacyPins,
   scrubHarvestDiskData,
 }
