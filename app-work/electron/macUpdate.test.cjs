@@ -108,6 +108,8 @@ test('strips quarantine and does not ad-hoc sign', { skip: !unix }, () => {
   assert.doesNotMatch(script, /codesign/)
   const release = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'release-mac.sh'), 'utf8')
   assert.doesNotMatch(release, /codesign\s+--force\s+--deep\s+--sign/)
+  assert.match(release, /Set :CFBundleDisplayName \$DISPLAY_NAME/)
+  assert.doesNotMatch(release, /Set :CFBundleName/)
 })
 
 test('refuses a translocated app before quitting', () => {

@@ -436,19 +436,20 @@ else
   mv "$BUILT_APP" "$DESK_DIR/$APP_BUNDLE"
   PLIST_BUDDY=/usr/libexec/PlistBuddy
   if [ -x "$PLIST_BUDDY" ]; then
-    for key in CFBundleDisplayName CFBundleName; do
-      "$PLIST_BUDDY" -c "Set :$key $DISPLAY_NAME" "$DESK_DIR/$APP_BUNDLE/Contents/Info.plist" || fail "Could not set the app name to $DISPLAY_NAME."
-    done
+    # Dock / Finder name only. Do not set CFBundleName.
+    # Electron 37 reads CFBundleName at startup and looks for
+    # Contents/Frameworks/<that name> Helper.app. The packager names that
+    # helper "HMC Harvest Manager Helper". Setting CFBundleName to Simple
+    # Harvest makes ElectronMain LOG(FATAL) ("Unable to find helper app"),
+    # which is brk 0 about a millisecond after launch, before any window.
+    # That is what 1.20.70 and 1.20.71 did. The linker ad-hoc signature on
+    # the main executable is normal for this packager and is not the trap.
+    "$PLIST_BUDDY" -c "Set :CFBundleDisplayName $DISPLAY_NAME" "$DESK_DIR/$APP_BUNDLE/Contents/Info.plist" || fail "Could not set the Dock name to $DISPLAY_NAME."
   else
     warn "PlistBuddy not found; the app keeps its old display name."
   fi
-  # Leave the bundle unsigned. electron-packager does not sign it, and earlier
-  # releases opened that way. Ad-hoc `codesign --force --deep
-  # --sign -` (added when the Dock name was set to Simple Harvest) makes Electron 37
-  # abort on macOS 26 and later: EXC_BREAKPOINT / SIGTRAP, brk 0, inside
-  # ElectronMain, about a millisecond after launch, before any window.
-  # Quarantine is stripped when the app is installed, which is what an
-  # unsigned build needs in order to open.
+  # Leave the bundle unsigned. electron-packager does not sign it.
+  # Quarantine is stripped when the app is installed.
   printf '%s %s (Apple Silicon desktop).\n' "$DISPLAY_NAME" "$VERSION" >"$DESK_DIR/READ ME — Desktop App.txt"
   cat >"$DESK_DIR/Start Simple Harvest.command" <<'EOF'
 #!/bin/bash
