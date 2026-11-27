@@ -40,10 +40,18 @@ function once(label, done, pattern, replace) {
 }
 
 once(
-  'sidebar RFV pricing entry',
-  '{id:`rfv`,label:`RFV pricing`}',
-  '{id:`pricing`,label:`Pricing Rules`,adminOnly:!0}',
-  '{id:`pricing`,label:`Pricing Rules`,adminOnly:!0},{id:`rfv`,label:`RFV pricing`}',
+  'sidebar RFV pricing entry (between Company and access and Resell)',
+  '{id:`admin`,label:`Company and access`,adminOnly:!0},{id:`rfv`,label:`RFV pricing`},{id:`resell`',
+  [
+    // Bundle patched earlier with RFV pricing right after Pricing Rules:
+    '{id:`pricing`,label:`Pricing Rules`,adminOnly:!0},{id:`rfv`,label:`RFV pricing`},{id:`admin`,label:`Company and access`,adminOnly:!0}',
+    // Unpatched base bundle:
+    '{id:`admin`,label:`Company and access`,adminOnly:!0},{id:`resell`',
+  ],
+  (m) =>
+    m.startsWith('{id:`pricing`')
+      ? '{id:`pricing`,label:`Pricing Rules`,adminOnly:!0},{id:`admin`,label:`Company and access`,adminOnly:!0},{id:`rfv`,label:`RFV pricing`}'
+      : '{id:`admin`,label:`Company and access`,adminOnly:!0},{id:`rfv`,label:`RFV pricing`},{id:`resell`',
 )
 
 once(
