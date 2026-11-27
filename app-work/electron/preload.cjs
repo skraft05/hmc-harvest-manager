@@ -3,6 +3,10 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('hmcDesktop', {
   isDesktop: true,
   getVersion: () => ipcRenderer.invoke('hmc:get-version'),
+  demoLicenseStatus: () => ipcRenderer.invoke('hmc:demo-license-status'),
+  demoLicenseUnlock: (code) => ipcRenderer.invoke('hmc:demo-license-unlock', code),
+  companyExport: (stores) => ipcRenderer.invoke('hmc:company-export', stores),
+  companyImport: () => ipcRenderer.invoke('hmc:company-import'),
   securityStatus: () => ipcRenderer.invoke('hmc:security-status'),
   getFeedUrl: () => ipcRenderer.invoke('hmc:get-feed-url'),
   setFeedUrl: (url) => ipcRenderer.invoke('hmc:set-feed-url', url),

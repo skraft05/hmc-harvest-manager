@@ -1,0 +1,311 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { spawnSync } = require('node:child_process')
+
+const license = require('./demoLicense.cjs')
+
+const DAY = license.DAY_MS
+const START = new Date('2026-01-01T00:00:00.000Z')
+const MACHINE = 'win:TEST-MACHINE'
+
+function at(days, extraMs = 0) {
+  return new Date(START.getTime() + days * DAY + extraMs)
+}
+
+function freshDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'hmc-demo-'))
+}
+
+function readLicense(dir) {
+  return JSON.parse(fs.readFileSync(path.join(dir, license.LICENSE_FILE), 'utf8'))
+}
+
+function savedEntry(dir, machineId = MACHINE) {
+  return readLicense(dir).byMachine[machineId]
+}
+
+function opts(now, machineId = MACHINE) {
+  return { now, machineId, readPlatformId: () => { throw new Error('platform id should not be read') } }
+}
+
+test('the purchase price lives in one constant', () => {
+  assert.equal(license.PURCHASE_PRICE_USD, 4000)
+  assert.equal(license.DEMO_DAYS, 30)
+  assert.equal(
+    license.lockMessage(),
+    'The demo has ended. Purchase Simple Harvest for $4,000 to keep using it.',
+  )
+  assert.equal(
+    license.moveLockMessage(),
+    'This computer is locked. Purchase Simple Harvest for $4,000 to keep using it.',
+  )
+  const src = fs.readFileSync(path.join(__dirname, 'demoLicense.cjs'), 'utf8')
+  assert.deepEqual(src.match(/4000/g), ['4000'])
+  assert.doesNotMatch(src, /https?:|fetch\(|stripe/i)
+  const script = fs.readFileSync(path.join(__dirname, '../scripts/make-unlock-code.mjs'), 'utf8')
+  assert.doesNotMatch(script, /4000/)
+})
+
+test('first launch starts a 30-day demo and keeps the first-launch date', () => {
+  const dir = freshDir()
+  const first = license.readStatus(dir, opts(START))
+  assert.equal(first.demo, true)
+  assert.equal(first.locked, false)
+  assert.equal(first.unlocked, false)
+  assert.equal(first.daysLeft, 30)
+  assert.equal(first.startedAt, START.toISOString())
+  assert.equal(first.purchasePriceUsd, 4000)
+  assert.equal(savedEntry(dir).startedAt, START.toISOString())
+
+  const later = license.readStatus(dir, opts(at(0, 60 * 60 * 1000)))
+  assert.equal(later.daysLeft, 30)
+  assert.equal(savedEntry(dir).startedAt, START.toISOString())
+
+  const nextDay = license.readStatus(dir, opts(at(1)))
+  assert.equal(nextDay.daysLeft, 29)
+  assert.equal(savedEntry(dir).startedAt, START.toISOString())
+})
+
+test('the demo locks when 30 days have passed', () => {
+  const dir = freshDir()
+  license.readStatus(dir, opts(START))
+  const lastDay = license.readStatus(dir, opts(at(29)))
+  assert.equal(lastDay.demo, true)
+  assert.equal(lastDay.daysLeft, 1)
+  const stillOpen = license.readStatus(dir, opts(at(30, -1)))
+  assert.equal(stillOpen.locked, false)
+  assert.equal(stillOpen.daysLeft, 1)
+  const ended = license.readStatus(dir, opts(at(30)))
+  assert.equal(ended.locked, true)
+  assert.equal(ended.demo, false)
+  assert.equal(ended.daysLeft, 0)
+  assert.equal(ended.lockMessage, license.lockMessage())
+  assert.equal(savedEntry(dir).startedAt, START.toISOString())
+})
+
+test('setting the clock back does not extend the demo', () => {
+  const dir = freshDir()
+  license.readStatus(dir, opts(START))
+  const day10 = license.readStatus(dir, opts(at(10)))
+  assert.equal(day10.daysLeft, 20)
+  const backed = license.readStatus(dir, opts(at(2)))
+  assert.equal(backed.daysLeft, 20)
+  assert.equal(backed.locked, false)
+  assert.equal(savedEntry(dir).startedAt, START.toISOString())
+  assert.equal(savedEntry(dir).lastSeenAt, at(10).toISOString())
+
+  license.readStatus(dir, opts(at(30)))
+  const afterExpiry = license.readStatus(dir, opts(at(5)))
+  assert.equal(afterExpiry.locked, true)
+  assert.equal(afterExpiry.daysLeft, 0)
+  assert.equal(savedEntry(dir).startedAt, START.toISOString())
+})
+
+test('a recorded first-launch date is not replaced', () => {
+  const dir = freshDir()
+  const started = at(-40).toISOString()
+  license.readStatus(dir, opts(at(-40)))
+  fs.writeFileSync(
+    path.join(dir, 'notes.txt'),
+    'leave this',
+  )
+  const file = readLicense(dir)
+  file.note = 'leave this'
+  fs.writeFileSync(path.join(dir, license.LICENSE_FILE), JSON.stringify(file))
+  const status = license.readStatus(dir, opts(START))
+  assert.equal(status.locked, true)
+  assert.equal(status.demo, false)
+  assert.equal(savedEntry(dir).startedAt, started)
+  assert.equal(readLicense(dir).note, 'leave this')
+  const again = license.readStatus(dir, opts(at(1)))
+  assert.equal(again.locked, true)
+  assert.equal(savedEntry(dir).startedAt, started)
+  assert.equal(fs.readFileSync(path.join(dir, 'notes.txt'), 'utf8'), 'leave this')
+})
+
+test('an unreadable license file is kept aside and other files stay put', () => {
+  const dir = freshDir()
+  const bad = '{"startedAt":'
+  fs.writeFileSync(path.join(dir, license.LICENSE_FILE), bad)
+  fs.writeFileSync(path.join(dir, 'growers.json'), '{"name":"Smith"}\n')
+  const before = fs.readFileSync(path.join(dir, 'growers.json'))
+  const status = license.readStatus(dir, opts(START))
+  assert.equal(status.daysLeft, 30)
+  assert.equal(fs.readFileSync(path.join(dir, 'growers.json')).equals(before), true)
+  const aside = fs.readdirSync(dir).filter((name) => name.startsWith(`${license.LICENSE_FILE}.unreadable-`))
+  assert.equal(aside.length, 1)
+  assert.equal(fs.readFileSync(path.join(dir, aside[0]), 'utf8'), bad)
+})
+
+test('purchase codes are offline, stable, and tied to one computer', () => {
+  const code = license.machineCodeFromId(MACHINE)
+  assert.match(code, /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}$/)
+  const purchase = license.unlockCodeForMachine(code)
+  assert.match(purchase, /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}$/)
+  assert.equal(license.unlockCodeForMachine(`  ${code.toLowerCase()}  `), purchase)
+  assert.equal(license.unlockCodeForMachine('not a code'), '')
+  assert.notEqual(license.machineCodeFromId('mac:OTHER'), code)
+  assert.notEqual(license.unlockCodeForMachine(license.machineCodeFromId('mac:OTHER')), purchase)
+})
+
+test('a matching purchase code unlocks that computer for good', () => {
+  const dir = freshDir()
+  fs.writeFileSync(path.join(dir, 'harvest.json'), '{"loads":[1]}\n')
+  const harvest = fs.readFileSync(path.join(dir, 'harvest.json'))
+  license.readStatus(dir, opts(START))
+  const machineCode = license.machineCodeFromId(MACHINE)
+  const purchase = license.unlockCodeForMachine(machineCode)
+  const typed = purchase.toLowerCase().replace(/-/g, ' ')
+  const opened = license.unlock(dir, typed, opts(at(40)))
+  assert.equal(opened.ok, true)
+  assert.equal(opened.status.unlocked, true)
+  assert.equal(opened.status.locked, false)
+  assert.equal(opened.status.daysLeft, null)
+  assert.equal(savedEntry(dir).startedAt, START.toISOString())
+  assert.equal(fs.readFileSync(path.join(dir, 'harvest.json')).equals(harvest), true)
+
+  const still = license.readStatus(dir, opts(at(2)))
+  assert.equal(still.unlocked, true)
+  assert.equal(still.locked, false)
+  const again = license.unlock(dir, purchase, opts(at(80)))
+  assert.equal(again.ok, true)
+  assert.equal(savedEntry(dir).startedAt, START.toISOString())
+})
+
+test('a wrong code or another computer does not unlock, and typed notes stay', () => {
+  const dir = freshDir()
+  license.readStatus(dir, opts(START))
+  const file = path.join(dir, license.LICENSE_FILE)
+  const saved = readLicense(dir)
+  saved.buyerNote = 'call tomorrow'
+  fs.writeFileSync(file, JSON.stringify(saved))
+  const before = fs.readFileSync(file, 'utf8')
+  const wrong = license.unlock(dir, 'ZZZZ-ZZZZ-ZZZZ-ZZZZ', opts(at(30)))
+  assert.equal(wrong.ok, false)
+  assert.equal(wrong.status.locked, true)
+  assert.match(wrong.message, /does not match this computer/)
+  const afterWrong = savedEntry(dir)
+  assert.equal(afterWrong.startedAt, START.toISOString())
+  assert.equal(afterWrong.lastSeenAt, at(30).toISOString())
+  assert.equal(readLicense(dir).buyerNote, 'call tomorrow')
+  assert.equal(afterWrong.unlockCode, '')
+  assert.notEqual(fs.readFileSync(file, 'utf8'), before)
+
+  const other = license.unlockCodeForMachine(license.machineCodeFromId('mac:OTHER'))
+  const rejected = license.unlock(dir, other, opts(at(31)))
+  assert.equal(rejected.ok, false)
+  assert.equal(savedEntry(dir).unlockCode, '')
+  assert.equal(readLicense(dir).buyerNote, 'call tomorrow')
+
+  const purchase = license.unlockCodeForMachine(license.machineCodeFromId(MACHINE))
+  assert.equal(license.unlock(dir, purchase, opts(at(31))).ok, true)
+  const copyDir = freshDir()
+  fs.copyFileSync(file, path.join(copyDir, license.LICENSE_FILE))
+  const copied = license.readStatus(copyDir, opts(at(1), 'mac:OTHER-COMPUTER'))
+  assert.equal(copied.unlocked, false)
+  assert.equal(copied.locked, true)
+  assert.equal(copied.demo, false)
+  assert.equal(copied.daysLeft, 0)
+  assert.equal(copied.lockMessage, license.moveLockMessage())
+  assert.notEqual(savedEntry(copyDir, 'mac:OTHER-COMPUTER').startedAt, START.toISOString())
+  const backHome = license.readStatus(copyDir, opts(at(31), MACHINE))
+  assert.equal(backHome.unlocked, true)
+  assert.equal(savedEntry(copyDir, MACHINE).startedAt, START.toISOString())
+  assert.equal(readLicense(copyDir).buyerNote, 'call tomorrow')
+  assert.equal(license.unlock(copyDir, purchase, opts(at(1), 'mac:OTHER-COMPUTER')).ok, false)
+  assert.equal(savedEntry(copyDir, 'mac:OTHER-COMPUTER').unlockCode, '')
+})
+
+test('Mac and Windows machine ids are read from the platform text', () => {
+  const uuid = 'A1B2C3D4-E5F6-7890-ABCD-EF1234567890'
+  assert.equal(
+    license.parseDarwinPlatformUuid(`"IOPlatformUUID" = "${uuid}"\n`),
+    uuid,
+  )
+  const guid = '12345678-abcd-ef01-2345-6789abcdef01'
+  assert.equal(
+    license.parseWindowsMachineGuid(`MachineGuid    REG_SZ    ${guid}\r\n`),
+    guid,
+  )
+  const dir = freshDir()
+  const status = license.readStatus(dir, {
+    now: START,
+    readPlatformId: () => `win:${guid}`,
+  })
+  assert.equal(status.machineCode, license.machineCodeFromId(`win:${guid}`))
+  assert.ok(savedEntry(dir, `win:${guid}`))
+  assert.equal(license.parseLinuxMachineId('ABCDEF0123456789abcdef0123456789\n'), 'abcdef0123456789abcdef0123456789')
+  const again = license.readStatus(dir, { now: at(3), readPlatformId: () => `win:${guid}` })
+  assert.equal(again.machineCode, status.machineCode)
+  assert.equal(savedEntry(dir, `win:${guid}`).startedAt, START.toISOString())
+  const other = license.readStatus(dir, { now: at(3), readPlatformId: () => 'linux:0123456789abcdef0123456789abcdef' })
+  assert.equal(other.unlocked, false)
+  assert.equal(other.demo, false)
+  assert.equal(other.locked, true)
+  assert.equal(savedEntry(dir, `win:${guid}`).startedAt, START.toISOString())
+})
+
+test('editing the saved trial date does not extend it', () => {
+  const dir = freshDir()
+  license.readStatus(dir, opts(at(10)))
+  const file = readLicense(dir)
+  file.byMachine[MACHINE].startedAt = at(30).toISOString()
+  fs.writeFileSync(path.join(dir, license.LICENSE_FILE), JSON.stringify(file))
+  const status = license.readStatus(dir, opts(at(12)))
+  assert.equal(status.demo, false)
+  assert.equal(status.locked, true)
+  assert.equal(status.daysLeft, 0)
+  assert.equal(savedEntry(dir).startedAt, at(30).toISOString())
+})
+
+test('the unlock script prints the code for a computer code', () => {
+  const machineCode = license.machineCodeFromId(MACHINE)
+  const ran = spawnSync(process.execPath, ['scripts/make-unlock-code.mjs', machineCode], {
+    cwd: path.join(__dirname, '..'),
+    encoding: 'utf8',
+  })
+  assert.equal(ran.status, 0, ran.stderr)
+  assert.equal(ran.stdout.trim(), license.unlockCodeForMachine(machineCode))
+  const help = spawnSync(process.execPath, ['scripts/make-unlock-code.mjs', '--help'], {
+    cwd: path.join(__dirname, '..'),
+    encoding: 'utf8',
+  })
+  assert.equal(help.status, 0)
+  assert.match(help.stdout, /make-unlock-code\.mjs/)
+  assert.match(help.stdout, /The demo has ended\. Purchase Simple Harvest for \$4,000/)
+})
+
+test('the sidebar days line and the lock screen are in the built window', () => {
+  const root = path.join(__dirname, '..')
+  const html = fs.readFileSync(path.join(root, 'dist', 'index.html'), 'utf8')
+  const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
+  const bundle = fs.readFileSync(path.join(root, 'dist', 'assets', entry), 'utf8')
+  const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
+  assert.ok(bundle.includes('zn=`' + version + '`'))
+  assert.ok(
+    bundle.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn}),__hmcDemoFoot(__hmcDemo)'),
+    'days left sits under the version and copyright',
+  )
+  assert.ok(bundle.includes('1 day left'))
+  assert.ok(bundle.includes('days left'))
+  assert.ok(bundle.includes('This computer: '))
+  assert.ok(bundle.includes('s.lockMessage'))
+  assert.ok(bundle.includes('demoLicenseStatus'))
+  assert.ok(bundle.includes('demoLicenseUnlock'))
+  assert.ok(!bundle.includes('$4,000'))
+  assert.ok(!bundle.includes('Purchase Simple Harvest for $'))
+  const main = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8')
+  assert.match(main, /const USER_DATA_DIR_NAME = 'hmc-harvest-manager'/)
+  assert.match(main, /demoLicense\.register\(\{ ipcMain, userDataDir: \(\) => app\.getPath\('userData'\) \}\)/)
+  const preload = fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8')
+  assert.match(preload, /demoLicenseStatus:/)
+  assert.match(preload, /demoLicenseUnlock:/)
+  assert.match(preload, /companyExport:/)
+  assert.match(preload, /companyImport:/)
+  assert.ok(bundle.includes('Export company data'))
+  assert.ok(bundle.includes('Import company data'))
+  assert.ok(bundle.includes('The license does not come with it.'))
+})

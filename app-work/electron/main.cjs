@@ -33,6 +33,8 @@ const seasonIpc = require('./seasonIpc.cjs')
 const cmeQuotes = require('./cmeQuotes.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 const legacyPins = require('./legacyPins.cjs')
+const demoLicense = require('./demoLicense.cjs')
+const companyMove = require('./companyMove.cjs')
 
 security.enableAppSandbox()
 
@@ -486,6 +488,8 @@ ipcMain.handle('hmc:get-version', () => APP_VERSION)
 
 seasonIpc.register({ app, ipcMain, dialog, getWindow: () => mainWindow })
 legacyPins.register({ ipcMain, getWindow: () => mainWindow })
+demoLicense.register({ ipcMain, userDataDir: () => app.getPath('userData') })
+companyMove.register({ ipcMain, dialog, userDataDir: () => app.getPath('userData') })
 
 ipcMain.handle('hmc:security-status', () => security.securityStatus())
 
