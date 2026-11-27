@@ -439,10 +439,16 @@ else
     for key in CFBundleDisplayName CFBundleName; do
       "$PLIST_BUDDY" -c "Set :$key $DISPLAY_NAME" "$DESK_DIR/$APP_BUNDLE/Contents/Info.plist" || fail "Could not set the app name to $DISPLAY_NAME."
     done
-    codesign --force --deep --sign - "$DESK_DIR/$APP_BUNDLE" >/dev/null 2>&1 || warn "Could not re-sign the app after renaming it. It may need right-click, Open the first time."
   else
     warn "PlistBuddy not found; the app keeps its old display name."
   fi
+  # Leave the bundle unsigned. electron-packager does not sign it, and the
+  # releases before 1.20.70 opened that way. Ad-hoc `codesign --force --deep
+  # --sign -` (added in 1.20.70 to re-sign after this rename) makes Electron 37
+  # abort on macOS 26 and later: EXC_BREAKPOINT / SIGTRAP, brk 0, inside
+  # ElectronMain, about a millisecond after launch, before any window.
+  # Quarantine is stripped when the app is installed, which is what an
+  # unsigned build needs in order to open.
   printf '%s %s (Apple Silicon desktop).\n' "$DISPLAY_NAME" "$VERSION" >"$DESK_DIR/READ ME — Desktop App.txt"
   cat >"$DESK_DIR/Start Simple Harvest.command" <<'EOF'
 #!/bin/bash
