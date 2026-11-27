@@ -44,7 +44,10 @@ const USER_DATA_DIR_NAME = 'hmc-harvest-manager'
 if (!app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', path.join(app.getPath('appData'), USER_DATA_DIR_NAME))
 }
-app.setAboutPanelOptions({ applicationName: APP_DISPLAY_NAME })
+app.setAboutPanelOptions({
+  applicationName: APP_DISPLAY_NAME,
+  copyright: '© 2026 Stratton Kraft',
+})
 const IS_EMAIL_WORKER = process.argv.includes('--progress-email-worker')
 
 /** @type {BrowserWindow | null} */
