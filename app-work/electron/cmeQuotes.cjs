@@ -127,7 +127,10 @@ function readJsonSafe(filePath) {
 function writeJsonSafe(filePath, data) {
   if (!filePath) return
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8')
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 })
+  try {
+    fs.chmodSync(filePath, 0o600)
+  } catch {}
 }
 
 function readSettings(userDataDir) {
