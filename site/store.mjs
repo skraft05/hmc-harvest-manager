@@ -2,8 +2,15 @@
  * Questions, feature requests, and reviews.
  * Uses Postgres when the host sets the database. Otherwise saves site/data/submissions.json.
  * That file is the local fallback. It stays empty in the repo and out of the host upload.
- * Postgres stores a tag so a later note can replace that visitor's own oldest row.
- * The tag is not the address, and it is not written into the JSON file.
+ * Postgres stores a one-way tag so a later note can replace that visitor's own oldest row.
+ * The tag is an HMAC of the address. The key is VISITOR_TAG_SECRET when the host sets it.
+ * Otherwise a local fallback is used. That fallback is not a credential, and it is not
+ * written into the JSON file. The raw address is not stored. Submission rows in the
+ * JSON file do not include the tag.
+ * A note older than thirty days is abandoned and is removed. A new note still drops
+ * only that visitor's own oldest row, never someone else's current note.
+ * The post limit, the per-kind quota, and the question-mail limit are stored too,
+ * so a restart does not clear them.
  * Never prints the connection string.
  */
 import crypto from 'node:crypto'
@@ -15,14 +22,20 @@ import pg from 'pg'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)))
 const SCHEMA_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '001_submissions.sql'), 'utf8')
 const VISITOR_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '002_visitor.sql'), 'utf8')
+const LIMITS_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '003_limits.sql'), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
+const LIMIT_LOCK = 7272745
+const LOCAL_TAG_KEY = 'local-visitor-tag'
+const TAG_KEY = /^[0-9a-f]{64}$/
 
+export const NOTE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
 export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at, visitor) values ($1, $2, $3, $4, $5, $6)'
 export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where kind = $1'
 export const COUNT_OWN_SQL = 'select count(*)::int as n from submissions where kind = $1 and visitor = $2'
 export const DELETE_OWN_SQL = 'delete from submissions where id in (select id from submissions where kind = $1 and visitor = $2 order by created_at asc, id asc limit $3)'
+export const DELETE_EXPIRED_SQL = 'delete from submissions where kind = $1 and created_at < $2'
 
 let pool
 let schemaReady
@@ -42,9 +55,10 @@ export function decideKeep(total, own, cap, personal) {
   return { full: false, drop: 0 }
 }
 
-export function visitorTag(value) {
+export function visitorTag(value, secret) {
   const text = typeof value === 'string' ? value : ''
-  return crypto.createHash('sha256').update('simple-harvest-note\0').update(text).digest('hex')
+  const key = typeof secret === 'string' && secret.trim() ? secret.trim() : tagSecret()
+  return crypto.createHmac('sha256', key).update(text).digest('hex')
 }
 
 export async function addSubmission(client, kind, row, listMax) {
@@ -52,14 +66,16 @@ export async function addSubmission(client, kind, row, listMax) {
   const cap = readCap(listMax)
   const personal = readPersonal(listMax)
   const tag = visitorTag(row && row.visitor)
+  const cutoff = new Date(readNow(listMax) - readMaxAge(listMax))
   await client.query('begin')
   try {
     await client.query('select pg_advisory_xact_lock($1)', [LOCKS[kind]])
+    await client.query(DELETE_EXPIRED_SQL, [kind, cutoff])
     const total = await countRows(client, COUNT_KIND_SQL, [kind])
     const own = await countRows(client, COUNT_OWN_SQL, [kind, tag])
     const decision = decideKeep(total, own, cap, personal)
     if (decision.full) {
-      await client.query('rollback')
+      await client.query('commit')
       return { full: true }
     }
     if (decision.drop > 0) await client.query(DELETE_OWN_SQL, [kind, tag, decision.drop])
@@ -98,11 +114,16 @@ function createFileStore(dataPath) {
         const cap = readCap(listMax)
         const personal = readPersonal(listMax)
         const tag = visitorTag(row && row.visitor)
+        const cutoff = readNow(listMax) - readMaxAge(listMax)
         const data = load()
-        const list = data[kind]
+        const list = data[kind].filter((item) => !olderThan(item.at, cutoff))
+        data[kind] = list
         const mine = list.filter((item) => item.tag === tag)
         const decision = decideKeep(list.length, mine.length, cap, personal)
-        if (decision.full) return { full: true }
+        if (decision.full) {
+          writeData(dataPath, data)
+          return { full: true }
+        }
         if (decision.drop > 0) {
           const dropIds = new Set(mine.slice(0, decision.drop).map((item) => item.id))
           data[kind] = list.filter((item) => !dropIds.has(item.id))
@@ -116,6 +137,18 @@ function createFileStore(dataPath) {
         })
         writeData(dataPath, data)
         return { full: false }
+      })
+    },
+    withLimits(fn) {
+      return lock(async () => {
+        const data = load()
+        const state = mapsFrom(data)
+        const result = fn(state)
+        data.hits = mapToRecord(state.hits, hitState)
+        data.visitors = mapToRecord(state.visitors, quotaState)
+        data.mail = mailState(state.mail)
+        writeData(dataPath, data)
+        return result
       })
     },
   }
@@ -140,6 +173,25 @@ function createPostgresStore() {
         client.release()
       }
     },
+    async withLimits(fn) {
+      const db = getPool()
+      await ensureSchema(db)
+      const client = await db.connect()
+      try {
+        await client.query('begin')
+        await client.query('select pg_advisory_xact_lock($1)', [LIMIT_LOCK])
+        const state = await readLimitState(client)
+        const result = fn(state)
+        await writeLimitState(client, state)
+        await client.query('commit')
+        return result
+      } catch (error) {
+        await client.query('rollback').catch(() => {})
+        throw error
+      } finally {
+        client.release()
+      }
+    },
   }
 }
 
@@ -151,11 +203,60 @@ function getPool() {
 }
 
 function ensureSchema(db) {
-  schemaReady ??= db.query(SCHEMA_SQL).then(() => db.query(VISITOR_SQL)).catch((error) => {
+  schemaReady ??= db.query(SCHEMA_SQL).then(() => db.query(VISITOR_SQL)).then(() => db.query(LIMITS_SQL)).catch((error) => {
     schemaReady = undefined
     throw error
   })
   return schemaReady
+}
+
+async function readLimitState(client) {
+  const hits = new Map()
+  const hitRows = await client.query('select tag, start_ms, count from limit_hits')
+  for (const row of hitRows.rows) {
+    if (!isTag(row.tag)) continue
+    hits.set(row.tag, hitState({ start: row.start_ms, count: row.count }))
+  }
+  const visitors = new Map()
+  const quotaRows = await client.query('select tag, questions, features, reviews, start_ms from limit_quotas')
+  for (const row of quotaRows.rows) {
+    if (!isTag(row.tag)) continue
+    visitors.set(row.tag, quotaState({
+      questions: row.questions,
+      features: row.features,
+      reviews: row.reviews,
+      start: row.start_ms,
+    }))
+  }
+  const mailRows = await client.query('select start_ms, count from limit_mail where id = 1')
+  const mailRow = mailRows.rows[0]
+  const mail = mailRow
+    ? mailState({ start: mailRow.start_ms, count: mailRow.count })
+    : mailState(null)
+  return { hits, visitors, mail }
+}
+
+async function writeLimitState(client, state) {
+  await client.query('delete from limit_hits')
+  for (const [tag, row] of state.hits) {
+    if (!isTag(tag)) continue
+    const hit = hitState(row)
+    await client.query('insert into limit_hits (tag, start_ms, count) values ($1, $2, $3)', [tag, hit.start, hit.count])
+  }
+  await client.query('delete from limit_quotas')
+  for (const [tag, row] of state.visitors) {
+    if (!isTag(tag)) continue
+    const quota = quotaState(row)
+    await client.query(
+      'insert into limit_quotas (tag, questions, features, reviews, start_ms) values ($1, $2, $3, $4, $5)',
+      [tag, quota.questions, quota.features, quota.reviews, quota.start],
+    )
+  }
+  const mail = mailState(state.mail)
+  await client.query(
+    'insert into limit_mail (id, start_ms, count) values (1, $1, $2) on conflict (id) do update set start_ms = excluded.start_ms, count = excluded.count',
+    [mail.start, mail.count],
+  )
 }
 
 function readData(dataPath) {
@@ -166,14 +267,21 @@ function readData(dataPath) {
     questions: asList(data.questions),
     features: asList(data.features),
     reviews: asList(data.reviews),
+    hits: asRecord(data.hits),
+    visitors: asRecord(data.visitors),
+    mail: mailState(data.mail),
   }
 }
 
 function writeData(dataPath, data) {
+  const limits = storedLimits(data)
   const stored = {
     questions: data.questions.map(publicRow),
     features: data.features.map(publicRow),
     reviews: data.reviews.map(publicRow),
+    hits: limits.hits,
+    visitors: limits.visitors,
+    mail: limits.mail,
   }
   fs.mkdirSync(path.dirname(dataPath), { recursive: true })
   const tmp = dataPath + '.' + String(process.pid) + '.tmp'
@@ -182,11 +290,23 @@ function writeData(dataPath, data) {
 }
 
 function emptyData() {
-  return { questions: [], features: [], reviews: [] }
+  return {
+    questions: [],
+    features: [],
+    reviews: [],
+    hits: {},
+    visitors: {},
+    mail: mailState(null),
+  }
 }
 
 function asList(value) {
   if (!Array.isArray(value)) throw new Error('bad list')
+  return value
+}
+
+function asRecord(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   return value
 }
 
@@ -207,6 +327,24 @@ function readCap(listMax) {
 function readPersonal(options) {
   if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'visitorMax')) return 2
   return normalizeCap(options.visitorMax)
+}
+
+function readMaxAge(options) {
+  if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'noteMaxAgeMs')) {
+    return NOTE_MAX_AGE_MS
+  }
+  const value = Math.floor(Number(options.noteMaxAgeMs))
+  if (!Number.isFinite(value) || value < 1) return NOTE_MAX_AGE_MS
+  return value
+}
+
+function readNow(options) {
+  if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'now')) {
+    return Date.now()
+  }
+  const value = Number(options.now)
+  if (!Number.isFinite(value)) return Date.now()
+  return value
 }
 
 async function countRows(client, sql, params) {
@@ -248,4 +386,79 @@ function clampLimit(limit) {
   if (!Number.isFinite(number) || number < 1) return 1
   if (number > 100) return 100
   return Math.floor(number)
+}
+
+function tagSecret() {
+  const set = process.env.VISITOR_TAG_SECRET
+  if (typeof set === 'string' && set.trim()) return set.trim()
+  return LOCAL_TAG_KEY
+}
+
+function isTag(value) {
+  return typeof value === 'string' && TAG_KEY.test(value)
+}
+
+function olderThan(at, cutoffMs) {
+  const time = Date.parse(at)
+  if (!Number.isFinite(time)) return false
+  return time < cutoffMs
+}
+
+function hitState(value) {
+  const row = value && typeof value === 'object' ? value : {}
+  return { start: whole(row.start), count: whole(row.count) }
+}
+
+function quotaState(value) {
+  const row = value && typeof value === 'object' ? value : {}
+  return {
+    questions: whole(row.questions),
+    features: whole(row.features),
+    reviews: whole(row.reviews),
+    start: whole(row.start),
+  }
+}
+
+function mailState(value) {
+  const row = value && typeof value === 'object' ? value : {}
+  const start = row.start == null ? null : whole(row.start)
+  return { start, count: whole(row.count) }
+}
+
+function mapsFrom(data) {
+  return {
+    hits: recordToMap(data.hits, hitState),
+    visitors: recordToMap(data.visitors, quotaState),
+    mail: mailState(data.mail),
+  }
+}
+
+function recordToMap(record, shape) {
+  const map = new Map()
+  const source = asRecord(record)
+  for (const key of Object.keys(source)) {
+    if (!isTag(key)) continue
+    const value = source[key]
+    if (!value || typeof value !== 'object') continue
+    map.set(key, shape(value))
+  }
+  return map
+}
+
+function mapToRecord(map, shape) {
+  const out = {}
+  if (!map || typeof map.entries !== 'function') return out
+  for (const [key, value] of map) {
+    if (!isTag(key) || !value || typeof value !== 'object') continue
+    out[key] = shape(value)
+  }
+  return out
+}
+
+function storedLimits(data) {
+  return {
+    hits: data.hits instanceof Map ? mapToRecord(data.hits, hitState) : mapToRecord(recordToMap(data.hits, hitState), hitState),
+    visitors: data.visitors instanceof Map ? mapToRecord(data.visitors, quotaState) : mapToRecord(recordToMap(data.visitors, quotaState), quotaState),
+    mail: mailState(data.mail),
+  }
 }

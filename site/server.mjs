@@ -11,8 +11,12 @@
  * That visitor's kind count does not start over when the ten minutes end.
  * The visitor is x-vercel-forwarded-for only when VERCEL is "1" and the whole
  * value is one real address. Otherwise it is the socket. A visitor cannot supply it.
- * A new note does not drop someone else's. A visitor can still save a later note
- * in place of their own oldest one, and a new visitor can save while the list has room.
+ * A new note does not drop someone else's current note. A visitor can still save
+ * a later note in place of their own oldest one. Notes older than thirty days are
+ * left out, so a new visitor can save while the list has room.
+ * The saved visitor tag is a one-way HMAC. The raw address is not stored.
+ * The post limit, the per-kind quota, and the question-mail limit are saved,
+ * so a restart does not clear them.
  * A saved question is mailed when mail settings are present.
  * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
  */
@@ -22,7 +26,7 @@ import net from 'node:net'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { openStore } from './store.mjs'
+import { openStore, visitorTag, NOTE_MAX_AGE_MS } from './store.mjs'
 import { sendQuestionMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
@@ -101,10 +105,16 @@ export function createServer(options = {}) {
   const mailMax = options.mailMax ?? DEFAULT_MAIL_MAX
   const mailWindowMs = options.mailWindowMs ?? windowMs
   const mailSends = options.mailSends || { start: null, count: 0 }
+  const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
+  const persistLimits = options.persistLimits !== false
+    && !options.hits
+    && !options.visitors
+    && !options.mailSends
+    && typeof store.withLimits === 'function'
   const ctx = {
     root, store, hits, visitors, mail, mailSends,
     maxHits, windowMs, hitCap, visitorMax, visitorCap,
-    mailMax, mailWindowMs, bodyTimeoutMs, listMax,
+    mailMax, mailWindowMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits,
   }
 
   const server = http.createServer((req, res) => {
@@ -134,7 +144,7 @@ async function handle(req, res, ctx) {
 async function postSubmission(req, res, ctx, pathname) {
   const wantsJson = wantsJsonResponse(req)
   const visitor = clientAddress(req)
-  if (limited(ctx, visitor)) {
+  if (await limited(ctx, visitor)) {
     return fail(res, wantsJson, pathname, 429, 'rate')
   }
   if (foreignOrigin(req)) {
@@ -168,8 +178,7 @@ async function postSubmission(req, res, ctx, pathname) {
 
   const key = KINDS[pathname]
   const now = Date.now()
-  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, now }
-  if (!takeVisitorSlot(ctx.visitors, visitor, key, slot)) {
+  if (!(await claimSlot(ctx, visitor, key, now))) {
     return fail(res, wantsJson, pathname, 429, 'quota')
   }
   let saved
@@ -178,18 +187,18 @@ async function postSubmission(req, res, ctx, pathname) {
       id: crypto.randomBytes(8).toString('hex'),
       name: name.value,
       text: text.value,
-      at: new Date().toISOString(),
+      at: new Date(now).toISOString(),
       visitor,
-    }, { listMax: ctx.listMax, visitorMax: ctx.visitorMax })
+    }, { listMax: ctx.listMax, visitorMax: ctx.visitorMax, noteMaxAgeMs: ctx.noteMaxAgeMs, now })
   } catch {
-    releaseVisitorSlot(ctx.visitors, visitor, key)
+    await giveBackSlot(ctx, visitor, key)
     return fail(res, wantsJson, pathname, 500, 'save')
   }
   if (saved && saved.full) {
-    releaseVisitorSlot(ctx.visitors, visitor, key)
+    await giveBackSlot(ctx, visitor, key)
     return fail(res, wantsJson, pathname, 409, 'full')
   }
-  if (key === 'questions' && takeMailSend(ctx.mailSends, now, ctx.mailMax, ctx.mailWindowMs)) {
+  if (key === 'questions' && await claimMail(ctx, now)) {
     const message = { name: name.value, text: text.value }
     try {
       const pending = ctx.mail(message)
@@ -463,12 +472,35 @@ export function takeMailSend(sends, now, max, windowMs) {
   return true
 }
 
-function limited(ctx, ip) {
-  return rememberHit(ctx.hits, ip, Date.now(), {
-    windowMs: ctx.windowMs,
-    maxHits: ctx.maxHits,
-    hitCap: ctx.hitCap,
+async function limited(ctx, ip) {
+  const now = Date.now()
+  const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits, hitCap: ctx.hitCap }
+  if (!ctx.persistLimits) return rememberHit(ctx.hits, ip, now, opts)
+  const tag = visitorTag(ip)
+  return ctx.store.withLimits((state) => rememberHit(state.hits, tag, now, opts))
+}
+
+async function claimSlot(ctx, visitor, key, now) {
+  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, now }
+  if (!ctx.persistLimits) return takeVisitorSlot(ctx.visitors, visitor, key, slot)
+  const tag = visitorTag(visitor)
+  return ctx.store.withLimits((state) => takeVisitorSlot(state.visitors, tag, key, slot))
+}
+
+async function giveBackSlot(ctx, visitor, key) {
+  if (!ctx.persistLimits) {
+    releaseVisitorSlot(ctx.visitors, visitor, key)
+    return
+  }
+  const tag = visitorTag(visitor)
+  await ctx.store.withLimits((state) => {
+    releaseVisitorSlot(state.visitors, tag, key)
   })
+}
+
+async function claimMail(ctx, now) {
+  if (!ctx.persistLimits) return takeMailSend(ctx.mailSends, now, ctx.mailMax, ctx.mailWindowMs)
+  return ctx.store.withLimits((state) => takeMailSend(state.mail, now, ctx.mailMax, ctx.mailWindowMs))
 }
 
 function staticPath(root, pathname) {
