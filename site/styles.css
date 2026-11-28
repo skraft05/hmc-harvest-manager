@@ -1,11 +1,13 @@
 :root {
   color-scheme: light;
-  --ink: #1c2430;
-  --muted: #3d4a5c;
-  --line: #d7dee6;
-  --paper: #f7f5f0;
-  --card: #ffffff;
-  --blue: #1d4e7a;
+  --ink: #1c1914;
+  --muted: #4a453c;
+  --line: #e0d6c4;
+  --paper: #f4efe4;
+  --card: #fffdf8;
+  --blue: #1a4568;
+  --field: #1e3d32;
+  --gold: #b5892e;
   --note: #eef4ea;
   --note-line: #c5d4bc;
   --warn: #f8efe8;
@@ -39,6 +41,8 @@ body {
   padding: 1.5rem 1.25rem 2.5rem;
 }
 
+.wrap.home { max-width: 56rem; }
+
 .brand {
   display: block;
   color: inherit;
@@ -56,10 +60,10 @@ body {
 
 h1 {
   margin: 0;
-  font-size: 2rem;
+  font-size: 2.15rem;
   font-weight: 700;
   letter-spacing: 0.01em;
-  color: var(--blue);
+  color: var(--field);
 }
 
 .seller {
@@ -92,21 +96,78 @@ section,
 .panel {
   background: var(--card);
   border: 1px solid var(--line);
+  border-top: 3px solid var(--gold);
   border-radius: 0.6rem;
   padding: 0.9rem 1.1rem 1rem;
   margin: 0.75rem 0;
 }
 
 h2 {
-  margin: 0 0 0.35rem;
-  font-size: 0.85rem;
+  margin: 0 0 0.45rem;
+  font-size: 1.55rem;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--blue);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--field);
 }
 
 p { margin: 0; }
+
+.lede {
+  font-size: 1.7rem;
+  line-height: 1.25;
+  font-weight: 700;
+  color: var(--field);
+  margin-bottom: 0.65rem;
+}
+
+.crops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0;
+  list-style: none;
+  padding: 0.15rem 0;
+  margin: 0.85rem 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--field);
+}
+
+.crops li { display: flex; align-items: center; }
+
+.crops li + li::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  margin: 0 0.75rem;
+  background: var(--gold);
+  border-radius: 50%;
+}
+
+.price {
+  font-size: 1.35rem;
+  line-height: 1.35;
+  color: var(--field);
+  font-weight: 700;
+}
+
+.shot { margin: 0.9rem 0 0; }
+
+.shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--paper);
+}
+
+.shot figcaption {
+  margin-top: 0.45rem;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
 
 .follow { margin-top: 0.7rem; }
 
@@ -212,6 +273,16 @@ footer {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+@media (max-width: 36rem) {
+  .crops {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.4rem 1.25rem;
+  }
+
+  .crops li + li::before { content: none; }
 }
 
 @media (max-width: 32rem) {

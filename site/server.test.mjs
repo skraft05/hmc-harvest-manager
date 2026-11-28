@@ -56,6 +56,22 @@ test('home page states the product, seller, prices, and demo', async () => {
     assert.match(html, /Stratton Kraft, Fort Morgan, Colorado/)
     assert.match(html, /simple-harvest-icon\.jpg/)
     assert.match(html, /No reviews yet/)
+    for (const shot of [
+      '/shots/season-board.png',
+      '/shots/alfalfa-cuttings.png',
+      '/shots/harvest-ticket.png',
+      '/shots/shrink-and-cost.png',
+      '/shots/rfv-and-board.png',
+      '/shots/payout-calendar.png',
+    ]) {
+      assert.match(html, new RegExp(shot.slice(1).replaceAll('.', '\\.')))
+      const res = await fetch(`${ctx.base}${shot}`)
+      assert.equal(res.status, 200, shot)
+      assert.match(res.headers.get('content-type'), /image\/png/)
+      const bytes = Buffer.from(await res.arrayBuffer())
+      assert.equal(bytes[0], 0x89)
+      assert.equal(bytes[1], 0x50)
+    }
   } finally {
     await stop(ctx)
   }
