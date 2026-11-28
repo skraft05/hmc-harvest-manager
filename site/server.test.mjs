@@ -638,44 +638,44 @@ test('one browser cannot fill a list or push out older private entries', async (
 
 test('the host forwarded address is the visitor quota', async () => {
   const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
-  async function post(text, forwarded) {
-    const headers = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    }
-    if (forwarded) headers['x-forwarded-for'] = forwarded
+  async function post(text, extra) {
     return fetch(`${ctx.base}/question.html`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ text }),
-    })
-  }
-  try {
-    assert.equal((await post('from the host', '203.0.113.10')).status, 200)
-    const again = await post('same visitor', '203.0.113.10, 198.51.100.4')
-    assert.equal(again.status, 429)
-    assert.equal((await again.json()).error, 'You have sent enough of these for now.')
-    assert.equal((await post('other visitor', '203.0.113.11')).status, 200)
-    const preferred = await fetch(`${ctx.base}/question.html`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        'x-forwarded-for': '198.51.100.9',
-        'x-vercel-forwarded-for': '203.0.113.10',
+        ...extra,
       },
-      body: JSON.stringify({ text: 'still the first visitor' }),
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('from the host', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
+    const again = await post('same visitor', { 'x-vercel-forwarded-for': '203.0.113.10, 198.51.100.4' })
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('other visitor', { 'x-vercel-forwarded-for': '203.0.113.11' })).status, 200)
+    const preferred = await post('still the first visitor', {
+      'x-forwarded-for': '198.51.100.9',
+      'x-real-ip': '198.51.100.8',
+      'x-vercel-forwarded-for': '203.0.113.10',
     })
     assert.equal(preferred.status, 429)
-    const junk = await post('not an address', 'not-an-address')
-    assert.equal(junk.status, 200)
-    const junkAgain = await post('still the socket', 'also-not-an-address')
-    assert.equal(junkAgain.status, 429)
+    const spoofed = await post('client supplied', {
+      'x-forwarded-for': '198.51.100.20',
+      'x-real-ip': '198.51.100.21',
+    })
+    assert.equal(spoofed.status, 200)
+    const spoofedAgain = await post('another client supplied', {
+      'x-forwarded-for': '203.0.113.50',
+      'x-real-ip': '203.0.113.51',
+    })
+    assert.equal(spoofedAgain.status, 429)
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
     assert.doesNotMatch(raw, /203\.0\.113\.10/)
     assert.doesNotMatch(raw, /203\.0\.113\.11/)
     const saved = JSON.parse(raw)
-    assert.deepEqual(saved.questions.map((row) => row.text), ['from the host', 'other visitor', 'not an address'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['from the host', 'other visitor', 'client supplied'])
     assert.equal('visitor' in saved.questions[0], false)
   } finally {
     await stop(ctx)
@@ -700,7 +700,7 @@ test('rotating addresses cannot fill the question inbox', async () => {
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
-          'x-real-ip': `203.0.113.${i + 20}`,
+          'x-vercel-forwarded-for': `203.0.113.${i + 20}`,
         },
         body: JSON.stringify({ text: `question ${i}` }),
       })
@@ -817,7 +817,8 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /const DEFAULT_WINDOW_MS = 10 \* 60 \* 1000/)
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
     assert.match(source, /x-vercel-forwarded-for/)
-    assert.match(source, /x-forwarded-for/)
+    assert.doesNotMatch(source, /x-real-ip/)
+    assert.doesNotMatch(source, /(?<![\w-])x-forwarded-for/)
     assert.doesNotMatch(source, /Set-Cookie/)
     assert.doesNotMatch(source, /headers\.cookie/)
     assert.doesNotMatch(source, /createHash|sha256/)
@@ -1000,10 +1001,21 @@ function pngSize(bytes) {
 
 test('the build writes a public directory and leaves private files out of it', () => {
   const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
-  for (const name of ['data/submissions.json', 'server.test.mjs', 'facebook.txt']) {
+  for (const name of [
+    'data/submissions.json',
+    'server.mjs',
+    'server.test.mjs',
+    'store.mjs',
+    'mail.mjs',
+    'scripts',
+    'migrations',
+    'package.json',
+    'package-lock.json',
+    'facebook.txt',
+  ]) {
     assert.match(ignore, new RegExp(`^${name}$`, 'm'), name)
   }
-  for (const name of ['package.json', 'server.mjs', 'store.mjs', 'mail.mjs', 'scripts', 'migrations', 'index.html']) {
+  for (const name of ['index.html', 'styles.css', 'site.js', 'question.html', 'shots']) {
     assert.doesNotMatch(ignore, new RegExp(`^${name}$`, 'm'), name)
   }
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
@@ -1023,6 +1035,21 @@ test('the build writes a public directory and leaves private files out of it', (
   }
   for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs']) {
     assert.equal(fs.existsSync(path.join(dest, name)), false, name)
+  }
+  assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
+  assert.match(fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8'), /simpleharvestmanager@gmail\.com/)
+  const served = []
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else served.push(full)
+    }
+  }
+  walk(dest)
+  const address = Buffer.from('simpleharvestmanager@gmail.com')
+  for (const file of served) {
+    assert.equal(fs.readFileSync(file).includes(address), false, file)
   }
   const saved = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'submissions.json'), 'utf8'))
   assert.deepEqual(saved, { questions: [], features: [], reviews: [] })
