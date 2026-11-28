@@ -586,12 +586,24 @@ test('a full list does not delete another visitor note', async () => {
     at: '2026-11-28T00:00:00.000Z',
     visitor: '203.0.113.12',
   }, { listMax: 2, visitorMax: 2, tagSecret: secret })
-  assert.deepEqual(saved, { full: false })
-  assert.deepEqual(rows.map((row) => row.text), ['real note', 'other note', 'push them off'])
+  assert.deepEqual(saved, { full: true })
+  assert.deepEqual(rows.map((row) => row.text), ['real note', 'other note'])
   assert.equal(client.queries.some((query) => query.text === DELETE_OWN_SQL), false)
+  assert.equal(client.queries.some((query) => query.text === INSERT_SQL), false)
   assert.equal(JSON.stringify(client.queries).includes('203.0.113.12'), false)
-  const insert = client.queries.find((query) => query.text === INSERT_SQL)
-  assert.equal(insert.params[5], visitorTag('203.0.113.12', secret))
+  const again = memoryClient(rows)
+  const replaced = await addSubmission(again, 'questions', {
+    id: 'later',
+    name: 'Sam',
+    text: 'later own note',
+    at: '2026-11-28T00:00:01.000Z',
+    visitor: '203.0.113.10',
+  }, { listMax: 2, visitorMax: 2, tagSecret: secret })
+  assert.deepEqual(replaced, { full: false })
+  assert.deepEqual(rows.map((row) => row.text), ['other note', 'later own note'])
+  const dropped = again.queries.find((query) => query.text === DELETE_OWN_SQL)
+  assert.deepEqual(dropped.params, ['questions', visitorTag('203.0.113.10', secret), 1])
+  assert.equal(JSON.stringify(again.queries).includes('203.0.113.10'), false)
 })
 
 test('a later note replaces that visitor own oldest row', async () => {
@@ -774,7 +786,17 @@ test('a refused post does not take the limit lock', async () => {
       body: JSON.stringify({ text: 'A real note' }),
     })
     assert.equal(saved.status, 200)
-    assert.deepEqual(calls, ['peek-hit', 'lock', 'peek-quota', 'lock', 'add'])
+    assert.deepEqual(calls, ['peek-hit', 'peek-quota', 'lock', 'add'])
+    const question = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'A real question' }),
+    })
+    assert.equal(question.status, 200)
+    assert.deepEqual(calls, [
+      'peek-hit', 'peek-quota', 'lock', 'add',
+      'peek-hit', 'peek-quota', 'lock', 'add',
+    ])
   } finally {
     await stop(ctx)
   }
@@ -852,7 +874,7 @@ test('a visitor already at the kind quota does not take the lock again', async (
     })
     assert.equal(blocked.status, 429)
     assert.equal((await blocked.json()).error, 'You have sent enough of these for now.')
-    assert.deepEqual(calls, ['peek-hit', 'lock', 'peek-quota'])
+    assert.deepEqual(calls, ['peek-hit', 'peek-quota'])
   } finally {
     await stop(ctx)
   }
@@ -889,6 +911,9 @@ test('a known visitor key is not stored and the quota still applies', async () =
     assert.equal(raw.includes('local-visitor-tag'), false)
     assert.equal('visitor' in saved.questions[0], false)
     assert.equal('tag' in saved.questions[0], false)
+    assert.deepEqual(saved.hits, {})
+    assert.deepEqual(saved.visitors, {})
+    assert.equal(saved.mail.count, 0)
   } finally {
     if (previous === undefined) delete process.env.VERCEL
     else process.env.VERCEL = previous
@@ -928,9 +953,10 @@ test('an abandoned note ages out and a current note stays', async () => {
     at: '2020-06-02T01:00:00.000Z',
     visitor: '203.0.113.13',
   }, { listMax: 2, visitorMax: 2, noteMaxAgeMs: age, now: Date.parse('2020-06-02T01:00:00.000Z') })
-  assert.deepEqual(blocked, { full: false })
-  assert.deepEqual(held.map((row) => row.text), ['current one', 'current two', 'no room'])
+  assert.deepEqual(blocked, { full: true })
+  assert.deepEqual(held.map((row) => row.text), ['current one', 'current two'])
   assert.equal(blockedClient.queries.some((query) => query.text === DELETE_OWN_SQL), false)
+  assert.equal(blockedClient.queries.some((query) => query.text === INSERT_SQL), false)
   assert.equal(JSON.stringify(blockedClient.queries).includes('203.0.113.13'), false)
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-age-'))
@@ -968,8 +994,8 @@ test('an abandoned note ages out and a current note stays', async () => {
       visitorMax: 2,
       noteMaxAgeMs: age,
       now: Date.parse('2020-06-02T01:00:00.000Z'),
-    }), { full: false })
-    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['current', 'from a new visitor', 'no room'])
+    }), { full: true })
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['current', 'from a new visitor'])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -1010,8 +1036,8 @@ test('a stalled post does not block page or file reads', async () => {
   }
 })
 
-test('a short list max does not drop saved notes and reviews stay off the page', async () => {
-  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30 })
+test('a full list replaces that visitor oldest note and reviews stay off the page', async () => {
+  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, tagSecret: 'list-cap-key' })
   async function post(path, text, id) {
     const res = await fetch(`${ctx.base}${path}`, {
       method: 'POST',
@@ -1035,9 +1061,9 @@ test('a short list max does not drop saved notes and reviews stay off the page',
     assert.equal((await post('/review.html', 'middle review', 'b'.repeat(32))).status, 200)
     assert.equal((await post('/review.html', 'newest review', 'c'.repeat(32))).status, 200)
     const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
-    assert.deepEqual(saved.questions.map((row) => row.text), ['oldest question', 'middle question', 'newest question'])
-    assert.deepEqual(saved.features.map((row) => row.text), ['oldest feature', 'middle feature', 'newest feature'])
-    assert.deepEqual(saved.reviews.map((row) => row.text), ['oldest review', 'middle review', 'newest review'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['middle question', 'newest question'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['middle feature', 'newest feature'])
+    assert.deepEqual(saved.reviews.map((row) => row.text), ['middle review', 'newest review'])
     const home = await (await fetch(`${ctx.base}/`)).text()
     const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
     assert.deepEqual(api.reviews, [])
@@ -1051,7 +1077,7 @@ test('a short list max does not drop saved notes and reviews stay off the page',
 test('a public visitor cannot push another note off a full list', async () => {
   const previous = process.env.VERCEL
   process.env.VERCEL = '1'
-  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, mailMax: 20 })
+  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, mailMax: 20, tagSecret: 'public-list-key' })
   async function post(text, ip) {
     return fetch(`${ctx.base}/question.html`, {
       method: 'POST',
@@ -1067,12 +1093,13 @@ test('a public visitor cannot push another note off a full list', async () => {
     assert.equal((await post('kept one', '203.0.113.10')).status, 200)
     assert.equal((await post('kept two', '203.0.113.11')).status, 200)
     const extra = await post('still saved', '203.0.113.12')
-    assert.equal(extra.status, 200)
+    assert.equal(extra.status, 409)
+    assert.equal((await extra.json()).error, 'That list is full right now.')
     const later = await post('later honest note', '203.0.113.10')
     assert.equal(later.status, 200)
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
     const saved = JSON.parse(raw)
-    assert.deepEqual(saved.questions.map((row) => row.text), ['kept one', 'kept two', 'still saved', 'later honest note'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['kept two', 'later honest note'])
     assert.doesNotMatch(raw, /203\.0\.113/)
     assert.equal('visitor' in saved.questions[0], false)
     assert.equal('tag' in saved.questions[0], false)
@@ -1102,9 +1129,9 @@ test('one saved visitor cannot crowd out another while a later note still saves'
     assert.doesNotMatch(raw, /203\.0\.113/)
     assert.equal('visitor' in saved.questions[0], false)
     assert.equal('tag' in saved.questions[0], false)
-    assert.deepEqual(decideKeep(500, 0, 500, 2), { full: false, drop: 0 })
+    assert.deepEqual(decideKeep(500, 0, 500, 2), { full: true, drop: 0 })
     assert.deepEqual(decideKeep(499, 0, 500, 2), { full: false, drop: 0 })
-    assert.deepEqual(decideKeep(500, 1, 500, 2), { full: false, drop: 0 })
+    assert.deepEqual(decideKeep(500, 1, 500, 2), { full: false, drop: 1 })
     assert.deepEqual(decideKeep(3, 2, 500, 2), { full: false, drop: 1 })
     assert.deepEqual(decideKeep(500, 2, 500, 2), { full: false, drop: 1 })
   } finally {

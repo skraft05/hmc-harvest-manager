@@ -7,7 +7,8 @@
  * The site does not show questions, feature requests, or reviews.
  * One visitor can send five posts in ten minutes, and can save two notes of
  * each kind. Those counts belong to that visitor. A few posts do not lock
- * the forms for everyone else. Filling the saved list does not lock it either.
+ * the forms for everyone else. A full list refuses a new visitor. It does
+ * not drop someone else's current note.
  * That visitor's kind count does not start over when the ten minutes end.
  * The visitor is x-vercel-forwarded-for only when VERCEL is "1" and the whole
  * value is one real address. Otherwise it is the socket. A visitor cannot supply it.
@@ -21,6 +22,8 @@
  * when the tag can be saved, so a restart does not clear them.
  * A post that is empty, too large, or from another site is refused before the
  * limit lock. A visitor already over a limit is refused before that lock too.
+ * An accepted post records the post limit, the kind quota, and the question
+ * mail limit in that one lock.
  * A saved question is mailed when mail settings are present.
  * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
  */
@@ -178,14 +181,11 @@ async function postSubmission(req, res, ctx, pathname) {
   if (!text.value) return fail(res, wantsJson, pathname, 400, 'empty')
 
   const visitor = clientAddress(req)
-  if (await limited(ctx, visitor)) {
-    return fail(res, wantsJson, pathname, 429, 'rate')
-  }
   const key = KINDS[pathname]
   const now = Date.now()
-  if (!(await claimSlot(ctx, visitor, key, now))) {
-    return fail(res, wantsJson, pathname, 429, 'quota')
-  }
+  const admission = await admit(ctx, visitor, key, now)
+  if (admission.refused === 'rate') return fail(res, wantsJson, pathname, 429, 'rate')
+  if (admission.refused === 'quota') return fail(res, wantsJson, pathname, 429, 'quota')
   let saved
   try {
     saved = await ctx.store.add(key, {
@@ -202,14 +202,14 @@ async function postSubmission(req, res, ctx, pathname) {
       tagSecret: ctx.tagSecret,
     })
   } catch {
-    await giveBackSlot(ctx, visitor, key)
+    await undoAdmit(ctx, visitor, key, admission)
     return fail(res, wantsJson, pathname, 500, 'save')
   }
   if (saved && saved.full) {
-    await giveBackSlot(ctx, visitor, key)
+    await undoAdmit(ctx, visitor, key, admission)
     return fail(res, wantsJson, pathname, 409, 'full')
   }
-  if (key === 'questions' && await claimMail(ctx, now)) {
+  if (admission.mail) {
     const message = { name: name.value, text: text.value }
     try {
       const pending = ctx.mail(message)
@@ -483,43 +483,56 @@ export function takeMailSend(sends, now, max, windowMs) {
   return true
 }
 
+function releaseMailSend(sends) {
+  if (!sends || sends.count < 1) return
+  sends.count -= 1
+}
+
 function tagFor(ctx, visitor) {
   return savedVisitorTag(visitor, ctx.tagSecret)
 }
 
-async function limited(ctx, ip) {
+function limited(ctx, ip) {
   const now = Date.now()
   const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits, hitCap: ctx.hitCap }
-  const tag = tagFor(ctx, ip)
-  if (!ctx.persistLimits || !tag) return rememberHit(ctx.hits, ip, now, opts)
-  if (typeof ctx.store.hitRefused === 'function' && await ctx.store.hitRefused(tag, now, opts)) return true
-  return ctx.store.withLimits((state) => rememberHit(state.hits, tag, now, opts))
+  return rememberHit(ctx.hits, ip, now, opts)
 }
 
-async function claimSlot(ctx, visitor, key, now) {
+async function admit(ctx, visitor, key, now) {
+  const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits, hitCap: ctx.hitCap }
   const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, now }
   const tag = tagFor(ctx, visitor)
-  if (!ctx.persistLimits || !tag) return takeVisitorSlot(ctx.visitors, visitor, key, slot)
-  if (typeof ctx.store.quotaRefused === 'function' && await ctx.store.quotaRefused(tag, key, ctx.visitorMax)) {
-    return false
+  const question = key === 'questions'
+  if (!ctx.persistLimits || !tag) {
+    if (limited(ctx, visitor)) return { refused: 'rate' }
+    if (!takeVisitorSlot(ctx.visitors, visitor, key, slot)) return { refused: 'quota' }
+    return { mail: question && takeMailSend(ctx.mailSends, now, ctx.mailMax, ctx.mailWindowMs) }
   }
-  return ctx.store.withLimits((state) => takeVisitorSlot(state.visitors, tag, key, slot))
+  if (typeof ctx.store.hitRefused === 'function' && await ctx.store.hitRefused(tag, now, opts)) {
+    return { refused: 'rate' }
+  }
+  if (typeof ctx.store.quotaRefused === 'function' && await ctx.store.quotaRefused(tag, key, ctx.visitorMax)) {
+    return { refused: 'quota' }
+  }
+  return ctx.store.withLimits((state) => {
+    if (rememberHit(state.hits, tag, now, opts)) return { refused: 'rate' }
+    if (!takeVisitorSlot(state.visitors, tag, key, slot)) return { refused: 'quota' }
+    return { mail: question && takeMailSend(state.mail, now, ctx.mailMax, ctx.mailWindowMs) }
+  })
 }
 
-async function giveBackSlot(ctx, visitor, key) {
+async function undoAdmit(ctx, visitor, key, admission) {
   const tag = tagFor(ctx, visitor)
+  const mail = Boolean(admission && admission.mail)
   if (!ctx.persistLimits || !tag) {
     releaseVisitorSlot(ctx.visitors, visitor, key)
+    if (mail) releaseMailSend(ctx.mailSends)
     return
   }
   await ctx.store.withLimits((state) => {
     releaseVisitorSlot(state.visitors, tag, key)
+    if (mail) releaseMailSend(state.mail)
   })
-}
-
-async function claimMail(ctx, now) {
-  if (!ctx.persistLimits) return takeMailSend(ctx.mailSends, now, ctx.mailMax, ctx.mailWindowMs)
-  return ctx.store.withLimits((state) => takeMailSend(state.mail, now, ctx.mailMax, ctx.mailWindowMs))
 }
 
 function staticPath(root, pathname) {
