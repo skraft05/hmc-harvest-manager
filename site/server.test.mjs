@@ -66,7 +66,7 @@ test('home page states the product, seller, prices, and demo', async () => {
     assert.match(html, /Stratton Kraft, Fort Morgan, Colorado/)
     assert.match(html, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/)
     assert.match(html, /simple-harvest-icon\.jpg/)
-    assert.match(html, /No reviews yet/)
+    assert.match(html, /review<\/a> is saved for him to read/)
     for (const shot of [
       '/shots/season-board.png',
       '/shots/alfalfa-cuttings.png',
@@ -103,7 +103,7 @@ test('icon is the jpeg shipped with the site', async () => {
   }
 })
 
-test('a review is saved and shown on the review page and the home page', async () => {
+test('a review is saved for him to read and is not shown', async () => {
   const ctx = await start()
   try {
     const posted = await fetch(`${ctx.base}/review.html`, {
@@ -112,16 +112,17 @@ test('a review is saved and shown on the review page and the home page', async (
       body: new URLSearchParams({ name: 'Ada', text: 'Works on harvest day.', website: '' }),
     })
     const html = await posted.text()
-    assert.match(html, /Saved\. Your review is on this page\./)
-    assert.match(html, /Works on harvest day\./)
-    assert.match(html, /Ada/)
+    assert.match(html, /A review is saved for him to read/)
+    assert.match(html, /Saved\. Your review is saved for him to read\./)
+    assert.doesNotMatch(html, /Works on harvest day\./)
+    assert.doesNotMatch(html, />Ada</)
     const home = await (await fetch(`${ctx.base}/`)).text()
-    assert.match(home, /Works on harvest day\./)
+    assert.doesNotMatch(home, /Works on harvest day\./)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.reviews[0].text, 'Works on harvest day.')
+    assert.equal(saved.reviews[0].name, 'Ada')
     const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
-    assert.equal(api.reviews.length, 1)
-    assert.equal(api.reviews[0].text, 'Works on harvest day.')
-    assert.equal(api.reviews[0].name, 'Ada')
-    assert.deepEqual(Object.keys(api.reviews[0]).sort(), ['at', 'id', 'name', 'text'])
+    assert.deepEqual(api.reviews, [])
   } finally {
     await stop(ctx)
   }
@@ -272,7 +273,7 @@ test('questions and feature requests are saved and are not shown', async () => {
   }
 })
 
-test('review text is shown as text, not markup', async () => {
+test('review text is saved and is not placed on the page', async () => {
   const ctx = await start()
   try {
     await fetch(`${ctx.base}/review.html`, {
@@ -281,16 +282,13 @@ test('review text is shown as text, not markup', async () => {
       body: JSON.stringify({ name: '<b>Ann</b>', text: '<script>alert(1)</script>' }),
     })
     const html = await (await fetch(`${ctx.base}/review.html`)).text()
-    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
-    assert.match(html, /&lt;b&gt;Ann&lt;\/b&gt;/)
+    const home = await (await fetch(`${ctx.base}/`)).text()
     assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/)
-    await fetch(`${ctx.base}/review.html`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ text: 'Cost was $& fair' }),
-    })
-    const again = await (await fetch(`${ctx.base}/review.html`)).text()
-    assert.match(again, /Cost was \$&amp; fair/)
+    assert.doesNotMatch(html, /alert\(1\)/)
+    assert.doesNotMatch(home, /alert\(1\)/)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.reviews[0].text, '<script>alert(1)</script>')
+    assert.equal(saved.reviews[0].name, '<b>Ann</b>')
   } finally {
     await stop(ctx)
   }
@@ -308,6 +306,7 @@ test('private files and paths outside the site are not served', async () => {
       '/facebook.txt',
       '/cursor-app.json',
       '/package.json',
+      '/package-lock.json',
       '/migrations/001_submissions.sql',
       '/scripts/migrate.mjs',
       '/node_modules/pg/package.json',
@@ -554,7 +553,7 @@ test('a stalled post does not block page or file reads', async () => {
 })
 
 test('a full private list keeps the newest notes and reviews stay bounded', async () => {
-  const ctx = await start({ listMax: 2, visitorMax: 5 })
+  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30 })
   async function post(path, text, id) {
     const res = await fetch(`${ctx.base}${path}`, {
       method: 'POST',
@@ -583,11 +582,8 @@ test('a full private list keeps the newest notes and reviews stay bounded', asyn
     assert.deepEqual(saved.reviews.map((row) => row.text), ['middle review', 'newest review'])
     const home = await (await fetch(`${ctx.base}/`)).text()
     const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
-    assert.deepEqual(api.reviews.map((row) => row.text), ['newest review', 'middle review'])
-    assert.equal('visitor' in api.reviews[0], false)
-    assert.match(home, /newest review/)
-    assert.match(home, /middle review/)
-    assert.doesNotMatch(home, /oldest review/)
+    assert.deepEqual(api.reviews, [])
+    assert.doesNotMatch(home, /oldest review|middle review|newest review/)
     assert.doesNotMatch(home, /oldest question|newest question|oldest feature|newest feature/)
   } finally {
     await stop(ctx)
@@ -595,7 +591,7 @@ test('a full private list keeps the newest notes and reviews stay bounded', asyn
 })
 
 test('one browser cannot fill a list or push out older private entries', async () => {
-  const ctx = await start({ listMax: 10, visitorMax: 2 })
+  const ctx = await start({ listMax: 10, visitorMax: 2, maxHits: 30 })
   const browser = 'a'.repeat(32)
   const mark = 'cd'.repeat(32)
   async function post(path, text) {
@@ -631,20 +627,17 @@ test('one browser cannot fill a list or push out older private entries', async (
     assert.deepEqual(saved.reviews.map((row) => row.text), ['first review', 'second review'])
     const home = await (await fetch(`${ctx.base}/`)).text()
     const reviewPage = await (await fetch(`${ctx.base}/review.html`)).text()
-    assert.match(home, /first review/)
-    assert.match(reviewPage, /second review/)
-    assert.doesNotMatch(home, /third review|first question|first feature/)
-    assert.doesNotMatch(reviewPage, /third review|first question|first feature/)
+    assert.doesNotMatch(home, /first review|second review|third review|first question|first feature/)
+    assert.doesNotMatch(reviewPage, /first review|second review|third review|first question|first feature/)
     const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
-    assert.deepEqual(api.reviews.map((row) => row.text), ['second review', 'first review'])
-    assert.deepEqual(Object.keys(api.reviews[0]).sort(), ['at', 'id', 'name', 'text'])
+    assert.deepEqual(api.reviews, [])
   } finally {
     await stop(ctx)
   }
 })
 
-test('another browser can still save after one visitor is capped', async () => {
-  const ctx = await start({ listMax: 2, visitorMax: 1 })
+test('a new cookie cannot add another question or feature', async () => {
+  const ctx = await start({ listMax: 10, visitorMax: 1, maxHits: 20 })
   async function post(path, text, id) {
     return fetch(`${ctx.base}${path}`, {
       method: 'POST',
@@ -653,7 +646,7 @@ test('another browser can still save after one visitor is capped', async () => {
         Accept: 'application/json',
         Cookie: `sh=${id}`,
       },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, visitor: id }),
     })
   }
   const a = 'a'.repeat(32)
@@ -661,59 +654,59 @@ test('another browser can still save after one visitor is capped', async () => {
   const c = 'c'.repeat(32)
   try {
     assert.equal((await post('/question.html', 'kept question', a)).status, 200)
-    const extra = await post('/question.html', 'extra question', a)
+    const extra = await post('/question.html', 'minted cookie', b)
     assert.equal(extra.status, 429)
-    assert.equal((await post('/question.html', 'second visitor', b)).status, 200)
-    assert.equal((await post('/question.html', 'turned away', c)).status, 200)
-    assert.equal((await post('/review.html', 'old review', a)).status, 200)
-    assert.equal((await post('/review.html', 'blocked review', a)).status, 429)
-    assert.equal((await post('/review.html', 'newer review', b)).status, 200)
-    assert.equal((await post('/review.html', 'newest review', c)).status, 200)
+    assert.equal((await extra.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('/question.html', 'another cookie', c)).status, 429)
+    assert.equal((await post('/feature.html', 'kept feature', b)).status, 200)
+    const extraFeature = await post('/feature.html', 'minted feature', c)
+    assert.equal(extraFeature.status, 429)
+    assert.equal((await extraFeature.json()).error, 'You have sent enough of these for now.')
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
     const saved = JSON.parse(raw)
     assert.doesNotMatch(raw, new RegExp(`${a}|${b}|${c}`))
-    assert.deepEqual(saved.questions.map((item) => item.text), ['second visitor', 'turned away'])
-    assert.deepEqual(saved.reviews.map((item) => item.text), ['newer review', 'newest review'])
-    const shown = await (await fetch(`${ctx.base}/api/reviews`)).json()
-    assert.deepEqual(shown.reviews.map((item) => item.text), ['newest review', 'newer review'])
-    assert.equal('visitor' in shown.reviews[0], false)
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.deepEqual(saved.questions.map((item) => item.text), ['kept question'])
+    assert.deepEqual(saved.features.map((item) => item.text), ['kept feature'])
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /kept question|minted cookie|kept feature/)
   } finally {
     await stop(ctx)
   }
 })
 
-test('a fresh browser id is kept in the browser and not on the saved row', async () => {
-  const ctx = await start({ visitorMax: 1 })
-  const mark = 'ef'.repeat(32)
+test('one address can send only a few posts in ten minutes', async () => {
+  const ctx = await start({ visitorMax: 30 })
   try {
-    const first = await fetch(`${ctx.base}/question.html`, {
+    for (let i = 0; i < 5; i += 1) {
+      const res = await fetch(`${ctx.base}/question.html`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Cookie: `sh=${String(i).repeat(32)}`,
+        },
+        body: JSON.stringify({ text: `note ${i}` }),
+      })
+      assert.equal(res.status, 200, String(i))
+    }
+    const extra = await fetch(`${ctx.base}/feature.html`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        Cookie: `sh=${mark}`,
+        Cookie: `sh=${'f'.repeat(32)}`,
       },
-      body: JSON.stringify({ text: 'From a new browser', visitor: mark }),
+      body: JSON.stringify({ text: 'one more' }),
     })
-    assert.equal(first.status, 200)
-    const cookie = first.headers.get('set-cookie') || ''
-    assert.match(cookie, /sh=[a-f0-9]{32}/)
-    assert.doesNotMatch(cookie, new RegExp(mark))
-    const id = cookie.match(/sh=([a-f0-9]{32})/)[1]
-    const second = await fetch(`${ctx.base}/question.html`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Cookie: `sh=${id}`,
-      },
-      body: JSON.stringify({ text: 'Same browser again' }),
-    })
-    assert.equal(second.status, 429)
-    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
-    assert.doesNotMatch(raw, new RegExp(mark))
-    assert.doesNotMatch(raw, new RegExp(id))
-    assert.equal(JSON.parse(raw).questions.length, 1)
+    assert.equal(extra.status, 429)
+    assert.equal((await extra.json()).error, 'Please wait a little while before sending another one.')
+    const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+    assert.match(source, /const DEFAULT_HITS = 5/)
+    assert.match(source, /const DEFAULT_WINDOW_MS = 10 \* 60 \* 1000/)
+    assert.doesNotMatch(source, /Set-Cookie/)
+    assert.doesNotMatch(source, /headers\.cookie/)
+    assert.doesNotMatch(source, /x-forwarded-for/i)
   } finally {
     await stop(ctx)
   }
@@ -875,7 +868,23 @@ function pngSize(bytes) {
 
 test('the local submissions file is empty and left out of the upload', () => {
   const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
-  assert.match(ignore, /^data\/submissions\.json$/m)
+  for (const name of [
+    'data/submissions.json',
+    'server.mjs',
+    'server.test.mjs',
+    'store.mjs',
+    'mail.mjs',
+    'scripts',
+    'migrations',
+    'package.json',
+    'package-lock.json',
+    'facebook.txt',
+  ]) {
+    assert.match(ignore, new RegExp(`^${name}$`, 'm'), name)
+  }
+  for (const name of ['index.html', 'styles.css', 'site.js', 'shots', 'review.html']) {
+    assert.doesNotMatch(ignore, new RegExp(`^${name}$`, 'm'), name)
+  }
   const saved = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'submissions.json'), 'utf8'))
   assert.deepEqual(saved, { questions: [], features: [], reviews: [] })
   for (const rows of Object.values(saved)) {
