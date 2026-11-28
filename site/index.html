@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Simple Harvest</title>
-  <meta name="description" content="Simple Harvest is a desktop app sold by Stratton Kraft, Fort Morgan, Colorado.">
+  <meta name="description" content="Simple Harvest is a desktop app for a company that buys corn, sorghum, small grains, and alfalfa. Sold by Stratton Kraft, Fort Morgan, Colorado.">
   <link rel="icon" href="simple-harvest-icon.jpg">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
-  <div class="wrap">
+  <div class="wrap home">
     <header>
       <a class="brand" href="index.html">
         <img src="simple-harvest-icon.jpg" width="1024" height="1024" alt="">
@@ -26,25 +26,90 @@
     </header>
 
     <main id="content">
-      <section>
-        <h2>What it does</h2>
-        <p>A desktop app for a company that buys corn, sorghum, small grains, and alfalfa. It handles contracts, scale tickets, shrink and cost, RFV pricing, and CME quotes.</p>
-        <p class="follow">It runs on a Mac or a Windows computer.</p>
+      <section class="hero">
+        <p class="lede">From the first load to the last check.</p>
+        <p>A desktop app for a company that buys corn, sorghum, small grains, and alfalfa.</p>
+        <ul class="crops">
+          <li>Corn</li>
+          <li>Sorghum</li>
+          <li>Small grains</li>
+          <li>Alfalfa</li>
+        </ul>
+        <p>It runs on a Mac or a Windows computer in the office. The contracts, the scale tickets, and the checks stay on that computer.</p>
+        <p class="follow">The day's work sits in one place: contracts, scale tickets, shrink and cost, RFV pricing, and CME quotes.</p>
       </section>
 
       <section>
-        <h2>Price</h2>
-        <p>$4,000 once, or $500 a month for 12 months. Then $1,000 a year for updates.</p>
+        <h2>The season on one board</h2>
+        <p>High moisture corn, corn silage, alfalfa haylage, sorghum silage, and small grains. Acres on the contract, loads across the scale, and bushels against what you bought. Leave every crop up, or pick the one the trucks are hauling today.</p>
+        <figure class="shot">
+          <img src="shots/season-board.png" width="1440" height="900" alt="Season board with high moisture corn, corn silage, alfalfa haylage, sorghum silage, and small grains, plus acres, loads, and bushels.">
+          <figcaption>A season in progress. Corn and corn silage are on the board with the other crops.</figcaption>
+        </figure>
       </section>
 
       <section>
-        <h2>Demo</h2>
-        <p>A 30-day demo comes first.</p>
+        <h2>Acres by cutting</h2>
+        <p>On alfalfa, each cutting can have its own acres and its own price per dry ton. A zero price uses the price you already agreed on. The written contract keeps your wording. Extra lines print after it.</p>
+        <figure class="shot">
+          <img src="shots/alfalfa-cuttings.png" width="1921" height="1153" alt="Alfalfa contract with the first and second cuttings checked, 30 acres on each, and a place for the dry-ton price.">
+          <figcaption>First and second cutting on an alfalfa contract, 30 acres each.</figcaption>
+        </figure>
       </section>
 
       <section>
-        <h2>Seller</h2>
+        <h2>The ticket at the scale</h2>
+        <p>Write the ticket number, the moisture, and the weight while the truck is still on the scale. Corrected tons, corrected bushels, the contract price, and what that load comes to are on the same screen. Hauler, truck, and driver go on the ticket when you have them.</p>
+        <figure class="shot">
+          <img src="shots/harvest-ticket.png" width="1901" height="1124" alt="A high moisture corn load being entered: ticket 101, moisture, bushel weight, delivered tons, and the price for that load.">
+          <figcaption>Ticket 101 on high moisture corn. Moisture, weight, and the price for the load.</figcaption>
+        </figure>
+      </section>
+
+      <section>
+        <h2>Shrink, and what the pile cost</h2>
+        <p>Feed shrink takes tons off the pile. The screen shows dollars per ton and per pound of dry matter before shrink, after shrink, and after interest. You can see what you paid for the pile, and what shrink added to that cost.</p>
+        <figure class="shot">
+          <img src="shots/shrink-and-cost.png" width="1440" height="900" alt="High moisture corn shrink and cost: feed shrink, finished tons, corrected tons, and dollars per ton before and after shrink.">
+          <figcaption>High moisture corn with shrink at zero, so the pile cost matches the all-in cost.</figcaption>
+        </figure>
+      </section>
+
+      <section>
+        <h2>Alfalfa by RFV, corn off the board</h2>
+        <p>RFV is the feed value on the lab sheet. The corn price comes from CME quotes, the Chicago board. Corn silage, grain sorghum, forage sorghum, small grains, and each alfalfa cutting price from moisture, dry matter, and RFV. You can print the sheet.</p>
+        <figure class="shot">
+          <img src="shots/rfv-and-board.png" width="1500" height="1000" alt="RFV pricing with the December CME corn price and rows for corn, corn silage, sorghum, small grains, and alfalfa haylage.">
+          <figcaption>December corn on the board, and a price row for each crop, including first-cutting alfalfa haylage.</figcaption>
+        </figure>
+      </section>
+
+      <section>
+        <h2>Who gets the check</h2>
+        <p>Each grower is a row. Each date on the contract is a column. A landowner split sits on the next row when the contract calls for a separate check. The lien holder is listed on the grower's check and is not paid twice.</p>
+        <figure class="shot">
+          <img src="shots/payout-calendar.png" width="1901" height="1124" alt="High moisture corn payout calendar with grower, landowner, and lien-holder amounts on the contract dates.">
+          <figcaption>Payout calendar for high moisture corn, on the dates already in the contract.</figcaption>
+        </figure>
+      </section>
+
+      <section class="offer">
+        <h2>What it costs</h2>
+        <p class="price">$4,000 once, or $500 a month for 12 months. Then $1,000 a year for updates.</p>
+        <p class="follow">A 30-day demo comes first. Run a harvest on your own computer. After 30 days the working screens lock, and the harvest you saved stays on that computer.</p>
+        <p class="follow"><a href="question.html">Ask for the demo</a></p>
+      </section>
+
+      <section>
+        <h2>Who sells it</h2>
         <p>Stratton Kraft, Fort Morgan, Colorado.</p>
+      </section>
+
+      <section>
+        <h2>A question, a request, a review</h2>
+        <p><a href="question.html">Ask a question</a> about the demo or a crop you buy. Questions are saved for Stratton to read. They are not shown on this site.</p>
+        <p class="follow"><a href="feature.html">Request a feature</a> when a harvest needs another line on the sheet. Requests are saved for him. They are not shown on this site.</p>
+        <p class="follow"><a href="review.html">Write a review</a> after you have run it. Reviews show here.</p>
       </section>
 
       <section>
