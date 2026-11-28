@@ -2,6 +2,7 @@
 release-*/
 bin/
 node_modules/
+site/public/
 *.app
 github-token.txt
 app-work/vendor/
