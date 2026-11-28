@@ -999,6 +999,14 @@ function pngSize(bytes) {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
 }
 
+function uploadSkipped(ignoreText, rel) {
+  const rules = ignoreText.split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#'))
+  return rules.some((rule) => {
+    const pattern = rule.endsWith('/') ? rule.slice(0, -1) : rule
+    return rel === pattern || rel.startsWith(`${pattern}/`)
+  })
+}
+
 test('the build writes a public directory and leaves private files out of it', () => {
   const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
   for (const name of [
@@ -1007,16 +1015,18 @@ test('the build writes a public directory and leaves private files out of it', (
     'server.test.mjs',
     'store.mjs',
     'mail.mjs',
-    'scripts',
     'migrations',
     'package.json',
     'package-lock.json',
     'facebook.txt',
   ]) {
     assert.match(ignore, new RegExp(`^${name}$`, 'm'), name)
+    assert.equal(uploadSkipped(ignore, name), true, name)
   }
-  for (const name of ['index.html', 'styles.css', 'site.js', 'question.html', 'shots']) {
-    assert.doesNotMatch(ignore, new RegExp(`^${name}$`, 'm'), name)
+  assert.equal(uploadSkipped(ignore, 'migrations/001_submissions.sql'), true)
+  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'styles.css', 'site.js', 'question.html']) {
+    assert.equal(uploadSkipped(ignore, name), false, name)
+    assert.equal(fs.existsSync(path.join(ROOT, name)), true, name)
   }
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
   assert.equal(vercel.outputDirectory, 'public')
