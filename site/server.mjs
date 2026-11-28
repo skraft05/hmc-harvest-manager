@@ -5,8 +5,8 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site shows reviews. It does not show questions or feature requests.
- * One visitor can save only a few of each. A full question or feature
- * list keeps the entries it has and refuses more.
+ * One visitor can save only a few of each. That id stays in the browser.
+ * A full question or feature list keeps the entries it has and refuses more.
  */
 import http from 'node:http'
 import fs from 'node:fs'
@@ -61,6 +61,7 @@ const TEXT_MAX = 2000
 const BODY_MAX = 8000
 const LIST_MAX = 500
 const VISITOR_MAX = 5
+const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 20
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000
 const DEFAULT_HIT_CAP = 1000
@@ -85,7 +86,9 @@ export function createServer(options = {}) {
   const bodyTimeoutMs = options.bodyTimeoutMs ?? requestTimeoutMs
   const listMax = options.listMax ?? LIST_MAX
   const visitorMax = options.visitorMax ?? VISITOR_MAX
-  const ctx = { root, store, hits, maxHits, windowMs, hitCap, bodyTimeoutMs, listMax, visitorMax }
+  const visitorCap = options.visitorCap ?? DEFAULT_VISITOR_CAP
+  const visitors = options.visitors || new Map()
+  const ctx = { root, store, hits, visitors, maxHits, windowMs, hitCap, visitorMax, visitorCap, bodyTimeoutMs, listMax }
 
   const server = http.createServer((req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -101,18 +104,19 @@ export function createServer(options = {}) {
 async function handle(req, res, ctx) {
   const url = parseUrl(req.url)
   if (!url) return sendText(res, 400, ERRORS.bad)
+  const visitor = attachVisitor(req, res)
   if (req.method === 'GET' && url.pathname === '/api/reviews') {
     const reviews = await ctx.store.listReviews(100)
     return sendJson(res, 200, { reviews })
   }
   if (req.method === 'POST' && KINDS[url.pathname]) {
-    return postSubmission(req, res, ctx, url.pathname)
+    return postSubmission(req, res, ctx, url.pathname, visitor)
   }
   if (req.method === 'GET') return sendFile(req, res, ctx, url)
   sendText(res, 405, 'Method not allowed.')
 }
 
-async function postSubmission(req, res, ctx, pathname) {
+async function postSubmission(req, res, ctx, pathname, visitor) {
   const wantsJson = wantsJsonResponse(req)
   if (limited(ctx, req.socket.remoteAddress || 'unknown')) {
     return fail(res, wantsJson, pathname, 429, 'rate')
@@ -147,6 +151,10 @@ async function postSubmission(req, res, ctx, pathname) {
   if (!text.value) return fail(res, wantsJson, pathname, 400, 'empty')
 
   const key = KINDS[pathname]
+  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, now: Date.now() }
+  if (!takeVisitorSlot(ctx.visitors, visitor, key, slot)) {
+    return fail(res, wantsJson, pathname, 429, 'quota')
+  }
   let saved
   try {
     saved = await ctx.store.add(key, {
@@ -154,13 +162,15 @@ async function postSubmission(req, res, ctx, pathname) {
       name: name.value,
       text: text.value,
       at: new Date().toISOString(),
-      visitor: visitorKey(req.socket.remoteAddress || 'unknown'),
-    }, { listMax: ctx.listMax, visitorMax: ctx.visitorMax })
+    }, ctx.listMax)
   } catch {
+    releaseVisitorSlot(ctx.visitors, visitor, key)
     return fail(res, wantsJson, pathname, 500, 'save')
   }
-  if (saved && saved.full) return fail(res, wantsJson, pathname, 409, 'full')
-  if (saved && saved.limited) return fail(res, wantsJson, pathname, 429, 'quota')
+  if (saved && saved.full) {
+    releaseVisitorSlot(ctx.visitors, visitor, key)
+    return fail(res, wantsJson, pathname, 409, 'full')
+  }
   return ok(res, wantsJson, pathname)
 }
 
@@ -310,8 +320,56 @@ export function rememberHit(hits, ip, now, options) {
   return row.count > options.maxHits
 }
 
-function visitorKey(ip) {
-  return crypto.createHash('sha256').update(String(ip || 'unknown')).digest('hex')
+function readVisitor(req) {
+  const header = req.headers.cookie || ''
+  for (const part of header.split(';')) {
+    const trimmed = part.trim()
+    const split = trimmed.indexOf('=')
+    if (split === -1) continue
+    if (trimmed.slice(0, split) !== 'sh') continue
+    const value = trimmed.slice(split + 1)
+    if (/^[a-f0-9]{32}$/.test(value)) return value
+  }
+  return ''
+}
+
+function attachVisitor(req, res) {
+  const existing = readVisitor(req)
+  if (existing) return existing
+  const id = crypto.randomBytes(16).toString('hex')
+  res.setHeader('Set-Cookie', `sh=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`)
+  return id
+}
+
+export function takeVisitorSlot(visitors, id, kind, options) {
+  const visitorMax = options.visitorMax
+  const visitorCap = options.visitorCap
+  let row = visitors.get(id)
+  if (!row) {
+    while (visitors.size >= visitorCap) {
+      let oldestKey = null
+      let oldestStart = Infinity
+      for (const [key, value] of visitors) {
+        if (value.start < oldestStart) {
+          oldestStart = value.start
+          oldestKey = key
+        }
+      }
+      if (oldestKey === null) break
+      visitors.delete(oldestKey)
+    }
+    row = { questions: 0, features: 0, reviews: 0, start: options.now ?? Date.now() }
+    visitors.set(id, row)
+  }
+  if (row[kind] >= visitorMax) return false
+  row[kind] += 1
+  return true
+}
+
+export function releaseVisitorSlot(visitors, id, kind) {
+  const row = visitors.get(id)
+  if (!row || row[kind] < 1) return
+  row[kind] -= 1
 }
 
 function limited(ctx, ip) {
