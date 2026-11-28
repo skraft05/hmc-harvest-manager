@@ -685,7 +685,45 @@ test('one browser cannot fill a list or push out older private entries', async (
   }
 })
 
-test('the host forwarded address is the visitor quota', async () => {
+test('a visitor cannot pick the address the cap keys on', async () => {
+  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
+  async function post(text, extra) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...extra,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('from the socket', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
+    const again = await post('same socket, new header', { 'x-vercel-forwarded-for': '203.0.113.11' })
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'You have sent enough of these for now.')
+    const listed = await post('client listed a chain', { 'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.12' })
+    assert.equal(listed.status, 429)
+    const otherHeaders = await post('other client headers', {
+      'x-forwarded-for': '198.51.100.20',
+      'x-real-ip': '198.51.100.21',
+    })
+    assert.equal(otherHeaders.status, 429)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    assert.doesNotMatch(raw, /203\.0\.113\.10/)
+    assert.doesNotMatch(raw, /203\.0\.113\.11/)
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['from the socket'])
+    assert.equal('visitor' in saved.questions[0], false)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the host forwarded address is the visitor when the host set it', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
   const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
   async function post(text, extra) {
     return fetch(`${ctx.base}/question.html`, {
@@ -727,6 +765,8 @@ test('the host forwarded address is the visitor quota', async () => {
     assert.deepEqual(saved.questions.map((row) => row.text), ['from the host', 'other visitor', 'client supplied'])
     assert.equal('visitor' in saved.questions[0], false)
   } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
     await stop(ctx)
   }
 })
@@ -866,6 +906,7 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /const DEFAULT_WINDOW_MS = 10 \* 60 \* 1000/)
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
     assert.match(source, /x-vercel-forwarded-for/)
+    assert.match(source, /process\.env\.VERCEL !== '1'/)
     assert.doesNotMatch(source, /x-real-ip/)
     assert.doesNotMatch(source, /(?<![\w-])x-forwarded-for/)
     assert.doesNotMatch(source, /Set-Cookie/)

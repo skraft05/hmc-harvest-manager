@@ -5,8 +5,10 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site does not show questions, feature requests, or reviews.
- * One visitor can save only a few of each. That visitor is the host-set forwarded address.
- * When the host does not set it, the cap uses the socket, not an address the visitor sends.
+ * One visitor can save only a few of each. That visitor is the address the host
+ * put in x-vercel-forwarded-for. The host does that only when VERCEL is "1",
+ * and it replaces a value the visitor sent. Otherwise the cap uses the socket.
+ * A visitor cannot choose the address the cap keys on.
  * The quota and the post limit both end after ten minutes.
  * A question or feature list drops the oldest note so a later one can still be saved.
  * A saved question is mailed when mail settings are present.
@@ -409,6 +411,10 @@ function clientAddress(req) {
 }
 
 function hostForwardedAddress(headers) {
+  // This process trusts the header only after the platform has replaced it.
+  // VERCEL=1 is that platform. A visitor can send the same header to any other
+  // server, and that value is not the address the cap keys on.
+  if (process.env.VERCEL !== '1') return ''
   const value = headers['x-vercel-forwarded-for']
   if (typeof value !== 'string') return ''
   const first = value.split(',')[0].trim()
