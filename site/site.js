@@ -1,41 +1,122 @@
-const form = document.querySelector('form')
-if (form) {
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault()
-    const button = form.querySelector('button[type="submit"]')
-    button.disabled = true
-    clearError()
-    const body = {
-      name: form.elements.name.value,
-      text: form.elements.text.value,
-      website: form.elements.website.value,
-    }
-    try {
-      const response = await fetch(form.action, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(body),
-      })
-      const data = await response.json().catch(() => ({}))
-      if (!response.ok) {
-        showError(data.error || 'Could not save that. Try again.')
-        button.disabled = false
-        return
-      }
-      const next = new URL(form.action, window.location.href)
-      next.search = 'saved=1'
-      window.location.assign(next.pathname + next.search)
-    } catch {
-      showError('Could not save that. Try again.')
-      button.disabled = false
-    }
-  })
+// Stay on this document when moving between our pages. A full load drops the
+// host frame, and Back then reports that the pages are not talking.
+const PAGE_NAME = /^(?:index|question|feature|review)\.html$/
+
+function sameSitePath(href) {
+  let url
+  try {
+    url = new URL(href, window.location.href)
+  } catch {
+    return null
+  }
+  if (url.origin !== window.location.origin) return null
+  const parts = url.pathname.split('/').filter(Boolean)
+  if (parts.length > 1) return null
+  if (parts.length === 1 && !PAGE_NAME.test(parts[0])) return null
+  if (url.pathname === window.location.pathname && url.search === window.location.search && url.hash) return null
+  return `${url.pathname}${url.search}`
 }
 
-function showError(message) {
+let visitToken = 0
+
+async function visit(path, push) {
+  const token = ++visitToken
+  let response
+  try {
+    response = await fetch(path, { headers: { Accept: 'text/html' } })
+  } catch {
+    window.location.assign(path)
+    return
+  }
+  if (!response.ok || !(response.headers.get('content-type') || '').includes('text/html')) {
+    window.location.assign(path)
+    return
+  }
+  const html = await response.text()
+  if (token !== visitToken) return
+  const parsed = new DOMParser().parseFromString(html, 'text/html')
+  if (!parsed.body) {
+    window.location.assign(path)
+    return
+  }
+  document.title = parsed.title
+  const nextDesc = parsed.querySelector('meta[name="description"]')
+  const desc = document.querySelector('meta[name="description"]')
+  if (nextDesc && desc) desc.setAttribute('content', nextDesc.getAttribute('content') || '')
+  document.body.replaceWith(document.adoptNode(parsed.body))
+  if (push) history.pushState({ path }, '', path)
+  window.scrollTo(0, 0)
+  tellHost()
+}
+
+function tellHost() {
+  if (window.parent === window) return
+  try {
+    window.parent.postMessage({ source: 'cursor-app', href: window.location.href }, '*')
+  } catch {
+    // The host frame is gone. This page still works on its own.
+  }
+}
+
+document.addEventListener('click', (event) => {
+  if (event.defaultPrevented || event.button !== 0) return
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  const link = event.target.closest('a[href]')
+  if (!link) return
+  if (link.target && link.target !== '_self') return
+  if (link.hasAttribute('download')) return
+  const path = sameSitePath(link.href)
+  if (!path) return
+  event.preventDefault()
+  visit(path, true)
+})
+
+window.addEventListener('popstate', () => {
+  visit(`${window.location.pathname}${window.location.search}`, false)
+})
+
+window.addEventListener('pageshow', () => {
+  tellHost()
+})
+
+document.addEventListener('submit', async (event) => {
+  const form = event.target
+  if (!(form instanceof HTMLFormElement)) return
+  if (!form.elements.text) return
+  event.preventDefault()
+  const button = form.querySelector('button[type="submit"]')
+  if (button) button.disabled = true
+  clearError()
+  const body = {
+    name: form.elements.name ? form.elements.name.value : '',
+    text: form.elements.text.value,
+    website: form.elements.website ? form.elements.website.value : '',
+  }
+  try {
+    const response = await fetch(form.action, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      showError(form, data.error || 'Could not save that. Try again.')
+      if (button) button.disabled = false
+      return
+    }
+    const next = new URL(form.action, window.location.href)
+    next.search = 'saved=1'
+    await visit(`${next.pathname}${next.search}`, true)
+  } catch {
+    showError(form, 'Could not save that. Try again.')
+    if (button) button.disabled = false
+  }
+})
+
+function showError(form, message) {
   let box = document.querySelector('#error-note')
   if (!box) {
     box = document.createElement('p')
