@@ -36,12 +36,12 @@ const MONTHLY_PRICE_USD = 500
 const MONTHLY_MONTHS = 12
 const RENEWAL_PRICE_USD = 1000
 /**
- * Public payment-link URLs. Leave them empty until the links exist.
- * Paste only the public https address. Never put a secret key here.
+ * Public payment-link URLs. These are the live links.
+ * Never put a secret key here.
  */
-const ONE_TIME_PAYMENT_URL = ''
-const MONTHLY_PAYMENT_URL = ''
-const RENEWAL_PAYMENT_URL = ''
+const ONE_TIME_PAYMENT_URL = 'https://buy.stripe.com/4gM14n7vd0Wxfhz4xQc3m03'
+const MONTHLY_PAYMENT_URL = 'https://buy.stripe.com/00wbJ19DleNn4CVc0ic3m04'
+const RENEWAL_PAYMENT_URL = 'https://buy.stripe.com/cNi14n3eX34Ffhze8qc3m05'
 const LICENSE_FILE = 'demo-license.json'
 const CODE_SECRET = 'simple-harvest-offline-unlock-v1'
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
