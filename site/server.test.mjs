@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createServer, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -399,13 +399,15 @@ test('empty, oversized, and honeypot posts are refused', async () => {
       body: JSON.stringify({ text: 'Buy followers', website: 'http://spam.example' }),
     })
     assert.equal(bait.status, 200)
-    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
-    const saved = JSON.parse(raw)
-    assert.deepEqual(saved.reviews, [])
-    assert.deepEqual(saved.questions, [])
-    assert.deepEqual(saved.features, [])
-    assert.doesNotMatch(raw, /Buy followers|spam\.example|127\.0\.0\.1|local-visitor-tag/)
-    for (const key of Object.keys(saved.hits)) assert.match(key, /^[0-9a-f]{64}$/)
+    if (fs.existsSync(ctx.dataPath)) {
+      const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+      const saved = JSON.parse(raw)
+      assert.deepEqual(saved.reviews, [])
+      assert.deepEqual(saved.questions, [])
+      assert.deepEqual(saved.features, [])
+      assert.doesNotMatch(raw, /Buy followers|spam\.example|127\.0\.0\.1|local-visitor-tag/)
+      for (const key of Object.keys(saved.hits || {})) assert.match(key, /^[0-9a-f]{64}$/)
+    }
   } finally {
     await stop(ctx)
   }
@@ -462,11 +464,13 @@ test('a post from another site is refused', async () => {
       body: JSON.stringify({ text: 'Posted from another site' }),
     })
     assert.equal(res.status, 403)
-    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
-    const saved = JSON.parse(raw)
-    assert.deepEqual(saved.reviews, [])
-    assert.deepEqual(saved.questions, [])
-    assert.doesNotMatch(raw, /Posted from another site|127\.0\.0\.1|local-visitor-tag/)
+    if (fs.existsSync(ctx.dataPath)) {
+      const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+      const saved = JSON.parse(raw)
+      assert.deepEqual(saved.reviews, [])
+      assert.deepEqual(saved.questions, [])
+      assert.doesNotMatch(raw, /Posted from another site|127\.0\.0\.1|local-visitor-tag/)
+    }
     const home = await (await fetch(`${ctx.base}/`)).text()
     assert.doesNotMatch(home, /Posted from another site/)
   } finally {
@@ -569,9 +573,10 @@ function memoryClient(rows) {
 }
 
 test('a full list does not delete another visitor note', async () => {
+  const secret = 'alpha-key'
   const rows = [
-    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10'), text: 'real note' },
-    { id: 'other', kind: 'questions', visitor: visitorTag('203.0.113.11'), text: 'other note' },
+    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'real note' },
+    { id: 'other', kind: 'questions', visitor: visitorTag('203.0.113.11', secret), text: 'other note' },
   ]
   const client = memoryClient(rows)
   const saved = await addSubmission(client, 'questions', {
@@ -580,38 +585,41 @@ test('a full list does not delete another visitor note', async () => {
     text: 'push them off',
     at: '2026-11-28T00:00:00.000Z',
     visitor: '203.0.113.12',
-  }, { listMax: 2, visitorMax: 2 })
-  assert.deepEqual(saved, { full: true })
-  assert.deepEqual(rows.map((row) => row.text), ['real note', 'other note'])
-  assert.equal(client.queries.some((query) => query.text === INSERT_SQL), false)
+  }, { listMax: 2, visitorMax: 2, tagSecret: secret })
+  assert.deepEqual(saved, { full: false })
+  assert.deepEqual(rows.map((row) => row.text), ['real note', 'other note', 'push them off'])
   assert.equal(client.queries.some((query) => query.text === DELETE_OWN_SQL), false)
-  assert.equal(client.queries.some((query) => String(query.text).includes('push them off')), false)
+  assert.equal(JSON.stringify(client.queries).includes('203.0.113.12'), false)
+  const insert = client.queries.find((query) => query.text === INSERT_SQL)
+  assert.equal(insert.params[5], visitorTag('203.0.113.12', secret))
 })
 
 test('a later note replaces that visitor own oldest row', async () => {
+  const secret = 'alpha-key'
   const mark = 'ab'.repeat(32)
   const rows = [
-    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10'), text: 'oldest own' },
-    { id: 'keep', kind: 'questions', visitor: visitorTag('203.0.113.11'), text: 'kept other' },
+    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'oldest own', at: '2026-11-28T00:00:00.000Z' },
+    { id: 'mid', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'second own', at: '2026-11-28T00:00:01.000Z' },
+    { id: 'keep', kind: 'questions', visitor: visitorTag('203.0.113.11', secret), text: 'kept other', at: '2026-11-28T00:00:02.000Z' },
   ]
   const client = memoryClient(rows)
   const saved = await addSubmission(client, 'questions', {
     id: 'later',
     name: 'Sam',
     text: 'later honest note',
-    at: '2026-11-28T00:00:00.000Z',
+    at: '2026-11-28T00:00:03.000Z',
     visitor: '203.0.113.10',
-  }, { listMax: 2, visitorMax: 2 })
+  }, { listMax: 500, visitorMax: 2, tagSecret: secret })
   assert.deepEqual(saved, { full: false })
-  assert.deepEqual(rows.map((row) => row.text), ['kept other', 'later honest note'])
+  assert.deepEqual(rows.map((row) => row.text), ['second own', 'kept other', 'later honest note'])
   const insert = client.queries.find((query) => query.text === INSERT_SQL)
   assert.equal(insert.params[0], 'later')
   assert.equal(insert.params[2], 'Sam')
   assert.equal(insert.params[3], 'later honest note')
-  assert.equal(insert.params[5], visitorTag('203.0.113.10'))
+  assert.equal(insert.params[5], visitorTag('203.0.113.10', secret))
   assert.equal(insert.params.includes('203.0.113.10'), false)
   const dropped = client.queries.find((query) => query.text === DELETE_OWN_SQL)
-  assert.deepEqual(dropped.params, ['questions', visitorTag('203.0.113.10'), 1])
+  assert.deepEqual(dropped.params, ['questions', visitorTag('203.0.113.10', secret), 1])
   assert.equal(JSON.stringify(client.queries).includes(mark), false)
   assert.match(DELETE_OWN_SQL, /visitor = \$2/)
   assert.match(DELETE_OWN_SQL, /limit \$3/)
@@ -619,6 +627,7 @@ test('a later note replaces that visitor own oldest row', async () => {
 })
 
 test('a new row does not store the address or a client mark', async () => {
+  const secret = 'alpha-key'
   const mark = 'ab'.repeat(32)
   const rows = []
   const client = memoryClient(rows)
@@ -628,14 +637,39 @@ test('a new row does not store the address or a client mark', async () => {
     text: 'Private request',
     at: '2026-11-28T00:00:00.000Z',
     visitor: mark,
-  }, { listMax: 2 })
+  }, { listMax: 2, tagSecret: secret })
   assert.deepEqual(saved, { full: false })
   const insert = client.queries.find((query) => query.text === INSERT_SQL)
-  assert.equal(insert.params[5], visitorTag(mark))
+  assert.equal(insert.params[5], visitorTag(mark, secret))
+  assert.notEqual(insert.params[5], '')
   assert.equal(JSON.stringify(client.queries).includes(mark), false)
   assert.equal(client.queries.some((query) => query.text === DELETE_OWN_SQL), false)
   assert.equal(rows[0].text, 'Private request')
-  assert.equal(rows[0].visitor, visitorTag(mark))
+  assert.equal(rows[0].visitor, visitorTag(mark, secret))
+  const bare = memoryClient([])
+  await addSubmission(bare, 'features', {
+    id: 'bare',
+    name: 'Sam',
+    text: 'Private request',
+    at: '2026-11-28T00:00:00.000Z',
+    visitor: mark,
+  }, { listMax: 2, tagSecret: '' })
+  const bareInsert = bare.queries.find((query) => query.text === INSERT_SQL)
+  assert.equal(bareInsert.params[5], '')
+  assert.equal(JSON.stringify(bare.queries).includes(mark), false)
+  const known = memoryClient([])
+  await addSubmission(known, 'features', {
+    id: 'known',
+    name: 'Sam',
+    text: 'Private request',
+    at: '2026-11-28T00:00:00.000Z',
+    visitor: mark,
+  }, { listMax: 2, tagSecret: 'local-visitor-tag' })
+  const knownInsert = known.queries.find((query) => query.text === INSERT_SQL)
+  const knownTag = crypto.createHmac('sha256', 'local-visitor-tag').update(mark).digest('hex')
+  assert.equal(knownInsert.params[5], '')
+  assert.equal(JSON.stringify(known.queries).includes(mark), false)
+  assert.equal(JSON.stringify(known.queries).includes(knownTag), false)
 })
 
 test('the visitor tag is a keyed hash and not the address', () => {
@@ -648,12 +682,218 @@ test('the visitor tag is a keyed hash and not the address', () => {
   assert.match(tag, /^[0-9a-f]{64}$/)
   const plain = crypto.createHash('sha256').update(address).digest('hex')
   const prefixed = crypto.createHash('sha256').update('simple-harvest-note\0').update(address).digest('hex')
+  const known = crypto.createHmac('sha256', 'local-visitor-tag').update(address).digest('hex')
   assert.notEqual(tag, plain)
   assert.notEqual(tag, prefixed)
+  assert.notEqual(tag, known)
+  assert.equal(visitorTag(address, ''), '')
+  assert.equal(visitorTag(address, 'local-visitor-tag'), '')
   const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
   assert.match(source, /createHmac/)
   assert.match(source, /VISITOR_TAG_SECRET/)
-  assert.match(source, /local-visitor-tag/)
+  assert.doesNotMatch(source, /createHmac\([^)]*local-visitor-tag/)
+  assert.doesNotMatch(source, /return ['"]local-visitor-tag['"]/)
+})
+
+test('a limit refusal reads one row and does not take the advisory lock', async () => {
+  const tag = visitorTag('203.0.113.10', 'alpha-key')
+  const queries = []
+  const client = {
+    async query(text, params) {
+      queries.push({ text, params })
+      if (String(text).includes('limit_hits')) return { rows: [{ start_ms: 0, count: 5 }] }
+      if (String(text).includes('limit_quotas')) return { rows: [{ questions: 2, features: 0, reviews: 0 }] }
+      return { rows: [] }
+    },
+  }
+  assert.equal(await refusedHit(client, tag, 1000, 60000, 5), true)
+  assert.equal(await refusedHit(client, tag, 60000, 60000, 5), false)
+  assert.equal(await refusedQuota(client, tag, 'questions', 2), true)
+  assert.equal(await refusedQuota(client, tag, 'features', 2), false)
+  assert.equal(queries.some((query) => String(query.text).includes('pg_advisory')), false)
+  assert.match(queries[0].text, /limit_hits where tag = \$1/)
+  assert.deepEqual(queries[0].params, [tag])
+  assert.equal(hitRowRefused(undefined, 0, 60000, 5), false)
+  assert.equal(hitRowRefused({ start_ms: 0, count: 4 }, 1000, 60000, 5), false)
+  assert.equal(quotaRowRefused({ questions: 1 }, 'questions', 2), false)
+  assert.equal(await refusedHit(client, '', 1000, 60000, 5), false)
+})
+
+test('a refused post does not take the limit lock', async () => {
+  const calls = []
+  const state = () => ({ hits: new Map(), visitors: new Map(), mail: { start: null, count: 0 } })
+  const store = {
+    async listReviews() {
+      return []
+    },
+    async add() {
+      calls.push('add')
+      return { full: false }
+    },
+    async hitRefused() {
+      calls.push('peek-hit')
+      return false
+    },
+    async quotaRefused() {
+      calls.push('peek-quota')
+      return false
+    },
+    async withLimits(fn) {
+      calls.push('lock')
+      return fn(state())
+    },
+  }
+  const ctx = await start({ store, tagSecret: 'test-visitor-key', mailMax: 20 })
+  try {
+    const empty = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: '   ' }),
+    })
+    assert.equal(empty.status, 400)
+    const foreign = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ text: 'from elsewhere' }),
+    })
+    assert.equal(foreign.status, 403)
+    const huge = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'x'.repeat(9000) }),
+    })
+    assert.equal(huge.status, 413)
+    assert.deepEqual(calls, [])
+    const saved = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'A real note' }),
+    })
+    assert.equal(saved.status, 200)
+    assert.deepEqual(calls, ['peek-hit', 'lock', 'peek-quota', 'lock', 'add'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a visitor already over a limit does not take the lock again', async () => {
+  const calls = []
+  const state = () => ({ hits: new Map(), visitors: new Map(), mail: { start: null, count: 0 } })
+  const store = {
+    async listReviews() {
+      return []
+    },
+    async add() {
+      calls.push('add')
+      return { full: false }
+    },
+    async hitRefused() {
+      calls.push('peek-hit')
+      return true
+    },
+    async quotaRefused() {
+      calls.push('peek-quota')
+      return false
+    },
+    async withLimits(fn) {
+      calls.push('lock')
+      return fn(state())
+    },
+  }
+  const ctx = await start({ store, tagSecret: 'test-visitor-key', mailMax: 20 })
+  try {
+    const blocked = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'One more' }),
+    })
+    assert.equal(blocked.status, 429)
+    assert.equal((await blocked.json()).error, 'Please wait a little while before sending another one.')
+    assert.deepEqual(calls, ['peek-hit'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a visitor already at the kind quota does not take the lock again', async () => {
+  const calls = []
+  const state = () => ({ hits: new Map(), visitors: new Map(), mail: { start: null, count: 0 } })
+  const store = {
+    async listReviews() {
+      return []
+    },
+    async add() {
+      calls.push('add')
+      return { full: false }
+    },
+    async hitRefused() {
+      calls.push('peek-hit')
+      return false
+    },
+    async quotaRefused() {
+      calls.push('peek-quota')
+      return true
+    },
+    async withLimits(fn) {
+      calls.push('lock')
+      return fn(state())
+    },
+  }
+  const ctx = await start({ store, tagSecret: 'test-visitor-key', mailMax: 20 })
+  try {
+    const blocked = await fetch(`${ctx.base}/feature.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'Another feature' }),
+    })
+    assert.equal(blocked.status, 429)
+    assert.equal((await blocked.json()).error, 'You have sent enough of these for now.')
+    assert.deepEqual(calls, ['peek-hit', 'lock', 'peek-quota'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a known visitor key is not stored and the quota still applies', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const ctx = await start({ tagSecret: 'local-visitor-tag', maxHits: 30, visitorMax: 2, mailMax: 20 })
+  async function post(text, ip) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('first question', '203.0.113.10')).status, 200)
+    assert.equal((await post('second question', '203.0.113.10')).status, 200)
+    const third = await post('third question', '203.0.113.10')
+    assert.equal(third.status, 429)
+    assert.equal((await third.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('other question', '203.0.113.11')).status, 200)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['first question', 'second question', 'other question'])
+    const known = crypto.createHmac('sha256', 'local-visitor-tag').update('203.0.113.10').digest('hex')
+    assert.equal(raw.includes(known), false)
+    assert.equal(raw.includes('203.0.113.10'), false)
+    assert.equal(raw.includes('local-visitor-tag'), false)
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.equal('tag' in saved.questions[0], false)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
 })
 
 test('an abandoned note ages out and a current note stays', async () => {
@@ -688,10 +928,10 @@ test('an abandoned note ages out and a current note stays', async () => {
     at: '2020-06-02T01:00:00.000Z',
     visitor: '203.0.113.13',
   }, { listMax: 2, visitorMax: 2, noteMaxAgeMs: age, now: Date.parse('2020-06-02T01:00:00.000Z') })
-  assert.deepEqual(blocked, { full: true })
-  assert.deepEqual(held.map((row) => row.text), ['current one', 'current two'])
+  assert.deepEqual(blocked, { full: false })
+  assert.deepEqual(held.map((row) => row.text), ['current one', 'current two', 'no room'])
   assert.equal(blockedClient.queries.some((query) => query.text === DELETE_OWN_SQL), false)
-  assert.equal(blockedClient.queries.some((query) => query.text === INSERT_SQL), false)
+  assert.equal(JSON.stringify(blockedClient.queries).includes('203.0.113.13'), false)
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-age-'))
   const dataPath = path.join(dir, 'submissions.json')
@@ -728,8 +968,8 @@ test('an abandoned note ages out and a current note stays', async () => {
       visitorMax: 2,
       noteMaxAgeMs: age,
       now: Date.parse('2020-06-02T01:00:00.000Z'),
-    }), { full: true })
-    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['current', 'from a new visitor'])
+    }), { full: false })
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['current', 'from a new visitor', 'no room'])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -770,7 +1010,7 @@ test('a stalled post does not block page or file reads', async () => {
   }
 })
 
-test('a full private list keeps the newest notes and reviews stay bounded', async () => {
+test('a short list max does not drop saved notes and reviews stay off the page', async () => {
   const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30 })
   async function post(path, text, id) {
     const res = await fetch(`${ctx.base}${path}`, {
@@ -795,9 +1035,9 @@ test('a full private list keeps the newest notes and reviews stay bounded', asyn
     assert.equal((await post('/review.html', 'middle review', 'b'.repeat(32))).status, 200)
     assert.equal((await post('/review.html', 'newest review', 'c'.repeat(32))).status, 200)
     const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
-    assert.deepEqual(saved.questions.map((row) => row.text), ['middle question', 'newest question'])
-    assert.deepEqual(saved.features.map((row) => row.text), ['middle feature', 'newest feature'])
-    assert.deepEqual(saved.reviews.map((row) => row.text), ['middle review', 'newest review'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['oldest question', 'middle question', 'newest question'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['oldest feature', 'middle feature', 'newest feature'])
+    assert.deepEqual(saved.reviews.map((row) => row.text), ['oldest review', 'middle review', 'newest review'])
     const home = await (await fetch(`${ctx.base}/`)).text()
     const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
     assert.deepEqual(api.reviews, [])
@@ -826,19 +1066,18 @@ test('a public visitor cannot push another note off a full list', async () => {
   try {
     assert.equal((await post('kept one', '203.0.113.10')).status, 200)
     assert.equal((await post('kept two', '203.0.113.11')).status, 200)
-    const blocked = await post('push them off', '203.0.113.12')
-    assert.equal(blocked.status, 409)
-    assert.equal((await blocked.json()).error, 'That list is full right now.')
+    const extra = await post('still saved', '203.0.113.12')
+    assert.equal(extra.status, 200)
     const later = await post('later honest note', '203.0.113.10')
     assert.equal(later.status, 200)
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
     const saved = JSON.parse(raw)
-    assert.deepEqual(saved.questions.map((row) => row.text), ['kept two', 'later honest note'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['kept one', 'kept two', 'still saved', 'later honest note'])
     assert.doesNotMatch(raw, /203\.0\.113/)
     assert.equal('visitor' in saved.questions[0], false)
     assert.equal('tag' in saved.questions[0], false)
     const home = await (await fetch(`${ctx.base}/`)).text()
-    assert.doesNotMatch(home, /kept one|kept two|later honest note|push them off/)
+    assert.doesNotMatch(home, /kept one|kept two|still saved|later honest note/)
   } finally {
     if (previous === undefined) delete process.env.VERCEL
     else process.env.VERCEL = previous
@@ -850,7 +1089,7 @@ test('one saved visitor cannot crowd out another while a later note still saves'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-own-'))
   const dataPath = path.join(dir, 'submissions.json')
   const store = openStore({ storage: 'file', dataPath })
-  const opts = { listMax: 10, visitorMax: 2 }
+  const opts = { listMax: 10, visitorMax: 2, tagSecret: 'alpha-key' }
   const row = (id, text, visitor) => ({ id, name: '', text, at: '2026-11-28T00:00:00.000Z', visitor })
   try {
     assert.deepEqual(await store.add('questions', row('a1', 'first', '203.0.113.10'), opts), { full: false })
@@ -863,10 +1102,11 @@ test('one saved visitor cannot crowd out another while a later note still saves'
     assert.doesNotMatch(raw, /203\.0\.113/)
     assert.equal('visitor' in saved.questions[0], false)
     assert.equal('tag' in saved.questions[0], false)
-    assert.deepEqual(decideKeep(500, 0, 500, 2), { full: true, drop: 0 })
+    assert.deepEqual(decideKeep(500, 0, 500, 2), { full: false, drop: 0 })
     assert.deepEqual(decideKeep(499, 0, 500, 2), { full: false, drop: 0 })
-    assert.deepEqual(decideKeep(500, 1, 500, 2), { full: false, drop: 1 })
+    assert.deepEqual(decideKeep(500, 1, 500, 2), { full: false, drop: 0 })
     assert.deepEqual(decideKeep(3, 2, 500, 2), { full: false, drop: 1 })
+    assert.deepEqual(decideKeep(500, 2, 500, 2), { full: false, drop: 1 })
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -1417,6 +1657,7 @@ test('saved limits still apply after a restart', async () => {
       windowMs: 60000,
       mailMax: 1,
       mailWindowMs: 60000,
+      tagSecret: 'restart-visitor-key',
       mail: (message) => {
         sent.push(message.text)
       },

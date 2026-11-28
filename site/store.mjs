@@ -3,14 +3,13 @@
  * Uses Postgres when the host sets the database. Otherwise saves site/data/submissions.json.
  * That file is the local fallback. It stays empty in the repo and out of the host upload.
  * Postgres stores a one-way tag so a later note can replace that visitor's own oldest row.
- * The tag is an HMAC of the address. The key is VISITOR_TAG_SECRET when the host sets it.
- * Otherwise a local fallback is used. That fallback is not a credential, and it is not
- * written into the JSON file. The raw address is not stored. Submission rows in the
- * JSON file do not include the tag.
- * A note older than thirty days is abandoned and is removed. A new note still drops
- * only that visitor's own oldest row, never someone else's current note.
+ * The tag is an HMAC of the address. The key is VISITOR_TAG_SECRET when the host sets
+ * one that is not already known. A missing or known key does not build a tag, and the
+ * raw address is not stored. Submission rows in the JSON file do not include the tag.
+ * A note older than thirty days is abandoned and is removed. A new note never drops
+ * someone else's current note. A visitor replaces only their own oldest row.
  * The post limit, the per-kind quota, and the question-mail limit are stored too,
- * so a restart does not clear them.
+ * when the tag can be saved, so a restart does not clear them.
  * Never prints the connection string.
  */
 import crypto from 'node:crypto'
@@ -26,8 +25,10 @@ const LIMITS_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '003_limits.sql
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
-const LOCAL_TAG_KEY = 'local-visitor-tag'
+const KNOWN_TAG_KEY = 'local-visitor-tag'
 const TAG_KEY = /^[0-9a-f]{64}$/
+const HIT_ROW_SQL = 'select start_ms, count from limit_hits where tag = $1'
+const QUOTA_ROW_SQL = 'select questions, features, reviews from limit_quotas where tag = $1'
 
 export const NOTE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
@@ -48,37 +49,44 @@ export function openStore(options = {}) {
 
 export function decideKeep(total, own, cap, personal) {
   const count = whole(total)
+  const room = whole(cap)
   const mine = whole(own)
-  if (count >= cap && mine === 0) return { full: true, drop: 0 }
-  if (mine >= personal) return { full: false, drop: mine - personal + 1 }
-  if (count >= cap) return { full: false, drop: 1 }
+  const limit = whole(personal)
+  if (limit > 0 && mine >= limit) return { full: false, drop: mine - limit + 1 }
+  if (count >= room) return { full: false, drop: 0 }
   return { full: false, drop: 0 }
 }
 
 export function visitorTag(value, secret) {
   const text = typeof value === 'string' ? value : ''
-  const key = typeof secret === 'string' && secret.trim() ? secret.trim() : tagSecret()
+  const key = resolveTagKey(secret)
+  if (!key) return ''
   return crypto.createHmac('sha256', key).update(text).digest('hex')
+}
+
+export function savedVisitorTag(value, secret) {
+  const tag = visitorTag(value, secret)
+  return isTag(tag) ? tag : ''
 }
 
 export async function addSubmission(client, kind, row, listMax) {
   if (!KINDS.has(kind)) throw new Error('bad kind')
   const cap = readCap(listMax)
   const personal = readPersonal(listMax)
-  const tag = visitorTag(row && row.visitor)
+  const tag = savedVisitorTag(row && row.visitor, secretFrom(listMax))
   const cutoff = new Date(readNow(listMax) - readMaxAge(listMax))
   await client.query('begin')
   try {
     await client.query('select pg_advisory_xact_lock($1)', [LOCKS[kind]])
     await client.query(DELETE_EXPIRED_SQL, [kind, cutoff])
     const total = await countRows(client, COUNT_KIND_SQL, [kind])
-    const own = await countRows(client, COUNT_OWN_SQL, [kind, tag])
+    const own = tag ? await countRows(client, COUNT_OWN_SQL, [kind, tag]) : 0
     const decision = decideKeep(total, own, cap, personal)
     if (decision.full) {
       await client.query('commit')
       return { full: true }
     }
-    if (decision.drop > 0) await client.query(DELETE_OWN_SQL, [kind, tag, decision.drop])
+    if (tag && decision.drop > 0) await client.query(DELETE_OWN_SQL, [kind, tag, decision.drop])
     await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at, tag])
     await client.query('commit')
     return { full: false }
@@ -113,28 +121,29 @@ function createFileStore(dataPath) {
         if (!KINDS.has(kind)) throw new Error('bad kind')
         const cap = readCap(listMax)
         const personal = readPersonal(listMax)
-        const tag = visitorTag(row && row.visitor)
+        const tag = savedVisitorTag(row && row.visitor, secretFrom(listMax))
         const cutoff = readNow(listMax) - readMaxAge(listMax)
         const data = load()
         const list = data[kind].filter((item) => !olderThan(item.at, cutoff))
         data[kind] = list
-        const mine = list.filter((item) => item.tag === tag)
+        const mine = tag ? list.filter((item) => item.tag === tag) : []
         const decision = decideKeep(list.length, mine.length, cap, personal)
         if (decision.full) {
           writeData(dataPath, data)
           return { full: true }
         }
-        if (decision.drop > 0) {
+        if (tag && decision.drop > 0) {
           const dropIds = new Set(mine.slice(0, decision.drop).map((item) => item.id))
           data[kind] = list.filter((item) => !dropIds.has(item.id))
         }
-        data[kind].push({
+        const note = {
           id: row.id,
           name: row.name,
           text: row.text,
           at: row.at,
-          tag,
-        })
+        }
+        if (tag) note.tag = tag
+        data[kind].push(note)
         writeData(dataPath, data)
         return { full: false }
       })
@@ -172,6 +181,18 @@ function createPostgresStore() {
       } finally {
         client.release()
       }
+    },
+    async hitRefused(tag, now, options) {
+      const db = getPool()
+      await ensureSchema(db)
+      const windowMs = options && options.windowMs
+      const maxHits = options && options.maxHits
+      return refusedHit(db, tag, now, windowMs, maxHits)
+    },
+    async quotaRefused(tag, kind, visitorMax) {
+      const db = getPool()
+      await ensureSchema(db)
+      return refusedQuota(db, tag, kind, visitorMax)
     },
     async withLimits(fn) {
       const db = getPool()
@@ -388,10 +409,56 @@ function clampLimit(limit) {
   return Math.floor(number)
 }
 
-function tagSecret() {
+function readTagSecret() {
   const set = process.env.VISITOR_TAG_SECRET
-  if (typeof set === 'string' && set.trim()) return set.trim()
-  return LOCAL_TAG_KEY
+  if (typeof set !== 'string') return ''
+  return set
+}
+
+function resolveTagKey(secret) {
+  const picked = secret === undefined ? readTagSecret() : secret
+  if (typeof picked !== 'string') return ''
+  const key = picked.trim()
+  if (!key || key === KNOWN_TAG_KEY) return ''
+  return key
+}
+
+function secretFrom(options) {
+  if (!options || typeof options !== 'object') return undefined
+  if (!Object.prototype.hasOwnProperty.call(options, 'tagSecret')) return undefined
+  return options.tagSecret
+}
+
+export function hitRowRefused(row, now, windowMs, maxHits) {
+  if (!row || typeof row !== 'object') return false
+  const start = whole(row.start_ms != null ? row.start_ms : row.start)
+  const count = whole(row.count)
+  const max = whole(maxHits)
+  if (max < 1) return false
+  if (Number(now) - start >= whole(windowMs)) return false
+  return count >= max
+}
+
+export function quotaRowRefused(row, kind, visitorMax) {
+  if (!row || typeof row !== 'object') return false
+  if (!KINDS.has(kind)) return false
+  const max = whole(visitorMax)
+  if (max < 1) return false
+  return whole(row[kind]) >= max
+}
+
+export async function refusedHit(client, tag, now, windowMs, maxHits) {
+  if (!isTag(tag)) return false
+  const result = await client.query(HIT_ROW_SQL, [tag])
+  const row = result && result.rows ? result.rows[0] : undefined
+  return hitRowRefused(row, now, windowMs, maxHits)
+}
+
+export async function refusedQuota(client, tag, kind, visitorMax) {
+  if (!isTag(tag)) return false
+  const result = await client.query(QUOTA_ROW_SQL, [tag])
+  const row = result && result.rows ? result.rows[0] : undefined
+  return quotaRowRefused(row, kind, visitorMax)
 }
 
 function isTag(value) {
