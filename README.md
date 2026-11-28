@@ -34,7 +34,7 @@ Send either zip. Both start the same 30-day demo and take the same kind of purch
 
 ### Collect the payment
 
-Use Stripe Payment Links. Do not put a card form in the app, and do not take or store card numbers. The app does not contact Stripe. After a payment shows in the Dashboard, make a code for that buyer's computer and send it.
+Use Stripe Payment Links. Do not put a card form in the app, and do not take or store card numbers. The app does not contact Stripe. When Stripe reports a successful payment, the webhook emails that customer an unlock code for their computer. A declined or failed payment does not email a code. The computer locks when the paid period is not covered, and it stays locked until a later success emails a new code. The manual commands below still make the same codes. Stratton's owner unlock is unchanged: the webhook never emails an owner code.
 
 Create three links. If a constant changes, change the matching link to the same amount.
 
@@ -51,6 +51,27 @@ The buyer reads the computer code in the sidebar (`Computer XXXX-XXXX-XXXX`) or 
 - Stratton's own computer: `node scripts/make-unlock-code.mjs --owner XXXX-XXXX-XXXX`. That copy is not on a payment plan. An unlock saved before these plans is left that way too.
 
 The code works on that computer only. The unlock is stored only in `demo-license.json` inside the existing `hmc-harvest-manager` saved-data folder. Copying the app or that folder does not take the trial, the unlock, or the payment plan.
+
+### Turn the webhook on
+
+From `app-work`, on a machine you control: `node scripts/stripe-webhook.mjs`. It listens on `127.0.0.1:8787` at `/stripe/webhook`. Point a public https address at that path. The app does not contain a Stripe secret. Put these in the environment on that machine, and do not commit them or paste them into a chat:
+
+- `STRIPE_WEBHOOK_SECRET` — the signing secret shown when you create the endpoint
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` — where the unlock email is sent from
+- `STRIPE_LICENSE_FILE` — optional path for the payment record. The default is `~/.simple-harvest/stripe-licenses.json`
+
+In the Stripe Dashboard:
+
+1. On the one-time Payment Link, set metadata `plan` to `onetime`. On the monthly link, set `plan` to `monthly`. On the yearly link, set `plan` to `renewal`.
+2. On each of those three links, add a required custom field labeled `Computer code`. The buyer types the code from the sidebar (`XXXX-XXXX-XXXX`). A link opened with `?client_reference_id=` that same code works too.
+3. Developers → Webhooks → Add endpoint. URL: `https://<your host>/stripe/webhook`.
+4. Select these events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `invoice.paid`, `invoice.payment_failed`.
+
+A paid event emails the code for that computer. A failed or declined event records the computer as locked and does not email a code. The next successful payment emails the code that opens it again.
+
+### Customer contracts
+
+The Word contracts shipped with the app are Kraft Family Dairies templates. A customer does not start with those as a live contract. On each commodity they import their own file. If that file sets a price, dry matter, payment schedule, or moisture, the app uses those values. If it leaves one out, the Kraft setup stays the default. The template files stay in the app. High moisture corn labels stay as they are.
 
 ### Move company data to a new computer
 

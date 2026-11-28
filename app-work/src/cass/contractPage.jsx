@@ -299,11 +299,15 @@ function PricingSection({ commodity, contract, patch }) {
       row.payoutDueDate = forms.primaryDue(row, row.commodity || commodity)
     })
   }
-  const priceLabel = forms.isStanding(commodity) ? '$ / ton, standing at 30% dry matter' : commodity === 'alfalfa_silage' ? 'Agreed dry hay base price $ / dry ton' : 'Agreed dry cereal hay base price $ / dry ton'
+  const kraft = forms.kraftDefaults(commodity)
+  const dryMatter = Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : kraft.payTargetDmPct
+  const moistureCap = Number(contract.maxMoisturePct) > 0 ? Number(contract.maxMoisturePct) : kraft.maxMoisturePct
+  const priceLabel = forms.isStanding(commodity) ? `$ / ton, standing at ${dryMatter}% dry matter` : commodity === 'alfalfa_silage' ? 'Agreed dry hay base price $ / dry ton' : 'Agreed dry cereal hay base price $ / dry ton'
   const worked = forms.isHay(commodity) && Number(contract.pricePerPayTon) > 0 ? forms.wetTonFromDryHay(contract.pricePerPayTon, 36) : null
   return (
     <section className="panel panel-pad">
       <h2 className="section-title">Pricing options (Exhibit A)</h2>
+      <p className="muted">Dry matter basis {dryMatter}%. Moisture cap {moistureCap}%. A value the imported file does not change stays on this Kraft setup.</p>
       {forms.isStanding(commodity) ? (
         <p className="muted">One standing price. Each option below is a payout date from the contract, and the percent of tons paid on that date. Dates printed on the contract stay locked.</p>
       ) : (
@@ -563,8 +567,8 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   }
   return (
     <section className="panel panel-pad">
-      <h2 className="section-title">Import signed / scanned contract</h2>
-      <p className="muted">Upload the contract as a Word file or a PDF, including a scan from the printer. Printed words are copied onto the form. Handwritten blanks are shown as pictures, with the printed words still on the line, so you can type those in below.</p>
+      <h2 className="section-title">Import this commodity's contract</h2>
+      <p className="muted">The Word files in the app are Kraft Family Dairies templates, not this customer's live contract. Upload their contract for this commodity as a Word file, a PDF, or a scan. A price, dry matter, payment schedule, or moisture named in the file is what the app uses. Anything the file leaves out stays on the Kraft setup. Handwritten blanks are shown as pictures so you can type those in below.</p>
       <div className="btn-row">
         <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
           {reading ? 'Reading…' : 'Upload Word or PDF'}
@@ -652,8 +656,8 @@ function WordSection({ commodity, grower, contract }) {
   }
   return (
     <section className="panel panel-pad">
-      <h2 className="section-title">Full Word contract</h2>
-      <p className="muted">The original contract for this commodity, with the information from this page filled in. Exhibit B stays the example printed in the file.</p>
+      <h2 className="section-title">Kraft Family Dairies template</h2>
+      <p className="muted">This is the Kraft template for this commodity, with the information from this page filled in. It is not the customer's live contract until their own file is imported. Exhibit B stays the example printed in the file. The template file itself is not deleted.</p>
       <div className="btn-row">
         <button type="button" className="btn btn-primary" onClick={() => openDoc(`${contract.name || 'Contract'}`, forms.contractHtml(commodity, model), 'letter')}>
           View contract
@@ -747,6 +751,11 @@ export function ContractPage({ commodity, lines }) {
       <div className="stack">
         {grower && contract ? (
           <Fragment>
+            {contract.live === false ? (
+              <div className="banner warn">This is a Kraft Family Dairies template, not a live contract. Import this customer's own contract for {M.commodityLabel(commodity)}. Until that file sets a price, dry matter, payment schedule, or moisture, the app keeps the Kraft setup.</div>
+            ) : contract.live === true ? (
+              <div className="banner ok">This is the live contract. Numbers the customer's file set are in use. Anything it left out stays on the Kraft Family Dairies setup.</div>
+            ) : null}
             <section className="panel panel-pad">
               <h2 className="section-title">Contracts for this grower</h2>
               <div className="btn-row" style={{ marginTop: 0 }}>
@@ -772,7 +781,7 @@ export function ContractPage({ commodity, lines }) {
         ) : grower ? (
           <section className="panel panel-pad">
             <h2 className="section-title">{grower.name}</h2>
-            <p className="muted">No contract on this commodity yet.</p>
+            <p className="muted">No live contract on this commodity yet. Adding one starts from the Kraft Family Dairies template. Import the customer's own contract before it is used for pay.</p>
             <button type="button" className="btn btn-primary" onClick={addContract}>+ Add contract</button>
           </section>
         ) : (
