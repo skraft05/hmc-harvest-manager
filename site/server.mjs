@@ -5,12 +5,13 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site does not show questions, feature requests, or reviews.
- * One visitor can save only a few of each. That visitor is the address the host
+ * One visitor can save only two of each kind. That visitor is the address the host
  * put in x-vercel-forwarded-for. The host does that only when VERCEL is "1",
  * and it replaces a value the visitor sent. Otherwise the cap uses the socket.
  * A visitor cannot choose the address the cap keys on.
- * The quota and the post limit both end after ten minutes.
- * A question or feature list drops the oldest note so a later one can still be saved.
+ * That count does not start over when the ten-minute post limit ends, so one
+ * visitor cannot replace the saved list. The list still drops its oldest note
+ * so a later note can be saved.
  * A saved question is mailed when mail settings are present.
  * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
  */
@@ -66,7 +67,7 @@ const NAME_MAX = 80
 const TEXT_MAX = 2000
 const BODY_MAX = 8000
 const LIST_MAX = 500
-const VISITOR_MAX = 5
+const VISITOR_MAX = 2
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000
@@ -166,7 +167,7 @@ async function postSubmission(req, res, ctx, pathname) {
 
   const key = KINDS[pathname]
   const now = Date.now()
-  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, windowMs: ctx.windowMs, now }
+  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, now }
   if (!takeVisitorSlot(ctx.visitors, visitor, key, slot)) {
     return fail(res, wantsJson, pathname, 429, 'quota')
   }
@@ -438,10 +439,6 @@ export function takeVisitorSlot(visitors, id, kind, options) {
   const visitorCap = options.visitorCap
   const now = options.now ?? Date.now()
   let row = visitors.get(id)
-  if (row && options.windowMs > 0 && now - row.start >= options.windowMs) {
-    visitors.delete(id)
-    row = undefined
-  }
   if (!row) {
     while (visitors.size >= visitorCap) {
       let oldestKey = null

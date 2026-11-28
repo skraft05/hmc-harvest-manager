@@ -905,6 +905,7 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /const DEFAULT_HITS = 5/)
     assert.match(source, /const DEFAULT_WINDOW_MS = 10 \* 60 \* 1000/)
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
+    assert.match(source, /const VISITOR_MAX = 2/)
     assert.match(source, /x-vercel-forwarded-for/)
     assert.match(source, /process\.env\.VERCEL !== '1'/)
     assert.doesNotMatch(source, /x-real-ip/)
@@ -949,13 +950,62 @@ test('the visitor cap map stays within its cap', () => {
   assert.equal(visitors.has('c'), true)
 })
 
-test('a visitor quota opens again after the window', () => {
+test('a visitor quota stays closed after the post window', () => {
   const visitors = new Map()
   const opts = { visitorMax: 1, visitorCap: 5, windowMs: 1000, now: 0 }
   assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', opts), true)
   assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 999 }), false)
-  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 1000 }), true)
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 1000 }), false)
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 100000 }), false)
   assert.equal(visitors.get('203.0.113.10').questions, 1)
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.11', 'questions', { ...opts, now: 100000 }), true)
+})
+
+test('one visitor cannot wipe a list and a later visitor can still save', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const ctx = await start({ listMax: 4, visitorMax: 2, maxHits: 30, mailMax: 30 })
+  async function post(text, ip, extra) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+        ...extra,
+      },
+      body: JSON.stringify({ text, visitor: 'client-picked' }),
+    })
+  }
+  try {
+    assert.equal((await post('honest one', '203.0.113.1')).status, 200)
+    assert.equal((await post('honest two', '203.0.113.2')).status, 200)
+    assert.equal((await post('honest three', '203.0.113.3')).status, 200)
+    assert.equal((await post('honest four', '203.0.113.4')).status, 200)
+    assert.equal((await post('flood one', '198.51.100.9')).status, 200)
+    assert.equal((await post('flood two', '198.51.100.9')).status, 200)
+    const blocked = await post('flood three', '198.51.100.9', {
+      'x-forwarded-for': '203.0.113.50',
+      'x-real-ip': '203.0.113.51',
+    })
+    assert.equal(blocked.status, 429)
+    assert.equal((await blocked.json()).error, 'You have sent enough of these for now.')
+    const later = await post('later honest', '203.0.113.5')
+    assert.equal(later.status, 200)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), [
+      'honest four',
+      'flood one',
+      'flood two',
+      'later honest',
+    ])
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.doesNotMatch(JSON.stringify(saved), /198\.51\.100\.9|client-picked/)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
 })
 
 test('question mail stays inside a short window', () => {
