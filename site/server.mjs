@@ -5,13 +5,15 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site does not show questions, feature requests, or reviews.
- * One address can save only a few of each. A cookie does not raise that cap.
- * The same address can send only a few posts in ten minutes.
+ * One visitor can save only a few of each. The host's forwarded address is that visitor.
+ * The quota and the post limit both end after ten minutes.
  * A question or feature list drops the oldest note so a later one can still be saved.
  * A saved question is mailed when mail settings are present.
+ * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
  */
 import http from 'node:http'
 import fs from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -63,6 +65,7 @@ const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000
 const DEFAULT_HIT_CAP = 1000
+const DEFAULT_MAIL_MAX = 5
 const DEFAULT_BODY_TIMEOUT_MS = 10000
 
 const SECURITY = {
@@ -87,7 +90,14 @@ export function createServer(options = {}) {
   const visitorCap = options.visitorCap ?? DEFAULT_VISITOR_CAP
   const visitors = options.visitors || new Map()
   const mail = options.mail || ((message) => sendQuestionMail(message))
-  const ctx = { root, store, hits, visitors, mail, maxHits, windowMs, hitCap, visitorMax, visitorCap, bodyTimeoutMs, listMax }
+  const mailMax = options.mailMax ?? DEFAULT_MAIL_MAX
+  const mailWindowMs = options.mailWindowMs ?? windowMs
+  const mailSends = options.mailSends || { start: null, count: 0 }
+  const ctx = {
+    root, store, hits, visitors, mail, mailSends,
+    maxHits, windowMs, hitCap, visitorMax, visitorCap, mailMax, mailWindowMs,
+    bodyTimeoutMs, listMax,
+  }
 
   const server = http.createServer((req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -149,7 +159,8 @@ async function postSubmission(req, res, ctx, pathname) {
   if (!text.value) return fail(res, wantsJson, pathname, 400, 'empty')
 
   const key = KINDS[pathname]
-  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, now: Date.now() }
+  const now = Date.now()
+  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, windowMs: ctx.windowMs, now }
   if (!takeVisitorSlot(ctx.visitors, visitor, key, slot)) {
     return fail(res, wantsJson, pathname, 429, 'quota')
   }
@@ -169,9 +180,11 @@ async function postSubmission(req, res, ctx, pathname) {
     releaseVisitorSlot(ctx.visitors, visitor, key)
     return fail(res, wantsJson, pathname, 409, 'full')
   }
-  if (key === 'questions') {
+  if (key === 'questions' && takeMailSend(ctx.mailSends, now, ctx.mailMax, ctx.mailWindowMs)) {
+    const message = { name: name.value, text: text.value }
     try {
-      await ctx.mail({ name: name.value, text: text.value })
+      const pending = ctx.mail(message)
+      if (pending && typeof pending.then === 'function') pending.catch(() => {})
     } catch {
       // The question is already saved.
     }
@@ -317,14 +330,44 @@ export function rememberHit(hits, ip, now, options) {
 }
 
 function clientAddress(req) {
+  const forwarded = forwardedAddress(req.headers || {})
+  if (forwarded) return forwarded
   const address = req.socket && req.socket.remoteAddress
   return address || 'unknown'
+}
+
+function forwardedAddress(headers) {
+  for (const name of ['x-vercel-forwarded-for', 'x-real-ip', 'x-forwarded-for']) {
+    const value = headers[name]
+    if (typeof value !== 'string') continue
+    const first = value.split(',')[0].trim()
+    const ip = ipAddress(first)
+    if (ip) return ip
+  }
+  return ''
+}
+
+function ipAddress(value) {
+  let text = value.trim()
+  if (text.startsWith('"') && text.endsWith('"')) text = text.slice(1, -1).trim()
+  if (text.startsWith('[') && text.includes(']')) text = text.slice(1, text.indexOf(']'))
+  const zone = text.indexOf('%')
+  if (zone !== -1) text = text.slice(0, zone)
+  if (net.isIP(text)) return text
+  const colon = text.lastIndexOf(':')
+  if (colon > 0 && text.indexOf(':') === colon && net.isIP(text.slice(0, colon))) return text.slice(0, colon)
+  return ''
 }
 
 export function takeVisitorSlot(visitors, id, kind, options) {
   const visitorMax = options.visitorMax
   const visitorCap = options.visitorCap
+  const now = options.now ?? Date.now()
   let row = visitors.get(id)
+  if (row && options.windowMs > 0 && now - row.start >= options.windowMs) {
+    visitors.delete(id)
+    row = undefined
+  }
   if (!row) {
     while (visitors.size >= visitorCap) {
       let oldestKey = null
@@ -338,7 +381,7 @@ export function takeVisitorSlot(visitors, id, kind, options) {
       if (oldestKey === null) break
       visitors.delete(oldestKey)
     }
-    row = { questions: 0, features: 0, reviews: 0, start: options.now ?? Date.now() }
+    row = { questions: 0, features: 0, reviews: 0, start: now }
     visitors.set(id, row)
   }
   if (row[kind] >= visitorMax) return false
@@ -350,6 +393,16 @@ export function releaseVisitorSlot(visitors, id, kind) {
   const row = visitors.get(id)
   if (!row || row[kind] < 1) return
   row[kind] -= 1
+}
+
+export function takeMailSend(sends, now, max, windowMs) {
+  if (sends.start == null || now - sends.start >= windowMs) {
+    sends.start = now
+    sends.count = 0
+  }
+  if (sends.count >= max) return false
+  sends.count += 1
+  return true
 }
 
 function limited(ctx, ip) {

@@ -8,7 +8,7 @@ import net from 'node:net'
 import tls from 'node:tls'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { createServer, rememberHit, takeVisitorSlot } from './server.mjs'
+import { createServer, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
 import { addSubmission, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OVERFLOW_SQL } from './store.mjs'
 
@@ -636,6 +636,117 @@ test('one browser cannot fill a list or push out older private entries', async (
   }
 })
 
+test('the host forwarded address is the visitor quota', async () => {
+  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
+  async function post(text, forwarded) {
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    }
+    if (forwarded) headers['x-forwarded-for'] = forwarded
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('from the host', '203.0.113.10')).status, 200)
+    const again = await post('same visitor', '203.0.113.10, 198.51.100.4')
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('other visitor', '203.0.113.11')).status, 200)
+    const preferred = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-forwarded-for': '198.51.100.9',
+        'x-vercel-forwarded-for': '203.0.113.10',
+      },
+      body: JSON.stringify({ text: 'still the first visitor' }),
+    })
+    assert.equal(preferred.status, 429)
+    const junk = await post('not an address', 'not-an-address')
+    assert.equal(junk.status, 200)
+    const junkAgain = await post('still the socket', 'also-not-an-address')
+    assert.equal(junkAgain.status, 429)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    assert.doesNotMatch(raw, /203\.0\.113\.10/)
+    assert.doesNotMatch(raw, /203\.0\.113\.11/)
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['from the host', 'other visitor', 'not an address'])
+    assert.equal('visitor' in saved.questions[0], false)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('rotating addresses cannot fill the question inbox', async () => {
+  const sent = []
+  const ctx = await start({
+    visitorMax: 5,
+    maxHits: 20,
+    mailMax: 2,
+    mailWindowMs: 60000,
+    mail: async (message) => {
+      sent.push(message.text)
+    },
+  })
+  try {
+    for (let i = 0; i < 4; i += 1) {
+      const res = await fetch(`${ctx.base}/question.html`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'x-real-ip': `203.0.113.${i + 20}`,
+        },
+        body: JSON.stringify({ text: `question ${i}` }),
+      })
+      assert.equal(res.status, 200, String(i))
+    }
+    assert.deepEqual(sent, ['question 0', 'question 1'])
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), ['question 0', 'question 1', 'question 2', 'question 3'])
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /question 0|question 3/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a slow question email does not stall the site', async () => {
+  let release
+  const hung = new Promise((resolve) => {
+    release = resolve
+  })
+  const ctx = await start({
+    mail: () => hung,
+  })
+  try {
+    const started = Date.now()
+    const posted = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'Saved while mail waits.' }),
+    })
+    const elapsed = Date.now() - started
+    assert.equal(posted.status, 200)
+    assert.ok(elapsed < 400, String(elapsed))
+    const homeStarted = Date.now()
+    const home = await fetch(`${ctx.base}/`)
+    assert.equal(home.status, 200)
+    assert.ok(Date.now() - homeStarted < 400)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions[0].text, 'Saved while mail waits.')
+    assert.doesNotMatch(await home.text(), /Saved while mail waits/)
+  } finally {
+    release({ sent: false })
+    await stop(ctx)
+  }
+})
+
 test('a new cookie cannot add another question or feature', async () => {
   const ctx = await start({ listMax: 10, visitorMax: 1, maxHits: 20 })
   async function post(path, text, id) {
@@ -704,9 +815,12 @@ test('one address can send only a few posts in ten minutes', async () => {
     const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
     assert.match(source, /const DEFAULT_HITS = 5/)
     assert.match(source, /const DEFAULT_WINDOW_MS = 10 \* 60 \* 1000/)
+    assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
+    assert.match(source, /x-vercel-forwarded-for/)
+    assert.match(source, /x-forwarded-for/)
     assert.doesNotMatch(source, /Set-Cookie/)
     assert.doesNotMatch(source, /headers\.cookie/)
-    assert.doesNotMatch(source, /x-forwarded-for/i)
+    assert.doesNotMatch(source, /createHash|sha256/)
   } finally {
     await stop(ctx)
   }
@@ -734,7 +848,7 @@ test('screenshots stay on the page and contain only the picture', () => {
 
 test('the visitor cap map stays within its cap', () => {
   const visitors = new Map()
-  const opts = { visitorMax: 1, visitorCap: 2, now: 1 }
+  const opts = { visitorMax: 1, visitorCap: 2, windowMs: 1000, now: 1 }
   assert.equal(takeVisitorSlot(visitors, 'a', 'questions', opts), true)
   assert.equal(takeVisitorSlot(visitors, 'a', 'questions', { ...opts, now: 2 }), false)
   assert.equal(takeVisitorSlot(visitors, 'b', 'reviews', { ...opts, now: 3 }), true)
@@ -742,6 +856,24 @@ test('the visitor cap map stays within its cap', () => {
   assert.equal(visitors.size, 2)
   assert.equal(visitors.has('a'), false)
   assert.equal(visitors.has('c'), true)
+})
+
+test('a visitor quota opens again after the window', () => {
+  const visitors = new Map()
+  const opts = { visitorMax: 1, visitorCap: 5, windowMs: 1000, now: 0 }
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', opts), true)
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 999 }), false)
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 1000 }), true)
+  assert.equal(visitors.get('203.0.113.10').questions, 1)
+})
+
+test('question mail stays inside a short window', () => {
+  const sends = { start: 0, count: 0 }
+  assert.equal(takeMailSend(sends, 0, 2, 1000), true)
+  assert.equal(takeMailSend(sends, 10, 2, 1000), true)
+  assert.equal(takeMailSend(sends, 20, 2, 1000), false)
+  assert.equal(takeMailSend(sends, 1000, 2, 1000), true)
+  assert.equal(sends.count, 1)
 })
 
 test('the rate limit map stays within its cap', () => {
