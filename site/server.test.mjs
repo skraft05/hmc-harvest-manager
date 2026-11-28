@@ -64,6 +64,7 @@ test('home page states the product, seller, prices, and demo', async () => {
     assert.match(html, /\$1,000 a year/)
     assert.match(html, /30-day demo/)
     assert.match(html, /Stratton Kraft, Fort Morgan, Colorado/)
+    assert.match(html, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/)
     assert.match(html, /simple-harvest-icon\.jpg/)
     assert.match(html, /No reviews yet/)
     for (const shot of [
@@ -882,5 +883,8 @@ test('pages do not invent an email address or phone number', () => {
     assert.doesNotMatch(text, /\b(?:e-?mail|phone)\b/i, name)
     assert.doesNotMatch(text, /mailto:/i, name)
     assert.doesNotMatch(text, /tel:/i, name)
+    if (name.endsWith('.html')) {
+      assert.match(text, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/, name)
+    }
   }
 })
