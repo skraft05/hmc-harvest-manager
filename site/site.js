@@ -46,6 +46,7 @@ async function visit(path, push) {
   const desc = document.querySelector('meta[name="description"]')
   if (nextDesc && desc) desc.setAttribute('content', nextDesc.getAttribute('content') || '')
   document.body.replaceWith(document.adoptNode(parsed.body))
+  settlePlayers(document)
   const shown = `${page}${target.hash}`
   if (push) history.pushState({ path: page }, '', shown)
   const anchor = target.hash ? document.getElementById(decodeURIComponent(target.hash.slice(1))) : null
@@ -64,9 +65,16 @@ function tellHost() {
 }
 
 document.addEventListener('click', (event) => {
+  const origin = event.target instanceof Element ? event.target : event.target?.parentElement
+  if (!origin) return
+  const play = origin.closest('[data-play]')
+  if (play) {
+    startDemo(play)
+    return
+  }
   if (event.defaultPrevented || event.button !== 0) return
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-  const link = event.target.closest('a[href]')
+  const link = origin.closest('a[href]')
   if (!link) return
   if (link.target && link.target !== '_self') return
   if (link.hasAttribute('download')) return
@@ -83,6 +91,44 @@ window.addEventListener('popstate', () => {
 window.addEventListener('pageshow', () => {
   tellHost()
 })
+
+function settlePlayers(root) {
+  const scope = root && root.querySelectorAll ? root : document
+  scope.querySelectorAll('.demo-player video').forEach((video) => {
+    const player = video.closest('.demo-player')
+    if (!player || player.classList.contains('is-playing')) return
+    video.controls = false
+  })
+}
+
+function startDemo(play) {
+  const player = play.closest('.demo-player')
+  const video = player?.querySelector('video')
+  if (!(video instanceof HTMLVideoElement)) return
+  video.controls = true
+  const pending = video.play()
+  if (pending && typeof pending.catch === 'function') {
+    pending.catch(() => player.classList.add('is-playing'))
+  }
+}
+
+document.addEventListener('play', (event) => {
+  if (!(event.target instanceof HTMLVideoElement)) return
+  event.target.controls = true
+  event.target.closest('.demo-player')?.classList.add('is-playing')
+}, true)
+
+document.addEventListener('ended', (event) => {
+  if (!(event.target instanceof HTMLVideoElement)) return
+  const player = event.target.closest('.demo-player')
+  if (!player) return
+  player.classList.remove('is-playing')
+  event.target.pause()
+  event.target.currentTime = 0
+  event.target.controls = false
+}, true)
+
+settlePlayers(document)
 
 document.addEventListener('submit', async (event) => {
   const form = event.target

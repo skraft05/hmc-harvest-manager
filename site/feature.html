@@ -10,13 +10,15 @@
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
-  <div class="wrap">
-    <header class="mast">
+  <header class="mast">
+    <div class="mast-inner">
       <a class="brand" href="index.html">
         <img src="simple-harvest-icon.jpg" width="1024" height="1024" alt="">
-        <h1>Simple Harvest</h1>
+        <span class="brand-text">
+          <h1>Simple Harvest</h1>
+          <p class="seller">Simple Harvest, Fort Morgan, Colorado</p>
+        </span>
       </a>
-      <p class="seller">Simple Harvest, Fort Morgan, Colorado</p>
       <nav class="site-nav" aria-label="Pages">
         <a href="index.html">Home</a>
         <a href="question.html">Watch the demo</a>
@@ -25,11 +27,13 @@
         <a href="review.html">Write a review</a>
         <a href="https://www.facebook.com/profile.php?id=61597208992272">Facebook</a>
       </nav>
-    </header>
+    </div>
+  </header>
 
+  <div class="wrap">
     <main id="content">
       <div id="saved-note"><!--SAVED_NOTE--></div>
-      <section>
+      <section class="sheet">
         <h2>Request a feature</h2>
         <p>Want another feature or commodity? We can help make that happen. How can we make your harvest more simple? A request is saved for us to read. It is not shown on this site. No account is needed.</p>
         <form method="post" action="feature.html">
