@@ -4,14 +4,16 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import { spawnSync } from 'node:child_process'
 import { createServer } from './server.mjs'
+import { addSubmission, LIST_REVIEWS_SQL, INSERT_SQL } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
 function start(options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-site-'))
   const dataPath = path.join(dir, 'submissions.json')
-  const server = createServer({ dataPath, root: ROOT, ...options })
+  const server = createServer({ dataPath, root: ROOT, storage: 'file', ...options })
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address()
@@ -163,7 +165,13 @@ test('private files and paths outside the site are not served', async () => {
       '/data/submissions.json',
       '/server.mjs',
       '/server.test.mjs',
+      '/store.mjs',
       '/facebook.txt',
+      '/cursor-app.json',
+      '/package.json',
+      '/migrations/001_submissions.sql',
+      '/scripts/migrate.mjs',
+      '/node_modules/pg/package.json',
       '/../package.json',
       '/%2e%2e/package.json',
       '/styles.css/../../package.json',
@@ -237,6 +245,112 @@ test('facebook paste text names the page, about, and first post', () => {
   assert.match(text, /30-day demo/)
   assert.doesNotMatch(text, /@/)
   assert.doesNotMatch(text, /\b\d{3}[-.)]\d{3}\b/)
+})
+
+test('a post from another site is refused', async () => {
+  const ctx = await start()
+  try {
+    const res = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ text: 'Posted from another site' }),
+    })
+    assert.equal(res.status, 403)
+    assert.equal(fs.existsSync(ctx.dataPath), false)
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /Posted from another site/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the json file is the fallback and the database queries stay parameterized', async () => {
+  const previous = process.env.DATABASE_URL
+  delete process.env.DATABASE_URL
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-fallback-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const server = createServer({ dataPath, root: ROOT })
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    const res = await fetch(`http://127.0.0.1:${port}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ name: 'Ada', text: 'Saved in the file.' }),
+    })
+    assert.equal(res.status, 200)
+    const saved = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
+    assert.equal(saved.reviews[0].text, 'Saved in the file.')
+    assert.deepEqual(saved.questions, [])
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+    if (previous === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL = previous
+  }
+
+  assert.match(LIST_REVIEWS_SQL, /kind = \$1/)
+  assert.match(INSERT_SQL, /values \(\$1, \$2, \$3, \$4, \$5\)/)
+  assert.doesNotMatch(LIST_REVIEWS_SQL, /questions|features/)
+  const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
+  assert.doesNotMatch(source, /\$\{/)
+  assert.doesNotMatch(source, /postgres(ql)?:\/\//i)
+  const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'cursor-app.json'), 'utf8'))
+  assert.deepEqual(config, { database: 'postgres' })
+})
+
+test('a full list is not written and review reads do not ask for other kinds', async () => {
+  const queries = []
+  const client = {
+    async query(text, params) {
+      queries.push({ text, params })
+      if (text.startsWith('select count')) return { rows: [{ n: 500 }] }
+      return { rows: [] }
+    },
+  }
+  const result = await addSubmission(client, 'questions', {
+    id: 'abc',
+    name: 'Sam',
+    text: 'Private question',
+    at: '2026-11-28T00:00:00.000Z',
+  }, 500)
+  assert.deepEqual(result, { full: true })
+  assert.equal(queries.some((query) => query.text.startsWith('insert')), false)
+  const client2 = {
+    async query(text, params) {
+      queries.push({ text, params })
+      if (text.startsWith('select count')) return { rows: [{ n: 0 }] }
+      return { rows: [] }
+    },
+  }
+  const saved = await addSubmission(client2, 'reviews', {
+    id: 'def',
+    name: 'Ada',
+    text: "It's $1 & fine",
+    at: '2026-11-28T00:00:00.000Z',
+  }, 500)
+  assert.deepEqual(saved, { full: false })
+  const insert = queries.find((query) => query.text === INSERT_SQL)
+  assert.deepEqual(insert.params, ['def', 'reviews', 'Ada', "It's $1 & fine", '2026-11-28T00:00:00.000Z'])
+  assert.equal(queries.some((query) => String(query.text).includes('questions') && query.text.includes('select id')), false)
+})
+
+test('migrate does nothing when the database setting is absent', () => {
+  const env = { ...process.env }
+  delete env.DATABASE_URL
+  delete env.DATABASE_URL_UNPOOLED
+  const child = spawnSync(process.execPath, ['scripts/migrate.mjs'], {
+    cwd: ROOT,
+    env,
+    encoding: 'utf8',
+  })
+  assert.equal(child.status, 0)
+  assert.match(child.stdout, /migrate: nothing to do/)
+  assert.doesNotMatch(`${child.stdout}${child.stderr}`, /postgres(ql)?:\/\//i)
 })
 
 test('pages do not invent an email address or phone number', () => {
