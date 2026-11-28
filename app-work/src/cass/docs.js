@@ -384,7 +384,7 @@ export function commodityStatementBoard(opts) {
         ${line(total, 'Total', true)}
       </tbody>
     </table>
-    <p style="margin-top:8px;font-size:8pt">High Moisture Corn grower dollars are the net payout after the moisture schedule, corn assessment, pad dock, and pull-out. Its PGCIL is packing, grinding, covering, inoculant, labour, and electricity. Its shrink and interest are the same figures as Dairy Analytics. Silage shrink and interest use the feed shrink and the annual rate from the first load through this statement. Days, growers, and trucks on the total are counted once.</p>
+    <p style="margin-top:8px;font-size:8pt">High Moisture Corn grower dollars are the net payout after the moisture schedule, corn assessment, pad dock, and pull-out. The assessment is sent to the Colorado Corn Promotion Council. It is not the buyer's cost, and the grower does not keep it. Pull-out, feed, and pad docks are paid by the grower. The buyer's all-in cost is that net payout plus PGCIL. Its PGCIL is packing, grinding, covering, inoculant, labour, and electricity. Its shrink and interest are the same figures as Dairy Analytics. Silage shrink and interest use the feed shrink and the annual rate from the first load through this statement. Days, growers, and trucks on the total are counted once.</p>
     ${company.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
   </div>`
 }

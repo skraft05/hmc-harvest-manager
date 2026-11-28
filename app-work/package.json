@@ -2,7 +2,7 @@
   "name": "hmc-harvest-manager",
   "private": true,
   "version": "1.20.74",
-  "description": "Kraft Family Dairies Simple Harvest",
+  "description": "Simple Harvest for High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage",
   "author": "Stratton Roy Kraft",
   "type": "module",
   "main": "electron/main.cjs",

@@ -48,7 +48,7 @@ const KINDS = {
 const SAVED = {
   '/question.html': 'Saved. Your question is not shown on this site.',
   '/feature.html': 'Saved. Your request is not shown on this site.',
-  '/review.html': 'Saved. Your review is saved for him to read.',
+  '/review.html': 'Saved. Your review is saved for us to read.',
 }
 const ERRORS = {
   empty: 'Write a message before sending.',

@@ -52,10 +52,15 @@ function once(label, text, from, to, file) {
     changes.push(`already applied: ${label}`)
     return text
   }
-  const count = text.split(from).length - 1
-  if (count !== 1) throw new Error(`${label}: expected exactly one match in ${file}, found ${count}`)
-  changes.push(`patched: ${label}`)
-  return text.replace(from, () => to)
+  const sources = (Array.isArray(from) ? from : [from]).filter((source) => source && source !== to)
+  for (const source of sources) {
+    const count = text.split(source).length - 1
+    if (count === 1) {
+      changes.push(`patched: ${label}`)
+      return text.replace(source, () => to)
+    }
+  }
+  throw new Error(`${label}: expected exactly one match in ${file}`)
 }
 const inChunk = (label, from, to) => {
   chunk = once(label, chunk, from, to, chunkName)
@@ -117,7 +122,20 @@ inMain('Dairy sheet: cost column label', 'Pile after shrink + int.,Cost + intere
 inMain('Dairy table: total cost + interest', 'q(d.netPayout+d.pgcilCost+d.interestCarry)', 'q(d.allInCost+d.interestCarry)')
 inMain('Dairy sheet: total cost + interest', 'v=o.netPayout+o.pgcilCost+o.interestCarry,', 'v=o.allInCost+o.interestCarry,')
 
+const SCREEN_INTRO = 'What the corn cost you before shrink, all loads: price × corrected bushels (35.71 bu/ton) + moisture premium + PGCIL. The corn assessment is taken from the grower\'s check and sent to the Colorado Corn Promotion Council. It is not your cost, and the grower does not keep it. Pull-out, feed, and pad docks are paid by the grower, not by you. Growers are paid the Net after fees, as before.'
+const PREV_SCREEN_INTRO = 'What the corn cost you before shrink, all loads. CCA and the pad dock / pull-out fees come off what growers are paid, but you still pay them out, so they stay in your cost. Growers are paid the Net after fees, as before.'
 const SCREEN_LINES = [
+  ['Corn: price × corrected bushels (35.71 bu/ton)', 'corn', false],
+  ['+ Moisture premium', 'premium', false],
+  ['= Gross: what the loads come to, before the assessment and docks come off', 'gross', true],
+  ['    of which paid to growers (Net after fees, unchanged)', 'net', false, true],
+  ['    of which CCA, withheld for the Colorado Corn Promotion Council (not your cost; the grower does not keep it)', 'cca', false, true],
+  ['    of which pad dock fees, paid by the grower, not by you', 'padDock', false, true],
+  ['    of which pull-out fees, paid by the grower, not by you', 'pullOut', false, true],
+  ['+ PGCIL', 'pgcil', false],
+  ['= All-in cost before shrink (Pile before shrink at 0% shrink)', 'total', true],
+]
+const PREV_SCREEN_LINES = [
   ['Corn: price × corrected bushels (35.71 bu/ton)', 'corn', false],
   ['+ Moisture premium', 'premium', false],
   ['= Gross: what the loads come to, before CCA and fees come off', 'gross', true],
@@ -128,19 +146,38 @@ const SCREEN_LINES = [
   ['+ PGCIL', 'pgcil', false],
   ['= All-in cost before shrink (Pile before shrink at 0% shrink)', 'total', true],
 ]
-const screenRows = SCREEN_LINES.map(([label, key, bold, muted]) => {
-  const name = bold ? `(0,X.jsx)(\`strong\`,{children:\`${label}\`})` : `\`${label}\``
-  const value = bold ? `(0,X.jsx)(\`strong\`,{children:q(L.${key})})` : `q(L.${key})`
-  const cls = muted ? ',className:`muted`' : ''
-  return `(0,X.jsxs)(\`tr\`,{children:[(0,X.jsx)(\`td\`,{style:{whiteSpace:\`pre\`},children:${name}}),(0,X.jsx)(\`td\`,{${cls.slice(1) ? cls.slice(1) + ',' : ''}style:{textAlign:\`right\`},children:${value}})]})`
-}).join(',')
+function screenRows(lines) {
+  return lines.map(([label, key, bold, muted]) => {
+    const name = bold ? `(0,X.jsx)(\`strong\`,{children:\`${label}\`})` : `\`${label}\``
+    const value = bold ? `(0,X.jsx)(\`strong\`,{children:q(L.${key})})` : `q(L.${key})`
+    const cls = muted ? ',className:`muted`' : ''
+    return `(0,X.jsxs)(\`tr\`,{children:[(0,X.jsx)(\`td\`,{style:{whiteSpace:\`pre\`},children:${name}}),(0,X.jsx)(\`td\`,{${cls.slice(1) ? cls.slice(1) + ',' : ''}style:{textAlign:\`right\`},children:${value}})]})`
+  }).join(',')
+}
+function screenBlock(intro, lines) {
+  return '(0,X.jsx)(`h2`,{className:`section-title`,children:`All-in cost build-up`}),(0,X.jsx)(`p`,{className:`muted`,children:`' + intro + '`}),(L=>(0,X.jsx)(`table`,{className:`data-table`,id:`allInBuildUp`,style:{maxWidth:640,marginBottom:16},children:(0,X.jsxs)(`tbody`,{children:[' + screenRows(lines) + ']})}))(__hrAllIn(d)),(0,X.jsx)(`h2`,{className:`section-title`,children:`How pile & interest are calculated`})'
+}
 inMain(
   'Dairy screen shows the all-in cost build-up line by line',
-  '(0,X.jsx)(`h2`,{className:`section-title`,children:`How pile & interest are calculated`})',
-  '(0,X.jsx)(`h2`,{className:`section-title`,children:`All-in cost build-up`}),(0,X.jsx)(`p`,{className:`muted`,children:`What the corn cost you before shrink, all loads. CCA and the pad dock / pull-out fees come off what growers are paid, but you still pay them out, so they stay in your cost. Growers are paid the Net after fees, as before.`}),(L=>(0,X.jsx)(`table`,{className:`data-table`,id:`allInBuildUp`,style:{maxWidth:640,marginBottom:16},children:(0,X.jsxs)(`tbody`,{children:[' + screenRows + ']})}))(__hrAllIn(d)),(0,X.jsx)(`h2`,{className:`section-title`,children:`How pile & interest are calculated`})',
+  [
+    screenBlock(PREV_SCREEN_INTRO, PREV_SCREEN_LINES),
+    '(0,X.jsx)(`h2`,{className:`section-title`,children:`How pile & interest are calculated`})',
+  ],
+  screenBlock(SCREEN_INTRO, SCREEN_LINES),
 )
 
 const SHEET_LINES = [
+  ['Corn: price × corrected bu (35.71 bu/ton)', 'corn'],
+  ['Moisture premium', 'premium'],
+  ['Gross, before the assessment and docks come off', 'gross'],
+  ['of which paid to growers (Net after fees)', 'net'],
+  ['of which CCA (withheld for the Colorado Corn Promotion Council; not your cost; the grower does not keep it)', 'cca'],
+  ['of which pad dock fees (paid by the grower, not by you)', 'padDock'],
+  ['of which pull-out fees (paid by the grower, not by you)', 'pullOut'],
+  ['PGCIL', 'pgcil'],
+  ['All-in cost before shrink', 'total'],
+]
+const PREV_SHEET_LINES = [
   ['Corn: price × corrected bu (35.71 bu/ton)', 'corn'],
   ['Moisture premium', 'premium'],
   ['Gross, before CCA and fees come off', 'gross'],
@@ -151,17 +188,23 @@ const SHEET_LINES = [
   ['PGCIL', 'pgcil'],
   ['All-in cost before shrink', 'total'],
 ]
-const sheetRows = SHEET_LINES.map(([label, key]) => `<div><span>${label}</span><strong>\${q(__hrAllIn(o).${key})}</strong></div>`).join('')
+const sheetRows = (lines) => lines.map(([label, key]) => `<div><span>${label}</span><strong>\${q(__hrAllIn(o).${key})}</strong></div>`).join('')
+const sheetHead = '<div><span>Net after fees (paid to growers)</span><strong>${q(o.netPayout)}</strong></div>'
 inMain(
   'Dairy sheet prints the all-in cost build-up line by line',
-  '<div><span>Net after fees</span><strong>${q(o.netPayout)}</strong></div>',
-  '<div><span>Net after fees (paid to growers)</span><strong>${q(o.netPayout)}</strong></div>' + sheetRows,
+  [
+    sheetHead + sheetRows(PREV_SHEET_LINES),
+    '<div><span>Net after fees</span><strong>${q(o.netPayout)}</strong></div>',
+  ],
+  sheetHead + sheetRows(SHEET_LINES),
 )
 
+const DAIRY_INTRO = 'Grower payouts still use pre-shrink corrected tons. Pile before shrink is the all-in cost before shrink: price × corrected bushels at 35.71 bu/ton + moisture premium + PGCIL, after the corn assessment and the pull-out, feed, and pad docks come off (see All-in cost build-up below). The assessment is taken from the grower\'s check and sent to the Colorado Corn Promotion Council. It is not your cost, and the grower does not keep it. Pull-out, feed, and pad docks are paid by the grower, not by you. With 0% shrink, pile before shrink equals the all-in cost. PGCIL interest starts on `,y,'
+const PREV_DAIRY_INTRO = 'Grower payouts still use pre-shrink corrected tons. Pile before shrink is the all-in cost before shrink: gross corn (price × corrected bushels at 35.71 bu/ton) + moisture premium + PGCIL $ (see All-in cost build-up below). That is what growers are paid (Net after fees) plus the CCA and the pad dock / pull-out fees that come off their pay, which you still pay out, plus PGCIL. With 0% shrink, pile before shrink equals the all-in cost. PGCIL interest starts on `,y,'
 inMain(
   'Dairy screen intro says what pile before shrink is',
-  'Grower payouts still use pre-shrink corrected tons. PGCIL interest starts on `,y,',
-  'Grower payouts still use pre-shrink corrected tons. Pile before shrink is the all-in cost before shrink: gross corn (price × corrected bushels at 35.71 bu/ton) + moisture premium + PGCIL $ (see All-in cost build-up below). That is what growers are paid (Net after fees) plus the CCA and the pad dock / pull-out fees that come off their pay, which you still pay out, plus PGCIL. With 0% shrink, pile before shrink equals the all-in cost. PGCIL interest starts on `,y,',
+  [PREV_DAIRY_INTRO, 'Grower payouts still use pre-shrink corrected tons. PGCIL interest starts on `,y,'],
+  DAIRY_INTRO,
 )
 inMain(
   'How pile is calculated: finish $/ton is the price-list basis',
@@ -170,8 +213,11 @@ inMain(
 )
 inMain(
   'How pile is calculated: pile before shrink',
-  '`Pile before shrink`}),` = finished corrected tons × finish $/ton (remaining inventory at purchase $/ton — lower $).`',
-  '`Pile before shrink`}),` = all-in cost before shrink = price × corrected bushels (35.71 bu/ton) + moisture premium + PGCIL $ on corrected tons = Net after fees + CCA + pad dock + pull-out fees + PGCIL (CCA and fees come off grower pay but are your cost). With 0% shrink it equals the all-in cost.`',
+  [
+    '`Pile before shrink`}),` = all-in cost before shrink = price × corrected bushels (35.71 bu/ton) + moisture premium + PGCIL $ on corrected tons = Net after fees + CCA + pad dock + pull-out fees + PGCIL (CCA and fees come off grower pay but are your cost). With 0% shrink it equals the all-in cost.`',
+    '`Pile before shrink`}),` = finished corrected tons × finish $/ton (remaining inventory at purchase $/ton — lower $).`',
+  ],
+  '`Pile before shrink`}),` = all-in cost before shrink = price × corrected bushels (35.71 bu/ton) + moisture premium + PGCIL, after the corn assessment and the pull-out, feed, and pad docks come off. The assessment goes to the Colorado Corn Promotion Council, not to you and not to the grower. Those docks are paid by the grower. With 0% shrink it equals the all-in cost.`',
 )
 inMain(
   'How pile is calculated: pile after shrink',

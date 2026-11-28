@@ -8,7 +8,7 @@ const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8')
 
 test('the visible name is Simple Harvest', () => {
   const html = read('dist', 'index.html')
-  assert.match(html, /<title>Simple Harvest — Kraft Family Dairies<\/title>/)
+  assert.match(html, /<title>Simple Harvest<\/title>/)
   const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
   const bundle = read('dist', 'assets', entry)
   assert.ok(bundle.includes('children:`Simple Harvest`'), 'sidebar brand')
@@ -16,6 +16,8 @@ test('the visible name is Simple Harvest', () => {
   const main = read('electron', 'main.cjs')
   assert.match(main, /title: APP_DISPLAY_NAME,/)
   assert.match(main, /const APP_DISPLAY_NAME = 'Simple Harvest'/)
+  assert.match(main, /app\.setName\(APP_DISPLAY_NAME\)/)
+  assert.match(main, /page-title-updated/)
 })
 
 test('renaming keeps the saved-data folder, storage keys and update feed', () => {

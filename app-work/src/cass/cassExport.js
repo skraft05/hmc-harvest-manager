@@ -217,7 +217,7 @@ export function buildCassExport(input = {}) {
     const contracts = (input.contracts || []).filter((contract) => contract && contract.commodity === commodity && contract.active !== false)
     for (const contract of contracts) {
       const grower = (input.growers || []).find((item) => item.id === contract.growerId) || { name: 'Grower' }
-      const body = forms.contractHtml(commodity, { grower, contract: { ...contract, commodity } })
+      const body = forms.contractHtml(commodity, { grower, contract: { ...contract, commodity }, company: input.company || {} })
       const name = contract.name || 'Contract'
       if (
         addFile(

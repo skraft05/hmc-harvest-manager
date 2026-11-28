@@ -46,6 +46,7 @@ const USER_DATA_DIR_NAME = 'hmc-harvest-manager'
 if (!app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('userData', path.join(app.getPath('appData'), USER_DATA_DIR_NAME))
 }
+app.setName(APP_DISPLAY_NAME)
 app.setAboutPanelOptions({
   applicationName: APP_DISPLAY_NAME,
   copyright: '© 2026 Stratton Kraft',
@@ -409,6 +410,10 @@ function createWindow() {
     webPreferences: security.secureWebPreferences({
       preload: path.join(__dirname, 'preload.cjs'),
     }),
+  })
+  mainWindow.on('page-title-updated', (event) => {
+    event.preventDefault()
+    mainWindow.setTitle(APP_DISPLAY_NAME)
   })
 
   // Packaged / built app always loads dist over file:// — never depend on Vite.
