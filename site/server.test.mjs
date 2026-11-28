@@ -733,7 +733,7 @@ test('a visitor cannot pick the address the cap keys on', async () => {
 test('the host forwarded address is the visitor when the host set it', async () => {
   const previous = process.env.VERCEL
   process.env.VERCEL = '1'
-  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
+  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20, sharedVisitorMax: 30, sharedMaxHits: 30 })
   async function post(text, extra) {
     return fetch(`${ctx.base}/question.html`, {
       method: 'POST',
@@ -785,7 +785,7 @@ test('the host forwarded address is the visitor when the host set it', async () 
 test('the ten minute post limit ignores an address the visitor supplied', async () => {
   const previous = process.env.VERCEL
   process.env.VERCEL = '1'
-  const ctx = await start({ visitorMax: 30, maxHits: 1, mailMax: 30 })
+  const ctx = await start({ visitorMax: 30, maxHits: 1, mailMax: 30, sharedVisitorMax: 30, sharedMaxHits: 30 })
   async function post(text, extra) {
     return fetch(`${ctx.base}/question.html`, {
       method: 'POST',
@@ -956,6 +956,8 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /x-vercel-forwarded-for/)
     assert.match(source, /process\.env\.VERCEL === '1'/)
     assert.match(source, /net\.isIP\(address\)/)
+    assert.match(source, /sharedMaxHits = options\.sharedMaxHits \?\? maxHits/)
+    assert.match(source, /sharedVisitorMax = options\.sharedVisitorMax \?\? visitorMax/)
     assert.doesNotMatch(source, /split\(','\)/)
     assert.doesNotMatch(source, /x-real-ip/)
     assert.doesNotMatch(source, /(?<![\w-])x-forwarded-for/)
@@ -1010,12 +1012,12 @@ test('a visitor quota stays closed after the post window', () => {
   assert.equal(takeVisitorSlot(visitors, '203.0.113.11', 'questions', { ...opts, now: 100000 }), true)
 })
 
-test('one visitor cannot wipe a list and a later visitor can still save', async () => {
+test('rotating source addresses cannot save more than two of a kind during the window', async () => {
   const previous = process.env.VERCEL
   process.env.VERCEL = '1'
-  const ctx = await start({ listMax: 4, visitorMax: 2, maxHits: 30, mailMax: 30 })
-  async function post(text, ip, extra) {
-    return fetch(`${ctx.base}/question.html`, {
+  const ctx = await start({ listMax: 10, maxHits: 30, mailMax: 30, windowMs: 1000 })
+  async function post(path, text, ip, extra) {
+    return fetch(`${ctx.base}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1027,29 +1029,101 @@ test('one visitor cannot wipe a list and a later visitor can still save', async 
     })
   }
   try {
-    assert.equal((await post('honest one', '203.0.113.1')).status, 200)
-    assert.equal((await post('honest two', '203.0.113.2')).status, 200)
-    assert.equal((await post('honest three', '203.0.113.3')).status, 200)
-    assert.equal((await post('honest four', '203.0.113.4')).status, 200)
-    assert.equal((await post('flood one', '198.51.100.9')).status, 200)
-    assert.equal((await post('flood two', '198.51.100.9')).status, 200)
-    const blocked = await post('flood three', '198.51.100.9', {
+    assert.equal((await post('/question.html', 'first', '203.0.113.1')).status, 200)
+    assert.equal((await post('/question.html', 'second', '203.0.113.1')).status, 200)
+    const third = await post('/question.html', 'third', '203.0.113.1', {
       'x-forwarded-for': '203.0.113.50',
       'x-real-ip': '203.0.113.51',
     })
+    assert.equal(third.status, 429)
+    assert.equal((await third.json()).error, 'You have sent enough of these for now.')
+    const rotated = await post('/question.html', 'rotated', '203.0.113.2')
+    assert.equal(rotated.status, 429)
+    assert.equal((await rotated.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('/feature.html', 'feature one', '198.51.100.8')).status, 200)
+    assert.equal((await post('/feature.html', 'feature two', '198.51.100.9')).status, 200)
+    const featureThree = await post('/feature.html', 'feature three', '198.51.100.10')
+    assert.equal(featureThree.status, 429)
+    assert.equal((await featureThree.json()).error, 'You have sent enough of these for now.')
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    const sameAfter = await post('/question.html', 'same after', '203.0.113.1')
+    assert.equal(sameAfter.status, 429)
+    assert.equal((await sameAfter.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('/question.html', 'later', '203.0.113.3')).status, 200)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['first', 'second', 'later'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['feature one', 'feature two'])
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.doesNotMatch(raw, /client-picked|203\.0\.113\.1/)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('dropping an old address does not open another save during the window', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const ctx = await start({ visitorCap: 1, maxHits: 20, mailMax: 20, windowMs: 60000 })
+  async function post(text, ip) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('kept one', '203.0.113.1')).status, 200)
+    assert.equal((await post('kept two', '203.0.113.2')).status, 200)
+    const blocked = await post('evicted slot', '203.0.113.3')
     assert.equal(blocked.status, 429)
     assert.equal((await blocked.json()).error, 'You have sent enough of these for now.')
-    const later = await post('later honest', '203.0.113.5')
-    assert.equal(later.status, 200)
     const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
-    assert.deepEqual(saved.questions.map((row) => row.text), [
-      'honest four',
-      'flood one',
-      'flood two',
-      'later honest',
-    ])
-    assert.equal('visitor' in saved.questions[0], false)
-    assert.doesNotMatch(JSON.stringify(saved), /198\.51\.100\.9|client-picked/)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['kept one', 'kept two'])
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('rotating source addresses cannot send more than five posts in ten minutes', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const ctx = await start({ visitorMax: 30, windowMs: 1000, mailMax: 30 })
+  async function post(text, ip) {
+    return fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      const res = await post(`note ${i}`, `203.0.113.${i + 1}`)
+      assert.equal(res.status, 200, String(i))
+    }
+    const extra = await post('one more', '198.51.100.20')
+    assert.equal(extra.status, 429)
+    assert.equal((await extra.json()).error, 'Please wait a little while before sending another one.')
+    const chained = await post('listed chain', '198.51.100.21, 203.0.113.40')
+    assert.equal(chained.status, 429)
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    assert.equal((await post('after the window', '203.0.113.9')).status, 200)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.reviews.length, 6)
+    assert.equal(saved.reviews[5].text, 'after the window')
+    assert.doesNotMatch(JSON.stringify(saved), /one more|listed chain/)
   } finally {
     if (previous === undefined) delete process.env.VERCEL
     else process.env.VERCEL = previous
