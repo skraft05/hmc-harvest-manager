@@ -14,16 +14,18 @@ function sameSitePath(href) {
   if (parts.length > 1) return null
   if (parts.length === 1 && !PAGE_NAME.test(parts[0])) return null
   if (url.pathname === window.location.pathname && url.search === window.location.search && url.hash) return null
-  return `${url.pathname}${url.search}`
+  return `${url.pathname}${url.search}${url.hash}`
 }
 
 let visitToken = 0
 
 async function visit(path, push) {
+  const target = new URL(path, window.location.origin)
+  const page = `${target.pathname}${target.search}`
   const token = ++visitToken
   let response
   try {
-    response = await fetch(path, { headers: { Accept: 'text/html' } })
+    response = await fetch(page, { headers: { Accept: 'text/html' } })
   } catch {
     window.location.assign(path)
     return
@@ -44,8 +46,11 @@ async function visit(path, push) {
   const desc = document.querySelector('meta[name="description"]')
   if (nextDesc && desc) desc.setAttribute('content', nextDesc.getAttribute('content') || '')
   document.body.replaceWith(document.adoptNode(parsed.body))
-  if (push) history.pushState({ path }, '', path)
-  window.scrollTo(0, 0)
+  const shown = `${page}${target.hash}`
+  if (push) history.pushState({ path: page }, '', shown)
+  const anchor = target.hash ? document.getElementById(decodeURIComponent(target.hash.slice(1))) : null
+  if (anchor) anchor.scrollIntoView()
+  else window.scrollTo(0, 0)
   tellHost()
 }
 
@@ -72,7 +77,7 @@ document.addEventListener('click', (event) => {
 })
 
 window.addEventListener('popstate', () => {
-  visit(`${window.location.pathname}${window.location.search}`, false)
+  visit(`${window.location.pathname}${window.location.search}${window.location.hash}`, false)
 })
 
 window.addEventListener('pageshow', () => {
