@@ -5,10 +5,10 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site does not show questions, feature requests, or reviews.
- * One visitor can save only two of each kind. That visitor is the address the host
- * put in x-vercel-forwarded-for. The host does that only when VERCEL is "1",
- * and it replaces a value the visitor sent. Otherwise the cap uses the socket.
- * A visitor cannot choose the address the cap keys on.
+ * One visitor can save only two of each kind, and one address can send only
+ * five posts in ten minutes. Both caps use one address. That address is
+ * x-vercel-forwarded-for only when VERCEL is "1" and the header is one real
+ * address. Otherwise it is the socket. A visitor cannot supply it.
  * That count does not start over when the ten-minute post limit ends, so one
  * visitor cannot replace the saved list. The list still drops its oldest note
  * so a later note can be saved.
@@ -405,33 +405,18 @@ export function rememberHit(hits, ip, now, options) {
 }
 
 function clientAddress(req) {
-  const forwarded = hostForwardedAddress(req.headers || {})
-  if (forwarded) return forwarded
-  const address = req.socket && req.socket.remoteAddress
-  return address || 'unknown'
-}
-
-function hostForwardedAddress(headers) {
-  // This process trusts the header only after the platform has replaced it.
-  // VERCEL=1 is that platform. A visitor can send the same header to any other
-  // server, and that value is not the address the cap keys on.
-  if (process.env.VERCEL !== '1') return ''
-  const value = headers['x-vercel-forwarded-for']
-  if (typeof value !== 'string') return ''
-  const first = value.split(',')[0].trim()
-  return ipAddress(first)
-}
-
-function ipAddress(value) {
-  let text = value.trim()
-  if (text.startsWith('"') && text.endsWith('"')) text = text.slice(1, -1).trim()
-  if (text.startsWith('[') && text.includes(']')) text = text.slice(1, text.indexOf(']'))
-  const zone = text.indexOf('%')
-  if (zone !== -1) text = text.slice(0, zone)
-  if (net.isIP(text)) return text
-  const colon = text.lastIndexOf(':')
-  if (colon > 0 && text.indexOf(':') === colon && net.isIP(text.slice(0, colon))) return text.slice(0, colon)
-  return ''
+  const socketAddress = (req.socket && req.socket.remoteAddress) || 'unknown'
+  // The post limit and the per-kind quota both use this value.
+  // A list, a quoted string, or an address with a port is something a visitor
+  // can write. The host sets one real address, and only while VERCEL is "1".
+  if (process.env.VERCEL === '1') {
+    const header = req.headers && req.headers['x-vercel-forwarded-for']
+    if (typeof header === 'string') {
+      const address = header.trim()
+      if (net.isIP(address)) return address
+    }
+  }
+  return socketAddress
 }
 
 export function takeVisitorSlot(visitors, id, kind, options) {

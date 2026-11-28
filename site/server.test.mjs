@@ -738,7 +738,7 @@ test('the host forwarded address is the visitor when the host set it', async () 
   }
   try {
     assert.equal((await post('from the host', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
-    const again = await post('same visitor', { 'x-vercel-forwarded-for': '203.0.113.10, 198.51.100.4' })
+    const again = await post('same visitor', { 'x-vercel-forwarded-for': '203.0.113.10' })
     assert.equal(again.status, 429)
     assert.equal((await again.json()).error, 'You have sent enough of these for now.')
     assert.equal((await post('other visitor', { 'x-vercel-forwarded-for': '203.0.113.11' })).status, 200)
@@ -748,22 +748,60 @@ test('the host forwarded address is the visitor when the host set it', async () 
       'x-vercel-forwarded-for': '203.0.113.10',
     })
     assert.equal(preferred.status, 429)
+    assert.equal((await post('not one address', { 'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.12' })).status, 200)
+    const otherChain = await post('another supplied chain', { 'x-vercel-forwarded-for': '203.0.113.50, 203.0.113.51' })
+    assert.equal(otherChain.status, 429)
+    const quoted = await post('quoted address', { 'x-vercel-forwarded-for': '"203.0.113.60"' })
+    assert.equal(quoted.status, 429)
+    const withPort = await post('address and port', { 'x-vercel-forwarded-for': '203.0.113.70:443' })
+    assert.equal(withPort.status, 429)
     const spoofed = await post('client supplied', {
       'x-forwarded-for': '198.51.100.20',
       'x-real-ip': '198.51.100.21',
     })
-    assert.equal(spoofed.status, 200)
-    const spoofedAgain = await post('another client supplied', {
-      'x-forwarded-for': '203.0.113.50',
-      'x-real-ip': '203.0.113.51',
-    })
-    assert.equal(spoofedAgain.status, 429)
+    assert.equal(spoofed.status, 429)
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
     assert.doesNotMatch(raw, /203\.0\.113\.10/)
     assert.doesNotMatch(raw, /203\.0\.113\.11/)
     const saved = JSON.parse(raw)
-    assert.deepEqual(saved.questions.map((row) => row.text), ['from the host', 'other visitor', 'client supplied'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['from the host', 'other visitor', 'not one address'])
     assert.equal('visitor' in saved.questions[0], false)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('the ten minute post limit ignores an address the visitor supplied', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const ctx = await start({ visitorMax: 30, maxHits: 1, mailMax: 30 })
+  async function post(text, extra) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...extra,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('host one', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
+    const again = await post('host one again', { 'x-vercel-forwarded-for': '203.0.113.10' })
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'Please wait a little while before sending another one.')
+    assert.equal((await post('host two', { 'x-vercel-forwarded-for': '2001:db8::2' })).status, 200)
+    assert.equal((await post('chain', { 'x-vercel-forwarded-for': '198.51.100.8, 203.0.113.10' })).status, 200)
+    const otherChain = await post('other chain', {
+      'x-forwarded-for': '203.0.113.40',
+      'x-real-ip': '203.0.113.41',
+      'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.99',
+    })
+    assert.equal(otherChain.status, 429)
+    assert.equal((await otherChain.json()).error, 'Please wait a little while before sending another one.')
   } finally {
     if (previous === undefined) delete process.env.VERCEL
     else process.env.VERCEL = previous
@@ -907,7 +945,9 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
     assert.match(source, /const VISITOR_MAX = 2/)
     assert.match(source, /x-vercel-forwarded-for/)
-    assert.match(source, /process\.env\.VERCEL !== '1'/)
+    assert.match(source, /process\.env\.VERCEL === '1'/)
+    assert.match(source, /net\.isIP\(address\)/)
+    assert.doesNotMatch(source, /split\(','\)/)
     assert.doesNotMatch(source, /x-real-ip/)
     assert.doesNotMatch(source, /(?<![\w-])x-forwarded-for/)
     assert.doesNotMatch(source, /Set-Cookie/)
