@@ -11,7 +11,8 @@
  * That visitor's kind count does not start over when the ten minutes end.
  * The visitor is x-vercel-forwarded-for only when VERCEL is "1" and the whole
  * value is one real address. Otherwise it is the socket. A visitor cannot supply it.
- * The list still drops its oldest note so a later note can be saved.
+ * A new note does not drop someone else's. A visitor can still save a later note
+ * in place of their own oldest one, and a new visitor can save while the list has room.
  * A saved question is mailed when mail settings are present.
  * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
  */
@@ -178,7 +179,8 @@ async function postSubmission(req, res, ctx, pathname) {
       name: name.value,
       text: text.value,
       at: new Date().toISOString(),
-    }, ctx.listMax)
+      visitor,
+    }, { listMax: ctx.listMax, visitorMax: ctx.visitorMax })
   } catch {
     releaseVisitorSlot(ctx.visitors, visitor, key)
     return fail(res, wantsJson, pathname, 500, 'save')

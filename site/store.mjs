@@ -1,8 +1,12 @@
 /**
  * Questions, feature requests, and reviews.
  * Uses Postgres when the host sets the database. Otherwise saves site/data/submissions.json.
+ * That file is the local fallback. It stays empty in the repo and out of the host upload.
+ * Postgres stores a tag so a later note can replace that visitor's own oldest row.
+ * The tag is not the address, and it is not written into the JSON file.
  * Never prints the connection string.
  */
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,8 +19,10 @@ const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 
 export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
-export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at) values ($1, $2, $3, $4, $5)'
-export const DELETE_OVERFLOW_SQL = 'delete from submissions using (select id from submissions where kind = $1 order by created_at desc, id desc offset $2) as old where submissions.id = old.id'
+export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at, visitor) values ($1, $2, $3, $4, $5, $6)'
+export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where kind = $1'
+export const COUNT_OWN_SQL = 'select count(*)::int as n from submissions where kind = $1 and visitor = $2'
+export const DELETE_OWN_SQL = 'delete from submissions where id in (select id from submissions where kind = $1 and visitor = $2 order by created_at asc, id asc limit $3)'
 
 let pool
 let schemaReady
@@ -27,14 +33,37 @@ export function openStore(options = {}) {
   return createFileStore(options.dataPath)
 }
 
+export function decideKeep(total, own, cap, personal) {
+  const count = whole(total)
+  const mine = whole(own)
+  if (count >= cap && mine === 0) return { full: true, drop: 0 }
+  if (mine >= personal) return { full: false, drop: mine - personal + 1 }
+  if (count >= cap) return { full: false, drop: 1 }
+  return { full: false, drop: 0 }
+}
+
+export function visitorTag(value) {
+  const text = typeof value === 'string' ? value : ''
+  return crypto.createHash('sha256').update('simple-harvest-note\0').update(text).digest('hex')
+}
+
 export async function addSubmission(client, kind, row, listMax) {
   if (!KINDS.has(kind)) throw new Error('bad kind')
   const cap = readCap(listMax)
+  const personal = readPersonal(listMax)
+  const tag = visitorTag(row && row.visitor)
   await client.query('begin')
   try {
     await client.query('select pg_advisory_xact_lock($1)', [LOCKS[kind]])
-    await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at])
-    await client.query(DELETE_OVERFLOW_SQL, [kind, cap])
+    const total = await countRows(client, COUNT_KIND_SQL, [kind])
+    const own = await countRows(client, COUNT_OWN_SQL, [kind, tag])
+    const decision = decideKeep(total, own, cap, personal)
+    if (decision.full) {
+      await client.query('rollback')
+      return { full: true }
+    }
+    if (decision.drop > 0) await client.query(DELETE_OWN_SQL, [kind, tag, decision.drop])
+    await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at, tag])
     await client.query('commit')
     return { full: false }
   } catch (error) {
@@ -44,11 +73,16 @@ export async function addSubmission(client, kind, row, listMax) {
 }
 
 function createFileStore(dataPath) {
+  let cache
   let tail = Promise.resolve()
   function lock(fn) {
     const run = tail.then(fn, fn)
     tail = run.then(() => {}, () => {})
     return run
+  }
+  function load() {
+    if (!cache) cache = readData(dataPath)
+    return cache
   }
   return {
     mode: 'file',
@@ -62,9 +96,24 @@ function createFileStore(dataPath) {
       return lock(async () => {
         if (!KINDS.has(kind)) throw new Error('bad kind')
         const cap = readCap(listMax)
-        const data = readData(dataPath)
-        data[kind].push(publicRow(row))
-        if (data[kind].length > cap) data[kind] = data[kind].slice(data[kind].length - cap)
+        const personal = readPersonal(listMax)
+        const tag = visitorTag(row && row.visitor)
+        const data = load()
+        const list = data[kind]
+        const mine = list.filter((item) => item.tag === tag)
+        const decision = decideKeep(list.length, mine.length, cap, personal)
+        if (decision.full) return { full: true }
+        if (decision.drop > 0) {
+          const dropIds = new Set(mine.slice(0, decision.drop).map((item) => item.id))
+          data[kind] = list.filter((item) => !dropIds.has(item.id))
+        }
+        data[kind].push({
+          id: row.id,
+          name: row.name,
+          text: row.text,
+          at: row.at,
+          tag,
+        })
         writeData(dataPath, data)
         return { full: false }
       })
@@ -121,9 +170,14 @@ function readData(dataPath) {
 }
 
 function writeData(dataPath, data) {
+  const stored = {
+    questions: data.questions.map(publicRow),
+    features: data.features.map(publicRow),
+    reviews: data.reviews.map(publicRow),
+  }
   fs.mkdirSync(path.dirname(dataPath), { recursive: true })
   const tmp = dataPath + '.' + String(process.pid) + '.tmp'
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n')
+  fs.writeFileSync(tmp, JSON.stringify(stored, null, 2) + '\n')
   fs.renameSync(tmp, dataPath)
 }
 
@@ -148,6 +202,23 @@ function publicRow(row) {
 function readCap(listMax) {
   const value = listMax && typeof listMax === 'object' ? listMax.listMax : listMax
   return normalizeCap(value)
+}
+
+function readPersonal(options) {
+  if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'visitorMax')) return 2
+  return normalizeCap(options.visitorMax)
+}
+
+async function countRows(client, sql, params) {
+  const result = await client.query(sql, params)
+  const value = result && result.rows && result.rows[0] ? result.rows[0].n : 0
+  return whole(value)
+}
+
+function whole(value) {
+  const n = Math.floor(Number(value))
+  if (!Number.isFinite(n) || n < 0) return 0
+  return n
 }
 
 function toReview(row) {
