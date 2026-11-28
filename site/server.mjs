@@ -2,7 +2,8 @@
  * Simple Harvest marketing site.
  *
  * From the repo root: node site/server.mjs
- * Questions, feature requests, and reviews are saved in site/data/submissions.json.
+ * Questions, feature requests, and reviews are saved in Postgres when the
+ * host provides a database, and in site/data/submissions.json otherwise.
  * The site shows reviews. It does not show questions or feature requests.
  */
 import http from 'node:http'
@@ -10,6 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { openStore } from './store.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp'])
@@ -48,6 +50,7 @@ const ERRORS = {
   full: 'The list is full right now.',
   save: 'Could not save that. Try again.',
   bad: 'Could not read that message.',
+  origin: 'Could not save that. Try again.',
 }
 const NAME_MAX = 80
 const TEXT_MAX = 2000
@@ -66,6 +69,7 @@ const SECURITY = {
 export function createServer(options = {}) {
   const root = options.root || ROOT
   const dataPath = options.dataPath || path.join(root, 'data', 'submissions.json')
+  const store = options.store || openStore({ storage: options.storage, dataPath })
   const hits = options.hits || new Map()
   const maxHits = options.maxHits ?? DEFAULT_HITS
   const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS
@@ -78,10 +82,9 @@ export function createServer(options = {}) {
   }
 
   return http.createServer((req, res) => {
-    withLock(() => handle(req, res, { root, dataPath, hits, maxHits, windowMs })).catch((error) => {
+    withLock(() => handle(req, res, { root, store, hits, maxHits, windowMs })).catch(() => {
       if (res.headersSent || res.writableEnded) return
-      const status = error.status || 500
-      sendText(res, status, ERRORS.save)
+      sendText(res, 500, ERRORS.save)
     })
   })
 }
@@ -90,7 +93,8 @@ async function handle(req, res, ctx) {
   const url = parseUrl(req.url)
   if (!url) return sendText(res, 400, ERRORS.bad)
   if (req.method === 'GET' && url.pathname === '/api/reviews') {
-    return sendJson(res, 200, { reviews: publicReviews(load(ctx.dataPath).reviews) })
+    const reviews = await ctx.store.listReviews(100)
+    return sendJson(res, 200, { reviews })
   }
   if (req.method === 'POST' && KINDS[url.pathname]) {
     return postSubmission(req, res, ctx, url.pathname)
@@ -103,6 +107,10 @@ async function postSubmission(req, res, ctx, pathname) {
   const wantsJson = wantsJsonResponse(req)
   if (limited(ctx, req.socket.remoteAddress || 'unknown')) {
     return fail(res, wantsJson, pathname, 429, 'rate')
+  }
+  if (foreignOrigin(req)) {
+    req.resume()
+    return fail(res, wantsJson, pathname, 403, 'origin')
   }
   let raw
   try {
@@ -128,29 +136,22 @@ async function postSubmission(req, res, ctx, pathname) {
   if (text.error === 'long') return fail(res, wantsJson, pathname, 400, 'text')
   if (!text.value) return fail(res, wantsJson, pathname, 400, 'empty')
 
-  let data
-  try {
-    data = load(ctx.dataPath)
-  } catch {
-    return fail(res, wantsJson, pathname, 500, 'save')
-  }
   const key = KINDS[pathname]
-  if (data[key].length >= LIST_MAX) return fail(res, wantsJson, pathname, 429, 'full')
-  data[key].push({
-    id: crypto.randomBytes(8).toString('hex'),
-    name: name.value,
-    text: text.value,
-    at: new Date().toISOString(),
-  })
   try {
-    save(ctx.dataPath, data)
+    const saved = await ctx.store.add(key, {
+      id: crypto.randomBytes(8).toString('hex'),
+      name: name.value,
+      text: text.value,
+      at: new Date().toISOString(),
+    }, LIST_MAX)
+    if (saved.full) return fail(res, wantsJson, pathname, 429, 'full')
   } catch {
     return fail(res, wantsJson, pathname, 500, 'save')
   }
   return ok(res, wantsJson, pathname)
 }
 
-function sendFile(req, res, ctx, url) {
+async function sendFile(req, res, ctx, url) {
   const file = staticPath(ctx.root, url.pathname)
   if (!file) return sendText(res, 404, 'Not found.')
   let body
@@ -161,15 +162,17 @@ function sendFile(req, res, ctx, url) {
   }
   const ext = path.extname(file).toLowerCase()
   if (ext === '.html') {
-    let data
-    try {
-      data = load(ctx.dataPath)
-    } catch {
-      data = emptyData()
+    const limit = REVIEW_LIMIT[url.pathname] || 0
+    let reviews = []
+    if (limit) {
+      try {
+        reviews = await ctx.store.listReviews(limit)
+      } catch {
+        reviews = []
+      }
     }
     const html = fill(body.toString('utf8'), {
-      reviews: data.reviews,
-      limit: REVIEW_LIMIT[url.pathname] || 0,
+      reviews,
       saved: url.searchParams.get('saved') === '1' ? SAVED[url.pathname] || '' : '',
       error: ERRORS[url.searchParams.get('error')] || '',
     })
@@ -178,8 +181,8 @@ function sendFile(req, res, ctx, url) {
   send(res, 200, TYPES[ext], body)
 }
 
-function fill(html, { reviews, limit, saved, error }) {
-  const cards = limit ? renderReviews(reviews, limit) : ''
+function fill(html, { reviews, saved, error }) {
+  const cards = reviews.length ? renderReviews(reviews) : ''
   let out = html.replace('<!--REVIEWS-->', () => cards)
   if (cards) out = out.replace('<p class="empty">No reviews yet.</p>', () => '')
   const note = saved
@@ -191,8 +194,8 @@ function fill(html, { reviews, limit, saved, error }) {
   return out
 }
 
-function renderReviews(reviews, limit) {
-  return reviews.slice(-limit).reverse().map((review) => {
+function renderReviews(reviews) {
+  return reviews.map((review) => {
     const date = formatDate(review.at)
     const by = review.name
       ? `${escapeHtml(review.name)}${date ? ` · ${escapeHtml(date)}` : ''}`
@@ -202,40 +205,16 @@ function renderReviews(reviews, limit) {
   }).join('')
 }
 
-function publicReviews(reviews) {
-  return reviews.slice(-100).reverse().map((review) => ({
-    id: review.id,
-    name: review.name,
-    text: review.text,
-    at: review.at,
-  }))
-}
-
-function emptyData() {
-  return { questions: [], features: [], reviews: [] }
-}
-
-function load(dataPath) {
-  if (!fs.existsSync(dataPath)) return emptyData()
-  const data = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
-  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('bad data')
-  return {
-    questions: asList(data.questions),
-    features: asList(data.features),
-    reviews: asList(data.reviews),
+function foreignOrigin(req) {
+  const origin = req.headers.origin
+  if (!origin) return false
+  let originHost
+  try {
+    originHost = new URL(origin).host
+  } catch {
+    return true
   }
-}
-
-function asList(value) {
-  if (!Array.isArray(value)) throw new Error('bad list')
-  return value
-}
-
-function save(dataPath, data) {
-  fs.mkdirSync(path.dirname(dataPath), { recursive: true })
-  const tmp = `${dataPath}.${process.pid}.tmp`
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`)
-  fs.renameSync(tmp, dataPath)
+  return originHost !== req.headers.host
 }
 
 function clean(value, max) {
@@ -310,6 +289,7 @@ function staticPath(root, pathname) {
   if (decoded.includes('\0')) return null
   const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '')
   if (!rel || rel.endsWith('/')) return null
+  if (rel === 'node_modules' || rel.startsWith('node_modules/')) return null
   const full = path.resolve(root, rel)
   const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
   if (full !== root && !full.startsWith(rootPrefix)) return null
@@ -399,9 +379,9 @@ function ranAsScript() {
 
 if (ranAsScript()) {
   const port = Number(process.env.PORT || 4173)
-  const host = process.env.HOST || '127.0.0.1'
+  const host = process.env.HOST || '0.0.0.0'
   const server = createServer()
   server.listen(port, host, () => {
-    console.log(`Simple Harvest site at http://${host}:${port}`)
+    console.log(`Simple Harvest site listening on port ${port}`)
   })
 }
