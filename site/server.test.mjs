@@ -5,8 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
 import { spawnSync } from 'node:child_process'
-import { createServer } from './server.mjs'
-import { addSubmission, LIST_REVIEWS_SQL, INSERT_SQL } from './store.mjs'
+import { createServer, rememberHit } from './server.mjs'
+import { addSubmission, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OVERFLOW_SQL } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -303,40 +303,124 @@ test('the json file is the fallback and the database queries stay parameterized'
   assert.deepEqual(config, { database: 'postgres' })
 })
 
-test('a full list is not written and review reads do not ask for other kinds', async () => {
+test('a full list keeps the newest row and review reads stay on reviews', async () => {
   const queries = []
   const client = {
     async query(text, params) {
       queries.push({ text, params })
-      if (text.startsWith('select count')) return { rows: [{ n: 500 }] }
       return { rows: [] }
     },
   }
-  const result = await addSubmission(client, 'questions', {
+  const saved = await addSubmission(client, 'questions', {
     id: 'abc',
     name: 'Sam',
     text: 'Private question',
     at: '2026-11-28T00:00:00.000Z',
-  }, 500)
-  assert.deepEqual(result, { full: true })
-  assert.equal(queries.some((query) => query.text.startsWith('insert')), false)
-  const client2 = {
-    async query(text, params) {
-      queries.push({ text, params })
-      if (text.startsWith('select count')) return { rows: [{ n: 0 }] }
-      return { rows: [] }
-    },
-  }
-  const saved = await addSubmission(client2, 'reviews', {
-    id: 'def',
-    name: 'Ada',
-    text: "It's $1 & fine",
-    at: '2026-11-28T00:00:00.000Z',
-  }, 500)
+  }, 2)
   assert.deepEqual(saved, { full: false })
   const insert = queries.find((query) => query.text === INSERT_SQL)
-  assert.deepEqual(insert.params, ['def', 'reviews', 'Ada', "It's $1 & fine", '2026-11-28T00:00:00.000Z'])
-  assert.equal(queries.some((query) => String(query.text).includes('questions') && query.text.includes('select id')), false)
+  assert.deepEqual(insert.params, ['abc', 'questions', 'Sam', 'Private question', '2026-11-28T00:00:00.000Z'])
+  const dropped = queries.find((query) => query.text === DELETE_OVERFLOW_SQL)
+  assert.deepEqual(dropped.params, ['questions', 2])
+  assert.equal(queries.some((query) => String(query.text).includes('Private question')), false)
+  assert.match(LIST_REVIEWS_SQL, /kind = \$1/)
+  assert.doesNotMatch(LIST_REVIEWS_SQL, /questions|features/)
+  assert.match(DELETE_OVERFLOW_SQL, /offset \$2/)
+})
+
+test('a stalled post does not block page or file reads', async () => {
+  const ctx = await start({ bodyTimeoutMs: 400, requestTimeoutMs: 5000 })
+  let postStatus = 'pending'
+  const post = new Promise((resolve) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: ctx.port,
+      path: '/review.html',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': 40,
+      },
+    }, (res) => {
+      postStatus = res.statusCode
+      res.resume()
+      res.on('end', () => resolve(res.statusCode))
+    })
+    req.on('error', () => resolve(postStatus))
+    req.flushHeaders()
+  })
+  try {
+    const started = Date.now()
+    const home = await fetch(`${ctx.base}/`)
+    const css = await fetch(`${ctx.base}/styles.css`)
+    const elapsed = Date.now() - started
+    assert.equal(home.status, 200)
+    assert.equal(css.status, 200)
+    assert.ok(elapsed < 300, String(elapsed))
+    assert.equal(await post, 408)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a full list drops the oldest and still accepts a new one', async () => {
+  const ctx = await start({ listMax: 2 })
+  async function post(path, text) {
+    const res = await fetch(`${ctx.base}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text }),
+    })
+    assert.equal(res.status, 200, text)
+  }
+  try {
+    await post('/question.html', 'oldest question')
+    await post('/question.html', 'middle question')
+    await post('/question.html', 'newest question')
+    await post('/feature.html', 'oldest feature')
+    await post('/feature.html', 'middle feature')
+    await post('/feature.html', 'newest feature')
+    await post('/review.html', 'oldest review')
+    await post('/review.html', 'middle review')
+    await post('/review.html', 'newest review')
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), ['middle question', 'newest question'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['middle feature', 'newest feature'])
+    assert.deepEqual(saved.reviews.map((row) => row.text), ['middle review', 'newest review'])
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
+    assert.deepEqual(api.reviews.map((row) => row.text), ['newest review', 'middle review'])
+    assert.match(home, /newest review/)
+    assert.match(home, /middle review/)
+    assert.doesNotMatch(home, /oldest review/)
+    assert.doesNotMatch(home, /oldest question|newest question|oldest feature|newest feature/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the rate limit map stays within its cap', () => {
+  const hits = new Map()
+  const opts = { windowMs: 1000, maxHits: 100, hitCap: 2 }
+  assert.equal(rememberHit(hits, 'a', 0, opts), false)
+  assert.equal(rememberHit(hits, 'b', 10, opts), false)
+  assert.equal(rememberHit(hits, 'c', 20, opts), false)
+  assert.equal(hits.size, 2)
+  assert.equal(hits.has('a'), false)
+  assert.equal(hits.has('c'), true)
+
+  const later = new Map()
+  rememberHit(later, 'old', 0, { windowMs: 50, maxHits: 100, hitCap: 10 })
+  rememberHit(later, 'new', 50, { windowMs: 50, maxHits: 100, hitCap: 10 })
+  assert.equal(later.has('old'), false)
+  assert.equal(later.has('new'), true)
+
+  const flood = new Map()
+  const floodOpts = { windowMs: 100000, maxHits: 100, hitCap: 5 }
+  for (let i = 0; i < 40; i += 1) rememberHit(flood, 'ip-' + String(i), i, floodOpts)
+  assert.equal(flood.size, 5)
+  assert.equal(flood.has('ip-39'), true)
+  assert.equal(flood.has('ip-0'), false)
 })
 
 test('migrate does nothing when the database setting is absent', () => {

@@ -47,10 +47,10 @@ const ERRORS = {
   text: 'Keep the message under 2000 characters.',
   large: 'That message is too large.',
   rate: 'Please wait a little while before sending another one.',
-  full: 'The list is full right now.',
   save: 'Could not save that. Try again.',
   bad: 'Could not read that message.',
   origin: 'Could not save that. Try again.',
+  timeout: 'That took too long. Try again.',
 }
 const NAME_MAX = 80
 const TEXT_MAX = 2000
@@ -58,6 +58,8 @@ const BODY_MAX = 8000
 const LIST_MAX = 500
 const DEFAULT_HITS = 20
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000
+const DEFAULT_HIT_CAP = 1000
+const DEFAULT_BODY_TIMEOUT_MS = 10000
 
 const SECURITY = {
   'X-Content-Type-Options': 'nosniff',
@@ -73,20 +75,21 @@ export function createServer(options = {}) {
   const hits = options.hits || new Map()
   const maxHits = options.maxHits ?? DEFAULT_HITS
   const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS
-  let tail = Promise.resolve()
+  const hitCap = options.hitCap ?? DEFAULT_HIT_CAP
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS
+  const bodyTimeoutMs = options.bodyTimeoutMs ?? requestTimeoutMs
+  const listMax = options.listMax ?? LIST_MAX
+  const ctx = { root, store, hits, maxHits, windowMs, hitCap, bodyTimeoutMs, listMax }
 
-  function withLock(fn) {
-    const run = tail.then(fn, fn)
-    tail = run.then(() => {}, () => {})
-    return run
-  }
-
-  return http.createServer((req, res) => {
-    withLock(() => handle(req, res, { root, store, hits, maxHits, windowMs })).catch(() => {
+  const server = http.createServer((req, res) => {
+    handle(req, res, ctx).catch(() => {
       if (res.headersSent || res.writableEnded) return
       sendText(res, 500, ERRORS.save)
     })
   })
+  server.requestTimeout = requestTimeoutMs
+  server.headersTimeout = requestTimeoutMs
+  return server
 }
 
 async function handle(req, res, ctx) {
@@ -114,10 +117,11 @@ async function postSubmission(req, res, ctx, pathname) {
   }
   let raw
   try {
-    raw = await readBody(req, BODY_MAX)
+    raw = await readBody(req, BODY_MAX, ctx.bodyTimeoutMs)
   } catch (error) {
     req.resume()
     if (error.status === 413) return fail(res, wantsJson, pathname, 413, 'large')
+    if (error.status === 408) return closeAfter(res, req, 408, ERRORS.timeout)
     return fail(res, wantsJson, pathname, 400, 'bad')
   }
   let fields
@@ -138,13 +142,12 @@ async function postSubmission(req, res, ctx, pathname) {
 
   const key = KINDS[pathname]
   try {
-    const saved = await ctx.store.add(key, {
+    await ctx.store.add(key, {
       id: crypto.randomBytes(8).toString('hex'),
       name: name.value,
       text: text.value,
       at: new Date().toISOString(),
-    }, LIST_MAX)
-    if (saved.full) return fail(res, wantsJson, pathname, 429, 'full')
+    }, ctx.listMax)
   } catch {
     return fail(res, wantsJson, pathname, 500, 'save')
   }
@@ -234,7 +237,7 @@ function parseFields(raw, contentType) {
   return Object.fromEntries(new URLSearchParams(raw))
 }
 
-function readBody(req, limit) {
+function readBody(req, limit, timeoutMs) {
   const declared = Number(req.headers['content-length'] || 0)
   if (Number.isFinite(declared) && declared > limit) {
     return Promise.reject(Object.assign(new Error('too large'), { status: 413 }))
@@ -242,41 +245,67 @@ function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
-    let failed = false
+    let settled = false
+    const finish = (error, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error) reject(error)
+      else resolve(value)
+    }
+    const timer = setTimeout(() => {
+      finish(Object.assign(new Error('timeout'), { status: 408 }))
+    }, timeoutMs)
     req.on('data', (chunk) => {
       size += chunk.length
       if (size > limit) {
-        if (!failed) {
-          failed = true
-          reject(Object.assign(new Error('too large'), { status: 413 }))
-        }
+        finish(Object.assign(new Error('too large'), { status: 413 }))
         return
       }
-      if (!failed) chunks.push(chunk)
+      if (!settled) chunks.push(chunk)
     })
     req.on('end', () => {
-      if (!failed) resolve(Buffer.concat(chunks).toString('utf8'))
+      finish(null, Buffer.concat(chunks).toString('utf8'))
     })
-    req.on('error', (error) => {
-      if (!failed) reject(error)
+    req.on('error', () => {
+      finish(Object.assign(new Error('bad'), { status: 400 }))
     })
   })
 }
 
-function limited(ctx, ip) {
-  const now = Date.now()
-  const row = ctx.hits.get(ip)
-  if (!row || now - row.start >= ctx.windowMs) {
-    ctx.hits.set(ip, { start: now, count: 1 })
-    if (ctx.hits.size > 1000) {
-      for (const [key, value] of ctx.hits) {
-        if (now - value.start >= ctx.windowMs) ctx.hits.delete(key)
+export function rememberHit(hits, ip, now, options) {
+  const windowMs = options.windowMs
+  const hitCap = options.hitCap
+  for (const [key, value] of hits) {
+    if (now - value.start >= windowMs) hits.delete(key)
+  }
+  let row = hits.get(ip)
+  if (!row) {
+    while (hits.size >= hitCap) {
+      let oldestKey = null
+      let oldestStart = Infinity
+      for (const [key, value] of hits) {
+        if (value.start < oldestStart) {
+          oldestStart = value.start
+          oldestKey = key
+        }
       }
+      if (oldestKey === null) break
+      hits.delete(oldestKey)
     }
+    hits.set(ip, { start: now, count: 1 })
     return false
   }
   row.count += 1
-  return row.count > ctx.maxHits
+  return row.count > options.maxHits
+}
+
+function limited(ctx, ip) {
+  return rememberHit(ctx.hits, ip, Date.now(), {
+    windowMs: ctx.windowMs,
+    maxHits: ctx.maxHits,
+    hitCap: ctx.hitCap,
+  })
 }
 
 function staticPath(root, pathname) {
@@ -359,6 +388,13 @@ function sendJson(res, status, body) {
 
 function sendText(res, status, body) {
   send(res, status, 'text/plain; charset=utf-8', body)
+}
+
+function closeAfter(res, req, status, body) {
+  res.writeHead(status, { ...SECURITY, 'Content-Type': 'text/plain; charset=utf-8' })
+  res.end(body, () => {
+    req.destroy()
+  })
 }
 
 function redirect(res, location) {

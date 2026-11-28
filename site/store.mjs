@@ -14,8 +14,8 @@ const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 
 export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
-export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where kind = $1'
 export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at) values ($1, $2, $3, $4, $5)'
+export const DELETE_OVERFLOW_SQL = 'delete from submissions using (select id from submissions where kind = $1 order by created_at desc, id desc offset $2) as old where submissions.id = old.id'
 
 let pool
 let schemaReady
@@ -28,15 +28,12 @@ export function openStore(options = {}) {
 
 export async function addSubmission(client, kind, row, listMax) {
   if (!KINDS.has(kind)) throw new Error('bad kind')
+  const cap = normalizeCap(listMax)
   await client.query('begin')
   try {
     await client.query('select pg_advisory_xact_lock($1)', [LOCKS[kind]])
-    const count = await client.query(COUNT_KIND_SQL, [kind])
-    if (Number(count.rows[0].n) >= listMax) {
-      await client.query('rollback')
-      return { full: true }
-    }
     await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at])
+    await client.query(DELETE_OVERFLOW_SQL, [kind, cap])
     await client.query('commit')
     return { full: false }
   } catch (error) {
@@ -46,19 +43,30 @@ export async function addSubmission(client, kind, row, listMax) {
 }
 
 function createFileStore(dataPath) {
+  let tail = Promise.resolve()
+  function lock(fn) {
+    const run = tail.then(fn, fn)
+    tail = run.then(() => {}, () => {})
+    return run
+  }
   return {
     mode: 'file',
-    async listReviews(limit) {
-      const data = readData(dataPath)
-      return data.reviews.slice(-clampLimit(limit)).reverse().map(publicRow)
+    listReviews(limit) {
+      return lock(async () => {
+        const data = readData(dataPath)
+        return data.reviews.slice(-clampLimit(limit)).reverse().map(publicRow)
+      })
     },
-    async add(kind, row, listMax) {
-      if (!KINDS.has(kind)) throw new Error('bad kind')
-      const data = readData(dataPath)
-      if (data[kind].length >= listMax) return { full: true }
-      data[kind].push(publicRow(row))
-      writeData(dataPath, data)
-      return { full: false }
+    add(kind, row, listMax) {
+      return lock(async () => {
+        if (!KINDS.has(kind)) throw new Error('bad kind')
+        const data = readData(dataPath)
+        data[kind].push(publicRow(row))
+        const cap = normalizeCap(listMax)
+        if (data[kind].length > cap) data[kind] = data[kind].slice(data[kind].length - cap)
+        writeData(dataPath, data)
+        return { full: false }
+      })
     },
   }
 }
@@ -150,6 +158,12 @@ function asIso(value) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
   return date.toISOString()
+}
+
+function normalizeCap(listMax) {
+  const cap = Math.floor(Number(listMax))
+  if (!Number.isFinite(cap) || cap < 1) return 1
+  return cap
 }
 
 function clampLimit(limit) {
