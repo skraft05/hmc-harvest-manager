@@ -5,7 +5,6 @@
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import pg from 'pg'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const migrationsDir = path.join(root, 'migrations')
@@ -26,6 +25,14 @@ const files = (await readdir(migrationsDir).catch(() => []))
 if (url === '' || files.length === 0) {
   console.log('migrate: nothing to do')
   process.exit(0)
+}
+
+let pg
+try {
+  const loaded = await import('pg')
+  pg = loaded.default && loaded.default.Client ? loaded.default : loaded
+} catch (error) {
+  fail(error)
 }
 
 const client = new pg.Client({

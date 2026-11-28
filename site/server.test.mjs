@@ -1316,8 +1316,7 @@ function uploadSkipped(ignoreText, rel) {
 }
 
 test('the build writes a public directory and leaves private files out of it', () => {
-  const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
-  for (const name of [
+  const privateNames = [
     'data/submissions.json',
     'server.mjs',
     'server.test.mjs',
@@ -1327,17 +1326,29 @@ test('the build writes a public directory and leaves private files out of it', (
     'package.json',
     'package-lock.json',
     'facebook.txt',
-  ]) {
+  ]
+  const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
+  const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8')
+  const rootIgnore = fs.readFileSync(path.join(ROOT, '..', '.gitignore'), 'utf8')
+  for (const name of privateNames) {
     assert.match(ignore, new RegExp(`^${name}$`, 'm'), name)
     assert.equal(uploadSkipped(ignore, name), true, name)
+    assert.equal(uploadSkipped(gitignore, name), true, `gitignore ${name}`)
+    assert.equal(uploadSkipped(rootIgnore, `site/${name}`), true, `site/${name}`)
   }
   assert.equal(uploadSkipped(ignore, 'migrations/001_submissions.sql'), true)
+  assert.equal(uploadSkipped(gitignore, 'migrations/001_submissions.sql'), true)
+  assert.equal(uploadSkipped(rootIgnore, 'site/migrations/001_submissions.sql'), true)
   for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'styles.css', 'site.js', 'question.html']) {
     assert.equal(uploadSkipped(ignore, name), false, name)
+    assert.equal(uploadSkipped(gitignore, name), false, `gitignore ${name}`)
+    assert.equal(uploadSkipped(rootIgnore, `site/${name}`), false, `site/${name}`)
     assert.equal(fs.existsSync(path.join(ROOT, name)), true, name)
   }
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
   assert.equal(vercel.outputDirectory, 'public')
+  assert.match(vercel.buildCommand, /scripts\/migrate\.mjs/)
+  assert.match(vercel.buildCommand, /scripts\/build-public\.mjs/)
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   assert.match(pkg.scripts.build, /scripts\/migrate\.mjs/)
   assert.match(pkg.scripts.build, /scripts\/build-public\.mjs/)
@@ -1368,6 +1379,27 @@ test('the build writes a public directory and leaves private files out of it', (
   const address = Buffer.from('simpleharvestmanager@gmail.com')
   for (const file of served) {
     assert.equal(fs.readFileSync(file).includes(address), false, file)
+  }
+  const packed = []
+  const walkPacked = (dir, relBase) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'public') continue
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name
+      if (uploadSkipped(gitignore, rel) || uploadSkipped(rootIgnore, `site/${rel}`)) continue
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walkPacked(full, rel)
+      else packed.push(rel)
+    }
+  }
+  walkPacked(ROOT, '')
+  for (const name of ['server.mjs', 'store.mjs', 'mail.mjs', 'server.test.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'data/submissions.json', 'migrations/001_submissions.sql']) {
+    assert.equal(packed.includes(name), false, name)
+  }
+  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'vercel.json']) {
+    assert.equal(packed.includes(name), true, name)
+  }
+  for (const rel of packed) {
+    assert.equal(fs.readFileSync(path.join(ROOT, rel)).includes(address), false, rel)
   }
   const saved = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'submissions.json'), 'utf8'))
   assert.deepEqual(saved, { questions: [], features: [], reviews: [] })
