@@ -12,11 +12,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)))
 const SCHEMA_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '001_submissions.sql'), 'utf8')
 const VISITOR_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '002_visitor.sql'), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
-const PRIVATE = new Set(['questions', 'features'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 
 export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
-export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where kind = $1'
 export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at) values ($1, $2, $3, $4, $5)'
 export const DELETE_OVERFLOW_SQL = 'delete from submissions using (select id from submissions where kind = $1 order by created_at desc, id desc offset $2) as old where submissions.id = old.id'
 
@@ -35,15 +33,8 @@ export async function addSubmission(client, kind, row, listMax) {
   await client.query('begin')
   try {
     await client.query('select pg_advisory_xact_lock($1)', [LOCKS[kind]])
-    if (PRIVATE.has(kind)) {
-      const totals = await client.query(COUNT_KIND_SQL, [kind])
-      if (countOf(totals) >= cap) {
-        await client.query('rollback')
-        return { full: true }
-      }
-    }
     await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at])
-    if (!PRIVATE.has(kind)) await client.query(DELETE_OVERFLOW_SQL, [kind, cap])
+    await client.query(DELETE_OVERFLOW_SQL, [kind, cap])
     await client.query('commit')
     return { full: false }
   } catch (error) {
@@ -72,11 +63,8 @@ function createFileStore(dataPath) {
         if (!KINDS.has(kind)) throw new Error('bad kind')
         const cap = readCap(listMax)
         const data = readData(dataPath)
-        if (PRIVATE.has(kind) && data[kind].length >= cap) return { full: true }
         data[kind].push(publicRow(row))
-        if (!PRIVATE.has(kind) && data[kind].length > cap) {
-          data[kind] = data[kind].slice(data[kind].length - cap)
-        }
+        if (data[kind].length > cap) data[kind] = data[kind].slice(data[kind].length - cap)
         writeData(dataPath, data)
         return { full: false }
       })
@@ -155,12 +143,6 @@ function publicRow(row) {
     text: row.text,
     at: row.at,
   }
-}
-
-function countOf(result) {
-  const value = Number(result.rows[0]?.n || 0)
-  if (!Number.isFinite(value) || value < 0) return 0
-  return value
 }
 
 function readCap(listMax) {
