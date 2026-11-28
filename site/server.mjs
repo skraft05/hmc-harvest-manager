@@ -4,8 +4,9 @@
  * From the repo root: node site/server.mjs
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
- * The site shows reviews. It does not show questions or feature requests.
- * One visitor can save only a few of each. That id stays in the browser.
+ * The site does not show questions, feature requests, or reviews.
+ * One address can save only a few of each. A cookie does not raise that cap.
+ * The same address can send only a few posts in ten minutes.
  * A question or feature list drops the oldest note so a later one can still be saved.
  * A saved question is mailed when mail settings are present.
  */
@@ -35,15 +36,10 @@ const KINDS = {
   '/feature.html': 'features',
   '/review.html': 'reviews',
 }
-const REVIEW_LIMIT = {
-  '/': 3,
-  '/index.html': 3,
-  '/review.html': 100,
-}
 const SAVED = {
   '/question.html': 'Saved. Your question is not shown on this site.',
   '/feature.html': 'Saved. Your request is not shown on this site.',
-  '/review.html': 'Saved. Your review is on this page.',
+  '/review.html': 'Saved. Your review is saved for him to read.',
 }
 const ERRORS = {
   empty: 'Write a message before sending.',
@@ -64,7 +60,7 @@ const BODY_MAX = 8000
 const LIST_MAX = 500
 const VISITOR_MAX = 5
 const DEFAULT_VISITOR_CAP = 1000
-const DEFAULT_HITS = 20
+const DEFAULT_HITS = 5
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000
 const DEFAULT_HIT_CAP = 1000
 const DEFAULT_BODY_TIMEOUT_MS = 10000
@@ -107,21 +103,20 @@ export function createServer(options = {}) {
 async function handle(req, res, ctx) {
   const url = parseUrl(req.url)
   if (!url) return sendText(res, 400, ERRORS.bad)
-  const visitor = attachVisitor(req, res)
   if (req.method === 'GET' && url.pathname === '/api/reviews') {
-    const reviews = await ctx.store.listReviews(100)
-    return sendJson(res, 200, { reviews })
+    return sendJson(res, 200, { reviews: [] })
   }
   if (req.method === 'POST' && KINDS[url.pathname]) {
-    return postSubmission(req, res, ctx, url.pathname, visitor)
+    return postSubmission(req, res, ctx, url.pathname)
   }
   if (req.method === 'GET') return sendFile(req, res, ctx, url)
   sendText(res, 405, 'Method not allowed.')
 }
 
-async function postSubmission(req, res, ctx, pathname, visitor) {
+async function postSubmission(req, res, ctx, pathname) {
   const wantsJson = wantsJsonResponse(req)
-  if (limited(ctx, req.socket.remoteAddress || 'unknown')) {
+  const visitor = clientAddress(req)
+  if (limited(ctx, visitor)) {
     return fail(res, wantsJson, pathname, 429, 'rate')
   }
   if (foreignOrigin(req)) {
@@ -195,17 +190,8 @@ async function sendFile(req, res, ctx, url) {
   }
   const ext = path.extname(file).toLowerCase()
   if (ext === '.html') {
-    const limit = REVIEW_LIMIT[url.pathname] || 0
-    let reviews = []
-    if (limit) {
-      try {
-        reviews = await ctx.store.listReviews(limit)
-      } catch {
-        reviews = []
-      }
-    }
     const html = fill(body.toString('utf8'), {
-      reviews,
+      reviews: [],
       saved: url.searchParams.get('saved') === '1' ? SAVED[url.pathname] || '' : '',
       error: ERRORS[url.searchParams.get('error')] || '',
     })
@@ -330,25 +316,9 @@ export function rememberHit(hits, ip, now, options) {
   return row.count > options.maxHits
 }
 
-function readVisitor(req) {
-  const header = req.headers.cookie || ''
-  for (const part of header.split(';')) {
-    const trimmed = part.trim()
-    const split = trimmed.indexOf('=')
-    if (split === -1) continue
-    if (trimmed.slice(0, split) !== 'sh') continue
-    const value = trimmed.slice(split + 1)
-    if (/^[a-f0-9]{32}$/.test(value)) return value
-  }
-  return ''
-}
-
-function attachVisitor(req, res) {
-  const existing = readVisitor(req)
-  if (existing) return existing
-  const id = crypto.randomBytes(16).toString('hex')
-  res.setHeader('Set-Cookie', `sh=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`)
-  return id
+function clientAddress(req) {
+  const address = req.socket && req.socket.remoteAddress
+  return address || 'unknown'
 }
 
 export function takeVisitorSlot(visitors, id, kind, options) {
