@@ -88,6 +88,49 @@ test('home page states the product, seller, prices, and demo', async () => {
   }
 })
 
+test('the demo page plays a narrated walkthrough instead of a typed request', async () => {
+  const ctx = await start()
+  try {
+    const html = await (await fetch(`${ctx.base}/question.html`)).text()
+    assert.match(html, /Watch the demo/)
+    assert.match(html, /<video[^>]*controls/)
+    assert.match(html, /media\/simple-harvest-demo\.mp4/)
+    assert.match(html, /media\/simple-harvest-demo\.vtt/)
+    assert.doesNotMatch(html, /<form/)
+    assert.match(html, /\$4,000 once, or \$500 a month for 12 months/)
+    assert.match(html, /\$1,000 a year/)
+    assert.match(html, /30-day demo/)
+    assert.match(html, /Stratton Kraft, Fort Morgan, Colorado/)
+    assert.match(html, /Pounds typed in the tons box/)
+    assert.match(html, /blank basis until the load is priced/)
+    assert.match(html, /all-in cost of the pile/)
+    assert.match(html, /RFV forage on its own tab/)
+    assert.match(html, /without replacing a price you typed/)
+    assert.match(html, /office still running the rest of the day/)
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.match(home, /href="question.html">Watch the demo</)
+    assert.doesNotMatch(home, /Ask for the demo|Ask a question|Ask Stratton/)
+    const video = await fetch(`${ctx.base}/media/simple-harvest-demo.mp4`, {
+      headers: { Range: 'bytes=0-15' },
+    })
+    assert.equal(video.status, 206)
+    assert.match(video.headers.get('content-type'), /video\/mp4/)
+    assert.match(video.headers.get('accept-ranges'), /bytes/)
+    assert.match(video.headers.get('content-range'), /^bytes 0-15\//)
+    const bytes = Buffer.from(await video.arrayBuffer())
+    assert.equal(bytes.length, 16)
+    assert.equal(bytes.subarray(4, 8).toString(), 'ftyp')
+    const captions = await fetch(`${ctx.base}/media/simple-harvest-demo.vtt`)
+    assert.equal(captions.status, 200)
+    assert.match(captions.headers.get('content-type'), /text\/vtt/)
+    const vtt = await captions.text()
+    assert.match(vtt, /^WEBVTT/)
+    assert.match(vtt, /Simple Harvest/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
 test('icon is the jpeg shipped with the site', async () => {
   const ctx = await start()
   try {
@@ -1018,7 +1061,7 @@ test('the build writes a public directory and leaves private files out of it', (
     encoding: 'utf8',
   })
   assert.equal(built.status, 0, built.stderr)
-  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png']) {
+  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
     assert.equal(fs.existsSync(path.join(dest, name)), true, name)
   }
   for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs']) {

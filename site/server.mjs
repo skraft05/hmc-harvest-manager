@@ -21,7 +21,7 @@ import { openStore } from './store.mjs'
 import { sendQuestionMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
-const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp'])
+const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp', '.mp4', '.vtt'])
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -32,7 +32,10 @@ const TYPES = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.vtt': 'text/vtt; charset=utf-8',
 }
+const STREAMED = new Set(['.mp4'])
 const KINDS = {
   '/question.html': 'questions',
   '/feature.html': 'features',
@@ -71,7 +74,7 @@ const DEFAULT_BODY_TIMEOUT_MS = 10000
 const SECURITY = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'Cache-Control': 'no-store',
 }
 
@@ -195,13 +198,14 @@ async function postSubmission(req, res, ctx, pathname) {
 async function sendFile(req, res, ctx, url) {
   const file = staticPath(ctx.root, url.pathname)
   if (!file) return sendText(res, 404, 'Not found.')
+  const ext = path.extname(file).toLowerCase()
+  if (STREAMED.has(ext)) return sendStream(req, res, file, TYPES[ext])
   let body
   try {
     body = fs.readFileSync(file)
   } catch {
     return sendText(res, 404, 'Not found.')
   }
-  const ext = path.extname(file).toLowerCase()
   if (ext === '.html') {
     const html = fill(body.toString('utf8'), {
       reviews: [],
@@ -211,6 +215,73 @@ async function sendFile(req, res, ctx, url) {
     return send(res, 200, TYPES[ext], html)
   }
   send(res, 200, TYPES[ext], body)
+}
+
+function sendStream(req, res, file, type) {
+  let stat
+  try {
+    stat = fs.statSync(file)
+  } catch {
+    return sendText(res, 404, 'Not found.')
+  }
+  const size = stat.size
+  const base = {
+    ...SECURITY,
+    'Content-Type': type,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'public, max-age=86400',
+  }
+  const range = req.headers.range
+  if (!range) {
+    res.writeHead(200, { ...base, 'Content-Length': size })
+    pipeFile(res, file)
+    return
+  }
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range)
+  if (!match || (match[1] === '' && match[2] === '')) {
+    res.writeHead(416, { ...base, 'Content-Range': `bytes */${size}` })
+    res.end()
+    return
+  }
+  let start
+  let end
+  if (match[1] === '') {
+    const suffix = Number(match[2])
+    if (!Number.isInteger(suffix) || suffix <= 0) {
+      res.writeHead(416, { ...base, 'Content-Range': `bytes */${size}` })
+      res.end()
+      return
+    }
+    start = Math.max(size - suffix, 0)
+    end = size - 1
+  } else {
+    start = Number(match[1])
+    end = match[2] === '' ? size - 1 : Number(match[2])
+  }
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || start >= size) {
+    res.writeHead(416, { ...base, 'Content-Range': `bytes */${size}` })
+    res.end()
+    return
+  }
+  end = Math.min(end, size - 1)
+  res.writeHead(206, {
+    ...base,
+    'Content-Range': `bytes ${start}-${end}/${size}`,
+    'Content-Length': end - start + 1,
+  })
+  pipeFile(res, file, start, end)
+}
+
+function pipeFile(res, file, start, end) {
+  const stream = fs.createReadStream(file, start === undefined ? {} : { start, end })
+  const fail = () => {
+    stream.destroy()
+    if (!res.headersSent) sendText(res, 404, 'Not found.')
+    else res.destroy()
+  }
+  stream.on('error', fail)
+  res.on('close', () => stream.destroy())
+  stream.pipe(res)
 }
 
 function fill(html, { reviews, saved, error }) {
