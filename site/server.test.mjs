@@ -6,7 +6,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { spawnSync } from 'node:child_process'
 import { createServer, rememberHit } from './server.mjs'
-import { addSubmission, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OVERFLOW_SQL } from './store.mjs'
+import { addSubmission, openStore, LIST_REVIEWS_SQL, COUNT_KIND_SQL, COUNT_VISITOR_SQL, INSERT_SQL, DELETE_OVERFLOW_SQL } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -294,7 +294,9 @@ test('the json file is the fallback and the database queries stay parameterized'
   }
 
   assert.match(LIST_REVIEWS_SQL, /kind = \$1/)
-  assert.match(INSERT_SQL, /values \(\$1, \$2, \$3, \$4, \$5\)/)
+  assert.match(COUNT_KIND_SQL, /kind = \$1/)
+  assert.match(COUNT_VISITOR_SQL, /kind = \$1 and visitor = \$2/)
+  assert.match(INSERT_SQL, /values \(\$1, \$2, \$3, \$4, \$5, \$6\)/)
   assert.doesNotMatch(LIST_REVIEWS_SQL, /questions|features/)
   const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
   assert.doesNotMatch(source, /\$\{/)
@@ -303,11 +305,13 @@ test('the json file is the fallback and the database queries stay parameterized'
   assert.deepEqual(config, { database: 'postgres' })
 })
 
-test('a full list keeps the newest row and review reads stay on reviews', async () => {
+test('a private list keeps existing rows when it is full', async () => {
   const queries = []
   const client = {
     async query(text, params) {
       queries.push({ text, params })
+      if (text === COUNT_KIND_SQL) return { rows: [{ n: 2 }] }
+      if (text === COUNT_VISITOR_SQL) return { rows: [{ n: 0 }] }
       return { rows: [] }
     },
   }
@@ -316,16 +320,83 @@ test('a full list keeps the newest row and review reads stay on reviews', async 
     name: 'Sam',
     text: 'Private question',
     at: '2026-11-28T00:00:00.000Z',
-  }, 2)
-  assert.deepEqual(saved, { full: false })
-  const insert = queries.find((query) => query.text === INSERT_SQL)
-  assert.deepEqual(insert.params, ['abc', 'questions', 'Sam', 'Private question', '2026-11-28T00:00:00.000Z'])
-  const dropped = queries.find((query) => query.text === DELETE_OVERFLOW_SQL)
-  assert.deepEqual(dropped.params, ['questions', 2])
+    visitor: 'visitor-a',
+  }, { listMax: 2, visitorMax: 5 })
+  assert.deepEqual(saved, { full: true })
+  assert.equal(queries.some((query) => query.text === INSERT_SQL), false)
+  assert.equal(queries.some((query) => query.text === DELETE_OVERFLOW_SQL), false)
   assert.equal(queries.some((query) => String(query.text).includes('Private question')), false)
   assert.match(LIST_REVIEWS_SQL, /kind = \$1/)
   assert.doesNotMatch(LIST_REVIEWS_SQL, /questions|features/)
   assert.match(DELETE_OVERFLOW_SQL, /offset \$2/)
+})
+
+test('a question under the cap is saved for that visitor and is not trimmed', async () => {
+  const queries = []
+  const client = {
+    async query(text, params) {
+      queries.push({ text, params })
+      if (text === COUNT_KIND_SQL) return { rows: [{ n: 1 }] }
+      if (text === COUNT_VISITOR_SQL) return { rows: [{ n: 0 }] }
+      return { rows: [] }
+    },
+  }
+  const saved = await addSubmission(client, 'features', {
+    id: 'abc',
+    name: 'Sam',
+    text: 'Private request',
+    at: '2026-11-28T00:00:00.000Z',
+    visitor: 'visitor-a',
+  }, { listMax: 2, visitorMax: 1 })
+  assert.deepEqual(saved, { full: false })
+  const insert = queries.find((query) => query.text === INSERT_SQL)
+  assert.deepEqual(insert.params, ['abc', 'features', 'Sam', 'Private request', '2026-11-28T00:00:00.000Z', 'visitor-a'])
+  assert.equal(queries.some((query) => query.text === DELETE_OVERFLOW_SQL), false)
+})
+
+test('a visitor who already saved enough is refused before another row is written', async () => {
+  const queries = []
+  const client = {
+    async query(text, params) {
+      queries.push({ text, params })
+      if (text === COUNT_KIND_SQL) return { rows: [{ n: 1 }] }
+      if (text === COUNT_VISITOR_SQL) return { rows: [{ n: 1 }] }
+      return { rows: [] }
+    },
+  }
+  const saved = await addSubmission(client, 'questions', {
+    id: 'abc',
+    name: 'Sam',
+    text: 'Another question',
+    at: '2026-11-28T00:00:00.000Z',
+    visitor: 'visitor-a',
+  }, { listMax: 10, visitorMax: 1 })
+  assert.deepEqual(saved, { limited: true })
+  assert.equal(queries.some((query) => query.text === INSERT_SQL), false)
+  assert.equal(queries.some((query) => query.text === DELETE_OVERFLOW_SQL), false)
+})
+
+test('reviews still keep only the newest bounded set', async () => {
+  const queries = []
+  const client = {
+    async query(text, params) {
+      queries.push({ text, params })
+      if (text === COUNT_VISITOR_SQL) return { rows: [{ n: 0 }] }
+      return { rows: [] }
+    },
+  }
+  const saved = await addSubmission(client, 'reviews', {
+    id: 'rev',
+    name: 'Ada',
+    text: 'Newest review',
+    at: '2026-11-28T00:00:00.000Z',
+    visitor: 'visitor-b',
+  }, { listMax: 2, visitorMax: 5 })
+  assert.deepEqual(saved, { full: false })
+  const insert = queries.find((query) => query.text === INSERT_SQL)
+  assert.equal(insert.params[5], 'visitor-b')
+  const dropped = queries.find((query) => query.text === DELETE_OVERFLOW_SQL)
+  assert.deepEqual(dropped.params, ['reviews', 2])
 })
 
 test('a stalled post does not block page or file reads', async () => {
@@ -363,39 +434,116 @@ test('a stalled post does not block page or file reads', async () => {
   }
 })
 
-test('a full list drops the oldest and still accepts a new one', async () => {
-  const ctx = await start({ listMax: 2 })
+test('a full private list keeps older entries and reviews stay bounded', async () => {
+  const ctx = await start({ listMax: 2, visitorMax: 5 })
   async function post(path, text) {
     const res = await fetch(`${ctx.base}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ text }),
     })
-    assert.equal(res.status, 200, text)
+    return res
   }
   try {
-    await post('/question.html', 'oldest question')
-    await post('/question.html', 'middle question')
-    await post('/question.html', 'newest question')
-    await post('/feature.html', 'oldest feature')
-    await post('/feature.html', 'middle feature')
-    await post('/feature.html', 'newest feature')
-    await post('/review.html', 'oldest review')
-    await post('/review.html', 'middle review')
-    await post('/review.html', 'newest review')
+    assert.equal((await post('/question.html', 'oldest question')).status, 200)
+    assert.equal((await post('/question.html', 'middle question')).status, 200)
+    const refusedQuestion = await post('/question.html', 'newest question')
+    assert.equal(refusedQuestion.status, 409)
+    assert.equal((await refusedQuestion.json()).error, 'That list is full right now.')
+    assert.equal((await post('/feature.html', 'oldest feature')).status, 200)
+    assert.equal((await post('/feature.html', 'middle feature')).status, 200)
+    const refusedFeature = await post('/feature.html', 'newest feature')
+    assert.equal(refusedFeature.status, 409)
+    assert.equal((await post('/review.html', 'oldest review')).status, 200)
+    assert.equal((await post('/review.html', 'middle review')).status, 200)
+    assert.equal((await post('/review.html', 'newest review')).status, 200)
     const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
-    assert.deepEqual(saved.questions.map((row) => row.text), ['middle question', 'newest question'])
-    assert.deepEqual(saved.features.map((row) => row.text), ['middle feature', 'newest feature'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['oldest question', 'middle question'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['oldest feature', 'middle feature'])
     assert.deepEqual(saved.reviews.map((row) => row.text), ['middle review', 'newest review'])
     const home = await (await fetch(`${ctx.base}/`)).text()
     const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
     assert.deepEqual(api.reviews.map((row) => row.text), ['newest review', 'middle review'])
+    assert.equal('visitor' in api.reviews[0], false)
     assert.match(home, /newest review/)
     assert.match(home, /middle review/)
     assert.doesNotMatch(home, /oldest review/)
     assert.doesNotMatch(home, /oldest question|newest question|oldest feature|newest feature/)
   } finally {
     await stop(ctx)
+  }
+})
+
+test('one visitor cannot fill a list or push out older private entries', async () => {
+  const ctx = await start({ listMax: 10, visitorMax: 2 })
+  async function post(path, text) {
+    return fetch(`${ctx.base}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('/question.html', 'first question')).status, 200)
+    assert.equal((await post('/question.html', 'second question')).status, 200)
+    const extraQuestion = await post('/question.html', 'third question')
+    assert.equal(extraQuestion.status, 429)
+    assert.equal((await extraQuestion.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('/feature.html', 'first feature')).status, 200)
+    assert.equal((await post('/feature.html', 'second feature')).status, 200)
+    assert.equal((await post('/feature.html', 'third feature')).status, 429)
+    assert.equal((await post('/review.html', 'first review')).status, 200)
+    assert.equal((await post('/review.html', 'second review')).status, 200)
+    assert.equal((await post('/review.html', 'third review')).status, 429)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), ['first question', 'second question'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['first feature', 'second feature'])
+    assert.deepEqual(saved.reviews.map((row) => row.text), ['first review', 'second review'])
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    const reviewPage = await (await fetch(`${ctx.base}/review.html`)).text()
+    assert.match(home, /first review/)
+    assert.match(reviewPage, /second review/)
+    assert.doesNotMatch(home, /third review|first question|first feature/)
+    assert.doesNotMatch(reviewPage, /third review|first question|first feature/)
+    const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
+    assert.deepEqual(api.reviews.map((row) => row.text), ['second review', 'first review'])
+    assert.deepEqual(Object.keys(api.reviews[0]).sort(), ['at', 'id', 'name', 'text'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('another visitor can still save until the private list is full', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-visitors-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const store = openStore({ storage: 'file', dataPath })
+  const caps = { listMax: 2, visitorMax: 1 }
+  function row(visitor, text) {
+    return {
+      id: visitor + '-' + text,
+      name: '',
+      text,
+      at: '2026-11-28T00:00:00.000Z',
+      visitor,
+    }
+  }
+  try {
+    assert.deepEqual(await store.add('questions', row('a', 'kept question'), caps), { full: false })
+    assert.deepEqual(await store.add('questions', row('a', 'extra question'), caps), { limited: true })
+    assert.deepEqual(await store.add('questions', row('b', 'second visitor'), caps), { full: false })
+    assert.deepEqual(await store.add('questions', row('c', 'turned away'), caps), { full: true })
+    assert.deepEqual(await store.add('reviews', row('a', 'old review'), caps), { full: false })
+    assert.deepEqual(await store.add('reviews', row('a', 'blocked review'), caps), { limited: true })
+    assert.deepEqual(await store.add('reviews', row('b', 'newer review'), caps), { full: false })
+    assert.deepEqual(await store.add('reviews', row('c', 'newest review'), caps), { full: false })
+    const saved = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((item) => item.text), ['kept question', 'second visitor'])
+    assert.deepEqual(saved.reviews.map((item) => item.text), ['newer review', 'newest review'])
+    const shown = await store.listReviews(100)
+    assert.deepEqual(shown.map((item) => item.text), ['newest review', 'newer review'])
+    assert.equal('visitor' in shown[0], false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 

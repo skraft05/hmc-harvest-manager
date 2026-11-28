@@ -5,6 +5,8 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site shows reviews. It does not show questions or feature requests.
+ * One visitor can save only a few of each. A full question or feature
+ * list keeps the entries it has and refuses more.
  */
 import http from 'node:http'
 import fs from 'node:fs'
@@ -47,6 +49,8 @@ const ERRORS = {
   text: 'Keep the message under 2000 characters.',
   large: 'That message is too large.',
   rate: 'Please wait a little while before sending another one.',
+  quota: 'You have sent enough of these for now.',
+  full: 'That list is full right now.',
   save: 'Could not save that. Try again.',
   bad: 'Could not read that message.',
   origin: 'Could not save that. Try again.',
@@ -56,6 +60,7 @@ const NAME_MAX = 80
 const TEXT_MAX = 2000
 const BODY_MAX = 8000
 const LIST_MAX = 500
+const VISITOR_MAX = 5
 const DEFAULT_HITS = 20
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000
 const DEFAULT_HIT_CAP = 1000
@@ -79,7 +84,8 @@ export function createServer(options = {}) {
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS
   const bodyTimeoutMs = options.bodyTimeoutMs ?? requestTimeoutMs
   const listMax = options.listMax ?? LIST_MAX
-  const ctx = { root, store, hits, maxHits, windowMs, hitCap, bodyTimeoutMs, listMax }
+  const visitorMax = options.visitorMax ?? VISITOR_MAX
+  const ctx = { root, store, hits, maxHits, windowMs, hitCap, bodyTimeoutMs, listMax, visitorMax }
 
   const server = http.createServer((req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -141,16 +147,20 @@ async function postSubmission(req, res, ctx, pathname) {
   if (!text.value) return fail(res, wantsJson, pathname, 400, 'empty')
 
   const key = KINDS[pathname]
+  let saved
   try {
-    await ctx.store.add(key, {
+    saved = await ctx.store.add(key, {
       id: crypto.randomBytes(8).toString('hex'),
       name: name.value,
       text: text.value,
       at: new Date().toISOString(),
-    }, ctx.listMax)
+      visitor: visitorKey(req.socket.remoteAddress || 'unknown'),
+    }, { listMax: ctx.listMax, visitorMax: ctx.visitorMax })
   } catch {
     return fail(res, wantsJson, pathname, 500, 'save')
   }
+  if (saved && saved.full) return fail(res, wantsJson, pathname, 409, 'full')
+  if (saved && saved.limited) return fail(res, wantsJson, pathname, 429, 'quota')
   return ok(res, wantsJson, pathname)
 }
 
@@ -298,6 +308,10 @@ export function rememberHit(hits, ip, now, options) {
   }
   row.count += 1
   return row.count > options.maxHits
+}
+
+function visitorKey(ip) {
+  return crypto.createHash('sha256').update(String(ip || 'unknown')).digest('hex')
 }
 
 function limited(ctx, ip) {
