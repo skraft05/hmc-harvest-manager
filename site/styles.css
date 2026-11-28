@@ -245,6 +245,27 @@ a.ask:hover {
   font-weight: 700;
 }
 
+.demo-player {
+  margin: 0.85rem 0 0;
+  background: #1b3329;
+  border-radius: 0.45rem;
+  overflow: hidden;
+}
+
+.demo-player video {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #1b3329;
+}
+
+.cover {
+  margin: 0.35rem 0 0;
+  padding-left: 1.2rem;
+}
+
+.cover li { margin: 0.28rem 0; }
+
 .shot { margin: 0.9rem 0 0; }
 
 .shot img {

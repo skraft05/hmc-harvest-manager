@@ -1,0 +1,466 @@
+WEBVTT
+
+1
+00:00:00.400 --> 00:00:01.913
+This is Simple Harvest.
+
+2
+00:00:01.913 --> 00:00:07.110
+It's the desk for a company that buys corn, sorghum, small grains, and alfalfa.
+
+3
+00:00:07.110 --> 00:00:13.293
+It sits on a Mac or a Windows computer in the office, next to the contracts and the checkbook.
+
+4
+00:00:13.293 --> 00:00:16.648
+Stratton Kraft, in Fort Morgan, Colorado, sells it.
+
+5
+00:00:16.648 --> 00:00:19.674
+The season board is where a buying day starts.
+
+6
+00:00:19.674 --> 00:00:26.515
+High moisture corn, corn silage, alfalfa haylage, sorghum silage, and the small grains sit side by side.
+
+7
+00:00:26.515 --> 00:00:27.962
+Acres on the contract.
+
+8
+00:00:27.962 --> 00:00:29.475
+Loads across the scale.
+
+9
+00:00:29.475 --> 00:00:32.106
+Bushels against what you already bought.
+
+10
+00:00:32.106 --> 00:00:36.053
+Leave every crop up, or pick the one the trucks are hauling.
+
+11
+00:00:36.053 --> 00:00:39.803
+You can see who is moving before you walk out to the pit.
+
+12
+00:00:39.803 --> 00:00:42.697
+The list on the left is the rest of the day.
+
+13
+00:00:42.697 --> 00:00:50.196
+Dashboard, harvest, the load audit, growers, settlements, contracts, and pricing rules are all in the same window.
+
+14
+00:00:50.196 --> 00:00:52.499
+A full pit does not close the desk.
+
+15
+00:00:52.499 --> 00:00:56.774
+You can open a grower or a contract, then come back to the scale.
+
+16
+00:00:56.774 --> 00:01:00.458
+Regular work does not wait until the last truck is gone.
+
+17
+00:01:01.408 --> 00:01:04.591
+Here is a load while the truck is still on the scale.
+
+18
+00:01:04.591 --> 00:01:07.174
+Ticket number, moisture, and bushel weight.
+
+19
+00:01:07.174 --> 00:01:08.075
+Delivered tons.
+
+20
+00:01:08.075 --> 00:01:13.421
+The field, the trucking company, the truck, and the driver ride along when you have them.
+
+21
+00:01:13.421 --> 00:01:20.929
+Under that, the sheet already has the corrected tons, the corrected bushels, the contract price, and what that load comes to.
+
+22
+00:01:20.929 --> 00:01:23.872
+The scale ticket and the check are the same page.
+
+23
+00:01:23.872 --> 00:01:30.899
+You are not waiting until the trucks quit, and you are not copying the ticket into a second sheet to find the number.
+
+24
+00:01:30.899 --> 00:01:33.722
+The driver can hear it before climbing back in.
+
+25
+00:01:34.672 --> 00:01:39.104
+A scale ticket is often in pounds, and the box on this screen says tons.
+
+26
+00:01:39.104 --> 00:01:44.891
+If the number typed there is more than one truck can carry, Simple Harvest reads it as pounds.
+
+27
+00:01:44.891 --> 00:01:48.093
+Forty-nine thousand is not forty-nine thousand tons.
+
+28
+00:01:48.093 --> 00:01:49.878
+The note on the form says so.
+
+29
+00:01:49.878 --> 00:01:55.665
+Forty-nine thousand pounds, divided by two thousand, is twenty-four and a half tons delivered.
+
+30
+00:01:55.665 --> 00:02:01.082
+The corrected tons under it are after moisture, the same correction any other load gets.
+
+31
+00:02:01.082 --> 00:02:06.746
+You do not have to catch that mistake with a calculator while the next truck is on the deck.
+
+32
+00:02:07.696 --> 00:02:09.575
+Not every big number is pounds.
+
+33
+00:02:09.575 --> 00:02:16.060
+Two hundred forty-five is more than one truck can haul, and it is too small to be a scale weight in pounds.
+
+34
+00:02:16.060 --> 00:02:19.939
+The form says that in red, and it tells you to check the number.
+
+35
+00:02:19.939 --> 00:02:23.939
+It does not quietly divide two hundred forty-five by two thousand.
+
+36
+00:02:23.939 --> 00:02:31.394
+A figure in that middle ground stays a problem you can see, instead of a check that goes out for a pile that never arrived.
+
+37
+00:02:32.344 --> 00:02:35.366
+After the load is saved, the audit keeps the story.
+
+38
+00:02:35.366 --> 00:02:41.884
+This row shows twenty-four and a half tons, from forty-nine thousand pounds, and the corrected tons beside it.
+
+39
+00:02:41.884 --> 00:02:45.499
+The pounds are still there to match against the scale ticket.
+
+40
+00:02:45.499 --> 00:02:53.498
+You can see the ticket, the tons, and the net for the load without leaving the program, and without holding up the next grower in line.
+
+41
+00:02:54.448 --> 00:02:56.664
+A basis by itself is never a price.
+
+42
+00:02:56.664 --> 00:03:02.869
+Until the corn board price is on the contract, the basis stays blank, and the load stays unpriced.
+
+43
+00:03:02.869 --> 00:03:07.998
+On this sheet, a contract with no board price shows a blank basis and no dollars.
+
+44
+00:03:07.998 --> 00:03:10.467
+Those loads are left out of the totals.
+
+45
+00:03:10.467 --> 00:03:14.710
+You do not write a check from a basis that has not been priced yet.
+
+46
+00:03:14.710 --> 00:03:18.889
+When the board price is there, the basis you typed is added to it.
+
+47
+00:03:18.889 --> 00:03:21.485
+A set offer uses the price on that offer.
+
+48
+00:03:21.485 --> 00:03:29.906
+A blank basis is not treated as a finished price, and an unpriced load does not sneak into the settlement while you are still buying.
+
+49
+00:03:30.856 --> 00:03:34.127
+Each pricing option follows its own month on the board.
+
+50
+00:03:34.127 --> 00:03:38.052
+December, March, May, and July fill from the quote for that month.
+
+51
+00:03:38.052 --> 00:03:44.059
+September, when the board has no active quote, stays unpriced until a quote is there or you type one.
+
+52
+00:03:44.059 --> 00:03:51.375
+The quotes on this screen are the delayed board, about ten minutes behind, and each option takes the month that matches it.
+
+53
+00:03:51.375 --> 00:03:56.668
+You are not typing the same board price into every date by hand while trucks are waiting.
+
+54
+00:03:56.668 --> 00:03:58.452
+The quote lands in the option.
+
+55
+00:03:58.452 --> 00:04:01.366
+It does not write over a price you already typed.
+
+56
+00:04:01.366 --> 00:04:08.384
+On this contract the December price came from the quote, and the basis box is still empty until you put a basis there.
+
+57
+00:04:08.384 --> 00:04:13.023
+If you lock a number by hand, or clear it, a refresh leaves that number alone.
+
+58
+00:04:13.023 --> 00:04:19.149
+The next quote updates the options that are still following the board, and it leaves the one you typed.
+
+59
+00:04:19.149 --> 00:04:24.026
+Harvest can keep moving without the board wiping out a price you set this morning.
+
+60
+00:04:24.976 --> 00:04:28.084
+Dairy Analytics is where you see what the pile cost.
+
+61
+00:04:28.084 --> 00:04:30.355
+Pile before shrink is the all-in cost.
+
+62
+00:04:30.355 --> 00:04:37.348
+On this sheet, feed shrink is zero, so pile before shrink and the pile after shrink are the same number, to the cent.
+
+63
+00:04:37.348 --> 00:04:41.771
+That number is the cost of the corn before shrink takes tons off the pile.
+
+64
+00:04:41.771 --> 00:04:47.330
+You can see it while the season is still going, instead of rebuilding it after the last load.
+
+65
+00:04:48.280 --> 00:04:51.084
+The build-up is the same money, line by line.
+
+66
+00:04:51.084 --> 00:04:54.200
+The corn is the price times the corrected bushels.
+
+67
+00:04:54.200 --> 00:04:55.820
+Then the moisture premium.
+
+68
+00:04:55.820 --> 00:05:01.179
+That gross is what the loads come to before the corn assessment and the fees come off.
+
+69
+00:05:01.179 --> 00:05:05.291
+What growers are paid is inside that gross, and it is not changed.
+
+70
+00:05:05.291 --> 00:05:13.392
+The assessment, the pad dock, and the pull-out come off the grower's check, and you still pay them out, so they stay in your cost.
+
+71
+00:05:13.392 --> 00:05:14.327
+PGCIL is added.
+
+72
+00:05:14.327 --> 00:05:19.312
+At zero shrink, that total is the all-in cost, and it is the pile before shrink.
+
+73
+00:05:19.312 --> 00:05:25.605
+When shrink is on, the pile after shrink is higher, because you paid for tons the pile no longer has.
+
+74
+00:05:25.605 --> 00:05:28.970
+Growers are still paid on the tons before that shrink.
+
+75
+00:05:29.920 --> 00:05:31.390
+Forage has its own tab.
+
+76
+00:05:31.390 --> 00:05:33.884
+RFV pricing sits in the list by itself.
+
+77
+00:05:33.884 --> 00:05:37.144
+It is not a corner of the high moisture corn sheet.
+
+78
+00:05:37.144 --> 00:05:40.213
+Alfalfa follows RFV, the feed value on the test.
+
+79
+00:05:40.213 --> 00:05:45.328
+Corn silage, sorghum, and the small grains follow the corn price from the board.
+
+80
+00:05:45.328 --> 00:05:49.484
+Each row keeps its own moisture, dry matter, and dollars per ton.
+
+81
+00:05:49.484 --> 00:05:54.023
+You can type a corn price and hold it, or let the tab follow the quote.
+
+82
+00:05:54.023 --> 00:05:58.562
+A price you type here is not replaced the next time the quote comes in.
+
+83
+00:05:58.562 --> 00:06:01.183
+Print the sheet and take it to the table.
+
+84
+00:06:01.183 --> 00:06:06.362
+The forage price is ready on its own page while corn is still crossing the scale.
+
+85
+00:06:07.312 --> 00:06:09.477
+Alfalfa keeps each cutting separate.
+
+86
+00:06:09.477 --> 00:06:12.543
+First cutting and second cutting are different hay.
+
+87
+00:06:12.543 --> 00:06:16.091
+Each one has its own acres and its own dollars per dry ton.
+
+88
+00:06:16.091 --> 00:06:17.654
+Thirty acres on the first.
+
+89
+00:06:17.654 --> 00:06:18.917
+Thirty on the second.
+
+90
+00:06:18.917 --> 00:06:21.863
+A blank price uses the deal you already shook on.
+
+91
+00:06:21.863 --> 00:06:24.148
+The written contract keeps your words.
+
+92
+00:06:24.148 --> 00:06:25.772
+Extra lines print after it.
+
+93
+00:06:25.772 --> 00:06:34.130
+You are not averaging two cuttings into one number just to get a contract out the door, and you can do that while the pit is still running.
+
+94
+00:06:35.080 --> 00:06:38.363
+Settlements are the check the contract already promised.
+
+95
+00:06:38.363 --> 00:06:39.594
+Each grower is a row.
+
+96
+00:06:39.594 --> 00:06:41.822
+Each date on the contract is a column.
+
+97
+00:06:41.822 --> 00:06:46.629
+A landowner split takes the next row when the contract calls for a separate check.
+
+98
+00:06:46.629 --> 00:06:51.085
+The lien holder is named on the grower's check, and that money is paid once.
+
+99
+00:06:51.085 --> 00:06:54.954
+You print the calendar from the same program that took the ticket.
+
+100
+00:06:54.954 --> 00:07:02.810
+The path from the scale to the check does not leave the desk, and it does not wait for a quiet afternoon that harvest never gives you.
+
+101
+00:07:03.760 --> 00:07:05.344
+That is the time it saves.
+
+102
+00:07:05.344 --> 00:07:12.047
+The ticket, the tons, the price, and the check are already on the sheet while the driver is still in the yard.
+
+103
+00:07:12.047 --> 00:07:15.094
+Pounds typed into the tons box are read as pounds.
+
+104
+00:07:15.094 --> 00:07:20.822
+A basis stays blank until the load is priced, so an unpriced contract stays out of the totals.
+
+105
+00:07:20.822 --> 00:07:25.392
+Option months fill from the quote and leave a typed price where you put it.
+
+106
+00:07:25.392 --> 00:07:27.098
+Forage stays on its own tab.
+
+107
+00:07:27.098 --> 00:07:31.120
+The pile's all-in cost is on the screen before the season is over.
+
+108
+00:07:31.120 --> 00:07:33.740
+And the office does not lag behind the pit.
+
+109
+00:07:33.740 --> 00:07:38.919
+The same window still has the growers, the contracts, the settlements, and the board.
+
+110
+00:07:38.919 --> 00:07:43.916
+You move from a scale ticket to a contract to a check without closing the harvest.
+
+111
+00:07:43.916 --> 00:07:47.694
+The rest of the day keeps running while the trucks are moving.
+
+112
+00:07:47.694 --> 00:07:55.615
+Simple Harvest is four thousand dollars once, or five hundred dollars a month for twelve months, then one thousand dollars a year.
+
+113
+00:07:55.615 --> 00:07:57.443
+A thirty-day demo comes first.
+
+114
+00:07:57.443 --> 00:08:00.124
+You run a real harvest on your own computer.
+
+115
+00:08:00.124 --> 00:08:05.486
+After thirty days the working screens lock, and the harvest you saved stays right there.
+
+116
+00:08:05.486 --> 00:08:07.802
+Stratton Kraft, Fort Morgan, Colorado.
+

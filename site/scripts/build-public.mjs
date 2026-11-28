@@ -1,5 +1,5 @@
 /**
- * Copy the pages, styles, script, and pictures into public/.
+ * Copy the pages, styles, script, pictures, and demo video into public/.
  * The host serves that directory after the build. Server source stays
  * beside it so the app can run, and is not part of what visitors fetch.
  */
@@ -28,3 +28,4 @@ for (const name of files) {
   await cp(path.join(root, name), path.join(dest, name))
 }
 await cp(path.join(root, 'shots'), path.join(dest, 'shots'), { recursive: true })
+await cp(path.join(root, 'media'), path.join(dest, 'media'), { recursive: true })
