@@ -14,12 +14,10 @@ const VISITOR_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '002_visitor.s
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const PRIVATE = new Set(['questions', 'features'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
-const DEFAULT_VISITOR_MAX = 5
 
 export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
 export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where kind = $1'
-export const COUNT_VISITOR_SQL = 'select count(*)::int as n from submissions where kind = $1 and visitor = $2'
-export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at, visitor) values ($1, $2, $3, $4, $5, $6)'
+export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at) values ($1, $2, $3, $4, $5)'
 export const DELETE_OVERFLOW_SQL = 'delete from submissions using (select id from submissions where kind = $1 order by created_at desc, id desc offset $2) as old where submissions.id = old.id'
 
 let pool
@@ -33,25 +31,19 @@ export function openStore(options = {}) {
 
 export async function addSubmission(client, kind, row, listMax) {
   if (!KINDS.has(kind)) throw new Error('bad kind')
-  const caps = readCaps(listMax)
-  const visitor = visitorOf(row)
+  const cap = readCap(listMax)
   await client.query('begin')
   try {
     await client.query('select pg_advisory_xact_lock($1)', [LOCKS[kind]])
     if (PRIVATE.has(kind)) {
       const totals = await client.query(COUNT_KIND_SQL, [kind])
-      if (countOf(totals) >= caps.listMax) {
+      if (countOf(totals) >= cap) {
         await client.query('rollback')
         return { full: true }
       }
     }
-    const mine = await client.query(COUNT_VISITOR_SQL, [kind, visitor])
-    if (countOf(mine) >= caps.visitorMax) {
-      await client.query('rollback')
-      return { limited: true }
-    }
-    await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at, visitor])
-    if (!PRIVATE.has(kind)) await client.query(DELETE_OVERFLOW_SQL, [kind, caps.listMax])
+    await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at])
+    if (!PRIVATE.has(kind)) await client.query(DELETE_OVERFLOW_SQL, [kind, cap])
     await client.query('commit')
     return { full: false }
   } catch (error) {
@@ -78,14 +70,12 @@ function createFileStore(dataPath) {
     add(kind, row, listMax) {
       return lock(async () => {
         if (!KINDS.has(kind)) throw new Error('bad kind')
-        const caps = readCaps(listMax)
+        const cap = readCap(listMax)
         const data = readData(dataPath)
-        const visitor = visitorOf(row)
-        if (PRIVATE.has(kind) && data[kind].length >= caps.listMax) return { full: true }
-        if (visitorCount(data[kind], visitor) >= caps.visitorMax) return { limited: true }
-        data[kind].push(storedRow(row, visitor))
-        if (!PRIVATE.has(kind) && data[kind].length > caps.listMax) {
-          data[kind] = data[kind].slice(data[kind].length - caps.listMax)
+        if (PRIVATE.has(kind) && data[kind].length >= cap) return { full: true }
+        data[kind].push(publicRow(row))
+        if (!PRIVATE.has(kind) && data[kind].length > cap) {
+          data[kind] = data[kind].slice(data[kind].length - cap)
         }
         writeData(dataPath, data)
         return { full: false }
@@ -158,16 +148,6 @@ function asList(value) {
   return value
 }
 
-function storedRow(row, visitor) {
-  return {
-    id: row.id,
-    name: row.name,
-    text: row.text,
-    at: row.at,
-    visitor,
-  }
-}
-
 function publicRow(row) {
   return {
     id: row.id,
@@ -177,35 +157,15 @@ function publicRow(row) {
   }
 }
 
-function visitorOf(row) {
-  return typeof row.visitor === 'string' ? row.visitor : ''
-}
-
-function visitorCount(rows, visitor) {
-  let count = 0
-  for (const row of rows) {
-    if ((row.visitor || '') === visitor) count += 1
-  }
-  return count
-}
-
 function countOf(result) {
   const value = Number(result.rows[0]?.n || 0)
   if (!Number.isFinite(value) || value < 0) return 0
   return value
 }
 
-function readCaps(listMax) {
-  if (listMax && typeof listMax === 'object') {
-    return {
-      listMax: normalizeCap(listMax.listMax),
-      visitorMax: normalizeCap(listMax.visitorMax ?? DEFAULT_VISITOR_MAX),
-    }
-  }
-  return {
-    listMax: normalizeCap(listMax),
-    visitorMax: DEFAULT_VISITOR_MAX,
-  }
+function readCap(listMax) {
+  const value = listMax && typeof listMax === 'object' ? listMax.listMax : listMax
+  return normalizeCap(value)
 }
 
 function toReview(row) {
