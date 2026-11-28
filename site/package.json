@@ -7,7 +7,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "build": "node scripts/migrate.mjs",
+    "build": "node scripts/migrate.mjs && node scripts/build-public.mjs",
     "test": "node --test server.test.mjs"
   },
   "dependencies": {

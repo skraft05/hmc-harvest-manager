@@ -998,30 +998,35 @@ function pngSize(bytes) {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
 }
 
-test('the local submissions file is empty and left out of the upload', () => {
+test('the build writes a public directory and leaves private files out of it', () => {
   const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
-  for (const name of [
-    'data/submissions.json',
-    'server.mjs',
-    'server.test.mjs',
-    'store.mjs',
-    'mail.mjs',
-    'scripts',
-    'migrations',
-    'package.json',
-    'package-lock.json',
-    'facebook.txt',
-  ]) {
+  for (const name of ['data/submissions.json', 'server.test.mjs', 'facebook.txt']) {
     assert.match(ignore, new RegExp(`^${name}$`, 'm'), name)
   }
-  for (const name of ['index.html', 'styles.css', 'site.js', 'shots', 'review.html']) {
+  for (const name of ['package.json', 'server.mjs', 'store.mjs', 'mail.mjs', 'scripts', 'migrations', 'index.html']) {
     assert.doesNotMatch(ignore, new RegExp(`^${name}$`, 'm'), name)
+  }
+  const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
+  assert.equal(vercel.outputDirectory, 'public')
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  assert.match(pkg.scripts.build, /scripts\/migrate\.mjs/)
+  assert.match(pkg.scripts.build, /scripts\/build-public\.mjs/)
+
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-public-'))
+  const built = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-public.mjs')], {
+    env: { ...process.env, PUBLIC_DIR: dest },
+    encoding: 'utf8',
+  })
+  assert.equal(built.status, 0, built.stderr)
+  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png']) {
+    assert.equal(fs.existsSync(path.join(dest, name)), true, name)
+  }
+  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs']) {
+    assert.equal(fs.existsSync(path.join(dest, name)), false, name)
   }
   const saved = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'submissions.json'), 'utf8'))
   assert.deepEqual(saved, { questions: [], features: [], reviews: [] })
-  for (const rows of Object.values(saved)) {
-    assert.equal(rows.length, 0)
-  }
+  fs.rmSync(dest, { recursive: true, force: true })
 })
 
 test('pages do not invent an email address or phone number', () => {
