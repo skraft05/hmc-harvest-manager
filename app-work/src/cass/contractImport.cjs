@@ -87,6 +87,53 @@ function plainLine(value) {
   return text
 }
 
+function firstPercent(text, pattern) {
+  const match = pattern.exec(text)
+  if (!match) return null
+  const value = Number(match[1])
+  return value > 0 && value < 100 ? value : null
+}
+
+/** Pay-basis dry matter. A hay basis written as moisture (12%) becomes the dry-matter percent. */
+function dryMatterPercent(flat) {
+  const standing = firstPercent(flat, /standing at\s+([0-9]+(?:\.[0-9]+)?)\s*%\s*dry matter/i)
+  if (standing) return standing
+  const named = firstPercent(flat, /([0-9]+(?:\.[0-9]+)?)\s*%\s*dry matter/i)
+  if (named) return named
+  const basis = firstPercent(flat, /delivered at\s+([0-9]+(?:\.[0-9]+)?)\s*%\s*moisture/i)
+  if (basis) return Math.round((100 - basis) * 1000) / 1000
+  return null
+}
+
+function moistureCap(flat) {
+  return firstPercent(flat, /(?:over|higher than|above|more than)\s+([0-9]+(?:\.[0-9]+)?)\s*%\s*moisture/i)
+}
+
+const PAYMENT_MONTHS = { january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8, september: 9, october: 10, november: 11, december: 12 }
+const KRAFT_PAY_DATES = new Set(['2026-12-10', '2027-01-10', '2027-02-10'])
+
+/** Checked payment dates that are not the Kraft Family Dairies dates already on the template. */
+function customPaymentDates(source) {
+  const start = String(source || '').search(/Preferred Payment Date|Payment schedule/i)
+  if (start < 0) return []
+  const section = String(source).slice(start, start + 900)
+  const mark = /☑|☒|✓|✔|\[\s*[xX]\s*\]|[xX]\s*\)/
+  const re = /(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s*(\d{4})/gi
+  const found = []
+  for (const match of section.matchAll(re)) {
+    const around = section.slice(Math.max(0, match.index - 4), match.index + match[0].length + 4)
+    if (!mark.test(around)) continue
+    const month = PAYMENT_MONTHS[match[1].toLowerCase()]
+    const day = Number(match[2])
+    const year = Number(match[3])
+    if (!month || !day || !year) continue
+    const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    if (KRAFT_PAY_DATES.has(iso)) continue
+    found.push(iso)
+  }
+  return [...new Set(found)]
+}
+
 function parseContractText(text) {
   const source = String(text || '').replace(/\r/g, '')
   const flat = source.replace(/\n+/g, ' ')
@@ -168,6 +215,9 @@ function parseContractText(text) {
     infoPremium,
     fields,
     notes,
+    payTargetDmPct: dryMatterPercent(flat),
+    maxMoisturePct: moistureCap(flat),
+    customDueDates: customPaymentDates(source),
     rawText: source.slice(0, 20000),
   }
 }

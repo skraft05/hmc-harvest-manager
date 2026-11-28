@@ -184,13 +184,33 @@ function buildReview({ scan, grower, contract, commodity }) {
     review.removable = existing.filter((_, i) => !taken.has(i)).map((row) => ({ id: row.id, name: row.name || 'Field' }))
   }
 
-  if (scan.payouts && scan.payouts.length) {
+  const kraft = forms.kraftDefaults(commodity || c.commodity)
+  offerMeasured(review, {
+    id: 'contract:payTargetDmPct',
+    key: 'payTargetDmPct',
+    label: 'Dry matter basis (%)',
+    paper: scan.payTargetDmPct,
+    stored: c.payTargetDmPct,
+    fallback: kraft.payTargetDmPct,
+  })
+  offerMeasured(review, {
+    id: 'contract:maxMoisturePct',
+    key: 'maxMoisturePct',
+    label: 'Moisture cap (%)',
+    paper: scan.maxMoisturePct,
+    stored: c.maxMoisturePct,
+    fallback: kraft.maxMoisturePct,
+  })
+
+  const customDates = Array.isArray(scan.customDueDates) ? scan.customDueDates : []
+  const scheduleOpen = scheduleIsTemplate(c, commodity)
+  if (scan.payouts && scan.payouts.length && !customDates.length) {
     const current = c.tranches || []
     const nowIds = [...new Set(current.map((row) => row.option))].sort().join('|')
     const paperIds = [...new Set(scan.payouts)].sort().join('|')
     if (nowIds === paperIds) review.same += 1
     else {
-      const blank = current.length === 0
+      const blank = current.length === 0 || scheduleOpen
       review.payoutRow = {
         id: 'payouts',
         scope: 'contract',
@@ -202,8 +222,69 @@ function buildReview({ scan, grower, contract, commodity }) {
         checked: blank,
       }
     }
+  } else if (customDates.length) {
+    const current = c.tranches || []
+    const rows = dueTranches(commodity || c.commodity, scan.payouts || [], customDates)
+    const blank = current.length === 0 || scheduleOpen
+    review.payoutRow = {
+      id: 'payouts',
+      scope: 'contract',
+      label: 'Payout options',
+      current: describeTranches(current),
+      paper: describeTranches(rows),
+      value: { ids: scan.payouts || [], dates: customDates },
+      differs: !blank,
+      checked: blank,
+    }
   }
   return review
+}
+
+function scheduleIsTemplate(contract, commodity) {
+  if (!contract || contract.live !== false) return false
+  const rows = contract.tranches || []
+  if (!rows.length) return true
+  if (rows.length !== 1) return false
+  const first = forms.payoutOptions(commodity || contract.commodity)[0]
+  return rows[0].option === first?.id
+}
+
+function offerMeasured(review, { id, key, label, paper, stored, fallback }) {
+  const value = Number(paper)
+  if (!(value > 0)) return
+  const storedValue = Number(stored) > 0 ? Number(stored) : null
+  const effective = storedValue || Number(fallback) || 0
+  if (value === effective) {
+    review.same += 1
+    return
+  }
+  const blank = storedValue == null
+  review.contractRows.push({
+    id,
+    scope: 'contract',
+    key,
+    label,
+    current: blank ? '' : String(storedValue),
+    paper: String(value),
+    value,
+    differs: !blank,
+    checked: blank,
+  })
+}
+
+function dueTranches(commodity, ids, dates) {
+  const rows = [
+    ...(ids.length ? paperTranches(commodity, ids) : []),
+    ...dates.map((due) => ({
+      ...forms.blankTranche(commodity),
+      option: `date_${due}`,
+      label: forms.formatLong(due) || due,
+      percentOfTons: 0,
+      payoutDueDate: due,
+    })),
+  ]
+  const share = rows.length ? 1 / rows.length : 1
+  return rows.map((row) => ({ ...row, percentOfTons: share }))
 }
 
 function rowsOf(review) {
@@ -268,7 +349,10 @@ function applyReview(review, picks, { grower, contract, commodity, now }) {
   }
 
   if (review.payoutRow && on(review.payoutRow)) {
-    contractPatch.tranches = paperTranches(commodity || contract.commodity, review.payoutRow.value)
+    const value = review.payoutRow.value
+    contractPatch.tranches = Array.isArray(value)
+      ? paperTranches(commodity || contract.commodity, value)
+      : dueTranches(commodity || contract.commodity, value.ids || [], value.dates || [])
     labels.push('Payout options')
   }
 
@@ -278,7 +362,9 @@ function applyReview(review, picks, { grower, contract, commodity, now }) {
 
   if (labels.length) {
     undo.contract.lastImport = clone(contract.lastImport) ?? null
+    undo.contract.live = clone(contract.live) ?? null
     contractPatch.lastImport = { at: (now || new Date()).toISOString(), changed: labels }
+    contractPatch.live = true
   }
   return { growerPatch, contractPatch, labels, undo }
 }

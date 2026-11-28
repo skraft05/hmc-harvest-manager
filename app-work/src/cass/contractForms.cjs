@@ -106,6 +106,16 @@ const PAYOUT_OPTIONS = {
 
 const STANDING = new Set(['corn_silage', 'sorghum_silage'])
 const HAY = new Set(['alfalfa_silage', 'small_grains_silage'])
+const figuring = require('../harvest-day/figuring.cjs')
+
+/** Kraft Family Dairies price basis and moisture cap. A customer's file overrides these only when it names a different value. */
+function kraftDefaults(commodity) {
+  const rule = figuring.contractRule(commodity) || {}
+  return {
+    payTargetDmPct: rule.payTargetDmPct || 0,
+    maxMoisturePct: rule.maxMoisturePct || 0,
+  }
+}
 
 const CUTTINGS = [
   { id: 'first', label: '1st cutting', mark: '1st' },
@@ -271,6 +281,7 @@ function blankSilageContract(growerId, commodity, count, id) {
     notes: '',
     infoPremiumAddon: false,
     active: true,
+    live: false,
   }
 }
 
@@ -370,7 +381,12 @@ function fillOne(paragraph, model) {
   const address = [grower.address, grower.cityStateZip].filter(Boolean).join(', ')
   let text = fillOpening(paragraph, opening)
     if (price && /Pricing:\s*\$/.test(text) && /standing at 30% dry matter/.test(text)) {
-      text = text.replace(/Pricing:\s*\$[_\s]+\/\s*ton,\s*standing at 30% dry matter\s*/, `Pricing: $${price} / ton, standing at 30% dry matter`)
+      const dm = Number(contract.payTargetDmPct) > 0 ? contract.payTargetDmPct : 30
+      text = text.replace(/Pricing:\s*\$[_\s]+\/\s*ton,\s*standing at 30% dry matter\s*/, `Pricing: $${price} / ton, standing at ${dm}% dry matter`)
+    }
+    if (Number(contract.maxMoisturePct) > 0) {
+      text = text.replace(/over\s+[0-9.]+\s*%\s*moisture/i, `over ${contract.maxMoisturePct}% moisture`)
+      text = text.replace(/higher than\s+[0-9.]+\s*%/i, `higher than ${contract.maxMoisturePct}%`)
     }
     if (price && /Agreed dry hay base Price:/.test(text)) {
       text = text.replace(/Agreed dry hay base Price:\s*\$[_\s0-9]+\/dry ton/, `Agreed dry hay base Price: $${price} /dry ton`)
@@ -469,6 +485,7 @@ module.exports = {
   PAYOUT_OPTIONS,
   payoutOptions,
   payoutOption,
+  kraftDefaults,
   isStanding,
   isHay,
   CUTTINGS,
