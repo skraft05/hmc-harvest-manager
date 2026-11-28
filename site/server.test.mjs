@@ -58,15 +58,16 @@ test('home page states the product, seller, prices, and demo', async () => {
   const ctx = await start()
   try {
     const html = await (await fetch(`${ctx.base}/`)).text()
-    assert.match(html, /A desktop app for a company that buys corn, sorghum, small grains, and alfalfa/)
+    assert.match(html, /A desktop app for High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
     assert.match(html, /contracts, scale tickets, shrink and cost, RFV pricing, and CME quotes/)
     assert.match(html, /\$4,000 once, or \$500 a month for 12 months/)
     assert.match(html, /\$1,000 a year/)
     assert.match(html, /30-day demo/)
-    assert.match(html, /Stratton Kraft, Fort Morgan, Colorado/)
+    assert.match(html, /Simple Harvest, Fort Morgan, Colorado/)
+    assert.doesNotMatch(html, /Stratton/)
     assert.match(html, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/)
     assert.match(html, /simple-harvest-icon\.jpg/)
-    assert.match(html, /review<\/a> is saved for him to read/)
+    assert.match(html, /review<\/a> is saved for us to read/)
     for (const shot of [
       '/shots/season-board.png',
       '/shots/alfalfa-cuttings.png',
@@ -99,7 +100,9 @@ test('the demo page plays a narrated walkthrough instead of a typed request', as
     assert.match(html, /\$4,000 once, or \$500 a month for 12 months/)
     assert.match(html, /\$1,000 a year/)
     assert.match(html, /30-day demo/)
-    assert.match(html, /Stratton Kraft, Fort Morgan, Colorado/)
+    assert.match(html, /Simple Harvest, Fort Morgan, Colorado/)
+    assert.match(html, /Ask us a question/)
+    assert.doesNotMatch(html, /Stratton/)
     assert.match(html, /Pounds typed in the tons box/)
     assert.match(html, /blank basis until the load is priced/)
     assert.match(html, /all-in cost of the pile/)
@@ -110,8 +113,8 @@ test('the demo page plays a narrated walkthrough instead of a typed request', as
     assert.match(html, /id="ask"/)
     const home = await (await fetch(`${ctx.base}/`)).text()
     assert.match(home, /href="question.html">Watch the demo</)
-    assert.match(home, /href="question.html#ask">Ask a question</)
-    assert.doesNotMatch(home, /Ask for the demo|Ask Stratton/)
+    assert.match(home, /href="question.html#ask">Ask us a question</)
+    assert.doesNotMatch(home, /Ask for the demo|Ask Stratton|Stratton/)
     const feature = await (await fetch(`${ctx.base}/feature.html`)).text()
     const review = await (await fetch(`${ctx.base}/review.html`)).text()
     assert.match(feature, /<form method="post" action="feature.html">/)
@@ -132,6 +135,11 @@ test('the demo page plays a narrated walkthrough instead of a typed request', as
     const vtt = await captions.text()
     assert.match(vtt, /^WEBVTT/)
     assert.match(vtt, /Simple Harvest/)
+    assert.match(vtt, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
+    assert.match(vtt, /Colorado Corn Promotion Council/)
+    assert.match(vtt, /Pull-out, feed, and pad docks are paid by the grower/)
+    assert.match(vtt, /Simple Harvest, Fort Morgan, Colorado/)
+    assert.doesNotMatch(vtt, /Stratton|you still pay them out/)
   } finally {
     await stop(ctx)
   }
@@ -152,7 +160,7 @@ test('icon is the jpeg shipped with the site', async () => {
   }
 })
 
-test('a review is saved for him to read and is not shown', async () => {
+test('a review is saved for us to read and is not shown', async () => {
   const ctx = await start()
   try {
     const posted = await fetch(`${ctx.base}/review.html`, {
@@ -161,8 +169,8 @@ test('a review is saved for him to read and is not shown', async () => {
       body: new URLSearchParams({ name: 'Ada', text: 'Works on harvest day.', website: '' }),
     })
     const html = await posted.text()
-    assert.match(html, /A review is saved for him to read/)
-    assert.match(html, /Saved\. Your review is saved for him to read\./)
+    assert.match(html, /A review is saved for us to read/)
+    assert.match(html, /Saved\. Your review is saved for us to read\./)
     assert.doesNotMatch(html, /Works on harvest day\./)
     assert.doesNotMatch(html, />Ada</)
     const home = await (await fetch(`${ctx.base}/`)).text()
@@ -424,7 +432,8 @@ test('facebook paste text names the page, about, and first post', () => {
   assert.match(text, /PAGE NAME\nSimple Harvest/)
   assert.match(text, /ABOUT\n/)
   assert.match(text, /FIRST POST\n/)
-  assert.match(text, /Stratton Kraft/)
+  assert.doesNotMatch(text, /Stratton/)
+  assert.match(text, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
   assert.match(text, /Fort Morgan, Colorado/)
   assert.match(text, /\$4,000 once/)
   assert.match(text, /\$500 a month for 12 months/)

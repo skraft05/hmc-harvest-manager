@@ -354,6 +354,44 @@ function markBox(text, label, on) {
   return text.replace(new RegExp(`☐\\s*${label}`), `${box}${label}`)
 }
 
+const DEMO_BUYER = {
+  legalName: 'Cedar Ridge Grain, LLC',
+  contactName: 'Alex Morgan',
+  phone: '(970) 555-0148',
+  mailingAddress: '400 Harvest Lane',
+  cityStateZip: 'Harrow Bend, CO 80500',
+}
+
+/** Printed buyer lines follow the company the office saved. A blank company stays the sample buyer. */
+function applyBuyer(text, company) {
+  const saved = company || {}
+  const legal = String(saved.legalName || '').trim() || DEMO_BUYER.legalName
+  const contact = String(saved.contactName || '').trim() || DEMO_BUYER.contactName
+  const phone = String(saved.phone || '').trim() || DEMO_BUYER.phone
+  const address = String(saved.mailingAddress || '').trim() || DEMO_BUYER.mailingAddress
+  const city = String(saved.cityStateZip || '').trim() || DEMO_BUYER.cityStateZip
+  let next = String(text)
+  next = next.replace(/Kraft Family Dairies(?:, LLC\.?| LLC)?/gi, legal)
+  next = next.replaceAll(DEMO_BUYER.legalName, legal)
+  next = next.replace(/Attn:\s*Stratton Kraft/g, `Attn: ${contact}`)
+  next = next.replace(/Attn:\s*Alex Morgan/g, `Attn: ${contact}`)
+  next = next.replace(/\(970\)\s*768-2750\s*Stratton Cell\s*/gi, `${phone} `)
+  next = next.replaceAll(DEMO_BUYER.phone, phone)
+  next = next.replace(/\(970\)\s*768-2747\s*chris cell/gi, '(970) 555-0149')
+  next = next.replace(/\(970\)\s*768-2749\s*Mary Cell/gi, '(970) 555-0150')
+  next = next.replace(/15960\s+(?:MCR|County Road)\s+21/gi, address)
+  next = next.replaceAll(DEMO_BUYER.mailingAddress, address)
+  next = next.replace(/FORT MORGAN, CO 80701/g, city.toUpperCase())
+  next = next.replace(/Fort Morgan, CO 80701/g, city)
+  next = next.replaceAll('HARROW BEND, CO 80500', city.toUpperCase())
+  next = next.replaceAll(DEMO_BUYER.cityStateZip, city)
+  next = next.replace(/the KFD yard/g, "the buyer's yard")
+  next = next.replace(/KFD yard/g, "the buyer's yard")
+  next = next.replace(/Badger Creek Farm or Quail Ridge Dairy/g, "the buyer's scale")
+  next = next.replace(/Quail Ridge Dairy/g, "the buyer's scale")
+  return next
+}
+
 function fillOpening(text, { day, month, year, grower }) {
   let next = text
   if (day && month && year) {
@@ -447,7 +485,7 @@ function fillOne(paragraph, model) {
     if (/^GROWER:/.test(text) && grower.name) {
       text = text.replace('GROWER:', `GROWER: ${grower.name}    `)
     }
-    return text
+    return applyBuyer(text, model.company)
 }
 
 function fillParagraphs(commodity, model) {

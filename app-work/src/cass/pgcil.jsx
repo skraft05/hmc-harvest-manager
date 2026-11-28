@@ -437,9 +437,9 @@ function SilagePricing({ commodity }) {
             onChange={(v) => setPricing('includedMiles', v)}
             hint={
               commodity === 'corn_silage'
-                ? 'Corn silage contract: 80 miles from the KFD yard. The deduct applies only to a field more than this far from the home location (CASS, Fields).'
+                ? 'Corn silage contract: 80 miles from the buyer\'s yard. The deduct applies only to a field more than this far from the home location (CASS, Fields).'
                 : commodity === 'small_grains_silage'
-                  ? 'Small grains contract: 80 miles from the KFD yard. The deduct applies only to a field more than this far from the home location (CASS, Fields).'
+                  ? 'Small grains contract: 80 miles from the buyer\'s yard. The deduct applies only to a field more than this far from the home location (CASS, Fields).'
                   : 'Distance allowance before mileage deduction applies (only to a field farther than this from the home location in CASS, Fields).'
             }
           />
