@@ -5,7 +5,8 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site does not show questions, feature requests, or reviews.
- * One visitor can save only a few of each. The host's forwarded address is that visitor.
+ * One visitor can save only a few of each. That visitor is the host-set forwarded address.
+ * When the host does not set it, the cap uses the socket, not an address the visitor sends.
  * The quota and the post limit both end after ten minutes.
  * A question or feature list drops the oldest note so a later one can still be saved.
  * A saved question is mailed when mail settings are present.
@@ -330,21 +331,17 @@ export function rememberHit(hits, ip, now, options) {
 }
 
 function clientAddress(req) {
-  const forwarded = forwardedAddress(req.headers || {})
+  const forwarded = hostForwardedAddress(req.headers || {})
   if (forwarded) return forwarded
   const address = req.socket && req.socket.remoteAddress
   return address || 'unknown'
 }
 
-function forwardedAddress(headers) {
-  for (const name of ['x-vercel-forwarded-for', 'x-real-ip', 'x-forwarded-for']) {
-    const value = headers[name]
-    if (typeof value !== 'string') continue
-    const first = value.split(',')[0].trim()
-    const ip = ipAddress(first)
-    if (ip) return ip
-  }
-  return ''
+function hostForwardedAddress(headers) {
+  const value = headers['x-vercel-forwarded-for']
+  if (typeof value !== 'string') return ''
+  const first = value.split(',')[0].trim()
+  return ipAddress(first)
 }
 
 function ipAddress(value) {
