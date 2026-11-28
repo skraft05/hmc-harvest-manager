@@ -5,13 +5,11 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site does not show questions, feature requests, or reviews.
- * Five posts are accepted in ten minutes, and two notes of each kind can be
- * saved in that same ten minutes. Every source address shares those counts.
- * A new address does not start them over.
- * One address is also held to five posts in ten minutes, and to two saved
- * notes of each kind. That per-address kind count does not start over when
- * the ten minutes end.
- * The address is x-vercel-forwarded-for only when VERCEL is "1" and the whole
+ * One visitor can send five posts in ten minutes, and can save two notes of
+ * each kind. Those counts belong to that visitor. A few posts do not lock
+ * the forms for everyone else.
+ * That visitor's kind count does not start over when the ten minutes end.
+ * The visitor is x-vercel-forwarded-for only when VERCEL is "1" and the whole
  * value is one real address. Otherwise it is the socket. A visitor cannot supply it.
  * The list still drops its oldest note so a later note can be saved.
  * A saved question is mailed when mail settings are present.
@@ -98,17 +96,13 @@ export function createServer(options = {}) {
   const visitorMax = options.visitorMax ?? VISITOR_MAX
   const visitorCap = options.visitorCap ?? DEFAULT_VISITOR_CAP
   const visitors = options.visitors || new Map()
-  const sharedMaxHits = options.sharedMaxHits ?? maxHits
-  const sharedVisitorMax = options.sharedVisitorMax ?? visitorMax
-  const sharedHits = options.sharedHits || { start: null, count: 0 }
-  const sharedVisitors = options.sharedVisitors || { questions: 0, features: 0, reviews: 0, start: null }
   const mail = options.mail || ((message) => sendQuestionMail(message))
   const mailMax = options.mailMax ?? DEFAULT_MAIL_MAX
   const mailWindowMs = options.mailWindowMs ?? windowMs
   const mailSends = options.mailSends || { start: null, count: 0 }
   const ctx = {
-    root, store, hits, visitors, sharedHits, sharedVisitors, mail, mailSends,
-    maxHits, windowMs, hitCap, visitorMax, visitorCap, sharedMaxHits, sharedVisitorMax,
+    root, store, hits, visitors, mail, mailSends,
+    maxHits, windowMs, hitCap, visitorMax, visitorCap,
     mailMax, mailWindowMs, bodyTimeoutMs, listMax,
   }
 
@@ -177,10 +171,6 @@ async function postSubmission(req, res, ctx, pathname) {
   if (!takeVisitorSlot(ctx.visitors, visitor, key, slot)) {
     return fail(res, wantsJson, pathname, 429, 'quota')
   }
-  if (!takeSharedSlot(ctx.sharedVisitors, key, ctx.sharedVisitorMax, now, ctx.windowMs)) {
-    releaseVisitorSlot(ctx.visitors, visitor, key)
-    return fail(res, wantsJson, pathname, 429, 'quota')
-  }
   let saved
   try {
     saved = await ctx.store.add(key, {
@@ -190,11 +180,11 @@ async function postSubmission(req, res, ctx, pathname) {
       at: new Date().toISOString(),
     }, ctx.listMax)
   } catch {
-    releaseSlots(ctx, visitor, key)
+    releaseVisitorSlot(ctx.visitors, visitor, key)
     return fail(res, wantsJson, pathname, 500, 'save')
   }
   if (saved && saved.full) {
-    releaseSlots(ctx, visitor, key)
+    releaseVisitorSlot(ctx.visitors, visitor, key)
     return fail(res, wantsJson, pathname, 409, 'full')
   }
   if (key === 'questions' && takeMailSend(ctx.mailSends, now, ctx.mailMax, ctx.mailWindowMs)) {
@@ -414,18 +404,9 @@ export function rememberHit(hits, ip, now, options) {
   return row.count > options.maxHits
 }
 
-function rememberSharedHit(shared, now, max, windowMs) {
-  if (shared.start == null || now - shared.start >= windowMs) {
-    shared.start = now
-    shared.count = 0
-  }
-  shared.count += 1
-  return shared.count > max
-}
-
 function clientAddress(req) {
   const socketAddress = (req.socket && req.socket.remoteAddress) || 'unknown'
-  // The per-address caps use this value. The shared caps do not.
+  // The per-visitor caps use this value.
   // A list, a quoted string, or an address with a port is something a visitor
   // can write. The host sets one real address, and only while VERCEL is "1".
   if (process.env.VERCEL === '1') {
@@ -470,28 +451,6 @@ export function releaseVisitorSlot(visitors, id, kind) {
   row[kind] -= 1
 }
 
-function takeSharedSlot(shared, kind, max, now, windowMs) {
-  if (shared.start == null || now - shared.start >= windowMs) {
-    shared.questions = 0
-    shared.features = 0
-    shared.reviews = 0
-    shared.start = now
-  }
-  if (shared[kind] >= max) return false
-  shared[kind] += 1
-  return true
-}
-
-function releaseSharedSlot(shared, kind) {
-  if (shared[kind] < 1) return
-  shared[kind] -= 1
-}
-
-function releaseSlots(ctx, visitor, key) {
-  releaseVisitorSlot(ctx.visitors, visitor, key)
-  releaseSharedSlot(ctx.sharedVisitors, key)
-}
-
 export function takeMailSend(sends, now, max, windowMs) {
   if (sends.start == null || now - sends.start >= windowMs) {
     sends.start = now
@@ -503,14 +462,11 @@ export function takeMailSend(sends, now, max, windowMs) {
 }
 
 function limited(ctx, ip) {
-  const now = Date.now()
-  const addressLimited = rememberHit(ctx.hits, ip, now, {
+  return rememberHit(ctx.hits, ip, Date.now(), {
     windowMs: ctx.windowMs,
     maxHits: ctx.maxHits,
     hitCap: ctx.hitCap,
   })
-  const sharedLimited = rememberSharedHit(ctx.sharedHits, now, ctx.sharedMaxHits, ctx.windowMs)
-  return addressLimited || sharedLimited
 }
 
 function staticPath(root, pathname) {
