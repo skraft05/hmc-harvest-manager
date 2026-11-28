@@ -1,0 +1,12 @@
+PAGE NAME
+Simple Harvest
+
+ABOUT
+A desktop app for a company that buys corn, sorghum, small grains, and alfalfa. Contracts, scale tickets, shrink and cost, RFV pricing, and CME quotes. Sold by Stratton Kraft, Fort Morgan, Colorado.
+
+FIRST POST
+Simple Harvest is my desktop app for a company that buys corn, sorghum, small grains, and alfalfa. It handles contracts, scale tickets, shrink and cost, RFV pricing, and CME quotes.
+
+The price is $4,000 once, or $500 a month for 12 months, then $1,000 a year. A 30-day demo comes first.
+
+I am Stratton Kraft, in Fort Morgan, Colorado.

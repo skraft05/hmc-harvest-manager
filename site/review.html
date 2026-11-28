@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Write a review · Simple Harvest</title>
+  <meta name="description" content="Write a review of Simple Harvest.">
+  <link rel="icon" href="simple-harvest-icon.jpg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="index.html">
+        <img src="simple-harvest-icon.jpg" width="1024" height="1024" alt="">
+        <h1>Simple Harvest</h1>
+      </a>
+      <p class="seller">Stratton Kraft, Fort Morgan, Colorado</p>
+      <nav class="site-nav" aria-label="Pages">
+        <a href="index.html">Home</a>
+        <a href="question.html">Ask a question</a>
+        <a href="feature.html">Request a feature</a>
+        <a href="review.html" aria-current="page">Write a review</a>
+      </nav>
+    </header>
+
+    <main id="content">
+      <div id="saved-note"><!--SAVED_NOTE--></div>
+      <section>
+        <h2>Write a review</h2>
+        <p>Write what you think of Simple Harvest. Reviews are shown on this page and on the home page. No account is needed.</p>
+        <form method="post" action="review.html">
+          <label for="name">Name <span class="optional">(optional)</span></label>
+          <input id="name" name="name" maxlength="80" autocomplete="name">
+          <label for="text">Review</label>
+          <textarea id="text" name="text" maxlength="2000" rows="6" required></textarea>
+          <p class="hp" aria-hidden="true">
+            <label for="website">Website</label>
+            <input id="website" name="website" tabindex="-1" autocomplete="off">
+          </p>
+          <button type="submit">Post review</button>
+        </form>
+      </section>
+
+      <section>
+        <h2>Reviews</h2>
+        <div class="reviews" id="reviews">
+          <!--REVIEWS-->
+          <p class="empty">No reviews yet.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <p>Stratton Kraft, Fort Morgan, Colorado</p>
+    </footer>
+  </div>
+  <script src="site.js"></script>
+</body>
+</html>
