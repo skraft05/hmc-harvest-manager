@@ -6,7 +6,7 @@
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site shows reviews. It does not show questions or feature requests.
  * One visitor can save only a few of each. That id stays in the browser.
- * A full question or feature list keeps the entries it has and refuses more.
+ * A question or feature list drops the oldest note so a later one can still be saved.
  * A saved question is mailed when mail settings are present.
  */
 import http from 'node:http'
