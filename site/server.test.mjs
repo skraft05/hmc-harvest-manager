@@ -4,8 +4,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import net from 'node:net'
+import tls from 'node:tls'
+import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createServer, rememberHit, takeVisitorSlot } from './server.mjs'
+import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
 import { addSubmission, LIST_REVIEWS_SQL, COUNT_KIND_SQL, INSERT_SQL, DELETE_OVERFLOW_SQL } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
@@ -13,7 +17,13 @@ const ROOT = path.dirname(new URL(import.meta.url).pathname)
 function start(options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-site-'))
   const dataPath = path.join(dir, 'submissions.json')
-  const server = createServer({ dataPath, root: ROOT, storage: 'file', ...options })
+  const server = createServer({
+    dataPath,
+    root: ROOT,
+    storage: 'file',
+    mail: async () => ({ sent: false }),
+    ...options,
+  })
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address()
@@ -116,6 +126,117 @@ test('a review is saved and shown on the review page and the home page', async (
   }
 })
 
+test('a question is mailed and stays off the public pages', async () => {
+  const sent = []
+  const ctx = await start({
+    mail: async (message) => {
+      sent.push(message)
+    },
+  })
+  try {
+    const question = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ name: 'Sam', text: 'How does the demo start?' }),
+    })
+    assert.equal(question.status, 200)
+    const feature = await fetch(`${ctx.base}/feature.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'A printed load sheet.' }),
+    })
+    assert.equal(feature.status, 200)
+    assert.deepEqual(sent, [{ name: 'Sam', text: 'How does the demo start?' }])
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions[0].text, 'How does the demo start?')
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    const reviewPage = await (await fetch(`${ctx.base}/review.html`)).text()
+    assert.doesNotMatch(home, /How does the demo start/)
+    assert.doesNotMatch(reviewPage, /How does the demo start/)
+    assert.doesNotMatch(home, /simpleharvestmanager@gmail.com/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a question is still saved when mail is down', async () => {
+  const ctx = await start({
+    mail: async () => {
+      throw new Error('smtp down')
+    },
+  })
+  try {
+    const question = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'Still save this question.' }),
+    })
+    assert.equal(question.status, 200)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions[0].text, 'Still save this question.')
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /Still save this question/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('mail is skipped when the settings are absent and sent when they are present', async () => {
+  let opened = false
+  const skipped = await sendQuestionMail(
+    { name: 'Sam', text: 'Hello' },
+    { env: {}, connect: () => { opened = true } },
+  )
+  assert.deepEqual(skipped, { sent: false })
+  assert.equal(opened, false)
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-mail-'))
+  const keyPath = path.join(dir, 'key.pem')
+  const certPath = path.join(dir, 'cert.pem')
+  const made = spawnSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath,
+    '-days', '1', '-nodes', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost',
+  ], { encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const cert = fs.readFileSync(certPath)
+  const key = fs.readFileSync(keyPath)
+  const pass = crypto.randomBytes(9).toString('hex')
+  const smtp = await startSmtp({ cert, key })
+  try {
+    const sent = await sendQuestionMail(
+      { name: 'Sam\nInjected', text: '.How does shrink work?' },
+      {
+        env: {
+          SMTP_HOST: '127.0.0.1',
+          SMTP_PORT: String(smtp.port),
+          SMTP_USER: 'site@example.com',
+          SMTP_PASS: pass,
+          MAIL_FROM: 'site@example.com',
+        },
+        tls: { ca: cert, servername: 'localhost' },
+        timeoutMs: 3000,
+      },
+    )
+    assert.deepEqual(sent, { sent: true })
+    const transcript = smtp.lines.join('\n')
+    assert.match(transcript, /RCPT TO:<simpleharvestmanager@gmail.com>/)
+    assert.match(transcript, /From: site@example.com/)
+    assert.match(transcript, /Name: Sam Injected/)
+    assert.match(transcript, /\.\.How does shrink work\?/)
+    assert.match(transcript, new RegExp(Buffer.from('site@example.com').toString('base64')))
+    assert.match(transcript, new RegExp(Buffer.from(pass).toString('base64')))
+    assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
+    const source = fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8')
+    assert.match(source, /env\.SMTP_HOST/)
+    assert.match(source, /env\.SMTP_PASS/)
+    assert.doesNotMatch(source, new RegExp(pass))
+  } finally {
+    await new Promise((resolve) => smtp.server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('questions and feature requests are saved and are not shown', async () => {
   const ctx = await start()
   try {
@@ -182,6 +303,7 @@ test('private files and paths outside the site are not served', async () => {
       '/server.mjs',
       '/server.test.mjs',
       '/store.mjs',
+      '/mail.mjs',
       '/facebook.txt',
       '/cursor-app.json',
       '/package.json',
@@ -665,6 +787,70 @@ test('migrate does nothing when the database setting is absent', () => {
   assert.match(child.stdout, /migrate: nothing to do/)
   assert.doesNotMatch(`${child.stdout}${child.stderr}`, /postgres(ql)?:\/\//i)
 })
+
+function startSmtp(identity) {
+  const lines = []
+  const server = net.createServer((socket) => {
+    let secure = socket
+    let mode = 'command'
+    let buf = ''
+    const write = (text) => secure.write(text)
+    const onData = (chunk) => {
+      buf += chunk.toString('utf8')
+      let idx
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).replace(/\r$/, '')
+        buf = buf.slice(idx + 1)
+        if (mode === 'data') {
+          lines.push(line)
+          if (line === '.') {
+            mode = 'command'
+            write('250 queued\r\n')
+          }
+          continue
+        }
+        lines.push(line)
+        if (line.startsWith('EHLO')) {
+          if (secure === socket) write('250-ready\r\n250-STARTTLS\r\n250 HELP\r\n')
+          else write('250-ready\r\n250 AUTH LOGIN\r\n')
+        } else if (line === 'STARTTLS') {
+          write('220 go\r\n')
+          secure.removeListener('data', onData)
+          secure = new tls.TLSSocket(socket, { isServer: true, key: identity.key, cert: identity.cert })
+          buf = ''
+          mode = 'command'
+          secure.on('data', onData)
+        } else if (line === 'AUTH LOGIN') {
+          mode = 'auth-user'
+          write('334 VXNlcm5hbWU6\r\n')
+        } else if (mode === 'auth-user') {
+          mode = 'auth-pass'
+          write('334 UGFzc3dvcmQ6\r\n')
+        } else if (mode === 'auth-pass') {
+          mode = 'command'
+          write('235 ok\r\n')
+        } else if (line.startsWith('MAIL FROM') || line.startsWith('RCPT TO')) {
+          write('250 ok\r\n')
+        } else if (line === 'DATA') {
+          mode = 'data'
+          write('354 go\r\n')
+        } else if (line === 'QUIT') {
+          write('221 bye\r\n')
+          secure.end()
+        } else {
+          write('250 ok\r\n')
+        }
+      }
+    }
+    socket.on('data', onData)
+    write('220 ready\r\n')
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, port: server.address().port, lines })
+    })
+  })
+}
 
 function pngChunkTypes(bytes) {
   assert.equal(bytes[0], 0x89)

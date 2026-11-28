@@ -7,6 +7,7 @@
  * The site shows reviews. It does not show questions or feature requests.
  * One visitor can save only a few of each. That id stays in the browser.
  * A full question or feature list keeps the entries it has and refuses more.
+ * A saved question is mailed when mail settings are present.
  */
 import http from 'node:http'
 import fs from 'node:fs'
@@ -14,6 +15,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openStore } from './store.mjs'
+import { sendQuestionMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp'])
@@ -88,7 +90,8 @@ export function createServer(options = {}) {
   const visitorMax = options.visitorMax ?? VISITOR_MAX
   const visitorCap = options.visitorCap ?? DEFAULT_VISITOR_CAP
   const visitors = options.visitors || new Map()
-  const ctx = { root, store, hits, visitors, maxHits, windowMs, hitCap, visitorMax, visitorCap, bodyTimeoutMs, listMax }
+  const mail = options.mail || ((message) => sendQuestionMail(message))
+  const ctx = { root, store, hits, visitors, mail, maxHits, windowMs, hitCap, visitorMax, visitorCap, bodyTimeoutMs, listMax }
 
   const server = http.createServer((req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -170,6 +173,13 @@ async function postSubmission(req, res, ctx, pathname, visitor) {
   if (saved && saved.full) {
     releaseVisitorSlot(ctx.visitors, visitor, key)
     return fail(res, wantsJson, pathname, 409, 'full')
+  }
+  if (key === 'questions') {
+    try {
+      await ctx.mail({ name: name.value, text: text.value })
+    } catch {
+      // The question is already saved.
+    }
   }
   return ok(res, wantsJson, pathname)
 }
