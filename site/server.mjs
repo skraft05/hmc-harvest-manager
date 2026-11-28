@@ -7,16 +7,20 @@
  * The site does not show questions, feature requests, or reviews.
  * One visitor can send five posts in ten minutes, and can save two notes of
  * each kind. Those counts belong to that visitor. A few posts do not lock
- * the forms for everyone else.
+ * the forms for everyone else. Filling the saved list does not lock it either.
  * That visitor's kind count does not start over when the ten minutes end.
  * The visitor is x-vercel-forwarded-for only when VERCEL is "1" and the whole
  * value is one real address. Otherwise it is the socket. A visitor cannot supply it.
  * A new note does not drop someone else's current note. A visitor can still save
  * a later note in place of their own oldest one. Notes older than thirty days are
- * left out, so a new visitor can save while the list has room.
- * The saved visitor tag is a one-way HMAC. The raw address is not stored.
- * The post limit, the per-kind quota, and the question-mail limit are saved,
- * so a restart does not clear them.
+ * left out.
+ * The saved visitor tag is a one-way HMAC when the host sets a key that is not
+ * already known. The raw address is not stored. A missing or known key does not
+ * write a tag. The post limit and the per-kind quota still apply for that request.
+ * The post limit, the per-kind quota, and the question-mail limit are saved
+ * when the tag can be saved, so a restart does not clear them.
+ * A post that is empty, too large, or from another site is refused before the
+ * limit lock. A visitor already over a limit is refused before that lock too.
  * A saved question is mailed when mail settings are present.
  * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
  */
@@ -26,7 +30,7 @@ import net from 'node:net'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { openStore, visitorTag, NOTE_MAX_AGE_MS } from './store.mjs'
+import { openStore, savedVisitorTag, NOTE_MAX_AGE_MS } from './store.mjs'
 import { sendQuestionMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
@@ -106,6 +110,7 @@ export function createServer(options = {}) {
   const mailWindowMs = options.mailWindowMs ?? windowMs
   const mailSends = options.mailSends || { start: null, count: 0 }
   const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
+  const tagSecret = options.tagSecret
   const persistLimits = options.persistLimits !== false
     && !options.hits
     && !options.visitors
@@ -114,7 +119,7 @@ export function createServer(options = {}) {
   const ctx = {
     root, store, hits, visitors, mail, mailSends,
     maxHits, windowMs, hitCap, visitorMax, visitorCap,
-    mailMax, mailWindowMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits,
+    mailMax, mailWindowMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
   }
 
   const server = http.createServer((req, res) => {
@@ -143,10 +148,6 @@ async function handle(req, res, ctx) {
 
 async function postSubmission(req, res, ctx, pathname) {
   const wantsJson = wantsJsonResponse(req)
-  const visitor = clientAddress(req)
-  if (await limited(ctx, visitor)) {
-    return fail(res, wantsJson, pathname, 429, 'rate')
-  }
   if (foreignOrigin(req)) {
     req.resume()
     return fail(res, wantsJson, pathname, 403, 'origin')
@@ -176,6 +177,10 @@ async function postSubmission(req, res, ctx, pathname) {
   if (text.error === 'long') return fail(res, wantsJson, pathname, 400, 'text')
   if (!text.value) return fail(res, wantsJson, pathname, 400, 'empty')
 
+  const visitor = clientAddress(req)
+  if (await limited(ctx, visitor)) {
+    return fail(res, wantsJson, pathname, 429, 'rate')
+  }
   const key = KINDS[pathname]
   const now = Date.now()
   if (!(await claimSlot(ctx, visitor, key, now))) {
@@ -189,7 +194,13 @@ async function postSubmission(req, res, ctx, pathname) {
       text: text.value,
       at: new Date(now).toISOString(),
       visitor,
-    }, { listMax: ctx.listMax, visitorMax: ctx.visitorMax, noteMaxAgeMs: ctx.noteMaxAgeMs, now })
+    }, {
+      listMax: ctx.listMax,
+      visitorMax: ctx.visitorMax,
+      noteMaxAgeMs: ctx.noteMaxAgeMs,
+      now,
+      tagSecret: ctx.tagSecret,
+    })
   } catch {
     await giveBackSlot(ctx, visitor, key)
     return fail(res, wantsJson, pathname, 500, 'save')
@@ -472,27 +483,35 @@ export function takeMailSend(sends, now, max, windowMs) {
   return true
 }
 
+function tagFor(ctx, visitor) {
+  return savedVisitorTag(visitor, ctx.tagSecret)
+}
+
 async function limited(ctx, ip) {
   const now = Date.now()
   const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits, hitCap: ctx.hitCap }
-  if (!ctx.persistLimits) return rememberHit(ctx.hits, ip, now, opts)
-  const tag = visitorTag(ip)
+  const tag = tagFor(ctx, ip)
+  if (!ctx.persistLimits || !tag) return rememberHit(ctx.hits, ip, now, opts)
+  if (typeof ctx.store.hitRefused === 'function' && await ctx.store.hitRefused(tag, now, opts)) return true
   return ctx.store.withLimits((state) => rememberHit(state.hits, tag, now, opts))
 }
 
 async function claimSlot(ctx, visitor, key, now) {
   const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, now }
-  if (!ctx.persistLimits) return takeVisitorSlot(ctx.visitors, visitor, key, slot)
-  const tag = visitorTag(visitor)
+  const tag = tagFor(ctx, visitor)
+  if (!ctx.persistLimits || !tag) return takeVisitorSlot(ctx.visitors, visitor, key, slot)
+  if (typeof ctx.store.quotaRefused === 'function' && await ctx.store.quotaRefused(tag, key, ctx.visitorMax)) {
+    return false
+  }
   return ctx.store.withLimits((state) => takeVisitorSlot(state.visitors, tag, key, slot))
 }
 
 async function giveBackSlot(ctx, visitor, key) {
-  if (!ctx.persistLimits) {
+  const tag = tagFor(ctx, visitor)
+  if (!ctx.persistLimits || !tag) {
     releaseVisitorSlot(ctx.visitors, visitor, key)
     return
   }
-  const tag = visitorTag(visitor)
   await ctx.store.withLimits((state) => {
     releaseVisitorSlot(state.visitors, tag, key)
   })
