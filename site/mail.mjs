@@ -1,0 +1,217 @@
+/**
+ * Sends a saved question by SMTP. Settings come from the environment.
+ * If those settings are missing, this does nothing. It never prints them.
+ */
+import net from 'node:net'
+import tls from 'node:tls'
+
+export const QUESTION_TO = 'simpleharvestmanager@gmail.com'
+
+export function mailSettings(env = process.env) {
+  const host = oneLine(env.SMTP_HOST)
+  const portText = oneLine(env.SMTP_PORT)
+  const user = oneLine(env.SMTP_USER)
+  const from = oneLine(env.MAIL_FROM)
+  const pass = typeof env.SMTP_PASS === 'string' ? env.SMTP_PASS : ''
+  if (!host || !portText || !user || !pass || !from) return null
+  if (/[\r\n\0]/.test(pass)) return null
+  const port = Number(portText)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null
+  if (!mailbox(from)) return null
+  return { host, port, user, pass, from, to: QUESTION_TO }
+}
+
+export async function sendQuestionMail(message, options = {}) {
+  const settings = mailSettings(options.env ?? process.env)
+  if (!settings) return { sent: false }
+  const timeoutMs = options.timeoutMs ?? 8000
+  let socket
+  try {
+    await withTimeout(timeoutMs, (async () => {
+      const opened = settings.port === 465
+        ? await openTls(settings, options.tls)
+        : await openPlain(settings)
+      socket = opened.socket
+      await deliver(opened, settings, message, options)
+    })())
+  } finally {
+    socket?.destroy()
+  }
+  return { sent: true }
+}
+
+async function deliver(opened, settings, message, options) {
+  let socket = opened.socket
+  let io = opened.io
+  await expectCode(io, 220)
+  let caps = await ehlo(io, socket)
+  if (!socket.encrypted) {
+    if (!caps.some((line) => line.toUpperCase().includes('STARTTLS'))) throw new Error('mail unavailable')
+    await command(io, socket, 'STARTTLS', 220)
+    io.stop()
+    const secure = await openTls(settings, options.tls, socket)
+    socket = secure.socket
+    io = secure.io
+    caps = await ehlo(io, socket)
+  }
+  if (!caps.some((line) => line.toUpperCase().includes('AUTH'))) throw new Error('mail unavailable')
+  await command(io, socket, 'AUTH LOGIN', 334)
+  await command(io, socket, Buffer.from(settings.user).toString('base64'), 334)
+  await command(io, socket, Buffer.from(settings.pass).toString('base64'), 235)
+  await command(io, socket, `MAIL FROM:<${settings.from}>`, 250)
+  await command(io, socket, `RCPT TO:<${settings.to}>`, 250)
+  await command(io, socket, 'DATA', 354)
+  socket.write(messageBytes(settings, message))
+  await expectCode(io, 250)
+  await command(io, socket, 'QUIT', 221).catch(() => {})
+}
+
+function messageBytes(settings, message) {
+  const name = oneLine(message?.name) || 'No name given'
+  const text = String(message?.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const body = [`Name: ${name}`, '', text, ''].join('\n')
+  const stuffed = body.split('\n').map((line) => (line.startsWith('.') ? `.${line}` : line)).join('\r\n')
+  return [
+    `From: ${settings.from}`,
+    `To: ${settings.to}`,
+    'Subject: New question on the Simple Harvest site',
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8',
+    `Date: ${new Date().toUTCString()}`,
+    '',
+    stuffed,
+    '.',
+    '',
+  ].join('\r\n')
+}
+
+async function ehlo(io, socket) {
+  const response = await command(io, socket, 'EHLO simple-harvest', 250)
+  return response.lines
+}
+
+async function command(io, socket, line, code) {
+  socket.write(`${line}\r\n`)
+  return expectCode(io, code)
+}
+
+async function expectCode(io, code) {
+  const response = await io.next()
+  if (response.code !== code) throw new Error('mail refused')
+  return response
+}
+
+function openPlain(settings) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: settings.host, port: settings.port })
+    const fail = (error) => {
+      socket.destroy()
+      reject(error)
+    }
+    socket.once('error', fail)
+    socket.once('connect', () => {
+      socket.off('error', fail)
+      resolve({ socket, io: reader(socket) })
+    })
+  })
+}
+
+function openTls(settings, tlsOptions, existing) {
+  return new Promise((resolve, reject) => {
+    const socket = tls.connect({
+      host: settings.host,
+      port: existing ? undefined : settings.port,
+      socket: existing,
+      servername: tlsOptions?.servername || settings.host,
+      rejectUnauthorized: tlsOptions?.rejectUnauthorized !== false,
+      ca: tlsOptions?.ca,
+    })
+    const fail = (error) => {
+      socket.destroy()
+      reject(error)
+    }
+    socket.once('error', fail)
+    socket.once('secureConnect', () => {
+      socket.off('error', fail)
+      resolve({ socket, io: reader(socket) })
+    })
+  })
+}
+
+function reader(socket) {
+  let buf = ''
+  let waiting = null
+  const onData = (chunk) => {
+    buf += chunk.toString('utf8')
+    pump()
+  }
+  const onError = (error) => finishReject(error)
+  const onClose = () => finishReject(new Error('mail closed'))
+  function finishReject(error) {
+    if (!waiting) return
+    const current = waiting
+    waiting = null
+    current.reject(error)
+  }
+  function pump() {
+    if (!waiting) return
+    const lines = []
+    while (waiting) {
+      const idx = buf.indexOf('\n')
+      if (idx === -1) return
+      let line = buf.slice(0, idx)
+      buf = buf.slice(idx + 1)
+      if (line.endsWith('\r')) line = line.slice(0, -1)
+      lines.push(line)
+      if (line.length >= 4 && line[3] === ' ') {
+        const current = waiting
+        waiting = null
+        current.resolve({ code: Number(line.slice(0, 3)), lines })
+        return
+      }
+    }
+  }
+  socket.on('data', onData)
+  socket.on('error', onError)
+  socket.on('close', onClose)
+  return {
+    next() {
+      return new Promise((resolve, reject) => {
+        if (socket.destroyed) {
+          reject(new Error('mail closed'))
+          return
+        }
+        waiting = { resolve, reject }
+        pump()
+      })
+    },
+    stop() {
+      socket.off('data', onData)
+      socket.off('error', onError)
+      socket.off('close', onClose)
+    },
+  }
+}
+
+function oneLine(value) {
+  if (typeof value !== 'string') return ''
+  const text = value.replace(/[\r\n\0]/g, ' ').trim()
+  return text
+}
+
+function mailbox(value) {
+  return /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(value)
+}
+
+function withTimeout(ms, promise) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('mail timeout')), ms)
+    promise.then((value) => {
+      clearTimeout(timer)
+      resolve(value)
+    }, (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+  })
+}
