@@ -508,7 +508,10 @@ function redirect(res, location) {
 }
 
 function send(res, status, type, body) {
-  res.writeHead(status, { ...SECURITY, 'Content-Type': type })
+  const headers = { ...SECURITY, 'Content-Type': type }
+  // no-store keeps a page out of the back-forward cache, so Back cannot restore it.
+  if (String(type).startsWith('text/html')) headers['Cache-Control'] = 'private, no-cache'
+  res.writeHead(status, headers)
   res.end(body)
 }
 

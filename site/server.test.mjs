@@ -1029,6 +1029,39 @@ test('the build writes a public directory and leaves private files out of it', (
   fs.rmSync(dest, { recursive: true, force: true })
 })
 
+test('in-site links stay on one document so Back can return', () => {
+  const script = fs.readFileSync(path.join(ROOT, 'site.js'), 'utf8')
+  assert.match(script, /addEventListener\('popstate'/)
+  assert.match(script, /history\.pushState/)
+  assert.match(script, /source: 'cursor-app'/)
+  assert.doesNotMatch(script, /simpleharvestmanager@gmail\.com/)
+  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html']) {
+    const html = fs.readFileSync(path.join(ROOT, name), 'utf8')
+    assert.match(html, /<script src="site\.js"><\/script>/, name)
+    assert.match(html, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/, name)
+  }
+})
+
+test('a page can be restored when the browser goes back', async () => {
+  const ctx = await start()
+  try {
+    const home = await fetch(`${ctx.base}/`)
+    assert.equal(home.status, 200)
+    assert.match(home.headers.get('content-type'), /text\/html/)
+    assert.equal(home.headers.get('cache-control'), 'private, no-cache')
+    const question = await fetch(`${ctx.base}/question.html`)
+    assert.equal(question.headers.get('cache-control'), 'private, no-cache')
+    const posted = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'Back should not store this.' }),
+    })
+    assert.equal(posted.headers.get('cache-control'), 'no-store')
+  } finally {
+    await stop(ctx)
+  }
+})
+
 test('pages do not invent an email address or phone number', () => {
   const email = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i
   const phone = /\b\d{3}[-.)]\s*\d{3}[-.)]\s*\d{4}\b/
