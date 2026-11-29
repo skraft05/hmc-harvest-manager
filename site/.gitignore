@@ -1,0 +1,11 @@
+# The host packs every file that is not gitignored, and it may serve
+# any packed file that is not a server route. These stay out of that pack.
+data/submissions.json
+server.mjs
+server.test.mjs
+store.mjs
+mail.mjs
+migrations
+package.json
+package-lock.json
+facebook.txt

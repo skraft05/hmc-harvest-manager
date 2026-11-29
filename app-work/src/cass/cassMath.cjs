@@ -92,13 +92,26 @@ function alfalfaCutting(assigned, contract) {
   return selected.length === 1 ? selected[0] : ''
 }
 
+function contractIsLive(contract) {
+  return Boolean(contract) && contract.live !== false && contract.active !== false
+}
+
+/** A live customer contract replaces the Kraft basis only for the numbers it names. */
+function contractTerms(pricing, contract) {
+  if (!contractIsLive(contract)) return pricing
+  const next = { ...pricing }
+  if (num(contract.payTargetDmPct) > 0) next.payTargetDmPct = num(contract.payTargetDmPct)
+  if (num(contract.maxMoisturePct) > 0) next.maxMoisturePct = num(contract.maxMoisturePct)
+  return next
+}
+
 function growerRate(contract, pricing, cutting) {
-  if (cutting) {
+  if (contractIsLive(contract) && cutting) {
     const row = forms.cuttingRecord(contract?.cuttings?.[cutting])
     if (num(row.price) > 0) return { rate: num(row.price), source: 'contract_cutting' }
     if (num(pricing.cuttings?.[cutting]) > 0) return { rate: num(pricing.cuttings[cutting]), source: 'pricing_cutting' }
   }
-  if (contract && num(contract.pricePerPayTon) > 0) return { rate: num(contract.pricePerPayTon), source: 'contract' }
+  if (contractIsLive(contract) && num(contract.pricePerPayTon) > 0) return { rate: num(contract.pricePerPayTon), source: 'contract' }
   return { rate: num(pricing.growerPerPayTon), source: 'pricing' }
 }
 
@@ -242,7 +255,7 @@ function aliasScore(alias, customer) {
 }
 
 function contractFor(load, contracts, growers, commodity) {
-  const pool = (contracts || []).filter((c) => c.commodity === commodity && c.active !== false)
+  const pool = (contracts || []).filter((c) => c.commodity === commodity && contractIsLive(c))
   if (!pool.length) return null
   const year = yearOf(load)
   const ranked = []
@@ -456,7 +469,11 @@ function presentHarvestLines(ctx) {
       : contractFor(line, ctx.contracts, ctx.growers, commodity)
     const cutting = commodity === 'alfalfa_silage' ? alfalfaCutting(assigned, contract) : ''
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
-    const rated = growerRate(contract, pricing, cutting)
+    const terms = contractTerms(pricing, contract)
+    const payTonsNow = line.matched ? payTons(line.wetTons, line.dryMatterPct, commodity, terms) : line.payTons
+    const statusNow = line.matched ? moistureStatus(line.moisturePct, terms) : line.contractStatus
+    line = { ...line, payTons: payTonsNow, contractStatus: statusNow, overCap: statusNow === 'refused' }
+    const rated = growerRate(contract, terms, cutting)
     let price = rated.rate
     const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
     price += infoPremium

@@ -750,11 +750,11 @@ async function loadDemo() {
     const payload = await response.json()
     state.baseLoads = payload.lines || []
     state.samples = payload.samples || []
-    fileNote.textContent = payload.note || 'Badger corn silage download and lab FD64769.'
+    fileNote.textContent = payload.note || 'Sample corn silage, September 25–29, 2026.'
   } else {
     state.baseLoads = demo.lines || []
     state.samples = demo.samples || []
-    fileNote.textContent = demo.note || 'Badger corn silage download and lab FD64769.'
+    fileNote.textContent = demo.note || 'Sample corn silage, September 25–29, 2026.'
   }
   rebuild()
   render()

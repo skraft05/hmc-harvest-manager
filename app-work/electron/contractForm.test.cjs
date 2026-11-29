@@ -55,7 +55,7 @@ test('alfalfa and small grains keep every contract provision, including Exhibit 
     })
     const required = commodity === 'alfalfa_silage'
       ? ['Haylage with a moisture content higher than 66.9% will be refused.', 'maturity of hay, bloom, and dryness of field', 'Exhibit B, as attached hereto is an example of the pricing formula', '$70/ton dry hay @ 12% moisture', '0.03977 cents per pound DM', '28.63/wet ton delivered', '79.54/dry ton']
-      : ['Silage with a moisture content higher than 66.9% will be refused.', 'Base up to 80 miles from KFD yard, then .15/ton/mile deduct', 'Triticale or Rye or Wheat', '0.03977 cents per pound DM', '28.63/wet ton delivered', '79.54/dry ton']
+      : ['Silage with a moisture content higher than 66.9% will be refused.', "Base up to 80 miles from the buyer's yard, then .15/ton/mile deduct", 'Triticale or Rye or Wheat', '0.03977 cents per pound DM', '28.63/wet ton delivered', '79.54/dry ton']
     for (const sentence of required) assert.ok(html.includes(sentence), `${commodity} dropped: ${sentence}`)
     assert.match(html, /0\.03977/)
     assert.match(html, /28\.63/)
@@ -91,7 +91,7 @@ test('alfalfa and small grains keep every contract provision, including Exhibit 
   for (const sentence of [
     'Silage over 68% moisture will not be accepted.',
     'standing at 30% dry matter',
-    'Base up to 80 miles from KFD yard, then $.15/ton/mile deduct to grower.',
+    "Base up to 80 miles from the buyer's yard, then $.15/ton/mile deduct to grower.",
     'Gain another $0.50/ton',
     'April 15th, 2026',
     'December 10th, 2026',

@@ -1,0 +1,4 @@
+{
+  "buildCommand": "node scripts/migrate.mjs && node scripts/build-public.mjs",
+  "outputDirectory": "public"
+}

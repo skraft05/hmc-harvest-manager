@@ -19,12 +19,15 @@
  *     (cleared, $0 or unset) is UNPRICED: no dollars, and out of every total.
  *  7. Delivered tons over 60 on one load were typed in pounds: 1,000 to
  *     120,000 is divided by 2,000 and the pounds are kept on the load.
- *  8. All-in cost is what the pile cost the user: price x corrected bushels at
- *     35.71 bu/ton + moisture premium + CCA + pad dock + pull-out fees + PGCIL.
- *     CCA and the fees are deducted from what growers are paid, but the user
- *     still pays them out, so they are cost. Pile before shrink is the all-in
- *     cost before feed shrink is applied; with 0% shrink it equals it to the
- *     cent. What growers are paid (Net after fees) is not touched.
+ *  8. All-in cost is what the pile cost the buyer: price x corrected bushels
+ *     at 35.71 bu/ton + moisture premium + PGCIL, after the corn assessment
+ *     and the pull-out, feed, and pad docks come off. The assessment is taken
+ *     from the grower's check and sent to the Colorado Corn Promotion Council.
+ *     It is not the buyer's cost, and the grower does not keep it. Pull-out,
+ *     feed, and pad docks are paid by the grower, not by the buyer. A moisture
+ *     dock stays inside the moisture premium. Pile before shrink is that
+ *     all-in cost before feed shrink; with 0% shrink it equals it to the cent.
+ *     What growers are paid (Net after fees) is not touched.
  */
 
 'use strict'
@@ -304,14 +307,19 @@ function hmcRuleTonsPatch(current, patch) {
 }
 
 /**
- * All-in cost of one Dairy Analytics row: what growers are paid (net after CCA
- * and fees) with the CCA and the pad dock / pull-out fees added back as cost,
- * plus PGCIL $. cca is the signed CCA line (negative). A row with no price is out
- * of every total, so it has no cost either.
+ * All-in cost of one Dairy Analytics row: what growers are paid (net after the
+ * assessment and the docks) plus PGCIL $. The assessment is withheld for the
+ * Colorado Corn Promotion Council. Pull-out, feed, and pad docks are paid by
+ * the grower. None of those are the buyer's cost, so cca, padDockFees, and
+ * pullOutFees are accepted and ignored. A row with no price is out of every
+ * total, so it has no cost either.
  */
 function hmcRuleAllInCost(netAfterExtraFees, cca, padDockFees, pullOutFees, pgcilCost, priced) {
   if (!priced) return 0
-  return (Number(netAfterExtraFees) || 0) - (Number(cca) || 0) + (Number(padDockFees) || 0) + (Number(pullOutFees) || 0) + (Number(pgcilCost) || 0)
+  void cca
+  void padDockFees
+  void pullOutFees
+  return (Number(netAfterExtraFees) || 0) + (Number(pgcilCost) || 0)
 }
 
 /**
@@ -319,8 +327,8 @@ function hmcRuleAllInCost(netAfterExtraFees, cca, padDockFees, pullOutFees, pgci
  * Analytics totals row (grossCorn, moisturePremium, cca (signed), padDockFees,
  * pullOutFees, pgcilCost, netPayout, allInCost).
  *   corn + premium = gross
- *   net paid to growers + CCA + pad dock + pull-out = gross (the same money, split by who is paid)
- *   gross + PGCIL = all-in cost
+ *   net paid to growers + CCA + pad dock + pull-out = gross (what came off the grower check)
+ *   net + PGCIL = all-in cost
  * The corn line takes any cent of rounding in the first group (PGCIL and the
  * premium are shown as they are everywhere else), and the pull-out line takes it
  * in the second, so the lines foot.
@@ -333,7 +341,7 @@ function hmcRuleAllInLines(totals) {
   const cca = hmcRuleCents(-(Number(t.cca) || 0))
   const padDock = hmcRuleCents(t.padDockFees)
   const pullOut = hmcRuleCents(gross - net - cca - padDock)
-  return { corn, premium, gross, net, cca, padDock, pullOut, pgcil, total: hmcRuleCents(gross + pgcil) }
+  return { corn, premium, gross, net, cca, padDock, pullOut, pgcil, total: hmcRuleCents(net + pgcil) }
 }
 
 const SHARED_FUNCTIONS = [hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]

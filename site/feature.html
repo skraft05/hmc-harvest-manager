@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Request a feature · Simple Harvest</title>
+  <meta name="description" content="Request a feature for Simple Harvest.">
+  <link rel="icon" href="simple-harvest-icon.jpg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="mast">
+    <div class="mast-inner">
+      <a class="brand" href="index.html">
+        <img src="simple-harvest-icon.jpg" width="1024" height="1024" alt="">
+        <span class="brand-text">
+          <h1>Simple Harvest</h1>
+          <p class="seller">Simple Harvest, Fort Morgan, Colorado</p>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="Pages">
+        <a href="index.html">Home</a>
+        <a href="question.html">Watch the demo</a>
+        <a href="question.html#ask">Ask us a question</a>
+        <a href="feature.html" aria-current="page">Request a feature</a>
+        <a href="review.html">Write a review</a>
+        <a href="https://www.facebook.com/profile.php?id=61597208992272">Facebook</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <main id="content">
+      <div id="saved-note"><!--SAVED_NOTE--></div>
+      <section class="sheet">
+        <h2>Request a feature</h2>
+        <p>Want another feature or commodity? We can help make that happen. How can we make your harvest more simple? A request is saved for us to read. It is not shown on this site. No account is needed.</p>
+        <form method="post" action="feature.html">
+          <label for="name">Name <span class="optional">(optional)</span></label>
+          <input id="name" name="name" maxlength="80" autocomplete="name">
+          <label for="text">Feature</label>
+          <textarea id="text" name="text" maxlength="2000" rows="6" required></textarea>
+          <p class="hp" aria-hidden="true">
+            <label for="website">Website</label>
+            <input id="website" name="website" tabindex="-1" autocomplete="off">
+          </p>
+          <button type="submit">Send request</button>
+        </form>
+      </section>
+    </main>
+
+    <footer>
+      <p>Simple Harvest, Fort Morgan, Colorado</p>
+    </footer>
+  </div>
+  <script src="site.js"></script>
+</body>
+</html>

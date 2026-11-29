@@ -1,0 +1,658 @@
+/**
+ * Simple Harvest marketing site.
+ *
+ * From the repo root: node site/server.mjs
+ * Questions, feature requests, and reviews are saved in Postgres when the
+ * host provides a database, and in site/data/submissions.json otherwise.
+ * The site does not show questions, feature requests, or reviews.
+ * One visitor can send five posts in ten minutes, and can save two notes of
+ * each kind. Those counts belong to that visitor. A few posts do not lock
+ * the forms for everyone else. A full list refuses a new visitor. It does
+ * not drop someone else's current note.
+ * That visitor's kind count does not start over when the ten minutes end.
+ * The visitor is x-vercel-forwarded-for only when VERCEL is "1" and the whole
+ * value is one real address. Otherwise it is the socket. A visitor cannot supply it.
+ * A new note does not drop someone else's current note. A visitor can still save
+ * a later note in place of their own oldest one. Notes older than thirty days are
+ * left out.
+ * The saved visitor tag is a one-way HMAC when the host sets a key that is not
+ * already known. The raw address is not stored. A missing or known key does not
+ * write a tag. The post limit and the per-kind quota still apply for that request.
+ * The post limit, the per-kind quota, and the question-mail limit are saved
+ * when the tag can be saved, so a restart does not clear them.
+ * A post that is empty, too large, or from another site is refused before the
+ * limit lock. A visitor already over a limit is refused before that lock too.
+ * An accepted post records the post limit, the kind quota, and the question
+ * mail limit in that one lock.
+ * A saved question is mailed when mail settings are present.
+ * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
+ */
+import http from 'node:http'
+import fs from 'node:fs'
+import net from 'node:net'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { openStore, savedVisitorTag, NOTE_MAX_AGE_MS } from './store.mjs'
+import { sendQuestionMail } from './mail.mjs'
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url))
+const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp', '.mp4', '.vtt'])
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.vtt': 'text/vtt; charset=utf-8',
+}
+const STREAMED = new Set(['.mp4'])
+const KINDS = {
+  '/question.html': 'questions',
+  '/feature.html': 'features',
+  '/review.html': 'reviews',
+}
+const SAVED = {
+  '/question.html': 'Saved. Your question is not shown on this site.',
+  '/feature.html': 'Saved. Your request is not shown on this site.',
+  '/review.html': 'Saved. Your review is saved for us to read.',
+}
+const ERRORS = {
+  empty: 'Write a message before sending.',
+  name: 'Keep the name under 80 characters.',
+  text: 'Keep the message under 2000 characters.',
+  large: 'That message is too large.',
+  rate: 'Please wait a little while before sending another one.',
+  quota: 'You have sent enough of these for now.',
+  full: 'That list is full right now.',
+  save: 'Could not save that. Try again.',
+  bad: 'Could not read that message.',
+  origin: 'Could not save that. Try again.',
+  timeout: 'That took too long. Try again.',
+}
+const NAME_MAX = 80
+const TEXT_MAX = 2000
+const BODY_MAX = 8000
+const LIST_MAX = 500
+const VISITOR_MAX = 2
+const DEFAULT_VISITOR_CAP = 1000
+const DEFAULT_HITS = 5
+const DEFAULT_WINDOW_MS = 10 * 60 * 1000
+const DEFAULT_HIT_CAP = 1000
+const DEFAULT_MAIL_MAX = 5
+const DEFAULT_BODY_TIMEOUT_MS = 10000
+
+const SECURITY = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  'Cache-Control': 'no-store',
+}
+
+export function createServer(options = {}) {
+  const root = options.root || ROOT
+  const dataPath = options.dataPath || path.join(root, 'data', 'submissions.json')
+  const store = options.store || openStore({ storage: options.storage, dataPath })
+  const hits = options.hits || new Map()
+  const maxHits = options.maxHits ?? DEFAULT_HITS
+  const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS
+  const hitCap = options.hitCap ?? DEFAULT_HIT_CAP
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS
+  const bodyTimeoutMs = options.bodyTimeoutMs ?? requestTimeoutMs
+  const listMax = options.listMax ?? LIST_MAX
+  const visitorMax = options.visitorMax ?? VISITOR_MAX
+  const visitorCap = options.visitorCap ?? DEFAULT_VISITOR_CAP
+  const visitors = options.visitors || new Map()
+  const mail = options.mail || ((message) => sendQuestionMail(message))
+  const mailMax = options.mailMax ?? DEFAULT_MAIL_MAX
+  const mailWindowMs = options.mailWindowMs ?? windowMs
+  const mailSends = options.mailSends || { start: null, count: 0 }
+  const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
+  const tagSecret = options.tagSecret
+  const persistLimits = options.persistLimits !== false
+    && !options.hits
+    && !options.visitors
+    && !options.mailSends
+    && typeof store.withLimits === 'function'
+  const ctx = {
+    root, store, hits, visitors, mail, mailSends,
+    maxHits, windowMs, hitCap, visitorMax, visitorCap,
+    mailMax, mailWindowMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res, ctx).catch(() => {
+      if (res.headersSent || res.writableEnded) return
+      sendText(res, 500, ERRORS.save)
+    })
+  })
+  server.requestTimeout = requestTimeoutMs
+  server.headersTimeout = requestTimeoutMs
+  return server
+}
+
+async function handle(req, res, ctx) {
+  const url = parseUrl(req.url)
+  if (!url) return sendText(res, 400, ERRORS.bad)
+  if (req.method === 'GET' && url.pathname === '/api/reviews') {
+    return sendJson(res, 200, { reviews: [] })
+  }
+  if (req.method === 'POST' && KINDS[url.pathname]) {
+    return postSubmission(req, res, ctx, url.pathname)
+  }
+  if (req.method === 'GET') return sendFile(req, res, ctx, url)
+  sendText(res, 405, 'Method not allowed.')
+}
+
+async function postSubmission(req, res, ctx, pathname) {
+  const wantsJson = wantsJsonResponse(req)
+  if (foreignOrigin(req)) {
+    req.resume()
+    return fail(res, wantsJson, pathname, 403, 'origin')
+  }
+  let raw
+  try {
+    raw = await readBody(req, BODY_MAX, ctx.bodyTimeoutMs)
+  } catch (error) {
+    req.resume()
+    if (error.status === 413) return fail(res, wantsJson, pathname, 413, 'large')
+    if (error.status === 408) return closeAfter(res, req, 408, ERRORS.timeout)
+    return fail(res, wantsJson, pathname, 400, 'bad')
+  }
+  let fields
+  try {
+    fields = parseFields(raw, req.headers['content-type'] || '')
+  } catch {
+    return fail(res, wantsJson, pathname, 400, 'bad')
+  }
+  if (typeof fields.website === 'string' && fields.website.trim()) {
+    return ok(res, wantsJson, pathname)
+  }
+  const name = clean(fields.name ?? '', NAME_MAX)
+  const text = clean(fields.text ?? '', TEXT_MAX)
+  if (name.error === 'type' || text.error === 'type') return fail(res, wantsJson, pathname, 400, 'bad')
+  if (name.error === 'long') return fail(res, wantsJson, pathname, 400, 'name')
+  if (text.error === 'long') return fail(res, wantsJson, pathname, 400, 'text')
+  if (!text.value) return fail(res, wantsJson, pathname, 400, 'empty')
+
+  const visitor = clientAddress(req)
+  const key = KINDS[pathname]
+  const now = Date.now()
+  const admission = await admit(ctx, visitor, key, now)
+  if (admission.refused === 'rate') return fail(res, wantsJson, pathname, 429, 'rate')
+  if (admission.refused === 'quota') return fail(res, wantsJson, pathname, 429, 'quota')
+  let saved
+  try {
+    saved = await ctx.store.add(key, {
+      id: crypto.randomBytes(8).toString('hex'),
+      name: name.value,
+      text: text.value,
+      at: new Date(now).toISOString(),
+      visitor,
+    }, {
+      listMax: ctx.listMax,
+      visitorMax: ctx.visitorMax,
+      noteMaxAgeMs: ctx.noteMaxAgeMs,
+      now,
+      tagSecret: ctx.tagSecret,
+    })
+  } catch {
+    await undoAdmit(ctx, visitor, key, admission)
+    return fail(res, wantsJson, pathname, 500, 'save')
+  }
+  if (saved && saved.full) {
+    await undoAdmit(ctx, visitor, key, admission)
+    return fail(res, wantsJson, pathname, 409, 'full')
+  }
+  if (admission.mail) {
+    const message = { name: name.value, text: text.value }
+    try {
+      const pending = ctx.mail(message)
+      if (pending && typeof pending.then === 'function') pending.catch(() => {})
+    } catch {
+      // The question is already saved.
+    }
+  }
+  return ok(res, wantsJson, pathname)
+}
+
+async function sendFile(req, res, ctx, url) {
+  const file = staticPath(ctx.root, url.pathname)
+  if (!file) return sendText(res, 404, 'Not found.')
+  const ext = path.extname(file).toLowerCase()
+  if (STREAMED.has(ext)) return sendStream(req, res, file, TYPES[ext])
+  let body
+  try {
+    body = fs.readFileSync(file)
+  } catch {
+    return sendText(res, 404, 'Not found.')
+  }
+  if (ext === '.html') {
+    const html = fill(body.toString('utf8'), {
+      reviews: [],
+      saved: url.searchParams.get('saved') === '1' ? SAVED[url.pathname] || '' : '',
+      error: ERRORS[url.searchParams.get('error')] || '',
+    })
+    return send(res, 200, TYPES[ext], html)
+  }
+  send(res, 200, TYPES[ext], body)
+}
+
+function sendStream(req, res, file, type) {
+  let stat
+  try {
+    stat = fs.statSync(file)
+  } catch {
+    return sendText(res, 404, 'Not found.')
+  }
+  const size = stat.size
+  const base = {
+    ...SECURITY,
+    'Content-Type': type,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'public, max-age=86400',
+  }
+  const range = req.headers.range
+  if (!range) {
+    res.writeHead(200, { ...base, 'Content-Length': size })
+    pipeFile(res, file)
+    return
+  }
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range)
+  if (!match || (match[1] === '' && match[2] === '')) {
+    res.writeHead(416, { ...base, 'Content-Range': `bytes */${size}` })
+    res.end()
+    return
+  }
+  let start
+  let end
+  if (match[1] === '') {
+    const suffix = Number(match[2])
+    if (!Number.isInteger(suffix) || suffix <= 0) {
+      res.writeHead(416, { ...base, 'Content-Range': `bytes */${size}` })
+      res.end()
+      return
+    }
+    start = Math.max(size - suffix, 0)
+    end = size - 1
+  } else {
+    start = Number(match[1])
+    end = match[2] === '' ? size - 1 : Number(match[2])
+  }
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || start >= size) {
+    res.writeHead(416, { ...base, 'Content-Range': `bytes */${size}` })
+    res.end()
+    return
+  }
+  end = Math.min(end, size - 1)
+  res.writeHead(206, {
+    ...base,
+    'Content-Range': `bytes ${start}-${end}/${size}`,
+    'Content-Length': end - start + 1,
+  })
+  pipeFile(res, file, start, end)
+}
+
+function pipeFile(res, file, start, end) {
+  const stream = fs.createReadStream(file, start === undefined ? {} : { start, end })
+  const fail = () => {
+    stream.destroy()
+    if (!res.headersSent) sendText(res, 404, 'Not found.')
+    else res.destroy()
+  }
+  stream.on('error', fail)
+  res.on('close', () => stream.destroy())
+  stream.pipe(res)
+}
+
+function fill(html, { reviews, saved, error }) {
+  const cards = reviews.length ? renderReviews(reviews) : ''
+  let out = html.replace('<!--REVIEWS-->', () => cards)
+  if (cards) out = out.replace('<p class="empty">No reviews yet.</p>', () => '')
+  const note = saved
+    ? `<p class="note">${escapeHtml(saved)}</p>`
+    : error
+      ? `<p class="note error" role="alert">${escapeHtml(error)}</p>`
+      : ''
+  out = out.replace('<!--SAVED_NOTE-->', () => note)
+  return out
+}
+
+function renderReviews(reviews) {
+  return reviews.map((review) => {
+    const date = formatDate(review.at)
+    const by = review.name
+      ? `${escapeHtml(review.name)}${date ? ` · ${escapeHtml(date)}` : ''}`
+      : escapeHtml(date)
+    const byline = by ? `<p class="by">${by}</p>` : ''
+    return `<article class="review"><p class="review-text">${escapeHtml(review.text || '')}</p>${byline}</article>`
+  }).join('')
+}
+
+function foreignOrigin(req) {
+  const origin = req.headers.origin
+  if (!origin) return false
+  let originHost
+  try {
+    originHost = new URL(origin).host
+  } catch {
+    return true
+  }
+  return originHost !== req.headers.host
+}
+
+function clean(value, max) {
+  if (typeof value !== 'string') return { error: 'type' }
+  const text = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()
+  if ([...text].length > max) return { error: 'long' }
+  return { value: text }
+}
+
+function parseFields(raw, contentType) {
+  if (!raw) return {}
+  if (contentType.includes('application/json')) {
+    const data = JSON.parse(raw)
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('bad json')
+    return data
+  }
+  return Object.fromEntries(new URLSearchParams(raw))
+}
+
+function readBody(req, limit, timeoutMs) {
+  const declared = Number(req.headers['content-length'] || 0)
+  if (Number.isFinite(declared) && declared > limit) {
+    return Promise.reject(Object.assign(new Error('too large'), { status: 413 }))
+  }
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    let settled = false
+    const finish = (error, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error) reject(error)
+      else resolve(value)
+    }
+    const timer = setTimeout(() => {
+      finish(Object.assign(new Error('timeout'), { status: 408 }))
+    }, timeoutMs)
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        finish(Object.assign(new Error('too large'), { status: 413 }))
+        return
+      }
+      if (!settled) chunks.push(chunk)
+    })
+    req.on('end', () => {
+      finish(null, Buffer.concat(chunks).toString('utf8'))
+    })
+    req.on('error', () => {
+      finish(Object.assign(new Error('bad'), { status: 400 }))
+    })
+  })
+}
+
+export function rememberHit(hits, ip, now, options) {
+  const windowMs = options.windowMs
+  const hitCap = options.hitCap
+  for (const [key, value] of hits) {
+    if (now - value.start >= windowMs) hits.delete(key)
+  }
+  let row = hits.get(ip)
+  if (!row) {
+    while (hits.size >= hitCap) {
+      let oldestKey = null
+      let oldestStart = Infinity
+      for (const [key, value] of hits) {
+        if (value.start < oldestStart) {
+          oldestStart = value.start
+          oldestKey = key
+        }
+      }
+      if (oldestKey === null) break
+      hits.delete(oldestKey)
+    }
+    hits.set(ip, { start: now, count: 1 })
+    return false
+  }
+  row.count += 1
+  return row.count > options.maxHits
+}
+
+function clientAddress(req) {
+  const socketAddress = (req.socket && req.socket.remoteAddress) || 'unknown'
+  // The per-visitor caps use this value.
+  // A list, a quoted string, or an address with a port is something a visitor
+  // can write. The host sets one real address, and only while VERCEL is "1".
+  if (process.env.VERCEL === '1') {
+    const header = req.headers && req.headers['x-vercel-forwarded-for']
+    if (typeof header === 'string') {
+      const address = header.trim()
+      if (net.isIP(address)) return address
+    }
+  }
+  return socketAddress
+}
+
+export function takeVisitorSlot(visitors, id, kind, options) {
+  const visitorMax = options.visitorMax
+  const visitorCap = options.visitorCap
+  const now = options.now ?? Date.now()
+  let row = visitors.get(id)
+  if (!row) {
+    while (visitors.size >= visitorCap) {
+      let oldestKey = null
+      let oldestStart = Infinity
+      for (const [key, value] of visitors) {
+        if (value.start < oldestStart) {
+          oldestStart = value.start
+          oldestKey = key
+        }
+      }
+      if (oldestKey === null) break
+      visitors.delete(oldestKey)
+    }
+    row = { questions: 0, features: 0, reviews: 0, start: now }
+    visitors.set(id, row)
+  }
+  if (row[kind] >= visitorMax) return false
+  row[kind] += 1
+  return true
+}
+
+export function releaseVisitorSlot(visitors, id, kind) {
+  const row = visitors.get(id)
+  if (!row || row[kind] < 1) return
+  row[kind] -= 1
+}
+
+export function takeMailSend(sends, now, max, windowMs) {
+  if (sends.start == null || now - sends.start >= windowMs) {
+    sends.start = now
+    sends.count = 0
+  }
+  if (sends.count >= max) return false
+  sends.count += 1
+  return true
+}
+
+function releaseMailSend(sends) {
+  if (!sends || sends.count < 1) return
+  sends.count -= 1
+}
+
+function tagFor(ctx, visitor) {
+  return savedVisitorTag(visitor, ctx.tagSecret)
+}
+
+function limited(ctx, ip) {
+  const now = Date.now()
+  const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits, hitCap: ctx.hitCap }
+  return rememberHit(ctx.hits, ip, now, opts)
+}
+
+async function admit(ctx, visitor, key, now) {
+  const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits, hitCap: ctx.hitCap }
+  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, now }
+  const tag = tagFor(ctx, visitor)
+  const question = key === 'questions'
+  if (!ctx.persistLimits || !tag) {
+    if (limited(ctx, visitor)) return { refused: 'rate' }
+    if (!takeVisitorSlot(ctx.visitors, visitor, key, slot)) return { refused: 'quota' }
+    return { mail: question && takeMailSend(ctx.mailSends, now, ctx.mailMax, ctx.mailWindowMs) }
+  }
+  if (typeof ctx.store.hitRefused === 'function' && await ctx.store.hitRefused(tag, now, opts)) {
+    return { refused: 'rate' }
+  }
+  if (typeof ctx.store.quotaRefused === 'function' && await ctx.store.quotaRefused(tag, key, ctx.visitorMax)) {
+    return { refused: 'quota' }
+  }
+  return ctx.store.withLimits((state) => {
+    if (rememberHit(state.hits, tag, now, opts)) return { refused: 'rate' }
+    if (!takeVisitorSlot(state.visitors, tag, key, slot)) return { refused: 'quota' }
+    return { mail: question && takeMailSend(state.mail, now, ctx.mailMax, ctx.mailWindowMs) }
+  }, tag)
+}
+
+async function undoAdmit(ctx, visitor, key, admission) {
+  const tag = tagFor(ctx, visitor)
+  const mail = Boolean(admission && admission.mail)
+  if (!ctx.persistLimits || !tag) {
+    releaseVisitorSlot(ctx.visitors, visitor, key)
+    if (mail) releaseMailSend(ctx.mailSends)
+    return
+  }
+  await ctx.store.withLimits((state) => {
+    releaseVisitorSlot(state.visitors, tag, key)
+    if (mail) releaseMailSend(state.mail)
+  }, tag)
+}
+
+function staticPath(root, pathname) {
+  let decoded
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    return null
+  }
+  if (decoded.includes('\0')) return null
+  const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '')
+  if (!rel || rel.endsWith('/')) return null
+  if (rel === 'node_modules' || rel.startsWith('node_modules/')) return null
+  if (rel === 'scripts' || rel.startsWith('scripts/')) return null
+  if (rel === 'migrations' || rel.startsWith('migrations/')) return null
+  if (rel === 'server.mjs' || rel === 'server.test.mjs' || rel === 'store.mjs' || rel === 'mail.mjs') return null
+  if (rel === 'package.json' || rel === 'package-lock.json' || rel === 'facebook.txt') return null
+  if (rel === 'cursor-app.json' || rel === 'vercel.json') return null
+  const full = path.resolve(root, rel)
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
+  if (full !== root && !full.startsWith(rootPrefix)) return null
+  const dataPrefix = path.resolve(root, 'data') + path.sep
+  if (full.startsWith(dataPrefix)) return null
+  const ext = path.extname(full).toLowerCase()
+  if (!ALLOWED.has(ext)) return null
+  let real
+  try {
+    real = fs.realpathSync(full)
+  } catch {
+    return null
+  }
+  if (real !== root && !real.startsWith(rootPrefix)) return null
+  if (real.startsWith(dataPrefix)) return null
+  if (!fs.statSync(real).isFile()) return null
+  return real
+}
+
+function wantsJsonResponse(req) {
+  const type = req.headers['content-type'] || ''
+  const accept = req.headers.accept || ''
+  return type.includes('application/json') || accept.includes('application/json')
+}
+
+function ok(res, wantsJson, pathname) {
+  if (wantsJson) return sendJson(res, 200, { ok: true })
+  redirect(res, `${pathname.slice(1)}?saved=1`)
+}
+
+function fail(res, wantsJson, pathname, status, code) {
+  if (wantsJson) return sendJson(res, status, { error: ERRORS[code] })
+  redirect(res, `${pathname.slice(1)}?error=${code}`)
+}
+
+function parseUrl(value) {
+  try {
+    return new URL(value, 'http://127.0.0.1')
+  } catch {
+    return null
+  }
+}
+
+function formatDate(iso) {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  return new Intl.DateTimeFormat('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'UTC',
+  }).format(date)
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function sendJson(res, status, body) {
+  send(res, status, 'application/json; charset=utf-8', JSON.stringify(body))
+}
+
+function sendText(res, status, body) {
+  send(res, status, 'text/plain; charset=utf-8', body)
+}
+
+function closeAfter(res, req, status, body) {
+  res.writeHead(status, { ...SECURITY, 'Content-Type': 'text/plain; charset=utf-8' })
+  res.end(body, () => {
+    req.destroy()
+  })
+}
+
+function redirect(res, location) {
+  res.writeHead(303, { ...SECURITY, Location: location, 'Content-Type': 'text/plain; charset=utf-8' })
+  res.end(`See ${location}\n`)
+}
+
+function send(res, status, type, body) {
+  const headers = { ...SECURITY, 'Content-Type': type }
+  // no-store keeps a page out of the back-forward cache, so Back cannot restore it.
+  if (String(type).startsWith('text/html')) headers['Cache-Control'] = 'private, no-cache'
+  res.writeHead(status, headers)
+  res.end(body)
+}
+
+function ranAsScript() {
+  const entry = process.argv[1]
+  if (!entry) return false
+  return import.meta.url === pathToFileURL(path.resolve(entry)).href
+}
+
+if (ranAsScript()) {
+  const port = Number(process.env.PORT || 4173)
+  const host = process.env.HOST || '0.0.0.0'
+  const server = createServer()
+  server.listen(port, host, () => {
+    console.log(`Simple Harvest site listening on port ${port}`)
+  })
+}

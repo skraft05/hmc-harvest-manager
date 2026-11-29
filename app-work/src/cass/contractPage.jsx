@@ -9,10 +9,10 @@ import { buildReview, applyReview, defaultPicks } from './importReview.cjs'
 import { makeEntry, lastImportOf, pushEntry, removeEntry, planUndo, resolveUndo } from './importUndo.cjs'
 
 const OPS = {
-  corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. Information Premium CS Form adds $0.50/ton standing at 30% dry matter when returned by April 15th, 2026.',
+  corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Base up to 80 miles from the buyer\'s yard, then $.15/ton/mile deduct to the grower. Information Premium CS Form adds $0.50/ton standing at 30% dry matter when returned by April 15th, 2026.',
   sorghum_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest.',
   alfalfa_silage: 'Haylage with a moisture content higher than 66.9% will be refused. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Pricing is based on dry hay delivered at 12 % moisture. Exhibit B is an example of the pricing formula only.',
-  small_grains_silage: 'Silage with a moisture content higher than 66.9% will be refused. Pricing is based on dry Cereal hay delivered at 12 % moisture. Base up to 80 miles from the KFD yard, then .15/ton/mile deduct to the grower. Final settlement will not be made before 30 days from the last day of harvest.',
+  small_grains_silage: 'Silage with a moisture content higher than 66.9% will be refused. Pricing is based on dry Cereal hay delivered at 12 % moisture. Base up to 80 miles from the buyer\'s yard, then .15/ton/mile deduct to the grower. Final settlement will not be made before 30 days from the last day of harvest.',
 }
 
 function useContract(contract) {
@@ -299,11 +299,15 @@ function PricingSection({ commodity, contract, patch }) {
       row.payoutDueDate = forms.primaryDue(row, row.commodity || commodity)
     })
   }
-  const priceLabel = forms.isStanding(commodity) ? '$ / ton, standing at 30% dry matter' : commodity === 'alfalfa_silage' ? 'Agreed dry hay base price $ / dry ton' : 'Agreed dry cereal hay base price $ / dry ton'
+  const kraft = forms.kraftDefaults(commodity)
+  const dryMatter = Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : kraft.payTargetDmPct
+  const moistureCap = Number(contract.maxMoisturePct) > 0 ? Number(contract.maxMoisturePct) : kraft.maxMoisturePct
+  const priceLabel = forms.isStanding(commodity) ? `$ / ton, standing at ${dryMatter}% dry matter` : commodity === 'alfalfa_silage' ? 'Agreed dry hay base price $ / dry ton' : 'Agreed dry cereal hay base price $ / dry ton'
   const worked = forms.isHay(commodity) && Number(contract.pricePerPayTon) > 0 ? forms.wetTonFromDryHay(contract.pricePerPayTon, 36) : null
   return (
     <section className="panel panel-pad">
       <h2 className="section-title">Pricing options (Exhibit A)</h2>
+      <p className="muted">Dry matter basis {dryMatter}%. Moisture cap {moistureCap}%. A value the imported file does not change stays on this starting setup.</p>
       {forms.isStanding(commodity) ? (
         <p className="muted">One standing price. Each option below is a payout date from the contract, and the percent of tons paid on that date. Dates printed on the contract stay locked.</p>
       ) : (
@@ -372,13 +376,13 @@ function PricingSection({ commodity, contract, patch }) {
             </p>
           ) : null}
           {commodity === 'small_grains_silage' ? (
-            <p className="muted">Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+            <p className="muted">Base up to 80 miles from the buyer\'s yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
           ) : null}
         </Fragment>
       ) : null}
       {commodity === 'corn_silage' ? (
         <Fragment>
-          <p className="muted">Base up to 80 miles from the KFD yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+          <p className="muted">Base up to 80 miles from the buyer\'s yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
           <label className="check-row" style={{ marginTop: 8 }}>
             <input type="checkbox" checked={Boolean(contract.infoPremiumAddon)} onChange={(event) => patch({ infoPremiumAddon: event.target.checked })} />
             Information Premium CS Form returned — add $0.50/ton standing at 30% dry matter. Return the form by April 15th, 2026.
@@ -563,8 +567,8 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   }
   return (
     <section className="panel panel-pad">
-      <h2 className="section-title">Import signed / scanned contract</h2>
-      <p className="muted">Upload the contract as a Word file or a PDF, including a scan from the printer. Printed words are copied onto the form. Handwritten blanks are shown as pictures, with the printed words still on the line, so you can type those in below.</p>
+      <h2 className="section-title">Import this commodity's contract</h2>
+      <p className="muted">The Word files in the app are starting templates, not this customer's live contract. Upload their contract for this commodity as a Word file, a PDF, or a scan. A price, dry matter, payment schedule, or moisture named in the file is what the app uses. Anything the file leaves out stays on the starting setup. Handwritten blanks are shown as pictures so you can type those in below.</p>
       <div className="btn-row">
         <label className="btn btn-secondary" style={{ cursor: 'pointer' }}>
           {reading ? 'Reading…' : 'Upload Word or PDF'}
@@ -624,7 +628,8 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
 function WordSection({ commodity, grower, contract }) {
   const [view, openDoc] = useDocument()
   const [note, setNote] = R.useState('')
-  const model = { grower, contract: { ...contract, commodity } }
+  const company = D.useStore((state) => state.companyProfile) || {}
+  const model = { grower, contract: { ...contract, commodity }, company }
   async function wordFile(open) {
     const desktop = window.hmcDesktop
     if (!desktop?.fillSilageContract) {
@@ -652,8 +657,8 @@ function WordSection({ commodity, grower, contract }) {
   }
   return (
     <section className="panel panel-pad">
-      <h2 className="section-title">Full Word contract</h2>
-      <p className="muted">The original contract for this commodity, with the information from this page filled in. Exhibit B stays the example printed in the file.</p>
+      <h2 className="section-title">Starting template</h2>
+      <p className="muted">This is the starting template for this commodity, with the information from this page filled in. It is not the customer's live contract until their own file is imported. Exhibit B stays the example printed in the file. The template file itself is not deleted.</p>
       <div className="btn-row">
         <button type="button" className="btn btn-primary" onClick={() => openDoc(`${contract.name || 'Contract'}`, forms.contractHtml(commodity, model), 'letter')}>
           View contract
@@ -747,6 +752,11 @@ export function ContractPage({ commodity, lines }) {
       <div className="stack">
         {grower && contract ? (
           <Fragment>
+            {contract.live === false ? (
+              <div className="banner warn">This is a starting template, not a live contract. Import this customer's own contract for {M.commodityLabel(commodity)}. Until that file sets a price, dry matter, payment schedule, or moisture, the app keeps the starting setup.</div>
+            ) : contract.live === true ? (
+              <div className="banner ok">This is the live contract. Numbers the customer's file set are in use. Anything it left out stays on the starting setup.</div>
+            ) : null}
             <section className="panel panel-pad">
               <h2 className="section-title">Contracts for this grower</h2>
               <div className="btn-row" style={{ marginTop: 0 }}>
@@ -772,7 +782,7 @@ export function ContractPage({ commodity, lines }) {
         ) : grower ? (
           <section className="panel panel-pad">
             <h2 className="section-title">{grower.name}</h2>
-            <p className="muted">No contract on this commodity yet.</p>
+            <p className="muted">No live contract on this commodity yet. Adding one starts from the starting template. Import the customer's own contract before it is used for pay.</p>
             <button type="button" className="btn btn-primary" onClick={addContract}>+ Add contract</button>
           </section>
         ) : (

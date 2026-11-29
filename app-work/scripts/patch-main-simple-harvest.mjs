@@ -50,7 +50,7 @@ patchFile(indexPath, 'dist/index.html', [
   {
     label: 'HTML title',
     pattern: '<title>HMC Harvest Manager — Kraft Family Dairies</title>',
-    replace: `<title>${APP} — Kraft Family Dairies</title>`,
+    replace: `<title>${APP}</title>`,
     expected: 1,
   },
 ])

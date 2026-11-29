@@ -1,0 +1,2105 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import http from 'node:http'
+import net from 'node:net'
+import tls from 'node:tls'
+import crypto from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { createServer, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
+import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
+
+const ROOT = path.dirname(new URL(import.meta.url).pathname)
+
+function start(options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-site-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const server = createServer({
+    dataPath,
+    root: ROOT,
+    storage: 'file',
+    mail: async () => ({ sent: false }),
+    ...options,
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      resolve({
+        server,
+        dataPath,
+        dir,
+        base: `http://127.0.0.1:${port}`,
+        port,
+      })
+    })
+  })
+}
+
+async function stop(ctx) {
+  await new Promise((resolve, reject) => ctx.server.close((error) => error ? reject(error) : resolve()))
+  fs.rmSync(ctx.dir, { recursive: true, force: true })
+}
+
+function rawStatus(port, urlPath) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: urlPath, method: 'GET' }, (res) => {
+      res.resume()
+      res.on('end', () => resolve(res.statusCode))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+test('home page states the product, seller, prices, and demo', async () => {
+  const ctx = await start()
+  try {
+    const html = await (await fetch(`${ctx.base}/`)).text()
+    assert.match(html, /A desktop app for High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
+    assert.match(html, /contracts, scale tickets, shrink and cost, RFV pricing, and CME quotes/)
+    assert.match(html, /\$4,000 once, or \$500 a month for 12 months/)
+    assert.match(html, /\$1,000 a year/)
+    assert.match(html, /30-day demo/)
+    assert.match(html, /Simple Harvest, Fort Morgan, Colorado/)
+    assert.doesNotMatch(html, /Stratton/)
+    assert.match(html, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/)
+    assert.match(html, /simple-harvest-icon\.jpg/)
+    assert.match(html, /review<\/a> is saved for us to read/)
+    for (const shot of [
+      '/shots/season-board.png',
+      '/shots/alfalfa-cuttings.png',
+      '/shots/harvest-ticket.png',
+      '/shots/shrink-and-cost.png',
+      '/shots/rfv-and-board.png',
+      '/shots/payout-calendar.png',
+    ]) {
+      assert.match(html, new RegExp(shot.slice(1).replaceAll('.', '\\.')))
+      const res = await fetch(`${ctx.base}${shot}`)
+      assert.equal(res.status, 200, shot)
+      assert.match(res.headers.get('content-type'), /image\/png/)
+      const bytes = Buffer.from(await res.arrayBuffer())
+      assert.equal(bytes[0], 0x89)
+      assert.equal(bytes[1], 0x50)
+    }
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the demo page plays a narrated walkthrough instead of a typed request', async () => {
+  const ctx = await start()
+  try {
+    const html = await (await fetch(`${ctx.base}/question.html`)).text()
+    assert.match(html, /Watch the demo/)
+    assert.match(html, /<video[^>]*controls/)
+    assert.match(html, /media\/simple-harvest-demo\.mp4/)
+    assert.match(html, /media\/simple-harvest-demo\.vtt/)
+    assert.match(html, /\$4,000 once, or \$500 a month for 12 months/)
+    assert.match(html, /\$1,000 a year/)
+    assert.match(html, /30-day demo/)
+    assert.match(html, /Simple Harvest, Fort Morgan, Colorado/)
+    assert.match(html, /Ask us a question/)
+    assert.doesNotMatch(html, /Stratton/)
+    assert.match(html, /Pounds typed in the tons box/)
+    assert.match(html, /blank basis until the load is priced/)
+    assert.match(html, /all-in cost of the pile/)
+    assert.match(html, /RFV forage on its own tab/)
+    assert.match(html, /without replacing a price you typed/)
+    assert.match(html, /office still running the rest of the day/)
+    assert.match(html, /<form method="post" action="question.html">/)
+    assert.match(html, /id="ask"/)
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.match(home, /href="question.html">Watch the demo</)
+    assert.match(home, /href="question.html#ask">Ask us a question</)
+    assert.doesNotMatch(home, /Ask for the demo|Ask Stratton|Stratton/)
+    const feature = await (await fetch(`${ctx.base}/feature.html`)).text()
+    const review = await (await fetch(`${ctx.base}/review.html`)).text()
+    assert.match(feature, /<form method="post" action="feature.html">/)
+    assert.match(review, /<form method="post" action="review.html">/)
+    const video = await fetch(`${ctx.base}/media/simple-harvest-demo.mp4`, {
+      headers: { Range: 'bytes=0-15' },
+    })
+    assert.equal(video.status, 206)
+    assert.match(video.headers.get('content-type'), /video\/mp4/)
+    assert.match(video.headers.get('accept-ranges'), /bytes/)
+    assert.match(video.headers.get('content-range'), /^bytes 0-15\//)
+    const bytes = Buffer.from(await video.arrayBuffer())
+    assert.equal(bytes.length, 16)
+    assert.equal(bytes.subarray(4, 8).toString(), 'ftyp')
+    const captions = await fetch(`${ctx.base}/media/simple-harvest-demo.vtt`)
+    assert.equal(captions.status, 200)
+    assert.match(captions.headers.get('content-type'), /text\/vtt/)
+    const vtt = await captions.text()
+    assert.match(vtt, /^WEBVTT/)
+    assert.match(vtt, /Simple Harvest/)
+    assert.match(vtt, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
+    assert.match(vtt, /Colorado Corn Promotion Council/)
+    assert.match(vtt, /Pull-out, feed, and pad docks are paid by the grower/)
+    assert.match(vtt, /Simple Harvest, Fort Morgan, Colorado/)
+    assert.doesNotMatch(vtt, /Stratton|you still pay them out/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('icon is the jpeg shipped with the site', async () => {
+  const ctx = await start()
+  try {
+    const res = await fetch(`${ctx.base}/simple-harvest-icon.jpg`)
+    assert.equal(res.status, 200)
+    assert.match(res.headers.get('content-type'), /image\/jpeg/)
+    const bytes = Buffer.from(await res.arrayBuffer())
+    assert.equal(bytes[0], 0xff)
+    assert.equal(bytes[1], 0xd8)
+    assert.ok(bytes.length > 10000)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a review is saved for us to read and is not shown', async () => {
+  const ctx = await start()
+  try {
+    const posted = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ name: 'Ada', text: 'Works on harvest day.', website: '' }),
+    })
+    const html = await posted.text()
+    assert.match(html, /A review is saved for us to read/)
+    assert.match(html, /Saved\. Your review is saved for us to read\./)
+    assert.doesNotMatch(html, /Works on harvest day\./)
+    assert.doesNotMatch(html, />Ada</)
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /Works on harvest day\./)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.reviews[0].text, 'Works on harvest day.')
+    assert.equal(saved.reviews[0].name, 'Ada')
+    const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
+    assert.deepEqual(api.reviews, [])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a question is mailed and stays off the public pages', async () => {
+  const sent = []
+  const ctx = await start({
+    mail: async (message) => {
+      sent.push(message)
+    },
+  })
+  try {
+    const question = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ name: 'Sam', text: 'How does the demo start?' }),
+    })
+    assert.equal(question.status, 200)
+    const feature = await fetch(`${ctx.base}/feature.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'A printed load sheet.' }),
+    })
+    assert.equal(feature.status, 200)
+    assert.deepEqual(sent, [{ name: 'Sam', text: 'How does the demo start?' }])
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions[0].text, 'How does the demo start?')
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    const reviewPage = await (await fetch(`${ctx.base}/review.html`)).text()
+    assert.doesNotMatch(home, /How does the demo start/)
+    assert.doesNotMatch(reviewPage, /How does the demo start/)
+    assert.doesNotMatch(home, /simpleharvestmanager@gmail.com/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a question is still saved when mail is down', async () => {
+  const ctx = await start({
+    mail: async () => {
+      throw new Error('smtp down')
+    },
+  })
+  try {
+    const question = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'Still save this question.' }),
+    })
+    assert.equal(question.status, 200)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions[0].text, 'Still save this question.')
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /Still save this question/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('mail is skipped when the settings are absent and sent when they are present', async () => {
+  let opened = false
+  const skipped = await sendQuestionMail(
+    { name: 'Sam', text: 'Hello' },
+    { env: {}, connect: () => { opened = true } },
+  )
+  assert.deepEqual(skipped, { sent: false })
+  assert.equal(opened, false)
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-mail-'))
+  const keyPath = path.join(dir, 'key.pem')
+  const certPath = path.join(dir, 'cert.pem')
+  const made = spawnSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath,
+    '-days', '1', '-nodes', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost',
+  ], { encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const cert = fs.readFileSync(certPath)
+  const key = fs.readFileSync(keyPath)
+  const pass = crypto.randomBytes(9).toString('hex')
+  const smtp = await startSmtp({ cert, key })
+  try {
+    const sent = await sendQuestionMail(
+      { name: 'Sam\nInjected', text: '.How does shrink work?' },
+      {
+        env: {
+          SMTP_HOST: '127.0.0.1',
+          SMTP_PORT: String(smtp.port),
+          SMTP_USER: 'site@example.com',
+          SMTP_PASS: pass,
+          MAIL_FROM: 'site@example.com',
+        },
+        tls: { ca: cert, servername: 'localhost' },
+        timeoutMs: 3000,
+      },
+    )
+    assert.deepEqual(sent, { sent: true })
+    const transcript = smtp.lines.join('\n')
+    assert.match(transcript, /RCPT TO:<simpleharvestmanager@gmail.com>/)
+    assert.match(transcript, /From: site@example.com/)
+    assert.match(transcript, /Name: Sam Injected/)
+    assert.match(transcript, /\.\.How does shrink work\?/)
+    assert.match(transcript, new RegExp(Buffer.from('site@example.com').toString('base64')))
+    assert.match(transcript, new RegExp(Buffer.from(pass).toString('base64')))
+    assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
+    const source = fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8')
+    assert.match(source, /env\.SMTP_HOST/)
+    assert.match(source, /env\.SMTP_PASS/)
+    assert.doesNotMatch(source, new RegExp(pass))
+  } finally {
+    await new Promise((resolve) => smtp.server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('questions and feature requests are saved and are not shown', async () => {
+  const ctx = await start()
+  try {
+    const question = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ name: 'Sam', text: 'How does the demo start?' }),
+    })
+    assert.equal(question.status, 200)
+    const feature = await fetch(`${ctx.base}/feature.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'A printed load sheet.' }),
+    })
+    assert.equal(feature.status, 200)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions[0].text, 'How does the demo start?')
+    assert.equal(saved.features[0].text, 'A printed load sheet.')
+    assert.equal(saved.features[0].name, '')
+    assert.deepEqual(saved.reviews, [])
+    const reviewPage = await (await fetch(`${ctx.base}/review.html`)).text()
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
+    assert.doesNotMatch(reviewPage, /How does the demo start/)
+    assert.doesNotMatch(reviewPage, /printed load sheet/)
+    assert.doesNotMatch(home, /How does the demo start/)
+    assert.doesNotMatch(home, /printed load sheet/)
+    assert.equal(api.reviews.length, 0)
+    assert.equal(await rawStatus(ctx.port, '/api/questions'), 404)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('review text is saved and is not placed on the page', async () => {
+  const ctx = await start()
+  try {
+    await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ name: '<b>Ann</b>', text: '<script>alert(1)</script>' }),
+    })
+    const html = await (await fetch(`${ctx.base}/review.html`)).text()
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/)
+    assert.doesNotMatch(html, /alert\(1\)/)
+    assert.doesNotMatch(home, /alert\(1\)/)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.reviews[0].text, '<script>alert(1)</script>')
+    assert.equal(saved.reviews[0].name, '<b>Ann</b>')
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('private files and paths outside the site are not served', async () => {
+  const ctx = await start()
+  try {
+    for (const urlPath of [
+      '/data/submissions.json',
+      '/server.mjs',
+      '/server.test.mjs',
+      '/store.mjs',
+      '/mail.mjs',
+      '/facebook.txt',
+      '/cursor-app.json',
+      '/vercel.json',
+      '/package.json',
+      '/package-lock.json',
+      '/migrations/001_submissions.sql',
+      '/scripts/migrate.mjs',
+      '/scripts/build-public.mjs',
+      '/node_modules/pg/package.json',
+      '/../package.json',
+      '/%2e%2e/package.json',
+      '/styles.css/../../package.json',
+    ]) {
+      assert.equal(await rawStatus(ctx.port, urlPath), 404, urlPath)
+    }
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('empty, oversized, and honeypot posts are refused', async () => {
+  const ctx = await start()
+  try {
+    const empty = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ name: 'A', text: '   ' }),
+    })
+    assert.equal(empty.status, 400)
+    const huge = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'x'.repeat(9000) }),
+    })
+    assert.equal(huge.status, 413)
+    const bait = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'Buy followers', website: 'http://spam.example' }),
+    })
+    assert.equal(bait.status, 200)
+    if (fs.existsSync(ctx.dataPath)) {
+      const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+      const saved = JSON.parse(raw)
+      assert.deepEqual(saved.reviews, [])
+      assert.deepEqual(saved.questions, [])
+      assert.deepEqual(saved.features, [])
+      assert.doesNotMatch(raw, /Buy followers|spam\.example|127\.0\.0\.1|local-visitor-tag/)
+      for (const key of Object.keys(saved.hits || {})) assert.match(key, /^[0-9a-f]{64}$/)
+    }
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('posts slow down after too many from one address', async () => {
+  const ctx = await start({ maxHits: 2, windowMs: 60000 })
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const res = await fetch(`${ctx.base}/review.html`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ text: `Review ${i}` }),
+      })
+      assert.equal(res.status, 200)
+    }
+    const blocked = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'One more' }),
+    })
+    assert.equal(blocked.status, 429)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('facebook paste text names the page, about, and first post', () => {
+  assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
+  const text = fs.readFileSync(path.join(ROOT, '..', 'branding', 'facebook-paste.txt'), 'utf8')
+  assert.match(text, /PAGE NAME\nSimple Harvest/)
+  assert.match(text, /ABOUT\n/)
+  assert.match(text, /FIRST POST\n/)
+  assert.doesNotMatch(text, /Stratton/)
+  assert.match(text, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
+  assert.match(text, /Fort Morgan, Colorado/)
+  assert.match(text, /\$4,000 once/)
+  assert.match(text, /\$500 a month for 12 months/)
+  assert.match(text, /\$1,000 a year/)
+  assert.match(text, /30-day demo/)
+  assert.doesNotMatch(text, /@/)
+  assert.doesNotMatch(text, /\b\d{3}[-.)]\d{3}\b/)
+})
+
+test('a post from another site is refused', async () => {
+  const ctx = await start()
+  try {
+    const res = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ text: 'Posted from another site' }),
+    })
+    assert.equal(res.status, 403)
+    if (fs.existsSync(ctx.dataPath)) {
+      const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+      const saved = JSON.parse(raw)
+      assert.deepEqual(saved.reviews, [])
+      assert.deepEqual(saved.questions, [])
+      assert.doesNotMatch(raw, /Posted from another site|127\.0\.0\.1|local-visitor-tag/)
+    }
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /Posted from another site/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the json file is the fallback and the database queries stay parameterized', async () => {
+  const previous = process.env.DATABASE_URL
+  delete process.env.DATABASE_URL
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-fallback-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const server = createServer({ dataPath, root: ROOT })
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    const res = await fetch(`http://127.0.0.1:${port}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ name: 'Ada', text: 'Saved in the file.' }),
+    })
+    assert.equal(res.status, 200)
+    const saved = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
+    assert.equal(saved.reviews[0].text, 'Saved in the file.')
+    assert.deepEqual(saved.questions, [])
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+    if (previous === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL = previous
+  }
+
+  assert.match(LIST_REVIEWS_SQL, /kind = \$1/)
+  assert.match(INSERT_SQL, /values \(\$1, \$2, \$3, \$4, \$5, \$6\)/)
+  assert.match(INSERT_SQL, /\$6/)
+  assert.match(DELETE_EXPIRED_SQL, /kind = \$1/)
+  assert.match(DELETE_EXPIRED_SQL, /created_at < \$2/)
+  assert.doesNotMatch(DELETE_EXPIRED_SQL, /visitor/)
+  assert.equal(NOTE_MAX_AGE_MS, 30 * 24 * 60 * 60 * 1000)
+  assert.doesNotMatch(LIST_REVIEWS_SQL, /questions|features/)
+  const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
+  const serverSource = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+  assert.doesNotMatch(source, /\$\{/)
+  assert.doesNotMatch(source, /postgres(ql)?:\/\//i)
+  assert.doesNotMatch(serverSource, /createHash|sha256/)
+  const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'cursor-app.json'), 'utf8'))
+  assert.deepEqual(config, { database: 'postgres' })
+})
+
+function memoryClient(rows) {
+  const queries = []
+  return {
+    queries,
+    async query(text, params) {
+      queries.push({ text, params })
+      if (text === COUNT_KIND_SQL) {
+        return { rows: [{ n: rows.filter((row) => row.kind === params[0]).length }] }
+      }
+      if (text === COUNT_OWN_SQL) {
+        return { rows: [{ n: rows.filter((row) => row.kind === params[0] && row.visitor === params[1]).length }] }
+      }
+      if (text === DELETE_EXPIRED_SQL) {
+        const kind = params[0]
+        const cutoff = params[1] instanceof Date ? params[1].getTime() : Date.parse(params[1])
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+          const at = Date.parse(rows[i].at || '')
+          if (rows[i].kind === kind && Number.isFinite(at) && Number.isFinite(cutoff) && at < cutoff) {
+            rows.splice(i, 1)
+          }
+        }
+        return { rows: [] }
+      }
+      if (text === DELETE_OWN_SQL) {
+        const kind = params[0]
+        const tag = params[1]
+        let left = params[2]
+        for (let i = 0; i < rows.length && left > 0; i += 1) {
+          if (rows[i].kind === kind && rows[i].visitor === tag) {
+            rows.splice(i, 1)
+            left -= 1
+            i -= 1
+          }
+        }
+        return { rows: [] }
+      }
+      if (text === INSERT_SQL) {
+        rows.push({
+          id: params[0],
+          kind: params[1],
+          name: params[2],
+          text: params[3],
+          at: params[4],
+          visitor: params[5],
+        })
+        return { rows: [] }
+      }
+      return { rows: [] }
+    },
+  }
+}
+
+test('a full list does not delete another visitor note', async () => {
+  const secret = 'alpha-key'
+  const rows = [
+    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'real note' },
+    { id: 'other', kind: 'questions', visitor: visitorTag('203.0.113.11', secret), text: 'other note' },
+  ]
+  const client = memoryClient(rows)
+  const saved = await addSubmission(client, 'questions', {
+    id: 'new',
+    name: 'Sam',
+    text: 'push them off',
+    at: '2026-11-28T00:00:00.000Z',
+    visitor: '203.0.113.12',
+  }, { listMax: 2, visitorMax: 2, tagSecret: secret })
+  assert.deepEqual(saved, { full: true })
+  assert.deepEqual(rows.map((row) => row.text), ['real note', 'other note'])
+  assert.equal(client.queries.some((query) => query.text === DELETE_OWN_SQL), false)
+  assert.equal(client.queries.some((query) => query.text === INSERT_SQL), false)
+  assert.equal(JSON.stringify(client.queries).includes('203.0.113.12'), false)
+  const again = memoryClient(rows)
+  const replaced = await addSubmission(again, 'questions', {
+    id: 'later',
+    name: 'Sam',
+    text: 'later own note',
+    at: '2026-11-28T00:00:01.000Z',
+    visitor: '203.0.113.10',
+  }, { listMax: 2, visitorMax: 2, tagSecret: secret })
+  assert.deepEqual(replaced, { full: false })
+  assert.deepEqual(rows.map((row) => row.text), ['other note', 'later own note'])
+  const dropped = again.queries.find((query) => query.text === DELETE_OWN_SQL)
+  assert.deepEqual(dropped.params, ['questions', visitorTag('203.0.113.10', secret), 1])
+  assert.equal(JSON.stringify(again.queries).includes('203.0.113.10'), false)
+})
+
+test('a later note replaces that visitor own oldest row', async () => {
+  const secret = 'alpha-key'
+  const mark = 'ab'.repeat(32)
+  const rows = [
+    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'oldest own', at: '2026-11-28T00:00:00.000Z' },
+    { id: 'mid', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'second own', at: '2026-11-28T00:00:01.000Z' },
+    { id: 'keep', kind: 'questions', visitor: visitorTag('203.0.113.11', secret), text: 'kept other', at: '2026-11-28T00:00:02.000Z' },
+  ]
+  const client = memoryClient(rows)
+  const saved = await addSubmission(client, 'questions', {
+    id: 'later',
+    name: 'Sam',
+    text: 'later honest note',
+    at: '2026-11-28T00:00:03.000Z',
+    visitor: '203.0.113.10',
+  }, { listMax: 500, visitorMax: 2, tagSecret: secret })
+  assert.deepEqual(saved, { full: false })
+  assert.deepEqual(rows.map((row) => row.text), ['second own', 'kept other', 'later honest note'])
+  const insert = client.queries.find((query) => query.text === INSERT_SQL)
+  assert.equal(insert.params[0], 'later')
+  assert.equal(insert.params[2], 'Sam')
+  assert.equal(insert.params[3], 'later honest note')
+  assert.equal(insert.params[5], visitorTag('203.0.113.10', secret))
+  assert.equal(insert.params.includes('203.0.113.10'), false)
+  const dropped = client.queries.find((query) => query.text === DELETE_OWN_SQL)
+  assert.deepEqual(dropped.params, ['questions', visitorTag('203.0.113.10', secret), 1])
+  assert.equal(JSON.stringify(client.queries).includes(mark), false)
+  assert.match(DELETE_OWN_SQL, /visitor = \$2/)
+  assert.match(DELETE_OWN_SQL, /limit \$3/)
+  assert.doesNotMatch(DELETE_OWN_SQL, /offset/)
+})
+
+test('a new row does not store the address or a client mark', async () => {
+  const secret = 'alpha-key'
+  const mark = 'ab'.repeat(32)
+  const rows = []
+  const client = memoryClient(rows)
+  const saved = await addSubmission(client, 'features', {
+    id: 'abc',
+    name: 'Sam',
+    text: 'Private request',
+    at: '2026-11-28T00:00:00.000Z',
+    visitor: mark,
+  }, { listMax: 2, tagSecret: secret })
+  assert.deepEqual(saved, { full: false })
+  const insert = client.queries.find((query) => query.text === INSERT_SQL)
+  assert.equal(insert.params[5], visitorTag(mark, secret))
+  assert.notEqual(insert.params[5], '')
+  assert.equal(JSON.stringify(client.queries).includes(mark), false)
+  assert.equal(client.queries.some((query) => query.text === DELETE_OWN_SQL), false)
+  assert.equal(rows[0].text, 'Private request')
+  assert.equal(rows[0].visitor, visitorTag(mark, secret))
+  const bare = memoryClient([])
+  await addSubmission(bare, 'features', {
+    id: 'bare',
+    name: 'Sam',
+    text: 'Private request',
+    at: '2026-11-28T00:00:00.000Z',
+    visitor: mark,
+  }, { listMax: 2, tagSecret: '' })
+  const bareInsert = bare.queries.find((query) => query.text === INSERT_SQL)
+  assert.equal(bareInsert.params[5], '')
+  assert.equal(JSON.stringify(bare.queries).includes(mark), false)
+  const known = memoryClient([])
+  await addSubmission(known, 'features', {
+    id: 'known',
+    name: 'Sam',
+    text: 'Private request',
+    at: '2026-11-28T00:00:00.000Z',
+    visitor: mark,
+  }, { listMax: 2, tagSecret: 'local-visitor-tag' })
+  const knownInsert = known.queries.find((query) => query.text === INSERT_SQL)
+  const knownTag = crypto.createHmac('sha256', 'local-visitor-tag').update(mark).digest('hex')
+  assert.equal(knownInsert.params[5], '')
+  assert.equal(JSON.stringify(known.queries).includes(mark), false)
+  assert.equal(JSON.stringify(known.queries).includes(knownTag), false)
+})
+
+test('the visitor tag is a keyed hash and not the address', () => {
+  const address = '203.0.113.10'
+  const tag = visitorTag(address, 'alpha-key')
+  assert.equal(visitorTag(address, 'alpha-key'), tag)
+  assert.notEqual(visitorTag(address, 'beta-key'), tag)
+  assert.equal(tag.includes(address), false)
+  assert.equal(tag.includes('alpha-key'), false)
+  assert.match(tag, /^[0-9a-f]{64}$/)
+  const plain = crypto.createHash('sha256').update(address).digest('hex')
+  const prefixed = crypto.createHash('sha256').update('simple-harvest-note\0').update(address).digest('hex')
+  const known = crypto.createHmac('sha256', 'local-visitor-tag').update(address).digest('hex')
+  assert.notEqual(tag, plain)
+  assert.notEqual(tag, prefixed)
+  assert.notEqual(tag, known)
+  assert.equal(visitorTag(address, ''), '')
+  assert.equal(visitorTag(address, 'local-visitor-tag'), '')
+  const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
+  assert.match(source, /createHmac/)
+  assert.match(source, /VISITOR_TAG_SECRET/)
+  assert.doesNotMatch(source, /createHmac\([^)]*local-visitor-tag/)
+  assert.doesNotMatch(source, /return ['"]local-visitor-tag['"]/)
+})
+
+test('a limit refusal reads one row and does not take the advisory lock', async () => {
+  const tag = visitorTag('203.0.113.10', 'alpha-key')
+  const queries = []
+  const client = {
+    async query(text, params) {
+      queries.push({ text, params })
+      if (String(text).includes('limit_hits')) return { rows: [{ start_ms: 0, count: 5 }] }
+      if (String(text).includes('limit_quotas')) return { rows: [{ questions: 2, features: 0, reviews: 0 }] }
+      return { rows: [] }
+    },
+  }
+  assert.equal(await refusedHit(client, tag, 1000, 60000, 5), true)
+  assert.equal(await refusedHit(client, tag, 60000, 60000, 5), false)
+  assert.equal(await refusedQuota(client, tag, 'questions', 2), true)
+  assert.equal(await refusedQuota(client, tag, 'features', 2), false)
+  assert.equal(queries.some((query) => String(query.text).includes('pg_advisory')), false)
+  assert.match(queries[0].text, /limit_hits where tag = \$1/)
+  assert.deepEqual(queries[0].params, [tag])
+  assert.equal(hitRowRefused(undefined, 0, 60000, 5), false)
+  assert.equal(hitRowRefused({ start_ms: 0, count: 4 }, 1000, 60000, 5), false)
+  assert.equal(quotaRowRefused({ questions: 1 }, 'questions', 2), false)
+  assert.equal(await refusedHit(client, '', 1000, 60000, 5), false)
+})
+
+test('a limit update writes only that visitor', async () => {
+  const tag = visitorTag('203.0.113.10', 'alpha-key')
+  const other = visitorTag('203.0.113.11', 'alpha-key')
+  const queries = []
+  const client = {
+    async query(text, params) {
+      queries.push({ text: String(text), params })
+      if (String(text).includes('from limit_hits')) return { rows: [{ tag, start_ms: 5, count: 1 }] }
+      if (String(text).includes('from limit_quotas')) {
+        return { rows: [{ tag, questions: 0, features: 0, reviews: 0, start_ms: 5 }] }
+      }
+      if (String(text).includes('from limit_mail')) return { rows: [{ start_ms: 0, count: 0 }] }
+      return { rows: [] }
+    },
+  }
+  const result = await applyLimitUpdate(client, [tag], (state) => {
+    const hit = state.hits.get(tag)
+    hit.count += 1
+    state.visitors.get(tag).questions += 1
+    state.mail.count += 1
+    return 'saved'
+  })
+  assert.equal(result, 'saved')
+  const text = queries.map((query) => query.text).join('\n')
+  assert.match(queries[0].text, /from limit_hits where tag = any\(\$1::text\[\]\)/)
+  assert.deepEqual(queries[0].params, [[tag]])
+  assert.match(text, /from limit_quotas where tag = any\(\$1::text\[\]\)/)
+  assert.match(text, /insert into limit_hits \(tag, start_ms, count\) values \(\$1, \$2, \$3\) on conflict/)
+  assert.match(text, /insert into limit_quotas \(tag, questions, features, reviews, start_ms\) values/)
+  assert.match(text, /on conflict \(tag\) do update set questions/)
+  assert.doesNotMatch(text, /delete from limit_hits(?! where tag = \$1)/)
+  assert.doesNotMatch(text, /delete from limit_quotas(?! where tag = \$1)/)
+  assert.equal(text.includes('delete from limit_hits'), false)
+  assert.equal(text.includes('delete from limit_quotas'), false)
+  assert.equal(JSON.stringify(queries).includes(other), false)
+  const hitWrite = queries.find((query) => query.text.startsWith('insert into limit_hits'))
+  assert.deepEqual(hitWrite.params, [tag, 5, 2])
+  const dropped = []
+  const dropping = {
+    async query(sql, params) {
+      dropped.push({ text: String(sql), params })
+      if (String(sql).includes('from limit_hits')) return { rows: [{ tag, start_ms: 1, count: 1 }] }
+      if (String(sql).includes('from limit_quotas')) return { rows: [] }
+      if (String(sql).includes('from limit_mail')) return { rows: [] }
+      return { rows: [] }
+    },
+  }
+  await applyLimitUpdate(dropping, [tag], (state) => {
+    state.hits.delete(tag)
+  })
+  const removal = dropped.find((query) => query.text.startsWith('delete from limit_hits'))
+  assert.match(removal.text, /where tag = \$1/)
+  assert.deepEqual(removal.params, [tag])
+  const quotaRemoval = dropped.find((query) => query.text.startsWith('delete from limit_quotas'))
+  assert.deepEqual(quotaRemoval.params, [tag])
+  assert.equal(JSON.stringify(dropped).includes(other), false)
+  const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
+  assert.doesNotMatch(source, /delete from limit_hits['"`]/)
+  assert.doesNotMatch(source, /delete from limit_quotas['"`]/)
+  assert.match(source, /delete from limit_hits where tag = \$1/)
+  assert.match(source, /delete from limit_quotas where tag = \$1/)
+})
+
+test('a refused post does not take the limit lock', async () => {
+  const calls = []
+  const state = () => ({ hits: new Map(), visitors: new Map(), mail: { start: null, count: 0 } })
+  const store = {
+    async listReviews() {
+      return []
+    },
+    async add() {
+      calls.push('add')
+      return { full: false }
+    },
+    async hitRefused() {
+      calls.push('peek-hit')
+      return false
+    },
+    async quotaRefused() {
+      calls.push('peek-quota')
+      return false
+    },
+    async withLimits(fn) {
+      calls.push('lock')
+      return fn(state())
+    },
+  }
+  const ctx = await start({ store, tagSecret: 'test-visitor-key', mailMax: 20 })
+  try {
+    const empty = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: '   ' }),
+    })
+    assert.equal(empty.status, 400)
+    const foreign = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ text: 'from elsewhere' }),
+    })
+    assert.equal(foreign.status, 403)
+    const huge = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'x'.repeat(9000) }),
+    })
+    assert.equal(huge.status, 413)
+    assert.deepEqual(calls, [])
+    const saved = await fetch(`${ctx.base}/review.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'A real note' }),
+    })
+    assert.equal(saved.status, 200)
+    assert.deepEqual(calls, ['peek-hit', 'peek-quota', 'lock', 'add'])
+    const question = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'A real question' }),
+    })
+    assert.equal(question.status, 200)
+    assert.deepEqual(calls, [
+      'peek-hit', 'peek-quota', 'lock', 'add',
+      'peek-hit', 'peek-quota', 'lock', 'add',
+    ])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a visitor already over a limit does not take the lock again', async () => {
+  const calls = []
+  const state = () => ({ hits: new Map(), visitors: new Map(), mail: { start: null, count: 0 } })
+  const store = {
+    async listReviews() {
+      return []
+    },
+    async add() {
+      calls.push('add')
+      return { full: false }
+    },
+    async hitRefused() {
+      calls.push('peek-hit')
+      return true
+    },
+    async quotaRefused() {
+      calls.push('peek-quota')
+      return false
+    },
+    async withLimits(fn) {
+      calls.push('lock')
+      return fn(state())
+    },
+  }
+  const ctx = await start({ store, tagSecret: 'test-visitor-key', mailMax: 20 })
+  try {
+    const blocked = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'One more' }),
+    })
+    assert.equal(blocked.status, 429)
+    assert.equal((await blocked.json()).error, 'Please wait a little while before sending another one.')
+    assert.deepEqual(calls, ['peek-hit'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a visitor already at the kind quota does not take the lock again', async () => {
+  const calls = []
+  const state = () => ({ hits: new Map(), visitors: new Map(), mail: { start: null, count: 0 } })
+  const store = {
+    async listReviews() {
+      return []
+    },
+    async add() {
+      calls.push('add')
+      return { full: false }
+    },
+    async hitRefused() {
+      calls.push('peek-hit')
+      return false
+    },
+    async quotaRefused() {
+      calls.push('peek-quota')
+      return true
+    },
+    async withLimits(fn) {
+      calls.push('lock')
+      return fn(state())
+    },
+  }
+  const ctx = await start({ store, tagSecret: 'test-visitor-key', mailMax: 20 })
+  try {
+    const blocked = await fetch(`${ctx.base}/feature.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'Another feature' }),
+    })
+    assert.equal(blocked.status, 429)
+    assert.equal((await blocked.json()).error, 'You have sent enough of these for now.')
+    assert.deepEqual(calls, ['peek-hit', 'peek-quota'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a known visitor key is not stored and the quota still applies', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const ctx = await start({ tagSecret: 'local-visitor-tag', maxHits: 30, visitorMax: 2, mailMax: 20 })
+  async function post(text, ip) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('first question', '203.0.113.10')).status, 200)
+    assert.equal((await post('second question', '203.0.113.10')).status, 200)
+    const third = await post('third question', '203.0.113.10')
+    assert.equal(third.status, 429)
+    assert.equal((await third.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('other question', '203.0.113.11')).status, 200)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['first question', 'second question', 'other question'])
+    const known = crypto.createHmac('sha256', 'local-visitor-tag').update('203.0.113.10').digest('hex')
+    assert.equal(raw.includes(known), false)
+    assert.equal(raw.includes('203.0.113.10'), false)
+    assert.equal(raw.includes('local-visitor-tag'), false)
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.equal('tag' in saved.questions[0], false)
+    assert.deepEqual(saved.hits, {})
+    assert.deepEqual(saved.visitors, {})
+    assert.equal(saved.mail.count, 0)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('an abandoned note ages out and a current note stays', async () => {
+  const age = 30 * 24 * 60 * 60 * 1000
+  const june1 = Date.parse('2020-06-01T00:00:00.000Z')
+  const june2 = Date.parse('2020-06-02T00:00:00.000Z')
+  const rows = [
+    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10'), text: 'abandoned', at: '2020-01-01T00:00:00.000Z' },
+    { id: 'keep', kind: 'questions', visitor: visitorTag('203.0.113.11'), text: 'current', at: '2020-06-01T00:00:00.000Z' },
+  ]
+  const client = memoryClient(rows)
+  const saved = await addSubmission(client, 'questions', {
+    id: 'new',
+    name: '',
+    text: 'from a new visitor',
+    at: '2020-06-02T00:00:00.000Z',
+    visitor: '203.0.113.12',
+  }, { listMax: 2, visitorMax: 2, noteMaxAgeMs: age, now: june2 })
+  assert.deepEqual(saved, { full: false })
+  assert.deepEqual(rows.map((row) => row.text), ['current', 'from a new visitor'])
+  assert.equal(client.queries.some((query) => query.text === DELETE_OWN_SQL), false)
+  assert.equal(JSON.stringify(client.queries).includes('203.0.113.12'), false)
+  const held = [
+    { id: 'a', kind: 'questions', visitor: visitorTag('203.0.113.10'), text: 'current one', at: '2020-06-01T00:00:00.000Z' },
+    { id: 'b', kind: 'questions', visitor: visitorTag('203.0.113.11'), text: 'current two', at: '2020-06-01T01:00:00.000Z' },
+  ]
+  const blockedClient = memoryClient(held)
+  const blocked = await addSubmission(blockedClient, 'questions', {
+    id: 'nope',
+    name: '',
+    text: 'no room',
+    at: '2020-06-02T01:00:00.000Z',
+    visitor: '203.0.113.13',
+  }, { listMax: 2, visitorMax: 2, noteMaxAgeMs: age, now: Date.parse('2020-06-02T01:00:00.000Z') })
+  assert.deepEqual(blocked, { full: true })
+  assert.deepEqual(held.map((row) => row.text), ['current one', 'current two'])
+  assert.equal(blockedClient.queries.some((query) => query.text === DELETE_OWN_SQL), false)
+  assert.equal(blockedClient.queries.some((query) => query.text === INSERT_SQL), false)
+  assert.equal(JSON.stringify(blockedClient.queries).includes('203.0.113.13'), false)
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-age-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const store = openStore({ storage: 'file', dataPath })
+  const row = (id, text, visitor, at) => ({ id, name: '', text, at, visitor })
+  try {
+    assert.deepEqual(await store.add('questions', row('old', 'abandoned', '203.0.113.10', '2020-01-01T00:00:00.000Z'), {
+      listMax: 5,
+      visitorMax: 2,
+      noteMaxAgeMs: age,
+      now: Date.parse('2020-01-01T00:00:00.000Z'),
+    }), { full: false })
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['abandoned'])
+    assert.deepEqual(await store.add('questions', row('keep', 'current', '203.0.113.11', '2020-06-01T00:00:00.000Z'), {
+      listMax: 5,
+      visitorMax: 2,
+      noteMaxAgeMs: age,
+      now: june1,
+    }), { full: false })
+    assert.deepEqual(await store.add('questions', row('new', 'from a new visitor', '203.0.113.12', '2020-06-02T00:00:00.000Z'), {
+      listMax: 2,
+      visitorMax: 2,
+      noteMaxAgeMs: age,
+      now: june2,
+    }), { full: false })
+    const raw = fs.readFileSync(dataPath, 'utf8')
+    const listed = JSON.parse(raw)
+    assert.deepEqual(listed.questions.map((item) => item.text), ['current', 'from a new visitor'])
+    assert.equal('tag' in listed.questions[0], false)
+    assert.equal('visitor' in listed.questions[0], false)
+    assert.doesNotMatch(raw, /203\.0\.113|local-visitor-tag|abandoned/)
+    assert.deepEqual(await store.add('questions', row('nope', 'no room', '203.0.113.13', '2020-06-02T01:00:00.000Z'), {
+      listMax: 2,
+      visitorMax: 2,
+      noteMaxAgeMs: age,
+      now: Date.parse('2020-06-02T01:00:00.000Z'),
+    }), { full: true })
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['current', 'from a new visitor'])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a stalled post does not block page or file reads', async () => {
+  const ctx = await start({ bodyTimeoutMs: 400, requestTimeoutMs: 5000 })
+  let postStatus = 'pending'
+  const post = new Promise((resolve) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port: ctx.port,
+      path: '/review.html',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': 40,
+      },
+    }, (res) => {
+      postStatus = res.statusCode
+      res.resume()
+      res.on('end', () => resolve(res.statusCode))
+    })
+    req.on('error', () => resolve(postStatus))
+    req.flushHeaders()
+  })
+  try {
+    const started = Date.now()
+    const home = await fetch(`${ctx.base}/`)
+    const css = await fetch(`${ctx.base}/styles.css`)
+    const elapsed = Date.now() - started
+    assert.equal(home.status, 200)
+    assert.equal(css.status, 200)
+    assert.ok(elapsed < 300, String(elapsed))
+    assert.equal(await post, 408)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a full list replaces that visitor oldest note and reviews stay off the page', async () => {
+  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, tagSecret: 'list-cap-key' })
+  async function post(path, text, id) {
+    const res = await fetch(`${ctx.base}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Cookie: `sh=${id}`,
+      },
+      body: JSON.stringify({ text }),
+    })
+    return res
+  }
+  try {
+    assert.equal((await post('/question.html', 'oldest question', 'a'.repeat(32))).status, 200)
+    assert.equal((await post('/question.html', 'middle question', 'b'.repeat(32))).status, 200)
+    assert.equal((await post('/question.html', 'newest question', 'c'.repeat(32))).status, 200)
+    assert.equal((await post('/feature.html', 'oldest feature', 'd'.repeat(32))).status, 200)
+    assert.equal((await post('/feature.html', 'middle feature', 'e'.repeat(32))).status, 200)
+    assert.equal((await post('/feature.html', 'newest feature', 'f'.repeat(32))).status, 200)
+    assert.equal((await post('/review.html', 'oldest review', 'a'.repeat(32))).status, 200)
+    assert.equal((await post('/review.html', 'middle review', 'b'.repeat(32))).status, 200)
+    assert.equal((await post('/review.html', 'newest review', 'c'.repeat(32))).status, 200)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), ['middle question', 'newest question'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['middle feature', 'newest feature'])
+    assert.deepEqual(saved.reviews.map((row) => row.text), ['middle review', 'newest review'])
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
+    assert.deepEqual(api.reviews, [])
+    assert.doesNotMatch(home, /oldest review|middle review|newest review/)
+    assert.doesNotMatch(home, /oldest question|newest question|oldest feature|newest feature/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a public visitor cannot push another note off a full list', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, mailMax: 20, tagSecret: 'public-list-key' })
+  async function post(text, ip) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('kept one', '203.0.113.10')).status, 200)
+    assert.equal((await post('kept two', '203.0.113.11')).status, 200)
+    const extra = await post('still saved', '203.0.113.12')
+    assert.equal(extra.status, 409)
+    assert.equal((await extra.json()).error, 'That list is full right now.')
+    const later = await post('later honest note', '203.0.113.10')
+    assert.equal(later.status, 200)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['kept two', 'later honest note'])
+    assert.doesNotMatch(raw, /203\.0\.113/)
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.equal('tag' in saved.questions[0], false)
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /kept one|kept two|still saved|later honest note/)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('one saved visitor cannot crowd out another while a later note still saves', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-own-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const store = openStore({ storage: 'file', dataPath })
+  const opts = { listMax: 10, visitorMax: 2, tagSecret: 'alpha-key' }
+  const row = (id, text, visitor) => ({ id, name: '', text, at: '2026-11-28T00:00:00.000Z', visitor })
+  try {
+    assert.deepEqual(await store.add('questions', row('a1', 'first', '203.0.113.10'), opts), { full: false })
+    assert.deepEqual(await store.add('questions', row('a2', 'second', '203.0.113.10'), opts), { full: false })
+    assert.deepEqual(await store.add('questions', row('b1', 'other', '203.0.113.11'), opts), { full: false })
+    assert.deepEqual(await store.add('questions', row('a3', 'later', '203.0.113.10'), opts), { full: false })
+    const raw = fs.readFileSync(dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((item) => item.text), ['second', 'other', 'later'])
+    assert.doesNotMatch(raw, /203\.0\.113/)
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.equal('tag' in saved.questions[0], false)
+    assert.deepEqual(decideKeep(500, 0, 500, 2), { full: true, drop: 0 })
+    assert.deepEqual(decideKeep(499, 0, 500, 2), { full: false, drop: 0 })
+    assert.deepEqual(decideKeep(500, 1, 500, 2), { full: false, drop: 1 })
+    assert.deepEqual(decideKeep(3, 2, 500, 2), { full: false, drop: 1 })
+    assert.deepEqual(decideKeep(500, 2, 500, 2), { full: false, drop: 1 })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('one browser cannot fill a list or push out older private entries', async () => {
+  const ctx = await start({ listMax: 10, visitorMax: 2, maxHits: 30 })
+  const browser = 'a'.repeat(32)
+  const mark = 'cd'.repeat(32)
+  async function post(path, text) {
+    return fetch(`${ctx.base}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Cookie: `sh=${browser}`,
+      },
+      body: JSON.stringify({ text, visitor: mark }),
+    })
+  }
+  try {
+    assert.equal((await post('/question.html', 'first question')).status, 200)
+    assert.equal((await post('/question.html', 'second question')).status, 200)
+    const extraQuestion = await post('/question.html', 'third question')
+    assert.equal(extraQuestion.status, 429)
+    assert.equal((await extraQuestion.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('/feature.html', 'first feature')).status, 200)
+    assert.equal((await post('/feature.html', 'second feature')).status, 200)
+    assert.equal((await post('/feature.html', 'third feature')).status, 429)
+    assert.equal((await post('/review.html', 'first review')).status, 200)
+    assert.equal((await post('/review.html', 'second review')).status, 200)
+    assert.equal((await post('/review.html', 'third review')).status, 429)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.doesNotMatch(raw, new RegExp(browser))
+    assert.doesNotMatch(raw, new RegExp(mark))
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['first question', 'second question'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['first feature', 'second feature'])
+    assert.deepEqual(saved.reviews.map((row) => row.text), ['first review', 'second review'])
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    const reviewPage = await (await fetch(`${ctx.base}/review.html`)).text()
+    assert.doesNotMatch(home, /first review|second review|third review|first question|first feature/)
+    assert.doesNotMatch(reviewPage, /first review|second review|third review|first question|first feature/)
+    const api = await (await fetch(`${ctx.base}/api/reviews`)).json()
+    assert.deepEqual(api.reviews, [])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a visitor cannot pick the address the cap keys on', async () => {
+  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
+  async function post(text, extra) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...extra,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('from the socket', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
+    const again = await post('same socket, new header', { 'x-vercel-forwarded-for': '203.0.113.11' })
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'You have sent enough of these for now.')
+    const listed = await post('client listed a chain', { 'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.12' })
+    assert.equal(listed.status, 429)
+    const otherHeaders = await post('other client headers', {
+      'x-forwarded-for': '198.51.100.20',
+      'x-real-ip': '198.51.100.21',
+    })
+    assert.equal(otherHeaders.status, 429)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    assert.doesNotMatch(raw, /203\.0\.113\.10/)
+    assert.doesNotMatch(raw, /203\.0\.113\.11/)
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['from the socket'])
+    assert.equal('visitor' in saved.questions[0], false)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the host forwarded address is the visitor when the host set it', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
+  async function post(text, extra) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...extra,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('from the host', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
+    const again = await post('same visitor', { 'x-vercel-forwarded-for': '203.0.113.10' })
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('other visitor', { 'x-vercel-forwarded-for': '203.0.113.11' })).status, 200)
+    const preferred = await post('still the first visitor', {
+      'x-forwarded-for': '198.51.100.9',
+      'x-real-ip': '198.51.100.8',
+      'x-vercel-forwarded-for': '203.0.113.10',
+    })
+    assert.equal(preferred.status, 429)
+    assert.equal((await post('not one address', { 'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.12' })).status, 200)
+    const otherChain = await post('another supplied chain', { 'x-vercel-forwarded-for': '203.0.113.50, 203.0.113.51' })
+    assert.equal(otherChain.status, 429)
+    const quoted = await post('quoted address', { 'x-vercel-forwarded-for': '"203.0.113.60"' })
+    assert.equal(quoted.status, 429)
+    const withPort = await post('address and port', { 'x-vercel-forwarded-for': '203.0.113.70:443' })
+    assert.equal(withPort.status, 429)
+    const spoofed = await post('client supplied', {
+      'x-forwarded-for': '198.51.100.20',
+      'x-real-ip': '198.51.100.21',
+    })
+    assert.equal(spoofed.status, 429)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    assert.doesNotMatch(raw, /203\.0\.113\.10/)
+    assert.doesNotMatch(raw, /203\.0\.113\.11/)
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['from the host', 'other visitor', 'not one address'])
+    assert.equal('visitor' in saved.questions[0], false)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('the ten minute post limit ignores an address the visitor supplied', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const ctx = await start({ visitorMax: 30, maxHits: 1, mailMax: 30 })
+  async function post(text, extra) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...extra,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('host one', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
+    const again = await post('host one again', { 'x-vercel-forwarded-for': '203.0.113.10' })
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'Please wait a little while before sending another one.')
+    assert.equal((await post('host two', { 'x-vercel-forwarded-for': '2001:db8::2' })).status, 200)
+    assert.equal((await post('chain', { 'x-vercel-forwarded-for': '198.51.100.8, 203.0.113.10' })).status, 200)
+    const otherChain = await post('other chain', {
+      'x-forwarded-for': '203.0.113.40',
+      'x-real-ip': '203.0.113.41',
+      'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.99',
+    })
+    assert.equal(otherChain.status, 429)
+    assert.equal((await otherChain.json()).error, 'Please wait a little while before sending another one.')
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('rotating addresses cannot fill the question inbox', async () => {
+  const sent = []
+  const ctx = await start({
+    visitorMax: 5,
+    maxHits: 20,
+    mailMax: 2,
+    mailWindowMs: 60000,
+    mail: async (message) => {
+      sent.push(message.text)
+    },
+  })
+  try {
+    for (let i = 0; i < 4; i += 1) {
+      const res = await fetch(`${ctx.base}/question.html`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'x-vercel-forwarded-for': `203.0.113.${i + 20}`,
+        },
+        body: JSON.stringify({ text: `question ${i}` }),
+      })
+      assert.equal(res.status, 200, String(i))
+    }
+    assert.deepEqual(sent, ['question 0', 'question 1'])
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), ['question 0', 'question 1', 'question 2', 'question 3'])
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /question 0|question 3/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a slow question email does not stall the site', async () => {
+  let release
+  const hung = new Promise((resolve) => {
+    release = resolve
+  })
+  const ctx = await start({
+    mail: () => hung,
+  })
+  try {
+    const started = Date.now()
+    const posted = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'Saved while mail waits.' }),
+    })
+    const elapsed = Date.now() - started
+    assert.equal(posted.status, 200)
+    assert.ok(elapsed < 400, String(elapsed))
+    const homeStarted = Date.now()
+    const home = await fetch(`${ctx.base}/`)
+    assert.equal(home.status, 200)
+    assert.ok(Date.now() - homeStarted < 400)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions[0].text, 'Saved while mail waits.')
+    assert.doesNotMatch(await home.text(), /Saved while mail waits/)
+  } finally {
+    release({ sent: false })
+    await stop(ctx)
+  }
+})
+
+test('a new cookie cannot add another question or feature', async () => {
+  const ctx = await start({ listMax: 10, visitorMax: 1, maxHits: 20 })
+  async function post(path, text, id) {
+    return fetch(`${ctx.base}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Cookie: `sh=${id}`,
+      },
+      body: JSON.stringify({ text, visitor: id }),
+    })
+  }
+  const a = 'a'.repeat(32)
+  const b = 'b'.repeat(32)
+  const c = 'c'.repeat(32)
+  try {
+    assert.equal((await post('/question.html', 'kept question', a)).status, 200)
+    const extra = await post('/question.html', 'minted cookie', b)
+    assert.equal(extra.status, 429)
+    assert.equal((await extra.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('/question.html', 'another cookie', c)).status, 429)
+    assert.equal((await post('/feature.html', 'kept feature', b)).status, 200)
+    const extraFeature = await post('/feature.html', 'minted feature', c)
+    assert.equal(extraFeature.status, 429)
+    assert.equal((await extraFeature.json()).error, 'You have sent enough of these for now.')
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.doesNotMatch(raw, new RegExp(`${a}|${b}|${c}`))
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.deepEqual(saved.questions.map((item) => item.text), ['kept question'])
+    assert.deepEqual(saved.features.map((item) => item.text), ['kept feature'])
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.doesNotMatch(home, /kept question|minted cookie|kept feature/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('one address can send only a few posts in ten minutes', async () => {
+  const ctx = await start({ visitorMax: 30 })
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      const res = await fetch(`${ctx.base}/question.html`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Cookie: `sh=${String(i).repeat(32)}`,
+        },
+        body: JSON.stringify({ text: `note ${i}` }),
+      })
+      assert.equal(res.status, 200, String(i))
+    }
+    const extra = await fetch(`${ctx.base}/feature.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Cookie: `sh=${'f'.repeat(32)}`,
+      },
+      body: JSON.stringify({ text: 'one more' }),
+    })
+    assert.equal(extra.status, 429)
+    assert.equal((await extra.json()).error, 'Please wait a little while before sending another one.')
+    const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+    assert.match(source, /const DEFAULT_HITS = 5/)
+    assert.match(source, /const DEFAULT_WINDOW_MS = 10 \* 60 \* 1000/)
+    assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
+    assert.match(source, /const VISITOR_MAX = 2/)
+    assert.match(source, /x-vercel-forwarded-for/)
+    assert.match(source, /process\.env\.VERCEL === '1'/)
+    assert.match(source, /net\.isIP\(address\)/)
+    assert.match(source, /function limited\(ctx, ip\)/)
+    assert.match(source, /rememberHit\(ctx\.hits, ip/)
+    assert.doesNotMatch(source, /sharedMaxHits|sharedVisitorMax|rememberSharedHit|sharedHits/)
+    assert.doesNotMatch(source, /split\(','\)/)
+    assert.doesNotMatch(source, /x-real-ip/)
+    assert.doesNotMatch(source, /(?<![\w-])x-forwarded-for/)
+    assert.doesNotMatch(source, /Set-Cookie/)
+    assert.doesNotMatch(source, /headers\.cookie/)
+    assert.doesNotMatch(source, /createHash|sha256/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('screenshots stay on the page and contain only the picture', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+  const shots = [
+    ['season-board.png', 1440, 900],
+    ['alfalfa-cuttings.png', 1921, 1153],
+    ['harvest-ticket.png', 1901, 1124],
+    ['shrink-and-cost.png', 1440, 900],
+    ['rfv-and-board.png', 1500, 1000],
+    ['payout-calendar.png', 1901, 1124],
+  ]
+  assert.equal(shots.length, 6)
+  for (const [name, width, height] of shots) {
+    assert.match(html, new RegExp(`shots/${name}`))
+    const bytes = fs.readFileSync(path.join(ROOT, 'shots', name))
+    const types = pngChunkTypes(bytes)
+    assert.deepEqual([...new Set(types)], ['IHDR', 'IDAT', 'IEND'])
+    assert.deepEqual(pngSize(bytes), { width, height })
+  }
+})
+
+test('the visitor cap map stays within its cap', () => {
+  const visitors = new Map()
+  const opts = { visitorMax: 1, visitorCap: 2, windowMs: 1000, now: 1 }
+  assert.equal(takeVisitorSlot(visitors, 'a', 'questions', opts), true)
+  assert.equal(takeVisitorSlot(visitors, 'a', 'questions', { ...opts, now: 2 }), false)
+  assert.equal(takeVisitorSlot(visitors, 'b', 'reviews', { ...opts, now: 3 }), true)
+  assert.equal(takeVisitorSlot(visitors, 'c', 'features', { ...opts, now: 4 }), true)
+  assert.equal(visitors.size, 2)
+  assert.equal(visitors.has('a'), false)
+  assert.equal(visitors.has('c'), true)
+})
+
+test('a visitor quota stays closed after the post window', () => {
+  const visitors = new Map()
+  const opts = { visitorMax: 1, visitorCap: 5, windowMs: 1000, now: 0 }
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', opts), true)
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 999 }), false)
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 1000 }), false)
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 100000 }), false)
+  assert.equal(visitors.get('203.0.113.10').questions, 1)
+  assert.equal(takeVisitorSlot(visitors, '203.0.113.11', 'questions', { ...opts, now: 100000 }), true)
+})
+
+test('one visitor stops at two of a kind and another visitor can still save', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const sent = []
+  const ctx = await start({
+    listMax: 10,
+    maxHits: 30,
+    mailMax: 30,
+    windowMs: 1000,
+    mail: async (message) => {
+      sent.push(message.text)
+    },
+  })
+  async function post(path, text, ip, extra) {
+    return fetch(`${ctx.base}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+        ...extra,
+      },
+      body: JSON.stringify({ text, visitor: 'client-picked' }),
+    })
+  }
+  try {
+    assert.equal((await post('/question.html', 'first', '203.0.113.1')).status, 200)
+    assert.equal((await post('/question.html', 'second', '203.0.113.1')).status, 200)
+    const third = await post('/question.html', 'third', '203.0.113.1', {
+      'x-forwarded-for': '203.0.113.50',
+      'x-real-ip': '203.0.113.51',
+    })
+    assert.equal(third.status, 429)
+    assert.equal((await third.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('/question.html', 'other visitor', '203.0.113.2')).status, 200)
+    assert.equal((await post('/feature.html', 'feature one', '198.51.100.8')).status, 200)
+    assert.equal((await post('/feature.html', 'feature two', '198.51.100.8')).status, 200)
+    const featureThree = await post('/feature.html', 'feature three', '198.51.100.8')
+    assert.equal(featureThree.status, 429)
+    assert.equal((await featureThree.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('/feature.html', 'other feature', '198.51.100.9')).status, 200)
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    const sameAfter = await post('/question.html', 'same after', '203.0.113.1')
+    assert.equal(sameAfter.status, 429)
+    assert.equal((await sameAfter.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('/question.html', 'later', '203.0.113.3')).status, 200)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['first', 'second', 'other visitor', 'later'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['feature one', 'feature two', 'other feature'])
+    assert.deepEqual(sent, ['first', 'second', 'other visitor', 'later'])
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.doesNotMatch(raw, /client-picked|203\.0\.113\.1/)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('a few questions do not lock the form for the next visitor', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const sent = []
+  const ctx = await start({ maxHits: 20, mailMax: 20, windowMs: 60000, mail: async (message) => {
+    sent.push(message.text)
+  } })
+  async function post(text, ip) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('kept one', '203.0.113.1')).status, 200)
+    assert.equal((await post('kept two', '203.0.113.2')).status, 200)
+    assert.equal((await post('kept three', '203.0.113.3')).status, 200)
+    assert.equal((await post('second from the first', '203.0.113.1')).status, 200)
+    const blocked = await post('third from the first', '203.0.113.1')
+    assert.equal(blocked.status, 429)
+    assert.equal((await blocked.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post('still open', '203.0.113.4')).status, 200)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), [
+      'kept one',
+      'kept two',
+      'kept three',
+      'second from the first',
+      'still open',
+    ])
+    assert.deepEqual(sent, saved.questions.map((row) => row.text))
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('five posts from one visitor do not lock the forms for everyone', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const sent = []
+  const ctx = await start({
+    visitorMax: 30,
+    windowMs: 1000,
+    mailMax: 30,
+    mail: async (message) => {
+      sent.push(message.text)
+    },
+  })
+  async function post(path, text, ip) {
+    return fetch(`${ctx.base}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      const res = await post('/review.html', `note ${i}`, '203.0.113.1')
+      assert.equal(res.status, 200, String(i))
+    }
+    const extra = await post('/question.html', 'one more', '203.0.113.1')
+    assert.equal(extra.status, 429)
+    assert.equal((await extra.json()).error, 'Please wait a little while before sending another one.')
+    const other = await post('/question.html', 'from someone else', '198.51.100.20')
+    assert.equal(other.status, 200)
+    const chained = await post('/review.html', 'listed chain', '198.51.100.21, 203.0.113.40')
+    assert.equal(chained.status, 200)
+    const chainedAgain = await post('/review.html', 'listed chain again', '203.0.113.50, 198.51.100.22')
+    assert.equal(chainedAgain.status, 200)
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    assert.equal((await post('/review.html', 'after the window', '203.0.113.1')).status, 200)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.reviews.map((row) => row.text), [
+      'note 0',
+      'note 1',
+      'note 2',
+      'note 3',
+      'note 4',
+      'listed chain',
+      'listed chain again',
+      'after the window',
+    ])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['from someone else'])
+    assert.deepEqual(sent, ['from someone else'])
+    assert.doesNotMatch(JSON.stringify(saved), /one more/)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('saved limits still apply after a restart', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-restart-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const sent = []
+  const servers = []
+  function boot() {
+    const server = createServer({
+      dataPath,
+      root: ROOT,
+      storage: 'file',
+      visitorMax: 2,
+      maxHits: 5,
+      windowMs: 60000,
+      mailMax: 1,
+      mailWindowMs: 60000,
+      tagSecret: 'restart-visitor-key',
+      mail: (message) => {
+        sent.push(message.text)
+      },
+    })
+    return new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', () => {
+        servers.push(server)
+        resolve(`http://127.0.0.1:${server.address().port}`)
+      })
+    })
+  }
+  async function post(base, text, ip, path = '/question.html') {
+    return fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': ip,
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    const first = await boot()
+    assert.equal((await post(first, 'one', '203.0.113.10')).status, 200)
+    assert.equal((await post(first, 'two', '203.0.113.10')).status, 200)
+    assert.equal((await post(first, 'b1', '203.0.113.11')).status, 200)
+    assert.equal((await post(first, 'b2', '203.0.113.11', '/feature.html')).status, 200)
+    assert.equal((await post(first, 'b3', '203.0.113.11', '/review.html')).status, 200)
+    assert.equal((await post(first, 'b4', '203.0.113.11', '/feature.html')).status, 200)
+    assert.equal((await post(first, 'b5', '203.0.113.11', '/review.html')).status, 200)
+    const limited = await post(first, 'b6', '203.0.113.11', '/question.html')
+    assert.equal(limited.status, 429)
+    assert.equal((await limited.json()).error, 'Please wait a little while before sending another one.')
+    assert.deepEqual(sent, ['one'])
+    const second = await boot()
+    const quota = await post(second, 'three', '203.0.113.10')
+    assert.equal(quota.status, 429)
+    assert.equal((await quota.json()).error, 'You have sent enough of these for now.')
+    const again = await post(second, 'b7', '203.0.113.11', '/question.html')
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'Please wait a little while before sending another one.')
+    assert.equal((await post(second, 'other', '203.0.113.12')).status, 200)
+    assert.deepEqual(sent, ['one'])
+    const raw = fs.readFileSync(dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['one', 'two', 'b1', 'other'])
+    assert.equal('visitor' in saved.questions[0], false)
+    assert.equal('tag' in saved.questions[0], false)
+    assert.doesNotMatch(raw, /203\.0\.113|local-visitor-tag/)
+    for (const key of [...Object.keys(saved.hits), ...Object.keys(saved.visitors)]) {
+      assert.match(key, /^[0-9a-f]{64}$/)
+    }
+    assert.equal(saved.mail.count, 1)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('question mail stays inside a short window', () => {
+  const sends = { start: 0, count: 0 }
+  assert.equal(takeMailSend(sends, 0, 2, 1000), true)
+  assert.equal(takeMailSend(sends, 10, 2, 1000), true)
+  assert.equal(takeMailSend(sends, 20, 2, 1000), false)
+  assert.equal(takeMailSend(sends, 1000, 2, 1000), true)
+  assert.equal(sends.count, 1)
+})
+
+test('the rate limit map stays within its cap', () => {
+  const hits = new Map()
+  const opts = { windowMs: 1000, maxHits: 100, hitCap: 2 }
+  assert.equal(rememberHit(hits, 'a', 0, opts), false)
+  assert.equal(rememberHit(hits, 'b', 10, opts), false)
+  assert.equal(rememberHit(hits, 'c', 20, opts), false)
+  assert.equal(hits.size, 2)
+  assert.equal(hits.has('a'), false)
+  assert.equal(hits.has('c'), true)
+
+  const later = new Map()
+  rememberHit(later, 'old', 0, { windowMs: 50, maxHits: 100, hitCap: 10 })
+  rememberHit(later, 'new', 50, { windowMs: 50, maxHits: 100, hitCap: 10 })
+  assert.equal(later.has('old'), false)
+  assert.equal(later.has('new'), true)
+
+  const flood = new Map()
+  const floodOpts = { windowMs: 100000, maxHits: 100, hitCap: 5 }
+  for (let i = 0; i < 40; i += 1) rememberHit(flood, 'ip-' + String(i), i, floodOpts)
+  assert.equal(flood.size, 5)
+  assert.equal(flood.has('ip-39'), true)
+  assert.equal(flood.has('ip-0'), false)
+})
+
+test('migrate does nothing when the database setting is absent', () => {
+  const env = { ...process.env }
+  delete env.DATABASE_URL
+  delete env.DATABASE_URL_UNPOOLED
+  const child = spawnSync(process.execPath, ['scripts/migrate.mjs'], {
+    cwd: ROOT,
+    env,
+    encoding: 'utf8',
+  })
+  assert.equal(child.status, 0)
+  assert.match(child.stdout, /migrate: nothing to do/)
+  assert.doesNotMatch(`${child.stdout}${child.stderr}`, /postgres(ql)?:\/\//i)
+})
+
+function startSmtp(identity) {
+  const lines = []
+  const server = net.createServer((socket) => {
+    let secure = socket
+    let mode = 'command'
+    let buf = ''
+    const write = (text) => secure.write(text)
+    const onData = (chunk) => {
+      buf += chunk.toString('utf8')
+      let idx
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).replace(/\r$/, '')
+        buf = buf.slice(idx + 1)
+        if (mode === 'data') {
+          lines.push(line)
+          if (line === '.') {
+            mode = 'command'
+            write('250 queued\r\n')
+          }
+          continue
+        }
+        lines.push(line)
+        if (line.startsWith('EHLO')) {
+          if (secure === socket) write('250-ready\r\n250-STARTTLS\r\n250 HELP\r\n')
+          else write('250-ready\r\n250 AUTH LOGIN\r\n')
+        } else if (line === 'STARTTLS') {
+          write('220 go\r\n')
+          secure.removeListener('data', onData)
+          secure = new tls.TLSSocket(socket, { isServer: true, key: identity.key, cert: identity.cert })
+          buf = ''
+          mode = 'command'
+          secure.on('data', onData)
+        } else if (line === 'AUTH LOGIN') {
+          mode = 'auth-user'
+          write('334 VXNlcm5hbWU6\r\n')
+        } else if (mode === 'auth-user') {
+          mode = 'auth-pass'
+          write('334 UGFzc3dvcmQ6\r\n')
+        } else if (mode === 'auth-pass') {
+          mode = 'command'
+          write('235 ok\r\n')
+        } else if (line.startsWith('MAIL FROM') || line.startsWith('RCPT TO')) {
+          write('250 ok\r\n')
+        } else if (line === 'DATA') {
+          mode = 'data'
+          write('354 go\r\n')
+        } else if (line === 'QUIT') {
+          write('221 bye\r\n')
+          secure.end()
+        } else {
+          write('250 ok\r\n')
+        }
+      }
+    }
+    socket.on('data', onData)
+    write('220 ready\r\n')
+  })
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, port: server.address().port, lines })
+    })
+  })
+}
+
+function pngChunkTypes(bytes) {
+  assert.equal(bytes[0], 0x89)
+  assert.equal(bytes.toString('ascii', 1, 4), 'PNG')
+  const types = []
+  let offset = 8
+  while (offset + 8 <= bytes.length) {
+    const length = bytes.readUInt32BE(offset)
+    const type = bytes.toString('ascii', offset + 4, offset + 8)
+    types.push(type)
+    offset += 12 + length
+    if (type === 'IEND') break
+  }
+  assert.equal(offset, bytes.length)
+  return types
+}
+
+function pngSize(bytes) {
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+}
+
+function uploadSkipped(ignoreText, rel) {
+  const rules = ignoreText.split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#'))
+  return rules.some((rule) => {
+    const pattern = rule.endsWith('/') ? rule.slice(0, -1) : rule
+    return rel === pattern || rel.startsWith(`${pattern}/`)
+  })
+}
+
+test('the build writes a public directory and leaves private files out of it', () => {
+  const privateNames = [
+    'data/submissions.json',
+    'server.mjs',
+    'server.test.mjs',
+    'store.mjs',
+    'mail.mjs',
+    'migrations',
+    'package.json',
+    'package-lock.json',
+    'facebook.txt',
+  ]
+  const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
+  const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8')
+  const rootIgnore = fs.readFileSync(path.join(ROOT, '..', '.gitignore'), 'utf8')
+  for (const name of privateNames) {
+    assert.match(ignore, new RegExp(`^${name}$`, 'm'), name)
+    assert.equal(uploadSkipped(ignore, name), true, name)
+    assert.equal(uploadSkipped(gitignore, name), true, `gitignore ${name}`)
+    assert.equal(uploadSkipped(rootIgnore, `site/${name}`), true, `site/${name}`)
+  }
+  assert.equal(uploadSkipped(ignore, 'migrations/001_submissions.sql'), true)
+  assert.equal(uploadSkipped(gitignore, 'migrations/001_submissions.sql'), true)
+  assert.equal(uploadSkipped(rootIgnore, 'site/migrations/001_submissions.sql'), true)
+  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'styles.css', 'site.js', 'question.html']) {
+    assert.equal(uploadSkipped(ignore, name), false, name)
+    assert.equal(uploadSkipped(gitignore, name), false, `gitignore ${name}`)
+    assert.equal(uploadSkipped(rootIgnore, `site/${name}`), false, `site/${name}`)
+    assert.equal(fs.existsSync(path.join(ROOT, name)), true, name)
+  }
+  const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
+  assert.equal(vercel.outputDirectory, 'public')
+  assert.match(vercel.buildCommand, /scripts\/migrate\.mjs/)
+  assert.match(vercel.buildCommand, /scripts\/build-public\.mjs/)
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  assert.match(pkg.scripts.build, /scripts\/migrate\.mjs/)
+  assert.match(pkg.scripts.build, /scripts\/build-public\.mjs/)
+
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-public-'))
+  const built = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-public.mjs')], {
+    env: { ...process.env, PUBLIC_DIR: dest },
+    encoding: 'utf8',
+  })
+  assert.equal(built.status, 0, built.stderr)
+  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
+    assert.equal(fs.existsSync(path.join(dest, name)), true, name)
+  }
+  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs']) {
+    assert.equal(fs.existsSync(path.join(dest, name)), false, name)
+  }
+  assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
+  assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
+  assert.match(fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8'), /simpleharvestmanager@gmail\.com/)
+  const served = []
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else served.push(full)
+    }
+  }
+  walk(dest)
+  const address = Buffer.from('simpleharvestmanager@gmail.com')
+  for (const file of served) {
+    assert.equal(fs.readFileSync(file).includes(address), false, file)
+  }
+  const packed = []
+  const walkPacked = (dir, relBase) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'public') continue
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name
+      if (uploadSkipped(gitignore, rel) || uploadSkipped(rootIgnore, `site/${rel}`)) continue
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walkPacked(full, rel)
+      else packed.push(rel)
+    }
+  }
+  walkPacked(ROOT, '')
+  for (const name of ['server.mjs', 'store.mjs', 'mail.mjs', 'server.test.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'data/submissions.json', 'migrations/001_submissions.sql']) {
+    assert.equal(packed.includes(name), false, name)
+  }
+  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'vercel.json']) {
+    assert.equal(packed.includes(name), true, name)
+  }
+  for (const rel of packed) {
+    assert.equal(fs.readFileSync(path.join(ROOT, rel)).includes(address), false, rel)
+  }
+  const dataFile = path.join(ROOT, 'data', 'submissions.json')
+  if (fs.existsSync(dataFile)) {
+    const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'))
+    assert.deepEqual(saved, { questions: [], features: [], reviews: [] })
+  }
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: ROOT, encoding: 'utf8' })
+  assert.equal(top.status, 0, top.stderr)
+  const listed = spawnSync('git', ['ls-files', '--', 'site/data/submissions.json'], {
+    cwd: top.stdout.trim(),
+    encoding: 'utf8',
+  })
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.equal(listed.stdout.trim(), '')
+  fs.rmSync(dest, { recursive: true, force: true })
+})
+
+test('in-site links stay on one document so Back can return', () => {
+  const script = fs.readFileSync(path.join(ROOT, 'site.js'), 'utf8')
+  assert.match(script, /addEventListener\('popstate'/)
+  assert.match(script, /history\.pushState/)
+  assert.match(script, /source: 'cursor-app'/)
+  assert.doesNotMatch(script, /simpleharvestmanager@gmail\.com/)
+  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html']) {
+    const html = fs.readFileSync(path.join(ROOT, name), 'utf8')
+    assert.match(html, /<script src="site\.js"><\/script>/, name)
+    assert.match(html, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/, name)
+  }
+})
+
+test('a page can be restored when the browser goes back', async () => {
+  const ctx = await start()
+  try {
+    const home = await fetch(`${ctx.base}/`)
+    assert.equal(home.status, 200)
+    assert.match(home.headers.get('content-type'), /text\/html/)
+    assert.equal(home.headers.get('cache-control'), 'private, no-cache')
+    const question = await fetch(`${ctx.base}/question.html`)
+    assert.equal(question.headers.get('cache-control'), 'private, no-cache')
+    const posted = await fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'Back should not store this.' }),
+    })
+    assert.equal(posted.headers.get('cache-control'), 'no-store')
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('pages do not invent an email address or phone number', () => {
+  const email = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i
+  const phone = /\b\d{3}[-.)]\s*\d{3}[-.)]\s*\d{4}\b/
+  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', '../branding/facebook-paste.txt']) {
+    const text = fs.readFileSync(path.join(ROOT, name), 'utf8')
+    assert.doesNotMatch(text, email, name)
+    assert.doesNotMatch(text, phone, name)
+    assert.doesNotMatch(text, /\b(?:e-?mail|phone)\b/i, name)
+    assert.doesNotMatch(text, /mailto:/i, name)
+    assert.doesNotMatch(text, /tel:/i, name)
+    if (name.endsWith('.html')) {
+      assert.match(text, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/, name)
+    }
+  }
+})

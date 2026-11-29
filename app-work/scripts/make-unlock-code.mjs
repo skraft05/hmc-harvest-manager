@@ -11,9 +11,9 @@
  *   node scripts/make-unlock-code.mjs --owner XXXX-XXXX-XXXX
  *
  * The code works on that computer only. It is checked offline. There is no
- * card form and no call to a payment service here. After the buyer pays the
- * one-time Stripe Payment Link, run this without --owner and send them the
- * code it prints. A year later, use make-renewal-code.mjs.
+ * card form and no call to a payment service here. A paid Stripe webhook
+ * emails this same code. Run this without --owner when you need to send it
+ * yourself. A year later, use make-renewal-code.mjs.
  *
  * --owner is for Stratton's own computer. That copy is not on a payment plan.
  * Prices live in electron/demoLicense.cjs.

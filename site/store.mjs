@@ -1,0 +1,578 @@
+/**
+ * Questions, feature requests, and reviews.
+ * Uses Postgres when the host sets the database. Otherwise saves site/data/submissions.json.
+ * That file is the local fallback. It stays empty in the repo and out of the host upload.
+ * Postgres stores a one-way tag so a later note can replace that visitor's own oldest row.
+ * The tag is an HMAC of the address. The key is VISITOR_TAG_SECRET when the host sets
+ * one that is not already known. A missing or known key does not build a tag, and the
+ * raw address is not stored. Submission rows in the JSON file do not include the tag.
+ * A note older than thirty days is abandoned and is removed. The list cap refuses
+ * a visitor who has no row of their own, so the list cannot grow past it. A new
+ * note never drops someone else's current note. A visitor replaces only their
+ * own oldest row.
+ * The post limit, the per-kind quota, and the question-mail limit are stored too,
+ * when the tag can be saved, so a restart does not clear them.
+ * A saved update writes that visitor's rows. It does not rewrite every limit row.
+ * Never prints the connection string.
+ */
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import pg from 'pg'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)))
+const SCHEMA_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '001_submissions.sql'), 'utf8')
+const VISITOR_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '002_visitor.sql'), 'utf8')
+const LIMITS_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '003_limits.sql'), 'utf8')
+const KINDS = new Set(['questions', 'features', 'reviews'])
+const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
+const LIMIT_LOCK = 7272745
+const KNOWN_TAG_KEY = 'local-visitor-tag'
+const TAG_KEY = /^[0-9a-f]{64}$/
+const HIT_ROW_SQL = 'select start_ms, count from limit_hits where tag = $1'
+const QUOTA_ROW_SQL = 'select questions, features, reviews from limit_quotas where tag = $1'
+
+export const NOTE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
+export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at, visitor) values ($1, $2, $3, $4, $5, $6)'
+export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where kind = $1'
+export const COUNT_OWN_SQL = 'select count(*)::int as n from submissions where kind = $1 and visitor = $2'
+export const DELETE_OWN_SQL = 'delete from submissions where id in (select id from submissions where kind = $1 and visitor = $2 order by created_at asc, id asc limit $3)'
+export const DELETE_EXPIRED_SQL = 'delete from submissions where kind = $1 and created_at < $2'
+
+let pool
+let schemaReady
+
+export function openStore(options = {}) {
+  const storage = options.storage || (process.env.DATABASE_URL?.trim() ? 'postgres' : 'file')
+  if (storage === 'postgres') return createPostgresStore()
+  return createFileStore(options.dataPath)
+}
+
+export function decideKeep(total, own, cap, personal) {
+  const count = whole(total)
+  const room = whole(cap)
+  const mine = whole(own)
+  const limit = whole(personal)
+  if (limit > 0 && mine >= limit) return { full: false, drop: mine - limit + 1 }
+  if (count >= room && mine < 1) return { full: true, drop: 0 }
+  if (count >= room) return { full: false, drop: 1 }
+  return { full: false, drop: 0 }
+}
+
+export function visitorTag(value, secret) {
+  const text = typeof value === 'string' ? value : ''
+  const key = resolveTagKey(secret)
+  if (!key) return ''
+  return crypto.createHmac('sha256', key).update(text).digest('hex')
+}
+
+export function savedVisitorTag(value, secret) {
+  const tag = visitorTag(value, secret)
+  return isTag(tag) ? tag : ''
+}
+
+export async function addSubmission(client, kind, row, listMax) {
+  if (!KINDS.has(kind)) throw new Error('bad kind')
+  const cap = readCap(listMax)
+  const personal = readPersonal(listMax)
+  const tag = savedVisitorTag(row && row.visitor, secretFrom(listMax))
+  const cutoff = new Date(readNow(listMax) - readMaxAge(listMax))
+  await client.query('begin')
+  try {
+    await client.query('select pg_advisory_xact_lock($1)', [LOCKS[kind]])
+    await client.query(DELETE_EXPIRED_SQL, [kind, cutoff])
+    const total = await countRows(client, COUNT_KIND_SQL, [kind])
+    const own = tag ? await countRows(client, COUNT_OWN_SQL, [kind, tag]) : 0
+    const decision = decideKeep(total, own, cap, personal)
+    if (decision.full || (decision.drop > 0 && (!tag || own < decision.drop))) {
+      await client.query('commit')
+      return { full: true }
+    }
+    if (decision.drop > 0) await client.query(DELETE_OWN_SQL, [kind, tag, decision.drop])
+    await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at, tag])
+    await client.query('commit')
+    return { full: false }
+  } catch (error) {
+    await client.query('rollback').catch(() => {})
+    throw error
+  }
+}
+
+function createFileStore(dataPath) {
+  let cache
+  let tail = Promise.resolve()
+  function lock(fn) {
+    const run = tail.then(fn, fn)
+    tail = run.then(() => {}, () => {})
+    return run
+  }
+  function load() {
+    if (!cache) cache = readData(dataPath)
+    return cache
+  }
+  return {
+    mode: 'file',
+    listReviews(limit) {
+      return lock(async () => {
+        const data = readData(dataPath)
+        return data.reviews.slice(-clampLimit(limit)).reverse().map(publicRow)
+      })
+    },
+    add(kind, row, listMax) {
+      return lock(async () => {
+        if (!KINDS.has(kind)) throw new Error('bad kind')
+        const cap = readCap(listMax)
+        const personal = readPersonal(listMax)
+        const tag = savedVisitorTag(row && row.visitor, secretFrom(listMax))
+        const cutoff = readNow(listMax) - readMaxAge(listMax)
+        const data = load()
+        const list = data[kind].filter((item) => !olderThan(item.at, cutoff))
+        data[kind] = list
+        const mine = tag ? list.filter((item) => item.tag === tag) : []
+        const decision = decideKeep(list.length, mine.length, cap, personal)
+        if (decision.full) {
+          writeData(dataPath, data)
+          return { full: true }
+        }
+        if (decision.drop > 0) {
+          if (!tag || mine.length < decision.drop) {
+            writeData(dataPath, data)
+            return { full: true }
+          }
+          const dropIds = new Set(mine.slice(0, decision.drop).map((item) => item.id))
+          data[kind] = list.filter((item) => !dropIds.has(item.id))
+        }
+        const note = {
+          id: row.id,
+          name: row.name,
+          text: row.text,
+          at: row.at,
+        }
+        if (tag) note.tag = tag
+        data[kind].push(note)
+        writeData(dataPath, data)
+        return { full: false }
+      })
+    },
+    hitRefused(tag, now, options) {
+      if (!isTag(tag)) return false
+      const row = recordToMap(load().hits, hitState).get(tag)
+      return hitRowRefused(row, now, options && options.windowMs, options && options.maxHits)
+    },
+    quotaRefused(tag, kind, visitorMax) {
+      if (!isTag(tag)) return false
+      const row = recordToMap(load().visitors, quotaState).get(tag)
+      return quotaRowRefused(row, kind, visitorMax)
+    },
+    withLimits(fn) {
+      return lock(async () => {
+        const data = load()
+        const state = mapsFrom(data)
+        const result = fn(state)
+        data.hits = mapToRecord(state.hits, hitState)
+        data.visitors = mapToRecord(state.visitors, quotaState)
+        data.mail = mailState(state.mail)
+        writeData(dataPath, data)
+        return result
+      })
+    },
+  }
+}
+
+function createPostgresStore() {
+  return {
+    mode: 'postgres',
+    async listReviews(limit) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query(LIST_REVIEWS_SQL, ['reviews', clampLimit(limit)])
+      return result.rows.map(toReview)
+    },
+    async add(kind, row, listMax) {
+      const db = getPool()
+      await ensureSchema(db)
+      const client = await db.connect()
+      try {
+        return await addSubmission(client, kind, row, listMax)
+      } finally {
+        client.release()
+      }
+    },
+    async hitRefused(tag, now, options) {
+      const db = getPool()
+      await ensureSchema(db)
+      const windowMs = options && options.windowMs
+      const maxHits = options && options.maxHits
+      return refusedHit(db, tag, now, windowMs, maxHits)
+    },
+    async quotaRefused(tag, kind, visitorMax) {
+      const db = getPool()
+      await ensureSchema(db)
+      return refusedQuota(db, tag, kind, visitorMax)
+    },
+    async withLimits(fn, tags) {
+      const db = getPool()
+      await ensureSchema(db)
+      const client = await db.connect()
+      try {
+        await client.query('begin')
+        await client.query('select pg_advisory_xact_lock($1)', [LIMIT_LOCK])
+        const result = await applyLimitUpdate(client, tags, fn)
+        await client.query('commit')
+        return result
+      } catch (error) {
+        await client.query('rollback').catch(() => {})
+        throw error
+      } finally {
+        client.release()
+      }
+    },
+  }
+}
+
+function getPool() {
+  const connectionString = process.env.DATABASE_URL?.trim()
+  if (!connectionString) throw new Error('database is not configured')
+  pool ??= new pg.Pool({ connectionString, max: 5 })
+  return pool
+}
+
+function ensureSchema(db) {
+  schemaReady ??= db.query(SCHEMA_SQL).then(() => db.query(VISITOR_SQL)).then(() => db.query(LIMITS_SQL)).catch((error) => {
+    schemaReady = undefined
+    throw error
+  })
+  return schemaReady
+}
+
+export async function applyLimitUpdate(client, tags, fn) {
+  const state = await readLimitState(client, tags)
+  const result = fn(state)
+  await writeLimitState(client, state, tags)
+  return result
+}
+
+async function readLimitState(client, tags) {
+  const keys = validTags(tags)
+  const hits = new Map()
+  const visitors = new Map()
+  if (keys.length) {
+    const hitRows = await client.query(
+      'select tag, start_ms, count from limit_hits where tag = any($1::text[])',
+      [keys],
+    )
+    for (const row of hitRows.rows) {
+      if (!isTag(row.tag)) continue
+      hits.set(row.tag, hitState({ start: row.start_ms, count: row.count }))
+    }
+    const quotaRows = await client.query(
+      'select tag, questions, features, reviews, start_ms from limit_quotas where tag = any($1::text[])',
+      [keys],
+    )
+    for (const row of quotaRows.rows) {
+      if (!isTag(row.tag)) continue
+      visitors.set(row.tag, quotaState({
+        questions: row.questions,
+        features: row.features,
+        reviews: row.reviews,
+        start: row.start_ms,
+      }))
+    }
+  }
+  const mailRows = await client.query('select start_ms, count from limit_mail where id = 1')
+  const mailRow = mailRows.rows[0]
+  const mail = mailRow
+    ? mailState({ start: mailRow.start_ms, count: mailRow.count })
+    : mailState(null)
+  return { hits, visitors, mail }
+}
+
+async function writeLimitState(client, state, tags) {
+  for (const tag of validTags(tags)) {
+    if (state.hits.has(tag)) {
+      const hit = hitState(state.hits.get(tag))
+      await client.query(
+        'insert into limit_hits (tag, start_ms, count) values ($1, $2, $3) on conflict (tag) do update set start_ms = excluded.start_ms, count = excluded.count',
+        [tag, hit.start, hit.count],
+      )
+    } else {
+      await client.query('delete from limit_hits where tag = $1', [tag])
+    }
+    if (state.visitors.has(tag)) {
+      const quota = quotaState(state.visitors.get(tag))
+      await client.query(
+        'insert into limit_quotas (tag, questions, features, reviews, start_ms) values ($1, $2, $3, $4, $5) on conflict (tag) do update set questions = excluded.questions, features = excluded.features, reviews = excluded.reviews, start_ms = excluded.start_ms',
+        [tag, quota.questions, quota.features, quota.reviews, quota.start],
+      )
+    } else {
+      await client.query('delete from limit_quotas where tag = $1', [tag])
+    }
+  }
+  const mail = mailState(state.mail)
+  await client.query(
+    'insert into limit_mail (id, start_ms, count) values (1, $1, $2) on conflict (id) do update set start_ms = excluded.start_ms, count = excluded.count',
+    [mail.start, mail.count],
+  )
+}
+
+function validTags(tags) {
+  const list = Array.isArray(tags) ? tags : tags == null ? [] : [tags]
+  const out = []
+  for (const tag of list) {
+    if (!isTag(tag) || out.includes(tag)) continue
+    out.push(tag)
+  }
+  return out
+}
+
+function readData(dataPath) {
+  if (!dataPath || !fs.existsSync(dataPath)) return emptyData()
+  const data = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('bad data')
+  return {
+    questions: asList(data.questions),
+    features: asList(data.features),
+    reviews: asList(data.reviews),
+    hits: asRecord(data.hits),
+    visitors: asRecord(data.visitors),
+    mail: mailState(data.mail),
+  }
+}
+
+function writeData(dataPath, data) {
+  const limits = storedLimits(data)
+  const stored = {
+    questions: data.questions.map(publicRow),
+    features: data.features.map(publicRow),
+    reviews: data.reviews.map(publicRow),
+    hits: limits.hits,
+    visitors: limits.visitors,
+    mail: limits.mail,
+  }
+  fs.mkdirSync(path.dirname(dataPath), { recursive: true })
+  const tmp = dataPath + '.' + String(process.pid) + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(stored, null, 2) + '\n')
+  fs.renameSync(tmp, dataPath)
+}
+
+function emptyData() {
+  return {
+    questions: [],
+    features: [],
+    reviews: [],
+    hits: {},
+    visitors: {},
+    mail: mailState(null),
+  }
+}
+
+function asList(value) {
+  if (!Array.isArray(value)) throw new Error('bad list')
+  return value
+}
+
+function asRecord(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return value
+}
+
+function publicRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    text: row.text,
+    at: row.at,
+  }
+}
+
+function readCap(listMax) {
+  const value = listMax && typeof listMax === 'object' ? listMax.listMax : listMax
+  return normalizeCap(value)
+}
+
+function readPersonal(options) {
+  if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'visitorMax')) return 2
+  return normalizeCap(options.visitorMax)
+}
+
+function readMaxAge(options) {
+  if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'noteMaxAgeMs')) {
+    return NOTE_MAX_AGE_MS
+  }
+  const value = Math.floor(Number(options.noteMaxAgeMs))
+  if (!Number.isFinite(value) || value < 1) return NOTE_MAX_AGE_MS
+  return value
+}
+
+function readNow(options) {
+  if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'now')) {
+    return Date.now()
+  }
+  const value = Number(options.now)
+  if (!Number.isFinite(value)) return Date.now()
+  return value
+}
+
+async function countRows(client, sql, params) {
+  const result = await client.query(sql, params)
+  const value = result && result.rows && result.rows[0] ? result.rows[0].n : 0
+  return whole(value)
+}
+
+function whole(value) {
+  const n = Math.floor(Number(value))
+  if (!Number.isFinite(n) || n < 0) return 0
+  return n
+}
+
+function toReview(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    text: row.text,
+    at: asIso(row.created_at),
+  }
+}
+
+function asIso(value) {
+  if (value instanceof Date) return value.toISOString()
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toISOString()
+}
+
+function normalizeCap(listMax) {
+  const cap = Math.floor(Number(listMax))
+  if (!Number.isFinite(cap) || cap < 1) return 1
+  return cap
+}
+
+function clampLimit(limit) {
+  const number = Number(limit)
+  if (!Number.isFinite(number) || number < 1) return 1
+  if (number > 100) return 100
+  return Math.floor(number)
+}
+
+function readTagSecret() {
+  const set = process.env.VISITOR_TAG_SECRET
+  if (typeof set !== 'string') return ''
+  return set
+}
+
+function resolveTagKey(secret) {
+  const picked = secret === undefined ? readTagSecret() : secret
+  if (typeof picked !== 'string') return ''
+  const key = picked.trim()
+  if (!key || key === KNOWN_TAG_KEY) return ''
+  return key
+}
+
+function secretFrom(options) {
+  if (!options || typeof options !== 'object') return undefined
+  if (!Object.prototype.hasOwnProperty.call(options, 'tagSecret')) return undefined
+  return options.tagSecret
+}
+
+export function hitRowRefused(row, now, windowMs, maxHits) {
+  if (!row || typeof row !== 'object') return false
+  const start = whole(row.start_ms != null ? row.start_ms : row.start)
+  const count = whole(row.count)
+  const max = whole(maxHits)
+  if (max < 1) return false
+  if (Number(now) - start >= whole(windowMs)) return false
+  return count >= max
+}
+
+export function quotaRowRefused(row, kind, visitorMax) {
+  if (!row || typeof row !== 'object') return false
+  if (!KINDS.has(kind)) return false
+  const max = whole(visitorMax)
+  if (max < 1) return false
+  return whole(row[kind]) >= max
+}
+
+export async function refusedHit(client, tag, now, windowMs, maxHits) {
+  if (!isTag(tag)) return false
+  const result = await client.query(HIT_ROW_SQL, [tag])
+  const row = result && result.rows ? result.rows[0] : undefined
+  return hitRowRefused(row, now, windowMs, maxHits)
+}
+
+export async function refusedQuota(client, tag, kind, visitorMax) {
+  if (!isTag(tag)) return false
+  const result = await client.query(QUOTA_ROW_SQL, [tag])
+  const row = result && result.rows ? result.rows[0] : undefined
+  return quotaRowRefused(row, kind, visitorMax)
+}
+
+function isTag(value) {
+  return typeof value === 'string' && TAG_KEY.test(value)
+}
+
+function olderThan(at, cutoffMs) {
+  const time = Date.parse(at)
+  if (!Number.isFinite(time)) return false
+  return time < cutoffMs
+}
+
+function hitState(value) {
+  const row = value && typeof value === 'object' ? value : {}
+  return { start: whole(row.start), count: whole(row.count) }
+}
+
+function quotaState(value) {
+  const row = value && typeof value === 'object' ? value : {}
+  return {
+    questions: whole(row.questions),
+    features: whole(row.features),
+    reviews: whole(row.reviews),
+    start: whole(row.start),
+  }
+}
+
+function mailState(value) {
+  const row = value && typeof value === 'object' ? value : {}
+  const start = row.start == null ? null : whole(row.start)
+  return { start, count: whole(row.count) }
+}
+
+function mapsFrom(data) {
+  return {
+    hits: recordToMap(data.hits, hitState),
+    visitors: recordToMap(data.visitors, quotaState),
+    mail: mailState(data.mail),
+  }
+}
+
+function recordToMap(record, shape) {
+  const map = new Map()
+  const source = asRecord(record)
+  for (const key of Object.keys(source)) {
+    if (!isTag(key)) continue
+    const value = source[key]
+    if (!value || typeof value !== 'object') continue
+    map.set(key, shape(value))
+  }
+  return map
+}
+
+function mapToRecord(map, shape) {
+  const out = {}
+  if (!map || typeof map.entries !== 'function') return out
+  for (const [key, value] of map) {
+    if (!isTag(key) || !value || typeof value !== 'object') continue
+    out[key] = shape(value)
+  }
+  return out
+}
+
+function storedLimits(data) {
+  return {
+    hits: data.hits instanceof Map ? mapToRecord(data.hits, hitState) : mapToRecord(recordToMap(data.hits, hitState), hitState),
+    visitors: data.visitors instanceof Map ? mapToRecord(data.visitors, quotaState) : mapToRecord(recordToMap(data.visitors, quotaState), quotaState),
+    mail: mailState(data.mail),
+  }
+}

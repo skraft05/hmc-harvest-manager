@@ -8,7 +8,7 @@ const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8')
 
 test('the visible name is Simple Harvest', () => {
   const html = read('dist', 'index.html')
-  assert.match(html, /<title>Simple Harvest — Kraft Family Dairies<\/title>/)
+  assert.match(html, /<title>Simple Harvest<\/title>/)
   const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
   const bundle = read('dist', 'assets', entry)
   assert.ok(bundle.includes('children:`Simple Harvest`'), 'sidebar brand')
@@ -16,6 +16,24 @@ test('the visible name is Simple Harvest', () => {
   const main = read('electron', 'main.cjs')
   assert.match(main, /title: APP_DISPLAY_NAME,/)
   assert.match(main, /const APP_DISPLAY_NAME = 'Simple Harvest'/)
+  assert.match(main, /app\.setName\(APP_DISPLAY_NAME\)/)
+  assert.match(main, /page-title-updated/)
+})
+
+test('a new install opens as the sample company, and a saved company stays', () => {
+  const html = read('dist', 'index.html')
+  const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
+  const bundle = read('dist', 'assets', entry)
+  const runtimeName = bundle.match(/jsx-runtime-[\w-]+\.js/)[0]
+  const runtime = read('dist', 'assets', runtimeName)
+  assert.match(runtime, /legalName:`Cedar Ridge Grain, LLC`,shortName:`Cedar Ridge Grain`/)
+  assert.doesNotMatch(bundle, /kraft family dairies/i)
+  assert.doesNotMatch(runtime, /kraft family dairies/i)
+  assert.match(bundle, /\{\.\.\.t,\.\.\.r\.companyProfile\?\?\{\}/)
+  const harvest = read('src', 'harvest-day', 'index.html')
+  assert.match(harvest, /Cedar Ridge Grain/)
+  assert.doesNotMatch(harvest, /Kraft Family Dairies/)
+  assert.doesNotMatch(read('src', 'harvest-day', 'harvest-day.js'), /Badger/)
 })
 
 test('renaming keeps the saved-data folder, storage keys and update feed', () => {

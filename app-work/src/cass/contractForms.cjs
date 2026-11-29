@@ -106,6 +106,16 @@ const PAYOUT_OPTIONS = {
 
 const STANDING = new Set(['corn_silage', 'sorghum_silage'])
 const HAY = new Set(['alfalfa_silage', 'small_grains_silage'])
+const figuring = require('../harvest-day/figuring.cjs')
+
+/** Kraft Family Dairies price basis and moisture cap. A customer's file overrides these only when it names a different value. */
+function kraftDefaults(commodity) {
+  const rule = figuring.contractRule(commodity) || {}
+  return {
+    payTargetDmPct: rule.payTargetDmPct || 0,
+    maxMoisturePct: rule.maxMoisturePct || 0,
+  }
+}
 
 const CUTTINGS = [
   { id: 'first', label: '1st cutting', mark: '1st' },
@@ -271,6 +281,7 @@ function blankSilageContract(growerId, commodity, count, id) {
     notes: '',
     infoPremiumAddon: false,
     active: true,
+    live: false,
   }
 }
 
@@ -343,6 +354,44 @@ function markBox(text, label, on) {
   return text.replace(new RegExp(`☐\\s*${label}`), `${box}${label}`)
 }
 
+const DEMO_BUYER = {
+  legalName: 'Cedar Ridge Grain, LLC',
+  contactName: 'Alex Morgan',
+  phone: '(970) 555-0148',
+  mailingAddress: '400 Harvest Lane',
+  cityStateZip: 'Harrow Bend, CO 80500',
+}
+
+/** Printed buyer lines follow the company the office saved. A blank company stays the sample buyer. */
+function applyBuyer(text, company) {
+  const saved = company || {}
+  const legal = String(saved.legalName || '').trim() || DEMO_BUYER.legalName
+  const contact = String(saved.contactName || '').trim() || DEMO_BUYER.contactName
+  const phone = String(saved.phone || '').trim() || DEMO_BUYER.phone
+  const address = String(saved.mailingAddress || '').trim() || DEMO_BUYER.mailingAddress
+  const city = String(saved.cityStateZip || '').trim() || DEMO_BUYER.cityStateZip
+  let next = String(text)
+  next = next.replace(/Kraft Family Dairies(?:, LLC\.?| LLC)?/gi, legal)
+  next = next.replaceAll(DEMO_BUYER.legalName, legal)
+  next = next.replace(/Attn:\s*Stratton Kraft/g, `Attn: ${contact}`)
+  next = next.replace(/Attn:\s*Alex Morgan/g, `Attn: ${contact}`)
+  next = next.replace(/\(970\)\s*768-2750\s*Stratton Cell\s*/gi, `${phone} `)
+  next = next.replaceAll(DEMO_BUYER.phone, phone)
+  next = next.replace(/\(970\)\s*768-2747\s*chris cell/gi, '(970) 555-0149')
+  next = next.replace(/\(970\)\s*768-2749\s*Mary Cell/gi, '(970) 555-0150')
+  next = next.replace(/15960\s+(?:MCR|County Road)\s+21/gi, address)
+  next = next.replaceAll(DEMO_BUYER.mailingAddress, address)
+  next = next.replace(/FORT MORGAN, CO 80701/g, city.toUpperCase())
+  next = next.replace(/Fort Morgan, CO 80701/g, city)
+  next = next.replaceAll('HARROW BEND, CO 80500', city.toUpperCase())
+  next = next.replaceAll(DEMO_BUYER.cityStateZip, city)
+  next = next.replace(/the KFD yard/g, "the buyer's yard")
+  next = next.replace(/KFD yard/g, "the buyer's yard")
+  next = next.replace(/Badger Creek Farm or Quail Ridge Dairy/g, "the buyer's scale")
+  next = next.replace(/Quail Ridge Dairy/g, "the buyer's scale")
+  return next
+}
+
 function fillOpening(text, { day, month, year, grower }) {
   let next = text
   if (day && month && year) {
@@ -370,7 +419,12 @@ function fillOne(paragraph, model) {
   const address = [grower.address, grower.cityStateZip].filter(Boolean).join(', ')
   let text = fillOpening(paragraph, opening)
     if (price && /Pricing:\s*\$/.test(text) && /standing at 30% dry matter/.test(text)) {
-      text = text.replace(/Pricing:\s*\$[_\s]+\/\s*ton,\s*standing at 30% dry matter\s*/, `Pricing: $${price} / ton, standing at 30% dry matter`)
+      const dm = Number(contract.payTargetDmPct) > 0 ? contract.payTargetDmPct : 30
+      text = text.replace(/Pricing:\s*\$[_\s]+\/\s*ton,\s*standing at 30% dry matter\s*/, `Pricing: $${price} / ton, standing at ${dm}% dry matter`)
+    }
+    if (Number(contract.maxMoisturePct) > 0) {
+      text = text.replace(/over\s+[0-9.]+\s*%\s*moisture/i, `over ${contract.maxMoisturePct}% moisture`)
+      text = text.replace(/higher than\s+[0-9.]+\s*%/i, `higher than ${contract.maxMoisturePct}%`)
     }
     if (price && /Agreed dry hay base Price:/.test(text)) {
       text = text.replace(/Agreed dry hay base Price:\s*\$[_\s0-9]+\/dry ton/, `Agreed dry hay base Price: $${price} /dry ton`)
@@ -431,7 +485,7 @@ function fillOne(paragraph, model) {
     if (/^GROWER:/.test(text) && grower.name) {
       text = text.replace('GROWER:', `GROWER: ${grower.name}    `)
     }
-    return text
+    return applyBuyer(text, model.company)
 }
 
 function fillParagraphs(commodity, model) {
@@ -469,6 +523,7 @@ module.exports = {
   PAYOUT_OPTIONS,
   payoutOptions,
   payoutOption,
+  kraftDefaults,
   isStanding,
   isHay,
   CUTTINGS,
