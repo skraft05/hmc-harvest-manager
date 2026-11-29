@@ -6,8 +6,10 @@
  * The tag is an HMAC of the address. The key is VISITOR_TAG_SECRET when the host sets
  * one that is not already known. A missing or known key does not build a tag, and the
  * raw address is not stored. Submission rows in the JSON file do not include the tag.
- * A note older than thirty days is abandoned and is removed. A new note never drops
- * someone else's current note. A visitor replaces only their own oldest row.
+ * A note older than thirty days is abandoned and is removed. The list cap refuses
+ * a visitor who has no row of their own, so the list cannot grow past it. A new
+ * note never drops someone else's current note. A visitor replaces only their
+ * own oldest row.
  * The post limit, the per-kind quota, and the question-mail limit are stored too,
  * when the tag can be saved, so a restart does not clear them.
  * Never prints the connection string.
@@ -53,7 +55,8 @@ export function decideKeep(total, own, cap, personal) {
   const mine = whole(own)
   const limit = whole(personal)
   if (limit > 0 && mine >= limit) return { full: false, drop: mine - limit + 1 }
-  if (count >= room) return { full: false, drop: 0 }
+  if (count >= room && mine < 1) return { full: true, drop: 0 }
+  if (count >= room) return { full: false, drop: 1 }
   return { full: false, drop: 0 }
 }
 
@@ -82,11 +85,11 @@ export async function addSubmission(client, kind, row, listMax) {
     const total = await countRows(client, COUNT_KIND_SQL, [kind])
     const own = tag ? await countRows(client, COUNT_OWN_SQL, [kind, tag]) : 0
     const decision = decideKeep(total, own, cap, personal)
-    if (decision.full) {
+    if (decision.full || (decision.drop > 0 && (!tag || own < decision.drop))) {
       await client.query('commit')
       return { full: true }
     }
-    if (tag && decision.drop > 0) await client.query(DELETE_OWN_SQL, [kind, tag, decision.drop])
+    if (decision.drop > 0) await client.query(DELETE_OWN_SQL, [kind, tag, decision.drop])
     await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at, tag])
     await client.query('commit')
     return { full: false }
@@ -132,7 +135,11 @@ function createFileStore(dataPath) {
           writeData(dataPath, data)
           return { full: true }
         }
-        if (tag && decision.drop > 0) {
+        if (decision.drop > 0) {
+          if (!tag || mine.length < decision.drop) {
+            writeData(dataPath, data)
+            return { full: true }
+          }
           const dropIds = new Set(mine.slice(0, decision.drop).map((item) => item.id))
           data[kind] = list.filter((item) => !dropIds.has(item.id))
         }
@@ -147,6 +154,16 @@ function createFileStore(dataPath) {
         writeData(dataPath, data)
         return { full: false }
       })
+    },
+    hitRefused(tag, now, options) {
+      if (!isTag(tag)) return false
+      const row = recordToMap(load().hits, hitState).get(tag)
+      return hitRowRefused(row, now, options && options.windowMs, options && options.maxHits)
+    },
+    quotaRefused(tag, kind, visitorMax) {
+      if (!isTag(tag)) return false
+      const row = recordToMap(load().visitors, quotaState).get(tag)
+      return quotaRowRefused(row, kind, visitorMax)
     },
     withLimits(fn) {
       return lock(async () => {
