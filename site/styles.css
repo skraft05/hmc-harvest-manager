@@ -175,6 +175,10 @@ p { margin: 0; }
   text-transform: uppercase;
 }
 
+.kicker.keep-case {
+  text-transform: none;
+}
+
 .hero {
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
