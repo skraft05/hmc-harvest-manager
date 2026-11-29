@@ -23,7 +23,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)))
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCHEMA_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '001_submissions.sql'), 'utf8')
 const VISITOR_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '002_visitor.sql'), 'utf8')
 const LIMITS_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '003_limits.sql'), 'utf8')
@@ -589,4 +589,8 @@ function storedLimits(data) {
     visitors: data.visitors instanceof Map ? mapToRecord(data.visitors, quotaState) : mapToRecord(recordToMap(data.visitors, quotaState), quotaState),
     mail: mailState(data.mail),
   }
+}
+
+export async function GET() {
+  return new Response('Not found.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } })
 }
