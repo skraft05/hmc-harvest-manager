@@ -17,7 +17,7 @@ const ROOT = path.dirname(new URL(import.meta.url).pathname)
 const TRIAL_DOWNLOADS = [
   {
     label: 'Mac download',
-    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.74/HMC-Harvest-Manager-1.20.74-mac.zip',
+    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.75/HMC-Harvest-Manager-1.20.75-mac.zip',
   },
 ]
 
