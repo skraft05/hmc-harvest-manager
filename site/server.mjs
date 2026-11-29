@@ -518,7 +518,7 @@ async function admit(ctx, visitor, key, now) {
     if (rememberHit(state.hits, tag, now, opts)) return { refused: 'rate' }
     if (!takeVisitorSlot(state.visitors, tag, key, slot)) return { refused: 'quota' }
     return { mail: question && takeMailSend(state.mail, now, ctx.mailMax, ctx.mailWindowMs) }
-  })
+  }, tag)
 }
 
 async function undoAdmit(ctx, visitor, key, admission) {
@@ -532,7 +532,7 @@ async function undoAdmit(ctx, visitor, key, admission) {
   await ctx.store.withLimits((state) => {
     releaseVisitorSlot(state.visitors, tag, key)
     if (mail) releaseMailSend(state.mail)
-  })
+  }, tag)
 }
 
 function staticPath(root, pathname) {
@@ -546,6 +546,11 @@ function staticPath(root, pathname) {
   const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '')
   if (!rel || rel.endsWith('/')) return null
   if (rel === 'node_modules' || rel.startsWith('node_modules/')) return null
+  if (rel === 'scripts' || rel.startsWith('scripts/')) return null
+  if (rel === 'migrations' || rel.startsWith('migrations/')) return null
+  if (rel === 'server.mjs' || rel === 'server.test.mjs' || rel === 'store.mjs' || rel === 'mail.mjs') return null
+  if (rel === 'package.json' || rel === 'package-lock.json' || rel === 'facebook.txt') return null
+  if (rel === 'cursor-app.json' || rel === 'vercel.json') return null
   const full = path.resolve(root, rel)
   const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
   if (full !== root && !full.startsWith(rootPrefix)) return null
