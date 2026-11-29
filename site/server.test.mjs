@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createServer, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -597,6 +597,75 @@ function memoryClient(rows) {
   }
 }
 
+function limitTables(hits, quotas) {
+  const queries = []
+  const mail = { start_ms: null, count: 0 }
+  function removeOlder(rows, cutoff) {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (rows[i].start_ms < cutoff) rows.splice(i, 1)
+    }
+  }
+  function removeTag(rows, tag) {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (rows[i].tag === tag) rows.splice(i, 1)
+    }
+  }
+  return {
+    queries,
+    mail,
+    async query(text, params) {
+      const sql = String(text)
+      queries.push({ text: sql, params })
+      if (sql.includes('submissions')) throw new Error('limit update touched a note')
+      if (sql === DELETE_STALE_HITS_SQL) {
+        removeOlder(hits, params[0])
+        return { rows: [] }
+      }
+      if (sql === DELETE_STALE_QUOTAS_SQL) {
+        removeOlder(quotas, params[0])
+        return { rows: [] }
+      }
+      if (sql.includes('from limit_hits where tag = any')) {
+        return { rows: hits.filter((row) => params[0].includes(row.tag)) }
+      }
+      if (sql.includes('from limit_quotas where tag = any')) {
+        return { rows: quotas.filter((row) => params[0].includes(row.tag)) }
+      }
+      if (sql.includes('from limit_mail')) return { rows: [{ start_ms: mail.start_ms, count: mail.count }] }
+      if (sql.startsWith('insert into limit_hits')) {
+        const [tag, start_ms, count] = params
+        const row = hits.find((item) => item.tag === tag)
+        if (row) {
+          row.start_ms = start_ms
+          row.count = count
+        } else hits.push({ tag, start_ms, count })
+        return { rows: [] }
+      }
+      if (sql.startsWith('insert into limit_quotas')) {
+        const [tag, questions, features, reviews, start_ms] = params
+        const row = quotas.find((item) => item.tag === tag)
+        if (row) Object.assign(row, { questions, features, reviews, start_ms })
+        else quotas.push({ tag, questions, features, reviews, start_ms })
+        return { rows: [] }
+      }
+      if (sql === 'delete from limit_hits where tag = $1') {
+        removeTag(hits, params[0])
+        return { rows: [] }
+      }
+      if (sql === 'delete from limit_quotas where tag = $1') {
+        removeTag(quotas, params[0])
+        return { rows: [] }
+      }
+      if (sql.startsWith('insert into limit_mail')) {
+        mail.start_ms = params[0]
+        mail.count = params[1]
+        return { rows: [] }
+      }
+      return { rows: [] }
+    },
+  }
+}
+
 test('a full list does not delete another visitor note', async () => {
   const secret = 'alpha-key'
   const rows = [
@@ -780,19 +849,22 @@ test('a limit update writes only that visitor', async () => {
   })
   assert.equal(result, 'saved')
   const text = queries.map((query) => query.text).join('\n')
-  assert.match(queries[0].text, /from limit_hits where tag = any\(\$1::text\[\]\)/)
-  assert.deepEqual(queries[0].params, [[tag]])
+  const hitRead = queries.find((query) => /from limit_hits where tag = any/.test(query.text))
+  assert.match(hitRead.text, /from limit_hits where tag = any\(\$1::text\[\]\)/)
+  assert.deepEqual(hitRead.params, [[tag]])
   assert.match(text, /from limit_quotas where tag = any\(\$1::text\[\]\)/)
   assert.match(text, /insert into limit_hits \(tag, start_ms, count\) values \(\$1, \$2, \$3\) on conflict/)
   assert.match(text, /insert into limit_quotas \(tag, questions, features, reviews, start_ms\) values/)
   assert.match(text, /on conflict \(tag\) do update set questions/)
-  assert.doesNotMatch(text, /delete from limit_hits(?! where tag = \$1)/)
-  assert.doesNotMatch(text, /delete from limit_quotas(?! where tag = \$1)/)
-  assert.equal(text.includes('delete from limit_hits'), false)
-  assert.equal(text.includes('delete from limit_quotas'), false)
+  assert.equal(queries.filter((query) => query.text === DELETE_STALE_HITS_SQL).length, 1)
+  assert.equal(queries.filter((query) => query.text === DELETE_STALE_QUOTAS_SQL).length, 1)
+  assert.equal(queries.some((query) => query.text === 'delete from limit_hits where tag = $1'), false)
+  assert.equal(queries.some((query) => query.text === 'delete from limit_quotas where tag = $1'), false)
   assert.equal(JSON.stringify(queries).includes(other), false)
   const hitWrite = queries.find((query) => query.text.startsWith('insert into limit_hits'))
   assert.deepEqual(hitWrite.params, [tag, 5, 2])
+  const staleHit = queries.find((query) => query.text === DELETE_STALE_HITS_SQL)
+  assert.ok(Math.abs(staleHit.params[0] - (Date.now() - NOTE_MAX_AGE_MS)) < 10000)
   const dropped = []
   const dropping = {
     async query(sql, params) {
@@ -806,17 +878,87 @@ test('a limit update writes only that visitor', async () => {
   await applyLimitUpdate(dropping, [tag], (state) => {
     state.hits.delete(tag)
   })
-  const removal = dropped.find((query) => query.text.startsWith('delete from limit_hits'))
+  const removal = dropped.find((query) => query.text === 'delete from limit_hits where tag = $1')
   assert.match(removal.text, /where tag = \$1/)
   assert.deepEqual(removal.params, [tag])
-  const quotaRemoval = dropped.find((query) => query.text.startsWith('delete from limit_quotas'))
+  const quotaRemoval = dropped.find((query) => query.text === 'delete from limit_quotas where tag = $1')
   assert.deepEqual(quotaRemoval.params, [tag])
+  assert.equal(dropped.filter((query) => query.text === DELETE_STALE_HITS_SQL).length, 1)
+  assert.equal(dropped.filter((query) => query.text === DELETE_STALE_QUOTAS_SQL).length, 1)
   assert.equal(JSON.stringify(dropped).includes(other), false)
   const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
   assert.doesNotMatch(source, /delete from limit_hits['"`]/)
   assert.doesNotMatch(source, /delete from limit_quotas['"`]/)
   assert.match(source, /delete from limit_hits where tag = \$1/)
   assert.match(source, /delete from limit_quotas where tag = \$1/)
+  assert.match(source, /delete from limit_hits where start_ms < \$1/)
+  assert.match(source, /delete from limit_quotas where start_ms < \$1/)
+})
+
+test('old limit rows are removed and a current visitor stays', async () => {
+  const secret = 'alpha-key'
+  const current = visitorTag('203.0.113.20', secret)
+  const recentOther = visitorTag('203.0.113.21', secret)
+  const stale = visitorTag('203.0.113.22', secret)
+  const now = Date.parse('2026-06-15T00:00:00.000Z')
+  const age = NOTE_MAX_AGE_MS
+  const hits = [
+    { tag: current, start_ms: now - 60 * 1000, count: 2 },
+    { tag: recentOther, start_ms: now - 20 * 24 * 60 * 60 * 1000, count: 5 },
+    { tag: stale, start_ms: now - age - 1, count: 5 },
+  ]
+  const quotas = [
+    { tag: current, questions: 1, features: 0, reviews: 0, start_ms: now - 10 * 24 * 60 * 60 * 1000 },
+    { tag: recentOther, questions: 2, features: 1, reviews: 0, start_ms: now - age },
+    { tag: stale, questions: 2, features: 2, reviews: 2, start_ms: now - age - 1 },
+  ]
+  const notes = [
+    { id: 'current-note', visitor: recentOther, text: 'still here', at: new Date(now - 1000).toISOString() },
+    { id: 'old-note', visitor: stale, text: 'aged note', at: new Date(now - age - 1).toISOString() },
+  ]
+  const client = limitTables(hits, quotas)
+  const result = await applyLimitUpdate(client, [current], (state) => {
+    state.hits.get(current).count += 1
+    state.visitors.get(current).questions += 1
+    state.mail.count += 1
+    return 'saved'
+  }, now)
+  assert.equal(result, 'saved')
+  assert.deepEqual(hits.map((row) => row.tag).sort(), [current, recentOther].sort())
+  assert.equal(hits.find((row) => row.tag === current).count, 3)
+  assert.equal(hits.find((row) => row.tag === current).start_ms, now - 60 * 1000)
+  assert.equal(hits.find((row) => row.tag === recentOther).count, 5)
+  const currentQuota = quotas.find((row) => row.tag === current)
+  assert.equal(currentQuota.questions, 2)
+  assert.equal(currentQuota.features, 0)
+  assert.equal(currentQuota.reviews, 0)
+  assert.equal(currentQuota.start_ms, now - 10 * 24 * 60 * 60 * 1000)
+  assert.deepEqual(quotas.find((row) => row.tag === recentOther), {
+    tag: recentOther,
+    questions: 2,
+    features: 1,
+    reviews: 0,
+    start_ms: now - age,
+  })
+  assert.equal(quotas.some((row) => row.tag === stale), false)
+  assert.equal(hits.some((row) => row.tag === stale), false)
+  assert.deepEqual(notes.map((row) => row.text), ['still here', 'aged note'])
+  assert.equal(client.queries.some((query) => query.text.includes('submissions')), false)
+  assert.equal(client.mail.count, 1)
+  const staleHit = client.queries.find((query) => query.text === DELETE_STALE_HITS_SQL)
+  const staleQuota = client.queries.find((query) => query.text === DELETE_STALE_QUOTAS_SQL)
+  assert.deepEqual(staleHit.params, [now - age])
+  assert.deepEqual(staleQuota.params, [now - age])
+  const writes = client.queries.filter((query) => query.text.startsWith('insert into limit_'))
+  assert.equal(writes.length, 3)
+  for (const query of writes) {
+    if (query.text.startsWith('insert into limit_mail')) continue
+    assert.equal(query.params[0], current)
+  }
+  assert.equal(JSON.stringify(client.queries).includes(stale), false)
+  assert.equal(JSON.stringify(client.queries).includes(recentOther), false)
+  const serverSource = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+  assert.match(serverSource, /const LIST_MAX = 500/)
 })
 
 test('a refused post does not take the limit lock', async () => {

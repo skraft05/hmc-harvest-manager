@@ -23,7 +23,8 @@
  * A post that is empty, too large, or from another site is refused before the
  * limit lock. A visitor already over a limit is refused before that lock too.
  * An accepted post records the post limit, the kind quota, and the question
- * mail limit in that one lock.
+ * mail limit in that one lock. The same lock drops limit rows older than
+ * thirty days. It still writes only that visitor's rows.
  * A saved question is mailed when mail settings are present.
  * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
  */
@@ -518,7 +519,7 @@ async function admit(ctx, visitor, key, now) {
     if (rememberHit(state.hits, tag, now, opts)) return { refused: 'rate' }
     if (!takeVisitorSlot(state.visitors, tag, key, slot)) return { refused: 'quota' }
     return { mail: question && takeMailSend(state.mail, now, ctx.mailMax, ctx.mailWindowMs) }
-  }, tag)
+  }, tag, now)
 }
 
 async function undoAdmit(ctx, visitor, key, admission) {
@@ -532,7 +533,7 @@ async function undoAdmit(ctx, visitor, key, admission) {
   await ctx.store.withLimits((state) => {
     releaseVisitorSlot(state.visitors, tag, key)
     if (mail) releaseMailSend(state.mail)
-  }, tag)
+  }, tag, Date.now())
 }
 
 function staticPath(root, pathname) {
