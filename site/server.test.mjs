@@ -19,6 +19,10 @@ const TRIAL_DOWNLOADS = [
     label: 'Mac download',
     href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.75/HMC-Harvest-Manager-1.20.75-mac.zip',
   },
+  {
+    label: 'Windows download',
+    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.75/HMC-Harvest-Manager-1.20.75-windows.zip',
+  },
 ]
 
 function assertTrialDownloads(html) {
@@ -83,6 +87,7 @@ test('home page states the product, seller, prices, and demo', async () => {
     assert.match(html, /\$4,000 once, or \$500 a month for 12 months/)
     assert.match(html, /\$1,000 a year/)
     assert.match(html, /30-day demo/)
+    assert.match(html, /<p class="kicker">The Simple part of Harvest\.\.\.\.Program<\/p>/)
     assertTrialDownloads(html)
     assert.match(html, /Simple Harvest, Fort Morgan, Colorado/)
     assert.doesNotMatch(html, /Stratton/)
