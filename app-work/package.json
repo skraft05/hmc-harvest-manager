@@ -1,7 +1,7 @@
 {
   "name": "hmc-harvest-manager",
   "private": true,
-  "version": "1.20.74",
+  "version": "1.20.75",
   "description": "Simple Harvest for High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage",
   "author": "Stratton Roy Kraft",
   "type": "module",
