@@ -2204,7 +2204,7 @@ test('the build writes a public directory and leaves private files out of it', (
   assert.equal(fs.existsSync(path.join(ROOT, 'mail.mjs')), false)
   assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
   assert.match(fs.readFileSync(path.join(ROOT, 'server', 'mail.mjs'), 'utf8'), /simpleharvestmanager@gmail\.com/)
-  for (const name of ['server/index.mjs', 'server/store.mjs', 'server/mail.mjs', 'scripts/migrate.mjs', 'scripts/build-public.mjs']) {
+  for (const name of ['server/index.mjs', 'server/store.mjs', 'server/mail.mjs', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'server.test.mjs']) {
     assert.match(fs.readFileSync(path.join(ROOT, name), 'utf8'), /export async function GET/, name)
   }
   const served = []
@@ -2320,3 +2320,10 @@ test('pages do not invent an email address or phone number', () => {
     }
   }
 })
+
+export async function GET() {
+  return new Response('Not found.', {
+    status: 404,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  })
+}
