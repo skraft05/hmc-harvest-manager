@@ -6,6 +6,9 @@
  * host provides a database, and in site/data/submissions.json otherwise.
  * The browser posts to /api/question, /api/feature, and /api/review. A static
  * copy of the page answers POST with an empty refusal, before this server runs.
+ * That host calls this API with its own Host header, which is not the public
+ * site name. A note from https://simple-harvest.apps.grok.bot still belongs
+ * here. A browser on another site is refused.
  * The site does not show questions, feature requests, or reviews.
  * One visitor can send five posts in ten minutes, and can save two notes of
  * each kind. Those counts belong to that visitor. A few posts do not lock
@@ -141,10 +144,96 @@ let liveHandler
 
 export function apiHandler(pathname) {
   return (req, res) => {
-    req.url = pathname
+    const carried = absoluteHost(req && req.url)
+    if (req) req.url = pathname
+    if (carried && req.headers && headerToken(headerMap(req).host) === '') {
+      try {
+        req.headers.host = carried
+      } catch {
+        // A frozen header map still has the public-site check.
+      }
+    }
     if (!liveHandler) liveHandler = createHandler()
     return liveHandler(req, res)
   }
+}
+
+export function bindRoute(pathname) {
+  const node = apiHandler(pathname)
+  return function route(request, res) {
+    if (res && typeof res.writeHead === 'function') return node(request, res)
+    return acceptWeb(request, pathname)
+  }
+}
+
+export async function acceptWeb(request, pathname, handler) {
+  let target
+  try {
+    target = new URL(request.url)
+  } catch {
+    return new Response(JSON.stringify({ error: ERRORS.bad }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    })
+  }
+  const headers = {}
+  request.headers.forEach((value, key) => {
+    headers[key] = value
+  })
+  if (!headers.host) headers.host = target.host
+  const bytes = Buffer.from(await request.arrayBuffer())
+  headers['content-length'] = String(bytes.length)
+  const listeners = { data: [], end: [], error: [] }
+  const req = {
+    method: request.method,
+    url: pathname,
+    headers,
+    socket: { remoteAddress: 'unknown' },
+    resume() {},
+    destroy() {},
+    on(event, cb) {
+      (listeners[event] || (listeners[event] = [])).push(cb)
+      return req
+    },
+  }
+  const sink = { status: 200, headers: {}, body: '' }
+  const res = {
+    headersSent: false,
+    writableEnded: false,
+    writeHead(status, extra) {
+      sink.status = status
+      sink.headers = extra || {}
+      res.headersSent = true
+    },
+    end(payload) {
+      if (typeof payload === 'string') sink.body = payload
+      else if (payload == null) sink.body = ''
+      else sink.body = Buffer.isBuffer(payload) ? payload.toString('utf8') : String(payload)
+      res.writableEnded = true
+    },
+    destroy() {},
+  }
+  const run = handler || liveHandler || (liveHandler = createHandler())
+  await new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    const end = res.end
+    res.end = (payload, cb) => {
+      end(payload, cb)
+      finish()
+    }
+    run(req, res)
+    if (settled) return
+    if (bytes.length) {
+      for (const cb of listeners.data) cb(bytes)
+    }
+    for (const cb of listeners.end) cb()
+  })
+  return new Response(sink.body, { status: sink.status, headers: sink.headers })
 }
 
 export function createServer(options = {}) {
@@ -353,15 +442,74 @@ function renderReviews(reviews) {
   }).join('')
 }
 
-function headerValue(value) {
-  if (Array.isArray(value)) return value.length === 1 ? value[0] : ''
-  return typeof value === 'string' ? value : ''
+const PUBLIC_HOST = 'simple-harvest.apps.grok.bot'
+
+function headerMap(req) {
+  const headers = req && req.headers
+  if (!headers) return {}
+  if (typeof headers.get === 'function' && typeof headers.origin !== 'string' && !Array.isArray(headers.origin)) {
+    return {
+      origin: headers.get('origin'),
+      host: headers.get('host'),
+      'sec-fetch-site': headers.get('sec-fetch-site'),
+    }
+  }
+  return headers
+}
+
+function headerToken(value) {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return ''
+    if (!value.every((item) => typeof item === 'string')) return null
+    return oneToken(value[0].trim(), value)
+  }
+  if (typeof value === 'string') return oneToken(value.trim(), null)
+  if (value == null) return ''
+  return null
+}
+
+function oneToken(first, list) {
+  if (list) {
+    for (const item of list) {
+      if (item.trim() !== first) return null
+    }
+    return repeatedToken(first)
+  }
+  return repeatedToken(first)
+}
+
+function repeatedToken(text) {
+  const comma = text.indexOf(',')
+  if (comma === -1) return text
+  const token = text.slice(0, comma).trim()
+  let rest = text.slice(comma + 1).trim()
+  while (rest) {
+    const next = rest.indexOf(',')
+    const part = (next === -1 ? rest : rest.slice(0, next)).trim()
+    if (part !== token) return null
+    if (next === -1) return token
+    rest = rest.slice(next + 1).trim()
+  }
+  return token
+}
+
+function absoluteHost(value) {
+  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return ''
+  try {
+    return new URL(value).host
+  } catch {
+    return ''
+  }
 }
 
 function foreignOrigin(req) {
-  const rawOrigin = req.headers.origin
-  if (Array.isArray(rawOrigin) && rawOrigin.length !== 1) return true
-  const origin = headerValue(rawOrigin)
+  const headers = headerMap(req)
+  const site = headerToken(headers['sec-fetch-site'])
+  if (site === null) return true
+  const siteName = site.toLowerCase()
+  if (siteName === 'cross-site' || siteName === 'same-site') return true
+  const origin = headerToken(headers.origin)
+  if (origin === null) return true
   if (!origin) return false
   let originUrl
   try {
@@ -370,15 +518,28 @@ function foreignOrigin(req) {
     return true
   }
   if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return true
-  const host = headerValue(req.headers.host).trim()
-  if (!host) return true
-  let hostUrl
+  if (siteName === 'same-origin') return false
+  const host = headerToken(headers.host)
+  if (host === null) return true
+  if (host && sameEndpoint(originUrl, host)) return false
+  // The platform's Host header is not the public site name. A browser on
+  // this site cannot claim another origin, so this origin still belongs here.
+  if (knownPublicSite(originUrl)) return false
+  return true
+}
+
+function sameEndpoint(originUrl, host) {
   try {
-    hostUrl = new URL(`${originUrl.protocol}//${host}`)
+    return new URL(`${originUrl.protocol}//${host}`).host === originUrl.host
   } catch {
-    return true
+    return false
   }
-  return hostUrl.host !== originUrl.host
+}
+
+function knownPublicSite(originUrl) {
+  return originUrl.protocol === 'https:'
+    && originUrl.hostname === PUBLIC_HOST
+    && (originUrl.port === '' || originUrl.port === '443')
 }
 
 function clean(value, max) {
