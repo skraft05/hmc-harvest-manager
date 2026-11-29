@@ -35,6 +35,13 @@ const PURCHASE_PRICE_USD = 4000
 const MONTHLY_PRICE_USD = 500
 const MONTHLY_MONTHS = 12
 const RENEWAL_PRICE_USD = 1000
+/**
+ * Public payment-link URLs. These are the live links.
+ * Never put a secret key here.
+ */
+const ONE_TIME_PAYMENT_URL = 'https://buy.stripe.com/4gM14n7vd0Wxfhz4xQc3m03'
+const MONTHLY_PAYMENT_URL = 'https://buy.stripe.com/00wbJ19DleNn4CVc0ic3m04'
+const RENEWAL_PAYMENT_URL = 'https://buy.stripe.com/cNi14n3eX34Ffhze8qc3m05'
 const LICENSE_FILE = 'demo-license.json'
 const CODE_SECRET = 'simple-harvest-offline-unlock-v1'
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
@@ -69,6 +76,42 @@ function buyOffer() {
   return `${demoOffer()} Then $${priceText(RENEWAL_PRICE_USD)} a year for updates.`
 }
 
+function paymentLinkUrl(raw) {
+  const text = String(raw || '').trim()
+  if (!text) return ''
+  let url
+  try {
+    url = new URL(text)
+  } catch {
+    return ''
+  }
+  if (url.protocol !== 'https:') return ''
+  if (url.username || url.password) return ''
+  const host = url.hostname.toLowerCase()
+  if (!host || !host.includes('.') || host === 'localhost' || host.endsWith('.local')) return ''
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return ''
+  return url.href
+}
+
+function payLinks(urls) {
+  const source = urls || {
+    once: ONE_TIME_PAYMENT_URL,
+    monthly: MONTHLY_PAYMENT_URL,
+    renewal: RENEWAL_PAYMENT_URL,
+  }
+  return [
+    { key: 'once', label: `$${priceText(PURCHASE_PRICE_USD)} once`, url: paymentLinkUrl(source.once), renewal: false },
+    { key: 'monthly', label: `$${priceText(MONTHLY_PRICE_USD)} a month for ${MONTHLY_MONTHS} months`, url: paymentLinkUrl(source.monthly), renewal: false },
+    { key: 'renewal', label: `$${priceText(RENEWAL_PRICE_USD)} a year for updates`, url: paymentLinkUrl(source.renewal), renewal: true },
+  ]
+}
+
+function isConfiguredPaymentLink(url, links = payLinks()) {
+  const clean = paymentLinkUrl(url)
+  if (!clean) return false
+  return links.some((item) => item.url && item.url === clean)
+}
+
 function priceFields() {
   return {
     purchasePriceUsd: PURCHASE_PRICE_USD,
@@ -77,6 +120,7 @@ function priceFields() {
     renewalPriceUsd: RENEWAL_PRICE_USD,
     demoOffer: demoOffer(),
     buyOffer: buyOffer(),
+    payLinks: payLinks(),
   }
 }
 
@@ -661,9 +705,17 @@ function markDataMove(userDataDir, options = {}) {
   return readStatus(userDataDir, options)
 }
 
-function register({ ipcMain, userDataDir }) {
+function register({ ipcMain, userDataDir, openExternal }) {
   ipcMain.handle('hmc:demo-license-status', () => readStatus(userDataDir()))
   ipcMain.handle('hmc:demo-license-unlock', (_event, code) => unlock(userDataDir(), code))
+  ipcMain.handle('hmc:open-payment-link', async (_event, url) => {
+    const clean = paymentLinkUrl(url)
+    if (!clean || !isConfiguredPaymentLink(clean) || typeof openExternal !== 'function') {
+      return { ok: false, message: 'That payment link is not set.' }
+    }
+    await openExternal(clean)
+    return { ok: true }
+  })
 }
 
 module.exports = {
@@ -673,6 +725,9 @@ module.exports = {
   MONTHLY_PRICE_USD,
   MONTHLY_MONTHS,
   RENEWAL_PRICE_USD,
+  ONE_TIME_PAYMENT_URL,
+  MONTHLY_PAYMENT_URL,
+  RENEWAL_PAYMENT_URL,
   LICENSE_FILE,
   lockMessage,
   moveLockMessage,
@@ -680,6 +735,9 @@ module.exports = {
   renewalLapseMessage,
   demoOffer,
   buyOffer,
+  paymentLinkUrl,
+  payLinks,
+  isConfiguredPaymentLink,
   normalizeCode,
   machineCodeFromId,
   unlockCodeForMachine,

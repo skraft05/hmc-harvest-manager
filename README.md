@@ -23,6 +23,8 @@ The first launch starts a 30-day demo. The days left sit in the sidebar under th
 
 Prices live in `app-work/electron/demoLicense.cjs`. `PURCHASE_PRICE_USD` is the one-time price. `MONTHLY_PRICE_USD` and `MONTHLY_MONTHS` are the monthly plan. `RENEWAL_PRICE_USD` is the yearly update payment. The lock screen shows both ways to buy. During the demo, the same choice sits quietly in the sidebar under the computer code.
 
+`ONE_TIME_PAYMENT_URL`, `MONTHLY_PAYMENT_URL`, and `RENEWAL_PAYMENT_URL` in that same file hold the live public payment links. Each price is a button on the lock screen and in the demo sidebar, and the button opens its link in the browser. An empty constant would stay ordinary text and would not open anything. Do not put a secret key in those constants.
+
 ### Send a demo
 
 Send either zip. Both start the same 30-day demo and take the same kind of purchase code.
@@ -42,7 +44,7 @@ Create three links. If a constant changes, change the matching link to the same 
 2. Monthly: a subscription of `MONTHLY_PRICE_USD` a month (currently $500) that ends after `MONTHLY_MONTHS` payments (12 months, $6,000). Stripe bills it automatically.
 3. Renewal: a subscription of `RENEWAL_PRICE_USD` a year (currently $1,000) for maintenance and updates.
 
-Send the buyer the one-time link or the monthly link, together with the Mac zip or the Windows zip. Send the renewal link when the anniversary comes due.
+Send the buyer the one-time link or the monthly link, together with the Mac zip or the Windows zip. Send the renewal link when the anniversary comes due. The same three links are already in the constants above, so the buttons in the app open them. The unlock code is still required after payment. The link does not unlock the computer by itself.
 
 The buyer reads the computer code in the sidebar (`Computer XXXX-XXXX-XXXX`) or on the lock screen (`This computer: XXXX-XXXX-XXXX`). From `app-work`:
 

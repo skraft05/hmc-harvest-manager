@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   getVersion: () => ipcRenderer.invoke('hmc:get-version'),
   demoLicenseStatus: () => ipcRenderer.invoke('hmc:demo-license-status'),
   demoLicenseUnlock: (code) => ipcRenderer.invoke('hmc:demo-license-unlock', code),
+  openPaymentLink: (url) => ipcRenderer.invoke('hmc:open-payment-link', url),
   companyExport: (stores) => ipcRenderer.invoke('hmc:company-export', stores),
   companyImport: () => ipcRenderer.invoke('hmc:company-import'),
   securityStatus: () => ipcRenderer.invoke('hmc:security-status'),

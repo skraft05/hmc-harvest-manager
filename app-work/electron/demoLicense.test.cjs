@@ -60,9 +60,48 @@ test('the purchase price lives in one constant', () => {
   assert.deepEqual(src.match(/MONTHLY_PRICE_USD = 500/g), ['MONTHLY_PRICE_USD = 500'])
   assert.deepEqual(src.match(/MONTHLY_MONTHS = 12/g), ['MONTHLY_MONTHS = 12'])
   assert.deepEqual(src.match(/RENEWAL_PRICE_USD = 1000/g), ['RENEWAL_PRICE_USD = 1000'])
-  assert.doesNotMatch(src, /https?:|fetch\(|stripe/i)
+  const paymentUrls = [
+    'https://buy.stripe.com/4gM14n7vd0Wxfhz4xQc3m03',
+    'https://buy.stripe.com/00wbJ19DleNn4CVc0ic3m04',
+    'https://buy.stripe.com/cNi14n3eX34Ffhze8qc3m05',
+  ]
+  assert.deepEqual(
+    [license.ONE_TIME_PAYMENT_URL, license.MONTHLY_PAYMENT_URL, license.RENEWAL_PAYMENT_URL],
+    paymentUrls,
+  )
+  const withoutLinks = paymentUrls.reduce((text, url) => text.replaceAll(url, ''), src)
+  assert.doesNotMatch(withoutLinks, /stripe|fetch\(|sk_live|sk_test/i)
+  assert.doesNotMatch(withoutLinks, /https?:\/\//)
+  assert.doesNotMatch(src, /\/test_/)
+  for (const url of paymentUrls) assert.equal(license.isConfiguredPaymentLink(url), true)
   const script = fs.readFileSync(path.join(__dirname, '../scripts/make-unlock-code.mjs'), 'utf8')
   assert.doesNotMatch(script, /4000/)
+  const links = license.payLinks()
+  assert.deepEqual(links.map((item) => item.url), paymentUrls)
+  assert.equal(links[0].label, '$4,000 once')
+  assert.equal(links[1].label, '$500 a month for 12 months')
+  assert.equal(links[2].label, '$1,000 a year for updates')
+  assert.equal(links[2].renewal, true)
+})
+
+test('a payment link opens only when it is a real https URL for that price', () => {
+  assert.equal(license.paymentLinkUrl(''), '')
+  assert.equal(license.paymentLinkUrl('   '), '')
+  assert.equal(license.paymentLinkUrl('http://buy.example/pay'), '')
+  assert.equal(license.paymentLinkUrl('javascript:alert(1)'), '')
+  assert.equal(license.paymentLinkUrl('https://user:pw@buy.example/pay'), '')
+  assert.equal(license.paymentLinkUrl('https://localhost/pay'), '')
+  assert.equal(license.paymentLinkUrl('https://127.0.0.1/pay'), '')
+  assert.equal(license.paymentLinkUrl('not a url'), '')
+  const once = 'https://buy.example/once'
+  const links = license.payLinks({ once: `  ${once}  `, monthly: 'http://buy.example/month', renewal: '' })
+  assert.equal(links[0].url, once)
+  assert.equal(links[1].url, '')
+  assert.equal(links[2].url, '')
+  assert.equal(license.isConfiguredPaymentLink(once, links), true)
+  assert.equal(license.isConfiguredPaymentLink('https://buy.example/other', links), false)
+  assert.equal(license.isConfiguredPaymentLink(once), false)
+  assert.equal(license.isConfiguredPaymentLink(''), false)
 })
 
 test('first launch starts a 30-day demo and keeps the first-launch date', () => {
@@ -481,17 +520,20 @@ test('the sidebar days line and the lock screen are in the built window', () => 
   assert.ok(!bundle.includes('Purchase Simple Harvest for $'))
   const main = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8')
   assert.match(main, /const USER_DATA_DIR_NAME = 'hmc-harvest-manager'/)
-  assert.match(main, /demoLicense\.register\(\{ ipcMain, userDataDir: \(\) => app\.getPath\('userData'\) \}\)/)
+  assert.match(main, /demoLicense\.register\(\{/)
+  assert.match(main, /openExternal: \(url\) => shell\.openExternal\(url\)/)
   const preload = fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8')
   assert.match(preload, /demoLicenseStatus:/)
   assert.match(preload, /demoLicenseUnlock:/)
+  assert.match(preload, /openPaymentLink:/)
   assert.match(preload, /companyExport:/)
   assert.match(preload, /companyImport:/)
   assert.ok(bundle.includes('Export company data'))
   assert.ok(bundle.includes('Import company data'))
   assert.ok(bundle.includes('The license does not come with it.'))
-  assert.ok(bundle.includes('s.buyOffer'))
-  assert.ok(bundle.includes('s.demoOffer'))
+  assert.ok(bundle.includes('__hmcPayLine'))
+  assert.ok(bundle.includes('openPaymentLink'))
+  assert.ok(bundle.includes('s.payLinks'))
   assert.ok(!bundle.includes('$500'))
   assert.ok(!bundle.includes('$1,000'))
 })

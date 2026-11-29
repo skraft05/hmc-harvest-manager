@@ -493,7 +493,11 @@ ipcMain.handle('hmc:get-version', () => APP_VERSION)
 
 seasonIpc.register({ app, ipcMain, dialog, getWindow: () => mainWindow })
 legacyPins.register({ ipcMain, getWindow: () => mainWindow })
-demoLicense.register({ ipcMain, userDataDir: () => app.getPath('userData') })
+demoLicense.register({
+  ipcMain,
+  userDataDir: () => app.getPath('userData'),
+  openExternal: (url) => shell.openExternal(url),
+})
 companyMove.register({ ipcMain, dialog, userDataDir: () => app.getPath('userData') })
 
 ipcMain.handle('hmc:security-status', () => security.securityStatus())
