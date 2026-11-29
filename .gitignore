@@ -3,15 +3,10 @@ release-*/
 bin/
 node_modules/
 site/public/
-# Packed with the site and may be served. The build scripts stay packed.
+# The api routes import the server modules, so those stay packed.
+# These are not part of a route.
 site/data/submissions.json
-site/server.mjs
 site/server.test.mjs
-site/store.mjs
-site/mail.mjs
-site/migrations
-site/package.json
-site/package-lock.json
 site/facebook.txt
 
 *.app

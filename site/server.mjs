@@ -4,6 +4,8 @@
  * From the repo root: node site/server.mjs
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
+ * The browser posts to /api/question, /api/feature, and /api/review. A static
+ * copy of the page answers POST with an empty refusal, before this server runs.
  * The site does not show questions, feature requests, or reviews.
  * One visitor can send five posts in ten minutes, and can save two notes of
  * each kind. Those counts belong to that visitor. A few posts do not lock
@@ -57,6 +59,9 @@ const KINDS = {
   '/question.html': 'questions',
   '/feature.html': 'features',
   '/review.html': 'reviews',
+  '/api/question': 'questions',
+  '/api/feature': 'features',
+  '/api/review': 'reviews',
 }
 const SAVED = {
   '/question.html': 'Saved. Your question is not shown on this site.',
@@ -95,7 +100,7 @@ const SECURITY = {
   'Cache-Control': 'no-store',
 }
 
-export function createServer(options = {}) {
+export function createHandler(options = {}) {
   const root = options.root || ROOT
   const dataPath = options.dataPath || path.join(root, 'data', 'submissions.json')
   const store = options.store || openStore({ storage: options.storage, dataPath })
@@ -103,8 +108,7 @@ export function createServer(options = {}) {
   const maxHits = options.maxHits ?? DEFAULT_HITS
   const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS
   const hitCap = options.hitCap ?? DEFAULT_HIT_CAP
-  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS
-  const bodyTimeoutMs = options.bodyTimeoutMs ?? requestTimeoutMs
+  const bodyTimeoutMs = options.bodyTimeoutMs ?? options.requestTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS
   const listMax = options.listMax ?? LIST_MAX
   const visitorMax = options.visitorMax ?? VISITOR_MAX
   const visitorCap = options.visitorCap ?? DEFAULT_VISITOR_CAP
@@ -125,13 +129,27 @@ export function createServer(options = {}) {
     maxHits, windowMs, hitCap, visitorMax, visitorCap,
     mailMax, mailWindowMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
   }
-
-  const server = http.createServer((req, res) => {
+  return (req, res) => {
     handle(req, res, ctx).catch(() => {
       if (res.headersSent || res.writableEnded) return
       sendText(res, 500, ERRORS.save)
     })
-  })
+  }
+}
+
+let liveHandler
+
+export function apiHandler(pathname) {
+  return (req, res) => {
+    req.url = pathname
+    if (!liveHandler) liveHandler = createHandler()
+    return liveHandler(req, res)
+  }
+}
+
+export function createServer(options = {}) {
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS
+  const server = http.createServer(createHandler(options))
   server.requestTimeout = requestTimeoutMs
   server.headersTimeout = requestTimeoutMs
   return server
@@ -335,16 +353,32 @@ function renderReviews(reviews) {
   }).join('')
 }
 
+function headerValue(value) {
+  if (Array.isArray(value)) return value.length === 1 ? value[0] : ''
+  return typeof value === 'string' ? value : ''
+}
+
 function foreignOrigin(req) {
-  const origin = req.headers.origin
+  const rawOrigin = req.headers.origin
+  if (Array.isArray(rawOrigin) && rawOrigin.length !== 1) return true
+  const origin = headerValue(rawOrigin)
   if (!origin) return false
-  let originHost
+  let originUrl
   try {
-    originHost = new URL(origin).host
+    originUrl = new URL(origin)
   } catch {
     return true
   }
-  return originHost !== req.headers.host
+  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return true
+  const host = headerValue(req.headers.host).trim()
+  if (!host) return true
+  let hostUrl
+  try {
+    hostUrl = new URL(`${originUrl.protocol}//${host}`)
+  } catch {
+    return true
+  }
+  return hostUrl.host !== originUrl.host
 }
 
 function clean(value, max) {
