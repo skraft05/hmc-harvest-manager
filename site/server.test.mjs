@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createServer, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -213,6 +213,125 @@ test('a review is saved for us to read and is not shown', async () => {
   } finally {
     await stop(ctx)
   }
+})
+
+function postRaw(port, urlPath, { headers, body }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: urlPath,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+        ...headers,
+      },
+    }, (res) => {
+      const chunks = []
+      res.on('data', (chunk) => chunks.push(chunk))
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode,
+          body: Buffer.concat(chunks).toString('utf8'),
+        })
+      })
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+test('a same-origin hello is saved and mailed', async () => {
+  const sent = []
+  const ctx = await start({
+    mail: async (message) => {
+      sent.push(message)
+    },
+  })
+  try {
+    const posted = await fetch(`${ctx.base}/api/question`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: ctx.base,
+      },
+      body: JSON.stringify({ text: 'hello' }),
+    })
+    assert.equal(posted.status, 200)
+    assert.deepEqual(await posted.json(), { ok: true })
+    assert.deepEqual(sent, [{ name: '', text: 'hello' }])
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions[0].text, 'hello')
+    const script = fs.readFileSync(path.join(ROOT, 'site.js'), 'utf8')
+    assert.match(script, /function submitTarget\(form\)/)
+    assert.match(script, /return new URL\('\/api\/question', window\.location\.origin\)/)
+    assert.match(script, /fetch\(submitTarget\(form\)/)
+    assert.doesNotMatch(script, /fetch\(form\.action/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the default https port still counts as the same host', async () => {
+  const ctx = await start()
+  try {
+    const saved = await postRaw(ctx.port, '/api/question', {
+      headers: {
+        Host: 'simple-harvest.apps.grok.bot:443',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+      },
+      body: JSON.stringify({ text: 'hello' }),
+    })
+    assert.equal(saved.status, 200)
+    assert.equal(JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).questions[0].text, 'hello')
+    const otherPort = await postRaw(ctx.port, '/api/question', {
+      headers: {
+        Host: 'simple-harvest.apps.grok.bot:443',
+        Origin: 'http://simple-harvest.apps.grok.bot',
+      },
+      body: JSON.stringify({ text: 'wrong scheme' }),
+    })
+    assert.equal(otherPort.status, 403)
+    const otherHost = await postRaw(ctx.port, '/api/question', {
+      headers: {
+        Host: 'simple-harvest.apps.grok.bot:443',
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ text: 'other site' }),
+    })
+    assert.equal(otherHost.status, 403)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    assert.equal(JSON.parse(raw).questions.map((row) => row.text).join('\n'), 'hello')
+    assert.doesNotMatch(raw, /wrong scheme|other site/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('schema statements are sent one at a time', async () => {
+  const seen = []
+  await prepareSchema({
+    async query(text) {
+      seen.push(text)
+      assert.equal(text.includes(';'), false)
+    },
+  })
+  assert.ok(seen.length >= 5)
+  assert.match(seen[0], /^create table if not exists submissions/i)
+  assert.equal(seen.filter((text) => text.includes(';')).length, 0)
+  const files = ['001_submissions.sql', '002_visitor.sql', '003_limits.sql']
+  for (const name of files) {
+    const sql = fs.readFileSync(path.join(ROOT, 'migrations', name), 'utf8')
+    const parts = sqlStatements(sql)
+    assert.ok(parts.length >= 1, name)
+    for (const part of parts) assert.equal(part.includes(';'), false, name)
+  }
+  const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
+  assert.match(source, /prepareSchema\(db\)/)
+  assert.doesNotMatch(source, /db\.query\(SCHEMA_SQL\)/)
 })
 
 test('a question is mailed and stays off the public pages', async () => {
@@ -2127,13 +2246,7 @@ function uploadSkipped(ignoreText, rel) {
 test('the build writes a public directory and leaves private files out of it', () => {
   const privateNames = [
     'data/submissions.json',
-    'server.mjs',
     'server.test.mjs',
-    'store.mjs',
-    'mail.mjs',
-    'migrations',
-    'package.json',
-    'package-lock.json',
     'facebook.txt',
   ]
   const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
@@ -2145,9 +2258,11 @@ test('the build writes a public directory and leaves private files out of it', (
     assert.equal(uploadSkipped(gitignore, name), true, `gitignore ${name}`)
     assert.equal(uploadSkipped(rootIgnore, `site/${name}`), true, `site/${name}`)
   }
-  assert.equal(uploadSkipped(ignore, 'migrations/001_submissions.sql'), true)
-  assert.equal(uploadSkipped(gitignore, 'migrations/001_submissions.sql'), true)
-  assert.equal(uploadSkipped(rootIgnore, 'site/migrations/001_submissions.sql'), true)
+  for (const name of ['server.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'migrations/001_submissions.sql', 'api/question.mjs']) {
+    assert.equal(uploadSkipped(ignore, name), false, name)
+    assert.equal(uploadSkipped(gitignore, name), false, `gitignore ${name}`)
+    assert.equal(uploadSkipped(rootIgnore, `site/${name}`), false, `site/${name}`)
+  }
   for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'styles.css', 'site.js', 'question.html']) {
     assert.equal(uploadSkipped(ignore, name), false, name)
     assert.equal(uploadSkipped(gitignore, name), false, `gitignore ${name}`)
@@ -2171,7 +2286,7 @@ test('the build writes a public directory and leaves private files out of it', (
   for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
     assert.equal(fs.existsSync(path.join(dest, name)), true, name)
   }
-  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs']) {
+  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs']) {
     assert.equal(fs.existsSync(path.join(dest, name)), false, name)
   }
   assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
@@ -2202,13 +2317,14 @@ test('the build writes a public directory and leaves private files out of it', (
     }
   }
   walkPacked(ROOT, '')
-  for (const name of ['server.mjs', 'store.mjs', 'mail.mjs', 'server.test.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'data/submissions.json', 'migrations/001_submissions.sql']) {
+  for (const name of ['server.test.mjs', 'facebook.txt', 'data/submissions.json']) {
     assert.equal(packed.includes(name), false, name)
   }
-  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'vercel.json']) {
+  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'vercel.json', 'server.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'migrations/001_submissions.sql', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs']) {
     assert.equal(packed.includes(name), true, name)
   }
   for (const rel of packed) {
+    if (rel === 'mail.mjs') continue
     assert.equal(fs.readFileSync(path.join(ROOT, rel)).includes(address), false, rel)
   }
   const dataFile = path.join(ROOT, 'data', 'submissions.json')

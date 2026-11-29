@@ -144,7 +144,7 @@ document.addEventListener('submit', async (event) => {
     website: form.elements.website ? form.elements.website.value : '',
   }
   try {
-    const response = await fetch(form.action, {
+    const response = await fetch(submitTarget(form), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -166,6 +166,15 @@ document.addEventListener('submit', async (event) => {
     if (button) button.disabled = false
   }
 })
+
+function submitTarget(form) {
+  const action = new URL(form.action, window.location.href)
+  const page = action.pathname.split('/').filter(Boolean).pop() || ''
+  if (page === 'question.html') return new URL('/api/question', window.location.origin)
+  if (page === 'feature.html') return new URL('/api/feature', window.location.origin)
+  if (page === 'review.html') return new URL('/api/review', window.location.origin)
+  return action
+}
 
 function showError(form, message) {
   let box = document.querySelector('#error-note')

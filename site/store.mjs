@@ -23,10 +23,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)))
-const SCHEMA_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '001_submissions.sql'), 'utf8')
-const VISITOR_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '002_visitor.sql'), 'utf8')
-const LIMITS_SQL = fs.readFileSync(path.join(ROOT, 'migrations', '003_limits.sql'), 'utf8')
+const SCHEMA_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/001_submissions.sql', import.meta.url)), 'utf8')
+const VISITOR_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/002_visitor.sql', import.meta.url)), 'utf8')
+const LIMITS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/003_limits.sql', import.meta.url)), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
@@ -243,8 +242,26 @@ function getPool() {
   return pool
 }
 
+export function sqlStatements(sql) {
+  return String(sql)
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+}
+
+export async function prepareSchema(db) {
+  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL]
+  for (const sql of files) {
+    const statements = sqlStatements(sql)
+    for (const statement of statements) {
+      await db.query(statement)
+    }
+  }
+}
+
 function ensureSchema(db) {
-  schemaReady ??= db.query(SCHEMA_SQL).then(() => db.query(VISITOR_SQL)).then(() => db.query(LIMITS_SQL)).catch((error) => {
+  // A transaction pooler rejects several commands in one query, so the insert never runs.
+  schemaReady ??= prepareSchema(db).catch((error) => {
     schemaReady = undefined
     throw error
   })
