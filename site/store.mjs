@@ -12,6 +12,7 @@
  * own oldest row.
  * The post limit, the per-kind quota, and the question-mail limit are stored too,
  * when the tag can be saved, so a restart does not clear them.
+ * A saved update writes that visitor's rows. It does not rewrite every limit row.
  * Never prints the connection string.
  */
 import crypto from 'node:crypto'
@@ -211,16 +212,14 @@ function createPostgresStore() {
       await ensureSchema(db)
       return refusedQuota(db, tag, kind, visitorMax)
     },
-    async withLimits(fn) {
+    async withLimits(fn, tags) {
       const db = getPool()
       await ensureSchema(db)
       const client = await db.connect()
       try {
         await client.query('begin')
         await client.query('select pg_advisory_xact_lock($1)', [LIMIT_LOCK])
-        const state = await readLimitState(client)
-        const result = fn(state)
-        await writeLimitState(client, state)
+        const result = await applyLimitUpdate(client, tags, fn)
         await client.query('commit')
         return result
       } catch (error) {
@@ -248,23 +247,39 @@ function ensureSchema(db) {
   return schemaReady
 }
 
-async function readLimitState(client) {
+export async function applyLimitUpdate(client, tags, fn) {
+  const state = await readLimitState(client, tags)
+  const result = fn(state)
+  await writeLimitState(client, state, tags)
+  return result
+}
+
+async function readLimitState(client, tags) {
+  const keys = validTags(tags)
   const hits = new Map()
-  const hitRows = await client.query('select tag, start_ms, count from limit_hits')
-  for (const row of hitRows.rows) {
-    if (!isTag(row.tag)) continue
-    hits.set(row.tag, hitState({ start: row.start_ms, count: row.count }))
-  }
   const visitors = new Map()
-  const quotaRows = await client.query('select tag, questions, features, reviews, start_ms from limit_quotas')
-  for (const row of quotaRows.rows) {
-    if (!isTag(row.tag)) continue
-    visitors.set(row.tag, quotaState({
-      questions: row.questions,
-      features: row.features,
-      reviews: row.reviews,
-      start: row.start_ms,
-    }))
+  if (keys.length) {
+    const hitRows = await client.query(
+      'select tag, start_ms, count from limit_hits where tag = any($1::text[])',
+      [keys],
+    )
+    for (const row of hitRows.rows) {
+      if (!isTag(row.tag)) continue
+      hits.set(row.tag, hitState({ start: row.start_ms, count: row.count }))
+    }
+    const quotaRows = await client.query(
+      'select tag, questions, features, reviews, start_ms from limit_quotas where tag = any($1::text[])',
+      [keys],
+    )
+    for (const row of quotaRows.rows) {
+      if (!isTag(row.tag)) continue
+      visitors.set(row.tag, quotaState({
+        questions: row.questions,
+        features: row.features,
+        reviews: row.reviews,
+        start: row.start_ms,
+      }))
+    }
   }
   const mailRows = await client.query('select start_ms, count from limit_mail where id = 1')
   const mailRow = mailRows.rows[0]
@@ -274,27 +289,42 @@ async function readLimitState(client) {
   return { hits, visitors, mail }
 }
 
-async function writeLimitState(client, state) {
-  await client.query('delete from limit_hits')
-  for (const [tag, row] of state.hits) {
-    if (!isTag(tag)) continue
-    const hit = hitState(row)
-    await client.query('insert into limit_hits (tag, start_ms, count) values ($1, $2, $3)', [tag, hit.start, hit.count])
-  }
-  await client.query('delete from limit_quotas')
-  for (const [tag, row] of state.visitors) {
-    if (!isTag(tag)) continue
-    const quota = quotaState(row)
-    await client.query(
-      'insert into limit_quotas (tag, questions, features, reviews, start_ms) values ($1, $2, $3, $4, $5)',
-      [tag, quota.questions, quota.features, quota.reviews, quota.start],
-    )
+async function writeLimitState(client, state, tags) {
+  for (const tag of validTags(tags)) {
+    if (state.hits.has(tag)) {
+      const hit = hitState(state.hits.get(tag))
+      await client.query(
+        'insert into limit_hits (tag, start_ms, count) values ($1, $2, $3) on conflict (tag) do update set start_ms = excluded.start_ms, count = excluded.count',
+        [tag, hit.start, hit.count],
+      )
+    } else {
+      await client.query('delete from limit_hits where tag = $1', [tag])
+    }
+    if (state.visitors.has(tag)) {
+      const quota = quotaState(state.visitors.get(tag))
+      await client.query(
+        'insert into limit_quotas (tag, questions, features, reviews, start_ms) values ($1, $2, $3, $4, $5) on conflict (tag) do update set questions = excluded.questions, features = excluded.features, reviews = excluded.reviews, start_ms = excluded.start_ms',
+        [tag, quota.questions, quota.features, quota.reviews, quota.start],
+      )
+    } else {
+      await client.query('delete from limit_quotas where tag = $1', [tag])
+    }
   }
   const mail = mailState(state.mail)
   await client.query(
     'insert into limit_mail (id, start_ms, count) values (1, $1, $2) on conflict (id) do update set start_ms = excluded.start_ms, count = excluded.count',
     [mail.start, mail.count],
   )
+}
+
+function validTags(tags) {
+  const list = Array.isArray(tags) ? tags : tags == null ? [] : [tags]
+  const out = []
+  for (const tag of list) {
+    if (!isTag(tag) || out.includes(tag)) continue
+    out.push(tag)
+  }
+  return out
 }
 
 function readData(dataPath) {

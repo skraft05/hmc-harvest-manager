@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createServer, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -362,10 +362,12 @@ test('private files and paths outside the site are not served', async () => {
       '/mail.mjs',
       '/facebook.txt',
       '/cursor-app.json',
+      '/vercel.json',
       '/package.json',
       '/package-lock.json',
       '/migrations/001_submissions.sql',
       '/scripts/migrate.mjs',
+      '/scripts/build-public.mjs',
       '/node_modules/pg/package.json',
       '/../package.json',
       '/%2e%2e/package.json',
@@ -436,7 +438,8 @@ test('posts slow down after too many from one address', async () => {
 })
 
 test('facebook paste text names the page, about, and first post', () => {
-  const text = fs.readFileSync(path.join(ROOT, 'facebook.txt'), 'utf8')
+  assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
+  const text = fs.readFileSync(path.join(ROOT, '..', 'branding', 'facebook-paste.txt'), 'utf8')
   assert.match(text, /PAGE NAME\nSimple Harvest/)
   assert.match(text, /ABOUT\n/)
   assert.match(text, /FIRST POST\n/)
@@ -729,6 +732,69 @@ test('a limit refusal reads one row and does not take the advisory lock', async 
   assert.equal(hitRowRefused({ start_ms: 0, count: 4 }, 1000, 60000, 5), false)
   assert.equal(quotaRowRefused({ questions: 1 }, 'questions', 2), false)
   assert.equal(await refusedHit(client, '', 1000, 60000, 5), false)
+})
+
+test('a limit update writes only that visitor', async () => {
+  const tag = visitorTag('203.0.113.10', 'alpha-key')
+  const other = visitorTag('203.0.113.11', 'alpha-key')
+  const queries = []
+  const client = {
+    async query(text, params) {
+      queries.push({ text: String(text), params })
+      if (String(text).includes('from limit_hits')) return { rows: [{ tag, start_ms: 5, count: 1 }] }
+      if (String(text).includes('from limit_quotas')) {
+        return { rows: [{ tag, questions: 0, features: 0, reviews: 0, start_ms: 5 }] }
+      }
+      if (String(text).includes('from limit_mail')) return { rows: [{ start_ms: 0, count: 0 }] }
+      return { rows: [] }
+    },
+  }
+  const result = await applyLimitUpdate(client, [tag], (state) => {
+    const hit = state.hits.get(tag)
+    hit.count += 1
+    state.visitors.get(tag).questions += 1
+    state.mail.count += 1
+    return 'saved'
+  })
+  assert.equal(result, 'saved')
+  const text = queries.map((query) => query.text).join('\n')
+  assert.match(queries[0].text, /from limit_hits where tag = any\(\$1::text\[\]\)/)
+  assert.deepEqual(queries[0].params, [[tag]])
+  assert.match(text, /from limit_quotas where tag = any\(\$1::text\[\]\)/)
+  assert.match(text, /insert into limit_hits \(tag, start_ms, count\) values \(\$1, \$2, \$3\) on conflict/)
+  assert.match(text, /insert into limit_quotas \(tag, questions, features, reviews, start_ms\) values/)
+  assert.match(text, /on conflict \(tag\) do update set questions/)
+  assert.doesNotMatch(text, /delete from limit_hits(?! where tag = \$1)/)
+  assert.doesNotMatch(text, /delete from limit_quotas(?! where tag = \$1)/)
+  assert.equal(text.includes('delete from limit_hits'), false)
+  assert.equal(text.includes('delete from limit_quotas'), false)
+  assert.equal(JSON.stringify(queries).includes(other), false)
+  const hitWrite = queries.find((query) => query.text.startsWith('insert into limit_hits'))
+  assert.deepEqual(hitWrite.params, [tag, 5, 2])
+  const dropped = []
+  const dropping = {
+    async query(sql, params) {
+      dropped.push({ text: String(sql), params })
+      if (String(sql).includes('from limit_hits')) return { rows: [{ tag, start_ms: 1, count: 1 }] }
+      if (String(sql).includes('from limit_quotas')) return { rows: [] }
+      if (String(sql).includes('from limit_mail')) return { rows: [] }
+      return { rows: [] }
+    },
+  }
+  await applyLimitUpdate(dropping, [tag], (state) => {
+    state.hits.delete(tag)
+  })
+  const removal = dropped.find((query) => query.text.startsWith('delete from limit_hits'))
+  assert.match(removal.text, /where tag = \$1/)
+  assert.deepEqual(removal.params, [tag])
+  const quotaRemoval = dropped.find((query) => query.text.startsWith('delete from limit_quotas'))
+  assert.deepEqual(quotaRemoval.params, [tag])
+  assert.equal(JSON.stringify(dropped).includes(other), false)
+  const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
+  assert.doesNotMatch(source, /delete from limit_hits['"`]/)
+  assert.doesNotMatch(source, /delete from limit_quotas['"`]/)
+  assert.match(source, /delete from limit_hits where tag = \$1/)
+  assert.match(source, /delete from limit_quotas where tag = \$1/)
 })
 
 test('a refused post does not take the limit lock', async () => {
@@ -1933,9 +1999,10 @@ test('the build writes a public directory and leaves private files out of it', (
   for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
     assert.equal(fs.existsSync(path.join(dest, name)), true, name)
   }
-  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs']) {
+  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs']) {
     assert.equal(fs.existsSync(path.join(dest, name)), false, name)
   }
+  assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
   assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
   assert.match(fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8'), /simpleharvestmanager@gmail\.com/)
   const served = []
@@ -2024,7 +2091,7 @@ test('a page can be restored when the browser goes back', async () => {
 test('pages do not invent an email address or phone number', () => {
   const email = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i
   const phone = /\b\d{3}[-.)]\s*\d{3}[-.)]\s*\d{4}\b/
-  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'facebook.txt']) {
+  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', '../branding/facebook-paste.txt']) {
     const text = fs.readFileSync(path.join(ROOT, name), 'utf8')
     assert.doesNotMatch(text, email, name)
     assert.doesNotMatch(text, phone, name)
