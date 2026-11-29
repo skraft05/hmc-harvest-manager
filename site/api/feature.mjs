@@ -1,3 +1,6 @@
-import { apiHandler } from '../server.mjs'
+import { bindRoute } from '../server.mjs'
 
-export default apiHandler('/api/feature')
+const route = bindRoute('/api/feature')
+
+export default route
+export { route as POST }

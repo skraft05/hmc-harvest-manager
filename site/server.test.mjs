@@ -8,7 +8,7 @@ import net from 'node:net'
 import tls from 'node:tls'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { createServer, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
+import { createServer, createHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
 import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
 
@@ -308,6 +308,104 @@ test('the default https port still counts as the same host', async () => {
     assert.doesNotMatch(raw, /wrong scheme|other site/)
   } finally {
     await stop(ctx)
+  }
+})
+
+test('a hello from the public site is saved when the platform host differs', async () => {
+  const ctx = await start()
+  try {
+    const saved = await postRaw(ctx.port, '/api/question', {
+      headers: {
+        Host: '10.0.0.8:8080',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: JSON.stringify({ kind: 'questions', text: 'hello' }),
+    })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.body, '{"ok":true}')
+    const again = await postRaw(ctx.port, '/api/question', {
+      headers: {
+        Host: 'cdn.example:8443',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+      },
+      body: JSON.stringify({ kind: 'questions', text: 'hello again' }),
+    })
+    assert.equal(again.status, 200)
+    const wrongScheme = await postRaw(ctx.port, '/api/question', {
+      headers: {
+        Host: '10.0.0.8:8080',
+        Origin: 'http://simple-harvest.apps.grok.bot',
+      },
+      body: JSON.stringify({ text: 'wrong scheme' }),
+    })
+    assert.equal(wrongScheme.status, 403)
+    const otherHost = await postRaw(ctx.port, '/api/question', {
+      headers: {
+        Host: '10.0.0.8:8080',
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ text: 'other site' }),
+    })
+    assert.equal(otherHost.status, 403)
+    const crossSite = await postRaw(ctx.port, '/api/question', {
+      headers: {
+        Host: '10.0.0.8:8080',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: JSON.stringify({ text: 'from another site' }),
+    })
+    assert.equal(crossSite.status, 403)
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    assert.equal(JSON.parse(raw).questions.map((row) => row.text).join('\n'), 'hello\nhello again')
+    assert.doesNotMatch(raw, /wrong scheme|other site|from another site/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a web request from the public site saves hello', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const handler = createHandler({
+    dataPath,
+    root: ROOT,
+    storage: 'file',
+    mail: async () => ({ sent: false }),
+  })
+  try {
+    const saved = await acceptWeb(new Request('https://10.0.0.8/api/question', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+      },
+      body: JSON.stringify({ kind: 'questions', text: 'hello' }),
+    }), '/api/question', handler)
+    assert.equal(saved.status, 200)
+    assert.deepEqual(await saved.json(), { ok: true })
+    assert.equal(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions[0].text, 'hello')
+    const blocked = await acceptWeb(new Request('https://10.0.0.8/api/question', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://evil.example',
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: JSON.stringify({ text: 'from another site' }),
+    }), '/api/question', handler)
+    assert.equal(blocked.status, 403)
+    assert.doesNotMatch(fs.readFileSync(dataPath, 'utf8'), /from another site/)
+    for (const name of ['question', 'feature', 'review']) {
+      const route = await import(`./api/${name}.mjs`)
+      assert.equal(typeof route.default, 'function', name)
+      assert.equal(typeof route.POST, 'function', name)
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
