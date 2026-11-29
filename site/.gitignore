@@ -1,11 +1,13 @@
-# The host packs every file that is not gitignored, and it may serve
-# any packed file that is not a server route. These stay out of that pack.
-data/submissions.json
-server.mjs
-server.test.mjs
-store.mjs
-mail.mjs
-migrations
-package.json
-package-lock.json
-facebook.txt
+# A tracked file stays in the host pack. Patterns here only keep a
+# path out when it is not tracked. The running server is server/ and
+# exports route handlers, so those modules stay tracked. These names
+# are the site root only.
+/data/submissions.json
+/server.mjs
+/server.test.mjs
+/store.mjs
+/mail.mjs
+/migrations
+/package.json
+/package-lock.json
+/facebook.txt

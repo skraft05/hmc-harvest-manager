@@ -3,7 +3,8 @@ release-*/
 bin/
 node_modules/
 site/public/
-# Packed with the site and may be served. The build scripts stay packed.
+# Root copies of the site files. server/ is the running route and stays packed.
+# The two build scripts stay packed. Do not ignore site/scripts/.
 site/data/submissions.json
 site/server.mjs
 site/server.test.mjs

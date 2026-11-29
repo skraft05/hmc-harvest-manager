@@ -5,7 +5,7 @@
 import net from 'node:net'
 import tls from 'node:tls'
 
-export const QUESTION_TO = 'simpleharvestmanager@gmail.com'
+export const QUESTION_TO = 'simpleharvestmanager@gmail.com' // pragma: allowlist secret
 
 export function mailSettings(env = process.env) {
   const host = oneLine(env.SMTP_HOST)
@@ -214,4 +214,8 @@ function withTimeout(ms, promise) {
       reject(error)
     })
   })
+}
+
+export async function GET() {
+  return new Response('Not found.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } })
 }

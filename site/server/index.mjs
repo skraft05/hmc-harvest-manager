@@ -1,7 +1,7 @@
 /**
  * Simple Harvest marketing site.
  *
- * From the repo root: node site/server.mjs
+ * From the repo root: node site/server/index.mjs
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * The site does not show questions, feature requests, or reviews.
@@ -33,11 +33,12 @@ import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { Readable, Writable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openStore, savedVisitorTag, NOTE_MAX_AGE_MS } from './store.mjs'
 import { sendQuestionMail } from './mail.mjs'
 
-const ROOT = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp', '.mp4', '.vtt'])
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -95,7 +96,7 @@ const SECURITY = {
   'Cache-Control': 'no-store',
 }
 
-export function createServer(options = {}) {
+function siteContext(options = {}) {
   const root = options.root || ROOT
   const dataPath = options.dataPath || path.join(root, 'data', 'submissions.json')
   const store = options.store || openStore({ storage: options.storage, dataPath })
@@ -120,12 +121,18 @@ export function createServer(options = {}) {
     && !options.visitors
     && !options.mailSends
     && typeof store.withLimits === 'function'
-  const ctx = {
-    root, store, hits, visitors, mail, mailSends,
-    maxHits, windowMs, hitCap, visitorMax, visitorCap,
-    mailMax, mailWindowMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
+  return {
+    ctx: {
+      root, store, hits, visitors, mail, mailSends,
+      maxHits, windowMs, hitCap, visitorMax, visitorCap,
+      mailMax, mailWindowMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
+    },
+    requestTimeoutMs,
   }
+}
 
+export function createServer(options = {}) {
+  const { ctx, requestTimeoutMs } = siteContext(options)
   const server = http.createServer((req, res) => {
     handle(req, res, ctx).catch(() => {
       if (res.headersSent || res.writableEnded) return
@@ -135,6 +142,94 @@ export function createServer(options = {}) {
   server.requestTimeout = requestTimeoutMs
   server.headersTimeout = requestTimeoutMs
   return server
+}
+
+let published
+function publishedContext() {
+  if (!published) published = siteContext({}).ctx
+  return published
+}
+
+export async function GET(request) {
+  return handleWeb(request)
+}
+
+export async function POST(request) {
+  return handleWeb(request)
+}
+
+export async function handleWeb(request, options) {
+  const ctx = options ? siteContext(options).ctx : publishedContext()
+  const body = request.method === 'GET' || request.method === 'HEAD'
+    ? Buffer.alloc(0)
+    : Buffer.from(await request.arrayBuffer())
+  const url = new URL(request.url)
+  const req = new Readable({ read() {} })
+  req.method = request.method
+  req.url = `${url.pathname}${url.search}`
+  req.headers = {}
+  request.headers.forEach((value, key) => {
+    req.headers[key.toLowerCase()] = value
+  })
+  req.socket = { remoteAddress: '127.0.0.1' }
+  const chunks = []
+  let status = 200
+  let headers = {}
+  let settle
+  let settled = false
+  const done = new Promise((resolve) => {
+    settle = resolve
+  })
+  const res = new Writable({
+    write(chunk, _encoding, callback) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      callback()
+    },
+  })
+  res.headersSent = false
+  res.writeHead = (code, hdrs) => {
+    status = code
+    headers = hdrs || {}
+    res.headersSent = true
+    return res
+  }
+  const finish = () => {
+    if (settled) return
+    settled = true
+    const webHeaders = new Headers()
+    for (const [key, value] of Object.entries(headers)) {
+      if (value !== undefined && value !== null) webHeaders.set(key, String(value))
+    }
+    settle(new Response(Buffer.concat(chunks), { status, headers: webHeaders }))
+  }
+  const origEnd = res.end.bind(res)
+  res.end = (payload, encoding, callback) => {
+    let cb = callback
+    let enc = encoding
+    if (typeof payload === 'function') {
+      cb = payload
+      payload = undefined
+      enc = undefined
+    } else if (typeof encoding === 'function') {
+      cb = encoding
+      enc = undefined
+    }
+    const after = () => {
+      if (typeof cb === 'function') cb()
+      finish()
+    }
+    if (payload === undefined) return origEnd(after)
+    if (enc === undefined) return origEnd(payload, after)
+    return origEnd(payload, enc, after)
+  }
+  queueMicrotask(() => {
+    if (body.length) req.push(body)
+    req.push(null)
+  })
+  handle(req, res, ctx).catch(() => {
+    if (!res.headersSent && !res.writableEnded) sendText(res, 500, ERRORS.save)
+  })
+  return done
 }
 
 async function handle(req, res, ctx) {
@@ -547,6 +642,7 @@ function staticPath(root, pathname) {
   const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '')
   if (!rel || rel.endsWith('/')) return null
   if (rel === 'node_modules' || rel.startsWith('node_modules/')) return null
+  if (rel === 'server' || rel.startsWith('server/')) return null
   if (rel === 'scripts' || rel.startsWith('scripts/')) return null
   if (rel === 'migrations' || rel.startsWith('migrations/')) return null
   if (rel === 'server.mjs' || rel === 'server.test.mjs' || rel === 'store.mjs' || rel === 'mail.mjs') return null

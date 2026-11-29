@@ -8,9 +8,9 @@ import net from 'node:net'
 import tls from 'node:tls'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { createServer, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
-import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
+import { createServer, rememberHit, takeVisitorSlot, takeMailSend, handleWeb } from './server/index.mjs'
+import { sendQuestionMail, QUESTION_TO } from './server/mail.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './server/store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -68,10 +68,15 @@ async function stop(ctx) {
 }
 
 function rawStatus(port, urlPath) {
+  return rawGet(port, urlPath).then((result) => result.status)
+}
+
+function rawGet(port, urlPath) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port, path: urlPath, method: 'GET' }, (res) => {
-      res.resume()
-      res.on('end', () => resolve(res.statusCode))
+      const chunks = []
+      res.on('data', (chunk) => chunks.push(chunk))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
     })
     req.on('error', reject)
     req.end()
@@ -316,7 +321,7 @@ test('mail is skipped when the settings are absent and sent when they are presen
     assert.match(transcript, new RegExp(Buffer.from('site@example.com').toString('base64')))
     assert.match(transcript, new RegExp(Buffer.from(pass).toString('base64')))
     assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
-    const source = fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8')
+    const source = fs.readFileSync(path.join(ROOT, 'server', 'mail.mjs'), 'utf8')
     assert.match(source, /env\.SMTP_HOST/)
     assert.match(source, /env\.SMTP_PASS/)
     assert.doesNotMatch(source, new RegExp(pass))
@@ -398,13 +403,27 @@ test('private files and paths outside the site are not served', async () => {
       '/migrations/001_submissions.sql',
       '/scripts/migrate.mjs',
       '/scripts/build-public.mjs',
+      '/server/index.mjs',
+      '/server/store.mjs',
+      '/server/mail.mjs',
       '/node_modules/pg/package.json',
       '/../package.json',
       '/%2e%2e/package.json',
       '/styles.css/../../package.json',
     ]) {
-      assert.equal(await rawStatus(ctx.port, urlPath), 404, urlPath)
+      const result = await rawGet(ctx.port, urlPath)
+      assert.equal(result.status, 404, urlPath)
+      assert.equal(result.body, 'Not found.')
+      assert.doesNotMatch(result.body, /createHmac|CREATE TABLE|simpleharvestmanager|"dependencies"|const LIST_MAX/)
     }
+    const page = await handleWeb(new Request('http://127.0.0.1/server.mjs'), {
+      root: ROOT,
+      storage: 'file',
+      dataPath: ctx.dataPath,
+      mail: async () => ({ sent: false }),
+    })
+    assert.equal(page.status, 404)
+    assert.equal(await page.text(), 'Not found.')
   } finally {
     await stop(ctx)
   }
@@ -544,8 +563,8 @@ test('the json file is the fallback and the database queries stay parameterized'
   assert.doesNotMatch(DELETE_EXPIRED_SQL, /visitor/)
   assert.equal(NOTE_MAX_AGE_MS, 30 * 24 * 60 * 60 * 1000)
   assert.doesNotMatch(LIST_REVIEWS_SQL, /questions|features/)
-  const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
-  const serverSource = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(ROOT, 'server', 'store.mjs'), 'utf8')
+  const serverSource = fs.readFileSync(path.join(ROOT, 'server', 'index.mjs'), 'utf8')
   assert.doesNotMatch(source, /\$\{/)
   assert.doesNotMatch(source, /postgres(ql)?:\/\//i)
   assert.doesNotMatch(serverSource, /createHash|sha256/)
@@ -802,7 +821,7 @@ test('the visitor tag is a keyed hash and not the address', () => {
   assert.notEqual(tag, known)
   assert.equal(visitorTag(address, ''), '')
   assert.equal(visitorTag(address, 'local-visitor-tag'), '')
-  const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(ROOT, 'server', 'store.mjs'), 'utf8')
   assert.match(source, /createHmac/)
   assert.match(source, /VISITOR_TAG_SECRET/)
   assert.doesNotMatch(source, /createHmac\([^)]*local-visitor-tag/)
@@ -894,7 +913,7 @@ test('a limit update writes only that visitor', async () => {
   assert.equal(dropped.filter((query) => query.text === DELETE_STALE_HITS_SQL).length, 1)
   assert.equal(dropped.filter((query) => query.text === DELETE_STALE_QUOTAS_SQL).length, 1)
   assert.equal(JSON.stringify(dropped).includes(other), false)
-  const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(ROOT, 'server', 'store.mjs'), 'utf8')
   assert.doesNotMatch(source, /delete from limit_hits['"`]/)
   assert.doesNotMatch(source, /delete from limit_quotas['"`]/)
   assert.match(source, /delete from limit_hits where tag = \$1/)
@@ -965,7 +984,7 @@ test('old limit rows are removed and a current visitor stays', async () => {
   }
   assert.equal(JSON.stringify(client.queries).includes(stale), false)
   assert.equal(JSON.stringify(client.queries).includes(recentOther), false)
-  const serverSource = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+  const serverSource = fs.readFileSync(path.join(ROOT, 'server', 'index.mjs'), 'utf8')
   assert.match(serverSource, /const LIST_MAX = 500/)
 })
 
@@ -1677,7 +1696,7 @@ test('one address can send only a few posts in ten minutes', async () => {
     })
     assert.equal(extra.status, 429)
     assert.equal((await extra.json()).error, 'Please wait a little while before sending another one.')
-    const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+    const source = fs.readFileSync(path.join(ROOT, 'server', 'index.mjs'), 'utf8')
     assert.match(source, /const DEFAULT_HITS = 5/)
     assert.match(source, /const DEFAULT_WINDOW_MS = 10 \* 60 \* 1000/)
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
@@ -2119,8 +2138,17 @@ function pngSize(bytes) {
 function uploadSkipped(ignoreText, rel) {
   const rules = ignoreText.split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#'))
   return rules.some((rule) => {
-    const pattern = rule.endsWith('/') ? rule.slice(0, -1) : rule
-    return rel === pattern || rel.startsWith(`${pattern}/`)
+    let pattern = rule
+    let anchored = false
+    if (pattern.startsWith('/')) {
+      anchored = true
+      pattern = pattern.slice(1)
+    }
+    if (pattern.endsWith('/')) pattern = pattern.slice(0, -1)
+    if (!pattern) return false
+    if (rel === pattern || rel.startsWith(`${pattern}/`)) return true
+    if (anchored) return false
+    return rel.endsWith(`/${pattern}`) || rel.includes(`/${pattern}/`)
   })
 }
 
@@ -2140,11 +2168,15 @@ test('the build writes a public directory and leaves private files out of it', (
   const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8')
   const rootIgnore = fs.readFileSync(path.join(ROOT, '..', '.gitignore'), 'utf8')
   for (const name of privateNames) {
-    assert.match(ignore, new RegExp(`^${name}$`, 'm'), name)
+    assert.match(ignore, new RegExp(`^/?${name}$`, 'm'), name)
     assert.equal(uploadSkipped(ignore, name), true, name)
     assert.equal(uploadSkipped(gitignore, name), true, `gitignore ${name}`)
     assert.equal(uploadSkipped(rootIgnore, `site/${name}`), true, `site/${name}`)
   }
+  assert.equal(uploadSkipped(gitignore, 'server/index.mjs'), false)
+  assert.equal(uploadSkipped(gitignore, 'server/store.mjs'), false)
+  assert.equal(uploadSkipped(gitignore, 'server/mail.mjs'), false)
+  assert.equal(uploadSkipped(rootIgnore, 'site/server/index.mjs'), false)
   assert.equal(uploadSkipped(ignore, 'migrations/001_submissions.sql'), true)
   assert.equal(uploadSkipped(gitignore, 'migrations/001_submissions.sql'), true)
   assert.equal(uploadSkipped(rootIgnore, 'site/migrations/001_submissions.sql'), true)
@@ -2175,8 +2207,14 @@ test('the build writes a public directory and leaves private files out of it', (
     assert.equal(fs.existsSync(path.join(dest, name)), false, name)
   }
   assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
+  assert.equal(fs.existsSync(path.join(ROOT, 'server.mjs')), false)
+  assert.equal(fs.existsSync(path.join(ROOT, 'store.mjs')), false)
+  assert.equal(fs.existsSync(path.join(ROOT, 'mail.mjs')), false)
   assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
-  assert.match(fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8'), /simpleharvestmanager@gmail\.com/)
+  assert.match(fs.readFileSync(path.join(ROOT, 'server', 'mail.mjs'), 'utf8'), /simpleharvestmanager@gmail\.com/)
+  for (const name of ['server/index.mjs', 'server/store.mjs', 'server/mail.mjs', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'server.test.mjs']) {
+    assert.match(fs.readFileSync(path.join(ROOT, name), 'utf8'), /export async function GET/, name)
+  }
   const served = []
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -2205,19 +2243,34 @@ test('the build writes a public directory and leaves private files out of it', (
   for (const name of ['server.mjs', 'store.mjs', 'mail.mjs', 'server.test.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'data/submissions.json', 'migrations/001_submissions.sql']) {
     assert.equal(packed.includes(name), false, name)
   }
-  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'vercel.json']) {
+  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'server/index.mjs', 'server/store.mjs', 'server/mail.mjs', 'index.html', 'vercel.json']) {
     assert.equal(packed.includes(name), true, name)
   }
   for (const rel of packed) {
+    if (rel === 'server/mail.mjs') continue
     assert.equal(fs.readFileSync(path.join(ROOT, rel)).includes(address), false, rel)
   }
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: ROOT, encoding: 'utf8' })
+  assert.equal(top.status, 0, top.stderr)
+  const topFiles = spawnSync('git', ['ls-files', '--', 'site'], {
+    cwd: top.stdout.trim(),
+    encoding: 'utf8',
+  })
+  assert.equal(topFiles.status, 0, topFiles.stderr)
+  const tracked = topFiles.stdout.split('\n').filter(Boolean)
+  for (const name of ['site/server.mjs', 'site/store.mjs', 'site/mail.mjs', 'site/facebook.txt']) {
+    assert.equal(tracked.includes(name), false, name)
+  }
+  for (const name of ['site/server/index.mjs', 'site/server/store.mjs', 'site/server/mail.mjs', 'site/scripts/migrate.mjs', 'site/scripts/build-public.mjs', 'site/migrations/001_submissions.sql', 'site/package.json', 'site/cursor-app.json', 'site/vercel.json']) {
+    assert.equal(tracked.includes(name), true, name)
+  }
+  assert.equal(gitignore.includes('\nscripts'), false)
+  assert.equal(gitignore.includes('\nscripts/'), false)
   const dataFile = path.join(ROOT, 'data', 'submissions.json')
   if (fs.existsSync(dataFile)) {
     const saved = JSON.parse(fs.readFileSync(dataFile, 'utf8'))
     assert.deepEqual(saved, { questions: [], features: [], reviews: [] })
   }
-  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: ROOT, encoding: 'utf8' })
-  assert.equal(top.status, 0, top.stderr)
   const listed = spawnSync('git', ['ls-files', '--', 'site/data/submissions.json'], {
     cwd: top.stdout.trim(),
     encoding: 'utf8',
@@ -2275,3 +2328,10 @@ test('pages do not invent an email address or phone number', () => {
     }
   }
 })
+
+export async function GET() {
+  return new Response('Not found.', {
+    status: 404,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  })
+}
