@@ -13,6 +13,8 @@
  * The post limit, the per-kind quota, and the question-mail limit are stored too,
  * when the tag can be saved, so a restart does not clear them.
  * A saved update writes that visitor's rows. It does not rewrite every limit row.
+ * A limit row older than thirty days is removed. A quota still inside that
+ * window stays. Removing a limit row does not drop a current note.
  * Never prints the connection string.
  */
 import crypto from 'node:crypto'
@@ -40,6 +42,8 @@ export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where 
 export const COUNT_OWN_SQL = 'select count(*)::int as n from submissions where kind = $1 and visitor = $2'
 export const DELETE_OWN_SQL = 'delete from submissions where id in (select id from submissions where kind = $1 and visitor = $2 order by created_at asc, id asc limit $3)'
 export const DELETE_EXPIRED_SQL = 'delete from submissions where kind = $1 and created_at < $2'
+export const DELETE_STALE_HITS_SQL = 'delete from limit_hits where start_ms < $1'
+export const DELETE_STALE_QUOTAS_SQL = 'delete from limit_quotas where start_ms < $1'
 
 let pool
 let schemaReady
@@ -212,14 +216,14 @@ function createPostgresStore() {
       await ensureSchema(db)
       return refusedQuota(db, tag, kind, visitorMax)
     },
-    async withLimits(fn, tags) {
+    async withLimits(fn, tags, now) {
       const db = getPool()
       await ensureSchema(db)
       const client = await db.connect()
       try {
         await client.query('begin')
         await client.query('select pg_advisory_xact_lock($1)', [LIMIT_LOCK])
-        const result = await applyLimitUpdate(client, tags, fn)
+        const result = await applyLimitUpdate(client, tags, fn, now)
         await client.query('commit')
         return result
       } catch (error) {
@@ -247,11 +251,21 @@ function ensureSchema(db) {
   return schemaReady
 }
 
-export async function applyLimitUpdate(client, tags, fn) {
+export async function applyLimitUpdate(client, tags, fn, now) {
+  const cutoff = limitClock(now) - NOTE_MAX_AGE_MS
+  await client.query(DELETE_STALE_HITS_SQL, [cutoff])
+  await client.query(DELETE_STALE_QUOTAS_SQL, [cutoff])
   const state = await readLimitState(client, tags)
   const result = fn(state)
   await writeLimitState(client, state, tags)
   return result
+}
+
+function limitClock(now) {
+  if (now == null) return Date.now()
+  const value = Number(now)
+  if (!Number.isFinite(value)) return Date.now()
+  return value
 }
 
 async function readLimitState(client, tags) {
