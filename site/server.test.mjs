@@ -14,6 +14,26 @@ import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, 
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
+const TRIAL_DOWNLOADS = [
+  {
+    label: 'Mac download',
+    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.74/HMC-Harvest-Manager-1.20.74-mac.zip',
+  },
+]
+
+function assertTrialDownloads(html) {
+  assert.match(html, /A 30-day demo comes first/)
+  assert.match(html, /Unzip and open the app, and the 30-day demo starts\./)
+  for (const asset of TRIAL_DOWNLOADS) {
+    const href = asset.href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    assert.match(html, new RegExp(`<a class="ask" href="${href}">${asset.label}</a>`))
+  }
+  if (!TRIAL_DOWNLOADS.some((asset) => asset.href.endsWith('-windows.zip'))) {
+    assert.doesNotMatch(html, /HMC-Harvest-Manager-[^"']+-windows\.zip/)
+    assert.doesNotMatch(html, /Windows download/)
+  }
+}
+
 function start(options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-site-'))
   const dataPath = path.join(dir, 'submissions.json')
@@ -63,6 +83,7 @@ test('home page states the product, seller, prices, and demo', async () => {
     assert.match(html, /\$4,000 once, or \$500 a month for 12 months/)
     assert.match(html, /\$1,000 a year/)
     assert.match(html, /30-day demo/)
+    assertTrialDownloads(html)
     assert.match(html, /Simple Harvest, Fort Morgan, Colorado/)
     assert.doesNotMatch(html, /Stratton/)
     assert.match(html, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/)
@@ -100,6 +121,7 @@ test('the demo page plays a narrated walkthrough instead of a typed request', as
     assert.match(html, /\$4,000 once, or \$500 a month for 12 months/)
     assert.match(html, /\$1,000 a year/)
     assert.match(html, /30-day demo/)
+    assertTrialDownloads(html)
     assert.match(html, /Simple Harvest, Fort Morgan, Colorado/)
     assert.match(html, /Ask us a question/)
     assert.doesNotMatch(html, /Stratton/)
