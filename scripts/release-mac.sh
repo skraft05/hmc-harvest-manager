@@ -28,9 +28,10 @@ REPO_SLUG="skraft05/hmc-harvest-manager"
 REPO_URL="https://github.com/${REPO_SLUG}.git"
 TOKEN_FILE="$HOME/Library/Application Support/hmc-harvest-manager/github-token.txt"
 INSTALLED_APP="/Applications/HMC Harvest Manager.app"
-# APP_NAME is what electron-packager builds, and it fixes the .app and folder names that already
-# installed copies look for in the update zip and the bundle id (com.electron.hmc-harvest-manager).
-# It is not the name people see: DISPLAY_NAME is set inside the app bundle after the build.
+# APP_NAME is what electron-packager builds. It fixes the .app file name, the executable
+# name, CFBundleName, and the bundle id (com.electron.hmc-harvest-manager). Installed
+# copies look for that .app name in the update zip. It is not the name in the Dock.
+# DISPLAY_NAME is written into InfoPlist.strings after the build. See the build step.
 APP_NAME="HMC Harvest Manager"
 DISPLAY_NAME="Simple Harvest"
 PY_TAG="20261013"
@@ -422,6 +423,7 @@ APP_BUNDLE="${APP_NAME} (Apple Silicon).app"
 if [ "$DRY" = 1 ]; then
   plan "cd $REPO_DIR/app-work && node_modules/.bin/electron-packager . \"$APP_NAME\" --platform=darwin --arch=arm64 --icon=build/icon.icns --out=$PACK_DIR --overwrite [--extra-resource=hmc-python]"
   plan "arrange $DESK_DIR/$APP_BUNDLE + READ ME + Start command"
+  plan "Dock and app menu: InfoPlist.strings CFBundleDisplayName/CFBundleName = $DISPLAY_NAME; Info.plist CFBundleDisplayName stays the .app file name; CFBundleName and the executable stay $APP_NAME"
   plan "ditto -c -k --keepParent $DESK_DIR $ZIP"
 else
   PACK_ARGS=(. "$APP_NAME" --platform=darwin --arch=arm64 "--icon=$REPO_DIR/app-work/build/icon.icns" "--out=$PACK_DIR" --overwrite
@@ -435,18 +437,53 @@ else
   mkdir -p "$DESK_DIR"
   mv "$BUILT_APP" "$DESK_DIR/$APP_BUNDLE"
   PLIST_BUDDY=/usr/libexec/PlistBuddy
+  PLIST="$DESK_DIR/$APP_BUNDLE/Contents/Info.plist"
+  # The Dock name is the localized CFBundleDisplayName in
+  # Contents/Resources/<lang>.lproj/InfoPlist.strings. The app menu uses the
+  # localized CFBundleName in that same file. Finder uses those strings only
+  # when Info.plist CFBundleDisplayName equals the .app file name. 1.20.75 set
+  # Info.plist CFBundleDisplayName to "Simple Harvest", which does not match
+  # "HMC Harvest Manager (Apple Silicon).app", so Finder showed the file name
+  # in the Dock and the menu.
+  #
+  # Do not change Info.plist CFBundleName. Electron 37 reads it from the
+  # unlocalized infoDictionary (not InfoPlist.strings) and looks for
+  # Contents/Frameworks/<that name> Helper.app. The packager names that helper
+  # "HMC Harvest Manager Helper". Changing CFBundleName makes ElectronMain
+  # LOG(FATAL) ("Unable to find helper app") and the process dies (brk 0)
+  # before any window. Do not rename the executable, codesign, or strip.
+  # The linker ad-hoc signature on the main executable (flags 0x20002) stays.
   if [ -x "$PLIST_BUDDY" ]; then
-    # Dock / Finder name only. Do not set CFBundleName.
-    # Electron 37 reads CFBundleName at startup and looks for
-    # Contents/Frameworks/<that name> Helper.app. The packager names that
-    # helper "HMC Harvest Manager Helper". Setting CFBundleName to Simple
-    # Harvest makes ElectronMain LOG(FATAL) ("Unable to find helper app"),
-    # which is brk 0 about a millisecond after launch, before any window.
-    # That is what those two releases did. The linker ad-hoc signature on
-    # the main executable is normal for this packager and is not the trap.
-    "$PLIST_BUDDY" -c "Set :CFBundleDisplayName $DISPLAY_NAME" "$DESK_DIR/$APP_BUNDLE/Contents/Info.plist" || fail "Could not set the Dock name to $DISPLAY_NAME."
+    BUNDLE_FILE_NAME="${APP_BUNDLE%.app}"
+    "$PLIST_BUDDY" -c "Set :CFBundleDisplayName $BUNDLE_FILE_NAME" "$PLIST" || fail "Could not keep CFBundleDisplayName equal to the .app file name."
+    if "$PLIST_BUDDY" -c "Print :LSHasLocalizedDisplayName" "$PLIST" >/dev/null 2>&1; then
+      "$PLIST_BUDDY" -c "Set :LSHasLocalizedDisplayName true" "$PLIST" || fail "Could not mark the display name as localized."
+    else
+      "$PLIST_BUDDY" -c "Add :LSHasLocalizedDisplayName bool true" "$PLIST" || fail "Could not mark the display name as localized."
+    fi
+    GOT_NAME="$("$PLIST_BUDDY" -c "Print :CFBundleName" "$PLIST" 2>/dev/null || true)"
+    GOT_EXEC="$("$PLIST_BUDDY" -c "Print :CFBundleExecutable" "$PLIST" 2>/dev/null || true)"
+    [ "$GOT_NAME" = "$APP_NAME" ] || fail "CFBundleName must stay '$APP_NAME' so Electron can find its Helper apps (it is '$GOT_NAME')."
+    [ "$GOT_EXEC" = "$APP_NAME" ] || fail "CFBundleExecutable must stay '$APP_NAME' (it is '$GOT_EXEC')."
+    [ -x "$DESK_DIR/$APP_BUNDLE/Contents/MacOS/$APP_NAME" ] || fail "The Mac executable must stay named '$APP_NAME'."
+    RES_DIR="$DESK_DIR/$APP_BUNDLE/Contents/Resources"
+    mkdir -p "$RES_DIR/en.lproj" "$RES_DIR/Base.lproj"
+    # Replace every localization. Electron ships en.lproj/InfoPlist.strings
+    # with CFBundleName "Electron". Once the file name matches, Finder would
+    # show that unless we overwrite it.
+    STRINGS_TEXT=$(printf '%s\n' \
+      "CFBundleDisplayName = \"${DISPLAY_NAME}\";" \
+      "CFBundleName = \"${DISPLAY_NAME}\";")
+    STRINGS_WRITTEN=0
+    for lproj in "$RES_DIR"/*.lproj; do
+      [ -d "$lproj" ] || continue
+      printf '%s\n' "$STRINGS_TEXT" | iconv -f UTF-8 -t UTF-16 >"$lproj/InfoPlist.strings" \
+        || fail "Could not write the Dock name into $lproj/InfoPlist.strings"
+      STRINGS_WRITTEN=1
+    done
+    [ "$STRINGS_WRITTEN" = 1 ] || fail "No localization folder for the Dock name."
   else
-    warn "PlistBuddy not found; the app keeps its old display name."
+    fail "PlistBuddy is missing, so the Dock name cannot be set."
   fi
   # Leave the bundle unsigned. electron-packager does not sign it.
   # Quarantine is stripped when the app is installed.
@@ -474,6 +511,7 @@ step "Checking the zip and the version inside the built app"
 if [ "$DRY" = 1 ]; then
   plan "unzip the zip to a temp folder and read CFBundleShortVersionString, Resources/app/package.json and the sidebar version; all must equal $VERSION"
   plan "check the zip has HMC_Harvest_Manager_Desktop/$APP_BUNDLE and the bundled Python"
+  plan "check CFBundleName and CFBundleExecutable and Contents/MacOS stay $APP_NAME, Info.plist CFBundleDisplayName equals the .app file name, and en.lproj/InfoPlist.strings names the Dock and menu $DISPLAY_NAME"
 else
   VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hmc-verify.XXXXXX")"
   remove_verify_dir() { [ -n "${VERIFY_DIR:-}" ] && rm -rf "$VERIFY_DIR"; return 0; }
@@ -494,6 +532,28 @@ else
   fi
   [ "$PLIST_VERSION" = "$VERSION" ] || fail "The built app says it is version '$PLIST_VERSION', not $VERSION. Not publishing."
   ok "the app's own version is $PLIST_VERSION"
+
+  if [ -x /usr/libexec/PlistBuddy ]; then
+    V_DISPLAY="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$PLIST" 2>/dev/null)"
+    V_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$PLIST" 2>/dev/null)"
+    V_EXEC="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST" 2>/dev/null)"
+  else
+    V_DISPLAY="$(grep -A1 '<key>CFBundleDisplayName</key>' "$PLIST" | tail -1 | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p')"
+    V_NAME="$(grep -A1 '<key>CFBundleName</key>' "$PLIST" | tail -1 | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p')"
+    V_EXEC="$(grep -A1 '<key>CFBundleExecutable</key>' "$PLIST" | tail -1 | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p')"
+  fi
+  [ "$V_NAME" = "$APP_NAME" ] || fail "CFBundleName is '$V_NAME', not '$APP_NAME'. Not publishing."
+  [ "$V_EXEC" = "$APP_NAME" ] || fail "CFBundleExecutable is '$V_EXEC', not '$APP_NAME'. Not publishing."
+  [ "$V_DISPLAY" = "${APP_BUNDLE%.app}" ] || fail "CFBundleDisplayName is '$V_DISPLAY', not the .app file name, so the Dock would show the file name. Not publishing."
+  [ -x "$V_APP/Contents/MacOS/$APP_NAME" ] || fail "The Mac executable is not named '$APP_NAME'. Not publishing."
+  V_STRINGS="$V_APP/Contents/Resources/en.lproj/InfoPlist.strings"
+  [ -f "$V_STRINGS" ] || fail "Missing en.lproj/InfoPlist.strings, so the Dock would show the file name. Not publishing."
+  V_STRINGS_TEXT="$(iconv -f UTF-16 -t UTF-8 "$V_STRINGS" 2>/dev/null || iconv -f UTF-16LE -t UTF-8 "$V_STRINGS")"
+  printf '%s\n' "$V_STRINGS_TEXT" | grep -q "CFBundleDisplayName = \"${DISPLAY_NAME}\";" \
+    || fail "The localized Dock name is not ${DISPLAY_NAME}. Not publishing."
+  printf '%s\n' "$V_STRINGS_TEXT" | grep -q "CFBundleName = \"${DISPLAY_NAME}\";" \
+    || fail "The localized menu name is not ${DISPLAY_NAME}. Not publishing."
+  ok "Dock and app menu name is ${DISPLAY_NAME}; the .app file and executable stay ${APP_NAME}"
 
   PKG_VERSION="$(node -p 'require(process.argv[1] + "/Contents/Resources/app/package.json").version' "$V_APP" 2>/dev/null)"
   [ "$PKG_VERSION" = "$VERSION" ] || fail "The package.json inside the built app says '$PKG_VERSION', not $VERSION. Not publishing."
