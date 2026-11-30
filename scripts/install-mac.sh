@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_DST="/Applications/HMC Harvest Manager.app"
+APP_DST="/Applications/Simple Harvest.app"
 FEED_FILE="$HOME/Library/Application Support/hmc-harvest-manager/update-feed-url.txt"
 FEED_URL="https://api.github.com/repos/skraft05/hmc-harvest-manager/releases"
 
@@ -18,7 +18,7 @@ trap cleanup EXIT
 
 echo "Installing from: $ZIP"
 ditto -x -k "$ZIP" "$TMP"
-APP_SRC="$(find "$TMP" -maxdepth 3 -name 'HMC Harvest Manager*.app' -type d | head -1 || true)"
+APP_SRC="$(find "$TMP" -maxdepth 3 -name 'Simple Harvest*.app' -type d | head -1 || true)"
 if [ -z "${APP_SRC}" ] || [ ! -d "$APP_SRC" ]; then
   echo "Zip did not contain an .app"
   exit 1
@@ -31,7 +31,7 @@ mkdir -p "$(dirname "$FEED_FILE")"
 printf '%s\n' "$FEED_URL" > "$FEED_FILE"
 
 "$ROOT/scripts/mark-keep.sh" "$APP_DST" || true
-osascript -e 'tell application "Finder" to set label index of (POSIX file "/Applications/HMC Harvest Manager.app" as alias) to 6' >/dev/null 2>&1 || true
+osascript -e 'tell application "Finder" to set label index of (POSIX file "/Applications/Simple Harvest.app" as alias) to 6' >/dev/null 2>&1 || true
 
 echo "Installed → $APP_DST (Finder green label)"
 echo "If Help → Updates shows HTTP 404, run: $ROOT/scripts/set-github-token.sh"

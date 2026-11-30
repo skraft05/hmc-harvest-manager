@@ -76,7 +76,7 @@ test('copyright notice sits under the version and in Help', () => {
 
 test('Mac update zip layout still matches what installed copies look for', () => {
   const main = read('electron', 'main.cjs')
-  assert.match(main, /'HMC_Harvest_Manager_Desktop',\s+`HMC Harvest Manager \(\$\{archLabel\}\)\.app`/)
+  assert.match(main, /'HMC_Harvest_Manager_Desktop',\s+'Simple Harvest\.app'/)
 })
 
 test('RFV pricing tab titles carry no workbook cell references', () => {

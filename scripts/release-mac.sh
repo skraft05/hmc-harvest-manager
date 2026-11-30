@@ -22,17 +22,21 @@
 #
 # Nothing here prints or changes the saved GitHub token, or touches your HMC data.
 # The zip layout matches what Help -> Updates installs:
-#   HMC_Harvest_Manager_Desktop/HMC Harvest Manager (Apple Silicon).app
+#   HMC_Harvest_Manager_Desktop/Simple Harvest.app
 
 REPO_SLUG="skraft05/hmc-harvest-manager"
 REPO_URL="https://github.com/${REPO_SLUG}.git"
 TOKEN_FILE="$HOME/Library/Application Support/hmc-harvest-manager/github-token.txt"
-INSTALLED_APP="/Applications/HMC Harvest Manager.app"
-# APP_NAME is what electron-packager builds. It fixes the .app file name, the executable
-# name, CFBundleName, and the bundle id (com.electron.hmc-harvest-manager). Installed
-# copies look for that .app name in the update zip. It is not the name in the Dock.
+INSTALLED_APP="/Applications/Simple Harvest.app"
+# An older copy may still be installed under the previous file name. The Python
+# step can reuse that copy. This script does not rename it.
+PREVIOUS_APP="/Applications/HMC Harvest Manager.app"
+# APP_NAME is what electron-packager builds. It is the .app file name, the
+# executable name, CFBundleName, and the Helper app name. Those four stay the
+# same string so Electron can find "Simple Harvest Helper". The bundle id is
+# passed separately and stays com.electron.hmc-harvest-manager.
 # DISPLAY_NAME is written into InfoPlist.strings after the build. See the build step.
-APP_NAME="HMC Harvest Manager"
+APP_NAME="Simple Harvest"
 DISPLAY_NAME="Simple Harvest"
 PY_TAG="20261013"
 PY_VERSION="3.12.15"
@@ -383,12 +387,15 @@ EXTRAS_DIR="$OUT_DIR/extras"
 PY_STAGE="$EXTRAS_DIR/hmc-python"
 HAVE_PY=0
 if [ "$DRY" = 1 ]; then
-  plan "reuse $INSTALLED_APP/Contents/Resources/hmc-python if it is there (same Python as the last release)"
+  plan "reuse $INSTALLED_APP/Contents/Resources/hmc-python if it is there (or $PREVIOUS_APP, same Python as the last release)"
   plan "otherwise download $PY_ASSET and add pyserial"
 else
   rm -rf "$OUT_DIR"
   mkdir -p "$EXTRAS_DIR"
   SRC_PY="$INSTALLED_APP/Contents/Resources/hmc-python"
+  if [ ! -x "$SRC_PY/bin/python3" ]; then
+    SRC_PY="$PREVIOUS_APP/Contents/Resources/hmc-python"
+  fi
   if [ -x "$SRC_PY/bin/python3" ] && file "$SRC_PY/bin/python3.12" 2>/dev/null | grep -q arm64; then
     cp -R "$SRC_PY" "$PY_STAGE" && HAVE_PY=1
     [ "$HAVE_PY" = 1 ] && ok "copied the Python from the app you have installed"
@@ -419,14 +426,14 @@ fi
 step "Building the Apple Silicon app and the zip (takes a few minutes)"
 PACK_DIR="$OUT_DIR/pack"
 DESK_DIR="$OUT_DIR/HMC_Harvest_Manager_Desktop"
-APP_BUNDLE="${APP_NAME} (Apple Silicon).app"
+APP_BUNDLE="${APP_NAME}.app"
 if [ "$DRY" = 1 ]; then
-  plan "cd $REPO_DIR/app-work && node_modules/.bin/electron-packager . \"$APP_NAME\" --platform=darwin --arch=arm64 --icon=build/icon.icns --out=$PACK_DIR --overwrite [--extra-resource=hmc-python]"
+  plan "cd $REPO_DIR/app-work && node_modules/.bin/electron-packager . \"$APP_NAME\" --platform=darwin --arch=arm64 --app-bundle-id=com.electron.hmc-harvest-manager --icon=build/icon.icns --out=$PACK_DIR --overwrite [--extra-resource=hmc-python]"
   plan "arrange $DESK_DIR/$APP_BUNDLE + READ ME + Start command"
   plan "Dock and app menu: InfoPlist.strings CFBundleDisplayName/CFBundleName = $DISPLAY_NAME; Info.plist CFBundleDisplayName stays the .app file name; CFBundleName and the executable stay $APP_NAME"
   plan "ditto -c -k --keepParent $DESK_DIR $ZIP"
 else
-  PACK_ARGS=(. "$APP_NAME" --platform=darwin --arch=arm64 "--icon=$REPO_DIR/app-work/build/icon.icns" "--out=$PACK_DIR" --overwrite
+  PACK_ARGS=(. "$APP_NAME" --platform=darwin --arch=arm64 "--app-bundle-id=com.electron.hmc-harvest-manager" "--icon=$REPO_DIR/app-work/build/icon.icns" "--out=$PACK_DIR" --overwrite
     "--ignore=^/vendor($|/)" "--ignore=^/release")
   [ "$HAVE_PY" = 1 ] && PACK_ARGS+=("--extra-resource=$PY_STAGE")
   (cd "$REPO_DIR/app-work" && "$PACKAGER" "${PACK_ARGS[@]}" </dev/null) || fail "The app build failed. Scroll up for the red error. Check the internet connection (it downloads Electron) and try again."
@@ -441,18 +448,17 @@ else
   # The Dock name is the localized CFBundleDisplayName in
   # Contents/Resources/<lang>.lproj/InfoPlist.strings. The app menu uses the
   # localized CFBundleName in that same file. Finder uses those strings only
-  # when Info.plist CFBundleDisplayName equals the .app file name. 1.20.75 set
-  # Info.plist CFBundleDisplayName to "Simple Harvest", which does not match
-  # "HMC Harvest Manager (Apple Silicon).app", so Finder showed the file name
-  # in the Dock and the menu.
+  # when Info.plist CFBundleDisplayName equals the .app file name. The file
+  # is Simple Harvest.app, so that plist name is Simple Harvest too.
   #
-  # Do not change Info.plist CFBundleName. Electron 37 reads it from the
-  # unlocalized infoDictionary (not InfoPlist.strings) and looks for
-  # Contents/Frameworks/<that name> Helper.app. The packager names that helper
-  # "HMC Harvest Manager Helper". Changing CFBundleName makes ElectronMain
-  # LOG(FATAL) ("Unable to find helper app") and the process dies (brk 0)
-  # before any window. Do not rename the executable, codesign, or strip.
-  # The linker ad-hoc signature on the main executable (flags 0x20002) stays.
+  # Do not change Info.plist CFBundleName or CFBundleExecutable. Electron 37
+  # reads CFBundleName from the unlocalized infoDictionary (not
+  # InfoPlist.strings) and looks for Contents/Frameworks/<that name> Helper.app.
+  # The packager names that helper from APP_NAME ("Simple Harvest Helper").
+  # Setting CFBundleName to a different string makes ElectronMain LOG(FATAL)
+  # ("Unable to find helper app") and the process dies (brk 0) before any
+  # window. Do not codesign, strip, or change the linker flags. The linker
+  # ad-hoc signature on the main executable (flags 0x20002) stays.
   if [ -x "$PLIST_BUDDY" ]; then
     BUNDLE_FILE_NAME="${APP_BUNDLE%.app}"
     "$PLIST_BUDDY" -c "Set :CFBundleDisplayName $BUNDLE_FILE_NAME" "$PLIST" || fail "Could not keep CFBundleDisplayName equal to the .app file name."
@@ -463,8 +469,10 @@ else
     fi
     GOT_NAME="$("$PLIST_BUDDY" -c "Print :CFBundleName" "$PLIST" 2>/dev/null || true)"
     GOT_EXEC="$("$PLIST_BUDDY" -c "Print :CFBundleExecutable" "$PLIST" 2>/dev/null || true)"
+    GOT_ID="$("$PLIST_BUDDY" -c "Print :CFBundleIdentifier" "$PLIST" 2>/dev/null || true)"
     [ "$GOT_NAME" = "$APP_NAME" ] || fail "CFBundleName must stay '$APP_NAME' so Electron can find its Helper apps (it is '$GOT_NAME')."
     [ "$GOT_EXEC" = "$APP_NAME" ] || fail "CFBundleExecutable must stay '$APP_NAME' (it is '$GOT_EXEC')."
+    [ "$GOT_ID" = "com.electron.hmc-harvest-manager" ] || fail "The bundle id must stay com.electron.hmc-harvest-manager (it is '$GOT_ID')."
     [ -x "$DESK_DIR/$APP_BUNDLE/Contents/MacOS/$APP_NAME" ] || fail "The Mac executable must stay named '$APP_NAME'."
     RES_DIR="$DESK_DIR/$APP_BUNDLE/Contents/Resources"
     mkdir -p "$RES_DIR/en.lproj" "$RES_DIR/Base.lproj"
@@ -488,11 +496,11 @@ else
   # Leave the bundle unsigned. electron-packager does not sign it.
   # Quarantine is stripped when the app is installed.
   printf '%s %s (Apple Silicon desktop).\n' "$DISPLAY_NAME" "$VERSION" >"$DESK_DIR/READ ME — Desktop App.txt"
-  cat >"$DESK_DIR/Start Simple Harvest.command" <<'EOF'
+  cat >"$DESK_DIR/Start Simple Harvest.command" <<EOF
 #!/bin/bash
 set -u
-HERE="$(cd "$(dirname "$0")" && pwd)"
-open "$HERE/HMC Harvest Manager (Apple Silicon).app"
+HERE="\$(cd "\$(dirname "\$0")" && pwd)"
+open "\$HERE/${APP_BUNDLE}"
 EOF
   chmod +x "$DESK_DIR/Start Simple Harvest.command"
 
@@ -542,8 +550,14 @@ else
     V_NAME="$(grep -A1 '<key>CFBundleName</key>' "$PLIST" | tail -1 | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p')"
     V_EXEC="$(grep -A1 '<key>CFBundleExecutable</key>' "$PLIST" | tail -1 | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p')"
   fi
+  if [ -x /usr/libexec/PlistBuddy ]; then
+    V_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST" 2>/dev/null)"
+  else
+    V_ID="$(grep -A1 '<key>CFBundleIdentifier</key>' "$PLIST" | tail -1 | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p')"
+  fi
   [ "$V_NAME" = "$APP_NAME" ] || fail "CFBundleName is '$V_NAME', not '$APP_NAME'. Not publishing."
   [ "$V_EXEC" = "$APP_NAME" ] || fail "CFBundleExecutable is '$V_EXEC', not '$APP_NAME'. Not publishing."
+  [ "$V_ID" = "com.electron.hmc-harvest-manager" ] || fail "The bundle id is '$V_ID', not com.electron.hmc-harvest-manager. Not publishing."
   [ "$V_DISPLAY" = "${APP_BUNDLE%.app}" ] || fail "CFBundleDisplayName is '$V_DISPLAY', not the .app file name, so the Dock would show the file name. Not publishing."
   [ -x "$V_APP/Contents/MacOS/$APP_NAME" ] || fail "The Mac executable is not named '$APP_NAME'. Not publishing."
   V_STRINGS="$V_APP/Contents/Resources/en.lproj/InfoPlist.strings"

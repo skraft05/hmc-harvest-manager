@@ -29,8 +29,8 @@ Prices live in `app-work/electron/demoLicense.cjs`. `PURCHASE_PRICE_USD` is the 
 
 Send either zip. Both start the same 30-day demo and take the same kind of purchase code.
 
-- Mac: send the zip from the Mac build, `HMC-Harvest-Manager-<version>-mac.zip`. They unzip it and open the app. Do not codesign that build.
-- Windows: from `app-work`, run `npm run desktop:pack`. Send `release-windows/HMC-Harvest-Manager-<version>-windows.zip`. They unzip it and open `HMC Harvest Manager.exe`.
+- Mac: send the zip from the Mac build, `HMC-Harvest-Manager-<version>-mac.zip`. They unzip it and open `Simple Harvest.app`. Do not codesign that build.
+- Windows: from `app-work`, run `npm run desktop:pack`. Send `release-windows/HMC-Harvest-Manager-<version>-windows.zip`. They unzip it and open `HMC Harvest Manager.exe`. That file name stays, so an already-installed Windows copy can still find the update. The window title is Simple Harvest.
 
 `<version>` is the version already in `app-work/package.json`.
 

@@ -6,7 +6,7 @@
 # Downloads / Desktop copies stay untagged → safe to trash.
 set -euo pipefail
 
-DEST="${1:-/Applications/HMC Harvest Manager.app}"
+DEST="${1:-/Applications/Simple Harvest.app}"
 
 if [ ! -e "$DEST" ]; then
   echo "App not found: $DEST"
@@ -26,7 +26,7 @@ tell application "Finder"
     set label index of f to 6 -- Green
   end try
   try
-    set comment of f to "KEEP — current HMC Harvest Manager (open this one only)"
+    set comment of f to "KEEP — current Simple Harvest (open this one only)"
   end try
 end tell
 EOF
@@ -70,7 +70,7 @@ else
   echo "Finder tagging failed from this environment."
   echo "Do this once in Finder (takes 5 seconds):"
   echo "  1. Open Applications"
-  echo "  2. Select “HMC Harvest Manager”"
+  echo "  2. Select “Simple Harvest”"
   echo "  3. Right-click → Tags → add “Keep” (pick green)"
   echo "  4. File → Get Info → add comment: KEEP — current app"
   exit 1
@@ -78,5 +78,5 @@ fi
 
 echo ""
 echo "How to clean up later:"
-echo "  • KEEP = Applications → HMC Harvest Manager (green / Keep tag)"
+echo "  • KEEP = Applications → Simple Harvest (green / Keep tag)"
 echo "  • TRASH = any other HMC zip/app without that tag (Desktop/Downloads)"

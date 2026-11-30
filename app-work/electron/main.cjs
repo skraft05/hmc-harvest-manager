@@ -812,13 +812,13 @@ async function applyDesktopUpdate(url, feedData) {
     // Prefer in-place install on macOS packaged app
     if (process.platform === 'darwin' && app.isPackaged) {
       await extractZip(zipPath, tmpRoot)
-      const archLabel =
-        process.arch === 'arm64' ? 'Apple Silicon' : 'Intel'
-      // The zip layout is what already-installed copies look for; keep these names.
+      // The zip folder stays HMC_Harvest_Manager_Desktop. The app file is
+      // Simple Harvest.app. Older copies look for the previous file name
+      // first, then any .app, so they can still install this one.
       const preferred = path.join(
         tmpRoot,
         'HMC_Harvest_Manager_Desktop',
-        `HMC Harvest Manager (${archLabel}).app`,
+        'Simple Harvest.app',
       )
       let newApp = preferred
       if (!fs.existsSync(newApp)) {
