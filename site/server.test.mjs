@@ -7,7 +7,7 @@ import http from 'node:http'
 import net from 'node:net'
 import tls from 'node:tls'
 import crypto from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer, createHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
@@ -3002,10 +3002,66 @@ function pngSize(bytes) {
 
 function uploadSkipped(ignoreText, rel) {
   const rules = ignoreText.split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#'))
+  const parts = rel.split('/')
   return rules.some((rule) => {
-    const pattern = rule.endsWith('/') ? rule.slice(0, -1) : rule
-    return rel === pattern || rel.startsWith(`${pattern}/`)
+    const dirOnly = rule.endsWith('/')
+    const pattern = (dirOnly ? rule.slice(0, -1) : rule).replace(/^\//, '')
+    const glob = new RegExp(`^${pattern.split('*').map((piece) => piece.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`)
+    if (pattern.includes('/')) {
+      return parts.some((_, i) => glob.test(parts.slice(0, i + 1).join('/')) && (!dirOnly || i < parts.length - 1))
+    }
+    return parts.some((part, i) => glob.test(part) && (!dirOnly || i < parts.length - 1))
   })
+}
+
+const UPLOAD_KEPT = [
+  '.vercelignore',
+  'api/feature.mjs',
+  'api/question.mjs',
+  'api/review.mjs',
+  'cursor-app.json',
+  'feature.html',
+  'index.html',
+  'mail.mjs',
+  'media/demo-poster.jpg',
+  'media/simple-harvest-demo.mp4',
+  'media/simple-harvest-demo.vtt',
+  'migrations/001_submissions.sql',
+  'migrations/002_visitor.sql',
+  'migrations/003_limits.sql',
+  'package-lock.json',
+  'package.json',
+  'question.html',
+  'review.html',
+  'scripts/build-public.mjs',
+  'scripts/migrate.mjs',
+  'server.mjs',
+  'shots/alfalfa-cuttings.png',
+  'shots/harvest-ticket.png',
+  'shots/payout-calendar.png',
+  'shots/rfv-and-board.png',
+  'shots/season-board.png',
+  'shots/shrink-and-cost.png',
+  'simple-harvest-icon.jpg',
+  'site.js',
+  'store.mjs',
+  'styles.css',
+  'vercel.json',
+]
+
+function uploadedFiles() {
+  const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
+  const out = []
+  const walk = (dir, relBase) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name
+      if (uploadSkipped(ignore, entry.isDirectory() ? `${rel}/x` : rel)) continue
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), rel)
+      else out.push(rel)
+    }
+  }
+  walk(ROOT, '')
+  return out.sort()
 }
 
 test('the build writes a public directory and leaves private files out of it', () => {
@@ -3018,7 +3074,6 @@ test('the build writes a public directory and leaves private files out of it', (
   const gitignore = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8')
   const rootIgnore = fs.readFileSync(path.join(ROOT, '..', '.gitignore'), 'utf8')
   for (const name of privateNames) {
-    assert.match(ignore, new RegExp(`^${name}$`, 'm'), name)
     assert.equal(uploadSkipped(ignore, name), true, name)
     assert.equal(uploadSkipped(gitignore, name), true, `gitignore ${name}`)
     assert.equal(uploadSkipped(rootIgnore, `site/${name}`), true, `site/${name}`)
@@ -3106,6 +3161,84 @@ test('the build writes a public directory and leaves private files out of it', (
   assert.equal(listed.status, 0, listed.stderr)
   assert.equal(listed.stdout.trim(), '')
   fs.rmSync(dest, { recursive: true, force: true })
+})
+
+test('the upload keeps only what the host builds and runs, and the site starts from that set', async () => {
+  assert.deepEqual(uploadedFiles(), UPLOAD_KEPT)
+  const ignore = fs.readFileSync(path.join(ROOT, '.vercelignore'), 'utf8')
+  for (const name of ['data/submissions.json', 'data/submissions.json.123.tmp', 'server.test.mjs', 'facebook.txt', 'simple-harvest-demo-script.txt', 'node_modules/pg/package.json', 'public/index.html', '.env', '.env.local', 'debug.log', 'index.html.bak', 'store.mjs~', 'media/.DS_Store']) {
+    assert.equal(uploadSkipped(ignore, name), true, name)
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-upload-'))
+  const env = { PATH: process.env.PATH, HOST: '127.0.0.1' }
+  let child
+  try {
+    for (const rel of uploadedFiles()) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true })
+      fs.copyFileSync(path.join(ROOT, rel), path.join(dir, rel))
+    }
+    fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'), 'dir')
+    for (const script of ['scripts/migrate.mjs', 'scripts/build-public.mjs']) {
+      const built = spawnSync(process.execPath, [script], { cwd: dir, env, encoding: 'utf8' })
+      assert.equal(built.status, 0, `${script} ${built.stderr}`)
+    }
+    for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
+      assert.equal(fs.existsSync(path.join(dir, 'public', name)), true, name)
+    }
+
+    const routed = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      const results = []
+      for (const kind of ['question', 'feature', 'review']) {
+        const { POST } = await import('./api/' + kind + '.mjs')
+        const res = await POST(new Request('https://10.0.0.8/api/' + kind, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', 'x-vercel-forwarded-for': '203.0.113.77' },
+          body: JSON.stringify({ text: 'from the packed copy' }),
+        }))
+        results.push(res.status)
+      }
+      console.log(JSON.stringify(results))
+    `], { cwd: dir, env, encoding: 'utf8' })
+    assert.equal(routed.status, 0, routed.stderr)
+    assert.deepEqual(JSON.parse(routed.stdout.trim().split('\n').pop()), [200, 200, 200])
+
+    const port = await new Promise((resolve) => {
+      const probe = net.createServer().listen(0, '127.0.0.1', () => {
+        const { port: free } = probe.address()
+        probe.close(() => resolve(free))
+      })
+    })
+    child = spawn(process.execPath, ['server.mjs'], { cwd: dir, env: { ...env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] })
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('server did not start')), 10000)
+      child.stdout.on('data', (chunk) => {
+        if (String(chunk).includes('listening')) {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      child.on('exit', (code) => reject(new Error(`server exited ${code}`)))
+    })
+    const base = `http://127.0.0.1:${port}`
+    for (const page of ['/', '/question.html', '/feature.html', '/review.html', '/styles.css', '/site.js', '/simple-harvest-icon.jpg', '/shots/season-board.png', '/media/simple-harvest-demo.vtt', '/media/demo-poster.jpg']) {
+      const res = await fetch(`${base}${page}`)
+      assert.equal(res.status, 200, page)
+      await res.arrayBuffer()
+    }
+    const video = await fetch(`${base}/media/simple-harvest-demo.mp4`, { headers: { Range: 'bytes=0-99' } })
+    assert.equal(video.status, 206)
+    assert.equal((await video.arrayBuffer()).byteLength, 100)
+    const saved = await postFrom({ base }, '/question.html', 'from the packed server', { 'x-vercel-forwarded-for': '203.0.113.78' })
+    assert.equal(saved.status, 200)
+  } finally {
+    if (child && child.exitCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve))
+      child.kill()
+      await exited
+    }
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('in-site links stay on one document so Back can return', () => {
