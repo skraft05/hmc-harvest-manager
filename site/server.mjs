@@ -35,7 +35,10 @@
  * mail limit in that one lock. The same lock drops limit rows older than
  * thirty days. It still writes only that visitor's rows.
  * A saved question is mailed when mail settings are present.
- * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
+ * Only a few of those emails go out in ten minutes. The visitor waits for the
+ * send, up to a short limit, so the host cannot stop it after the reply. When
+ * the question is saved but no email went out, the reply says so, and the
+ * reason is logged without any setting value.
  */
 import http from 'node:http'
 import fs from 'node:fs'
@@ -75,6 +78,7 @@ const SAVED = {
   '/feature.html': 'Saved. Your request is not shown on this site.',
   '/review.html': 'Saved. Your review is saved for us to read.',
 }
+const SAVED_NO_MAIL = 'Saved, but the email alert did not go out. Your question is kept, and we may be slower to see it.'
 const ERRORS = {
   empty: 'Write a message before sending.',
   name: 'Keep the name under 80 characters.',
@@ -99,6 +103,7 @@ const DEFAULT_WINDOW_MS = 10 * 60 * 1000
 const DEFAULT_HIT_CAP = 1000
 const DEFAULT_MAIL_MAX = 5
 const DEFAULT_BODY_TIMEOUT_MS = 10000
+const DEFAULT_MAIL_WAIT_MS = 10000
 
 const SECURITY = {
   'X-Content-Type-Options': 'nosniff',
@@ -123,6 +128,7 @@ export function createHandler(options = {}) {
   const mail = options.mail || ((message) => sendQuestionMail(message))
   const mailMax = options.mailMax ?? DEFAULT_MAIL_MAX
   const mailWindowMs = options.mailWindowMs ?? windowMs
+  const mailWaitMs = options.mailWaitMs ?? DEFAULT_MAIL_WAIT_MS
   const mailSends = options.mailSends || { start: null, count: 0 }
   const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
   const tagSecret = options.tagSecret
@@ -134,7 +140,7 @@ export function createHandler(options = {}) {
   const ctx = {
     root, store, hits, visitors, mail, mailSends,
     maxHits, windowMs, hitCap, visitorMax, visitorCap,
-    mailMax, mailWindowMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
+    mailMax, mailWindowMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
   }
   return (req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -330,16 +336,50 @@ async function postSubmission(req, res, ctx, pathname) {
     await undoAdmit(ctx, visitor, key, admission)
     return fail(res, wantsJson, pathname, 409, 'full')
   }
-  if (admission.mail) {
-    const message = { name: name.value, text: text.value }
-    try {
-      const pending = ctx.mail(message)
-      if (pending && typeof pending.then === 'function') pending.catch(() => {})
-    } catch {
-      // The question is already saved.
-    }
+  const mailed = key === 'questions'
+    ? await mailQuestion(ctx, admission, { name: name.value, text: text.value })
+    : true
+  return ok(res, wantsJson, pathname, mailed)
+}
+
+async function mailQuestion(ctx, admission, message) {
+  if (!admission.mail) {
+    console.error('question mail not sent: the mail limit for this window is used up')
+    return false
   }
-  return ok(res, wantsJson, pathname)
+  let result
+  try {
+    result = await waitFor(ctx.mailWaitMs, ctx.mail(message))
+  } catch (error) {
+    console.error(`question mail failed: ${mailReason(error)}`)
+    return false
+  }
+  if (result && result.sent === false) {
+    console.error('question mail not sent: the mail settings are missing or not usable')
+    return false
+  }
+  return true
+}
+
+function waitFor(ms, work) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('mail timeout')), ms)
+    Promise.resolve(work).then((value) => {
+      clearTimeout(timer)
+      resolve(value)
+    }, (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
+  })
+}
+
+function mailReason(error) {
+  const message = error && typeof error.message === 'string' ? error.message : ''
+  if (/^mail [a-z ]+$/.test(message)) return message
+  const code = error && typeof error.code === 'string' ? error.code : ''
+  if (/^[A-Z_]+$/.test(code)) return code
+  return 'unexpected error'
 }
 
 async function sendFile(req, res, ctx, url) {
@@ -356,7 +396,7 @@ async function sendFile(req, res, ctx, url) {
   if (ext === '.html') {
     const html = fill(body.toString('utf8'), {
       reviews: [],
-      saved: url.searchParams.get('saved') === '1' ? SAVED[url.pathname] || '' : '',
+      saved: savedNote(url),
       error: ERRORS[url.searchParams.get('error')] || '',
     })
     return send(res, 200, TYPES[ext], html)
@@ -429,6 +469,13 @@ function pipeFile(res, file, start, end) {
   stream.on('error', fail)
   res.on('close', () => stream.destroy())
   stream.pipe(res)
+}
+
+function savedNote(url) {
+  const flag = url.searchParams.get('saved')
+  if (flag === '1') return SAVED[url.pathname] || ''
+  if (flag === 'nomail' && url.pathname === '/question.html') return SAVED_NO_MAIL
+  return ''
 }
 
 function fill(html, { reviews, saved, error }) {
@@ -843,9 +890,9 @@ function wantsJsonResponse(req) {
   return type.includes('application/json') || accept.includes('application/json')
 }
 
-function ok(res, wantsJson, pathname) {
-  if (wantsJson) return sendJson(res, 200, { ok: true })
-  redirect(res, `${pathname.slice(1)}?saved=1`)
+function ok(res, wantsJson, pathname, mailed = true) {
+  if (wantsJson) return sendJson(res, 200, mailed ? { ok: true } : { ok: true, mailed: false })
+  redirect(res, `${pathname.slice(1)}?saved=${mailed ? '1' : 'nomail'}`)
 }
 
 function fail(res, wantsJson, pathname, status, code) {

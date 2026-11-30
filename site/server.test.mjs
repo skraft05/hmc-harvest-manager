@@ -45,7 +45,7 @@ function start(options = {}) {
     dataPath,
     root: ROOT,
     storage: 'file',
-    mail: async () => ({ sent: false }),
+    mail: async () => ({ sent: true }),
     ...options,
   })
   return new Promise((resolve) => {
@@ -372,7 +372,7 @@ test('a web request from the public site saves hello', async () => {
     dataPath,
     root: ROOT,
     storage: 'file',
-    mail: async () => ({ sent: false }),
+    mail: async () => ({ sent: true }),
   })
   try {
     const saved = await acceptWeb(new Request('https://10.0.0.8/api/question', {
@@ -1934,13 +1934,14 @@ test('rotating addresses cannot fill the question inbox', async () => {
   }
 })
 
-test('a slow question email does not stall the site', async () => {
+test('a slow question email is waited for only briefly and the visitor is told', async () => {
   let release
   const hung = new Promise((resolve) => {
     release = resolve
   })
   const ctx = await start({
     mail: () => hung,
+    mailWaitMs: 150,
   })
   try {
     const started = Date.now()
@@ -1951,7 +1952,8 @@ test('a slow question email does not stall the site', async () => {
     })
     const elapsed = Date.now() - started
     assert.equal(posted.status, 200)
-    assert.ok(elapsed < 400, String(elapsed))
+    assert.deepEqual(await posted.json(), { ok: true, mailed: false })
+    assert.ok(elapsed < 1500, String(elapsed))
     const homeStarted = Date.now()
     const home = await fetch(`${ctx.base}/`)
     assert.equal(home.status, 200)
@@ -1961,6 +1963,112 @@ test('a slow question email does not stall the site', async () => {
     assert.doesNotMatch(await home.text(), /Saved while mail waits/)
   } finally {
     release({ sent: false })
+    await stop(ctx)
+  }
+})
+
+async function postQuestion(ctx, text) {
+  return fetch(`${ctx.base}/question.html`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ text }),
+  })
+}
+
+async function withLoggedErrors(run) {
+  const logged = []
+  const original = console.error
+  console.error = (...args) => {
+    logged.push(args.map(String).join(' '))
+  }
+  try {
+    await run(logged)
+  } finally {
+    console.error = original
+  }
+}
+
+test('a saved question tells the visitor when the email was refused, and logs no secret', async () => {
+  const secret = crypto.randomBytes(9).toString('hex')
+  const ctx = await start({
+    mail: async () => {
+      throw new Error('mail refused')
+    },
+  })
+  try {
+    await withLoggedErrors(async (logged) => {
+      const posted = await postQuestion(ctx, `hello ${secret}`)
+      assert.equal(posted.status, 200)
+      assert.deepEqual(await posted.json(), { ok: true, mailed: false })
+      assert.deepEqual(logged, ['question mail failed: mail refused'])
+      assert.doesNotMatch(logged.join('\n'), new RegExp(secret))
+    })
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions.length, 1)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a saved question tells the visitor when the mail settings are missing', async () => {
+  const ctx = await start({ mail: (message) => sendQuestionMail(message, { env: {} }) })
+  try {
+    await withLoggedErrors(async (logged) => {
+      const posted = await postQuestion(ctx, 'hello')
+      assert.deepEqual(await posted.json(), { ok: true, mailed: false })
+      assert.equal(logged.length, 1)
+      assert.match(logged[0], /mail settings are missing/)
+    })
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a saved question tells the visitor when the mail limit is used up', async () => {
+  const sent = []
+  const ctx = await start({
+    visitorMax: 5,
+    maxHits: 20,
+    mailMax: 1,
+    mailWindowMs: 60000,
+    mail: async (message) => {
+      sent.push(message.text)
+    },
+  })
+  try {
+    await withLoggedErrors(async (logged) => {
+      const first = await postQuestion(ctx, 'one')
+      assert.deepEqual(await first.json(), { ok: true })
+      const second = await postQuestion(ctx, 'two')
+      assert.deepEqual(await second.json(), { ok: true, mailed: false })
+      assert.equal(logged.length, 1)
+    })
+    assert.deepEqual(sent, ['one'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a form post with no email sent shows the not-emailed note, and an emailed one does not', async () => {
+  const ctx = await start({ mail: async () => ({ sent: false }), visitorMax: 5, maxHits: 20 })
+  try {
+    await withLoggedErrors(async () => {
+      const posted = await fetch(`${ctx.base}/question.html`, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'text=hello',
+      })
+      assert.equal(posted.status, 303)
+      assert.equal(posted.headers.get('location'), 'question.html?saved=nomail')
+    })
+    const page = await (await fetch(`${ctx.base}/question.html?saved=nomail`)).text()
+    assert.match(page, /Saved, but the email alert did not go out/)
+    const plain = await (await fetch(`${ctx.base}/question.html?saved=1`)).text()
+    assert.doesNotMatch(plain, /email alert did not go out/)
+    const feature = await (await fetch(`${ctx.base}/feature.html?saved=nomail`)).text()
+    assert.doesNotMatch(feature, /email alert did not go out/)
+  } finally {
     await stop(ctx)
   }
 })
