@@ -21,7 +21,7 @@ const mainPath = path.join(dist, 'assets', mainName)
 let main = fs.readFileSync(mainPath, 'utf8')
 const changes = []
 
-const HELPERS = `function __hmcPayLine(items,renewal){let list=(items||[]).filter(item=>renewal||!item.renewal);if(!list.length)return null;let bits=[];list.forEach((item,i)=>{if(i===1)bits.push(\`, or \`);else if(i>1)bits.push(\`. Then \`);if(item.url)bits.push((0,X.jsx)(\`button\`,{type:\`button\`,onClick:()=>{let desk=window.hmcDesktop;if(desk&&desk.openPaymentLink)desk.openPaymentLink(item.url)},style:{background:\`none\`,border:\`0\`,padding:0,margin:0,color:\`inherit\`,font:\`inherit\`,textDecoration:\`underline\`,cursor:\`pointer\`},children:item.label},item.key||i));else bits.push(item.label)});bits.push(\`.\`);return(0,X.jsxs)(\`span\`,{children:bits})}function __hmcDemoFoot(s){if(!s||s.pending||s.unlocked||!s.machineCode)return null;let n=s.daysLeft,days=s.demo&&n>0?(n===1?\`1 day left\`:\`\${n} days left\`):null;return(0,X.jsxs)(X.Fragment,{children:[days?(0,X.jsx)(\`br\`,{}):null,days?(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:days}):null,(0,X.jsx)(\`br\`,{}),(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:\`Computer \${s.machineCode}\`}),(s.demo&&s.payLinks)?(0,X.jsx)(\`br\`,{}):null,(s.demo&&s.payLinks)?(0,X.jsx)(\`span\`,{className:\`nav-version\`,children:__hmcPayLine(s.payLinks,!1)}):null]})}`
+const HELPERS = `function __hmcPayLine(items,renewal){let list=(items||[]).filter(item=>renewal||!item.renewal);if(!list.length)return null;let bits=[];list.forEach((item,i)=>{if(i===1)bits.push(\`, or \`);else if(i>1)bits.push(\`. Then \`);if(item.url)bits.push((0,X.jsx)(\`button\`,{type:\`button\`,onClick:()=>{let desk=window.hmcDesktop;if(desk&&desk.openPaymentLink)desk.openPaymentLink(item.url)},style:{background:\`none\`,border:\`0\`,padding:0,margin:0,color:\`inherit\`,font:\`inherit\`,textDecoration:\`underline\`,cursor:\`pointer\`},children:item.label},item.key||i));else bits.push(item.label)});bits.push(\`.\`);return(0,X.jsxs)(\`span\`,{children:bits})}function __hmcDemoFoot(s){if(!s||s.pending||s.unlocked||!s.machineCode)return null;let n=s.daysLeft,days=s.demo&&n>0?(n===1?\`1 day left\`:\`\${n} days left\`):null;return(0,X.jsxs)(X.Fragment,{children:[days?\` · \${days}\`:null,\` · Computer \${s.machineCode}\`,(s.demo&&s.payLinks)?\` · \`:null,(s.demo&&s.payLinks)?__hmcPayLine(s.payLinks,!1):null]})}`
   + `function __hmcDemoLock(s,setDemo){let[code,setCode]=(0,J.useState)(\`\`),[msg,setMsg]=(0,J.useState)(\`\`),[busy,setBusy]=(0,J.useState)(!1);async function submit(e){e.preventDefault();let desk=window.hmcDesktop;if(!desk||!desk.demoLicenseUnlock){setMsg(\`Could not check that code.\`);return}setBusy(!0),setMsg(\`\`);try{let r=await desk.demoLicenseUnlock(code);if(r&&r.ok&&r.status){setDemo(r.status);return}setMsg(r&&r.message||\`That code does not match this computer.\`)}catch(err){setMsg(err&&err.message||\`That code does not match this computer.\`)}finally{setBusy(!1)}}return(0,X.jsx)(\`div\`,{className:\`page\`,children:(0,X.jsxs)(\`section\`,{className:\`panel panel-pad\`,children:[(0,X.jsx)(\`p\`,{children:s.lockMessage}),s.payLinks?(0,X.jsx)(\`p\`,{children:__hmcPayLine(s.payLinks,!0)}):null,(0,X.jsxs)(\`p\`,{className:\`muted\`,children:[\`This computer: \`,s.machineCode]}),(0,X.jsx)(\`p\`,{className:\`muted\`,children:\`Import company data here if you moved from another computer. The license does not come with it.\`}),(0,X.jsxs)(\`form\`,{onSubmit:submit,children:[(0,X.jsxs)(\`label\`,{className:\`field\`,children:[\`Purchase code\`,(0,X.jsx)(\`input\`,{value:code,onChange:e=>setCode(e.target.value),autoComplete:\`off\`,spellCheck:!1,disabled:busy})]}),(0,X.jsx)(\`button\`,{type:\`submit\`,className:\`btn btn-primary\`,disabled:busy,children:busy?\`Checking…\`:\`Unlock\`}),msg?(0,X.jsx)(\`p\`,{className:\`banner warn\`,style:{marginTop:12},children:msg}):null]})]})})}`
   + `function __hmcUseDemo(){let desk=typeof window<\`u\`?window.hmcDesktop:null,live=!!(desk&&desk.demoLicenseStatus),[s,set]=(0,J.useState)(live?{pending:!0}:null);(0,J.useEffect)(()=>{if(!live)return;let alive=!0;desk.demoLicenseStatus().then(r=>{alive&&set(r)}).catch(()=>{alive&&set({locked:!1,pending:!1})});return()=>{alive=!1}},[]);return[s,set]}`
 
@@ -90,10 +90,11 @@ once(
 )
 
 const daysUnderVersion =
+  main.includes('className:`page-status-line`') ||
   main.includes('children:[`v`,zn]}),__hmcDemoFoot(__hmcDemo)') ||
   main.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn}),__hmcDemoFoot(__hmcDemo)')
 if (daysUnderVersion) {
-  changes.push('already applied: days left under the version')
+  changes.push('already applied: days left on the page status line')
 } else {
   once(
     'days left under the version and locked working screens',
@@ -114,11 +115,15 @@ once(
   `${MOVE}function Pr({children:e}){let __hmcDemoState=`,
 )
 
-once(
-  'export and import in the sidebar',
-  '(0,X.jsx)(`button`,{type:`button`,className:`nav-btn help-nav-btn`,onClick:()=>f(!0),children:`Help`}),(0,X.jsxs)(`div`,{className:`nav-foot`',
-  '(0,X.jsx)(`button`,{type:`button`,className:`nav-btn help-nav-btn`,onClick:()=>f(!0),children:`Help`}),(0,X.jsx)(__hmcMoveButtons,{}),(0,X.jsxs)(`div`,{className:`nav-foot`',
-)
+if (main.includes('__hmcMoveButtons')) {
+  changes.push('already applied: export and import in the sidebar')
+} else {
+  once(
+    'export and import in the sidebar',
+    '(0,X.jsx)(`button`,{type:`button`,className:`nav-btn help-nav-btn`,onClick:()=>f(!0),children:`Help`}),(0,X.jsxs)(`div`,{className:`nav-foot`',
+    '(0,X.jsx)(`button`,{type:`button`,className:`nav-btn help-nav-btn`,onClick:()=>f(!0),children:`Help`}),(0,X.jsx)(__hmcMoveButtons,{}),(0,X.jsxs)(`div`,{className:`nav-foot`',
+  )
+}
 
 once(
   'import hint on the lock screen',
@@ -127,10 +132,11 @@ once(
 )
 
 if (
+  !main.includes('className:`page-status-line`') &&
   !main.includes('children:[`v`,zn]}),__hmcDemoFoot(__hmcDemo)') &&
   !main.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn}),__hmcDemoFoot(__hmcDemo)')
 ) {
-  throw new Error('days left is not under the version line')
+  throw new Error('days left is not on the page status line')
 }
 if (!main.includes('s.lockMessage') || !main.includes('This computer: ') || !main.includes('demoLicenseStatus') || !main.includes('demoLicenseUnlock')) {
   throw new Error('lock screen is missing the purchase message or the unlock call')
