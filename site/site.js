@@ -159,7 +159,7 @@ document.addEventListener('submit', async (event) => {
       return
     }
     const next = new URL(form.action, window.location.href)
-    next.search = 'saved=1'
+    next.search = data.mailed === false ? 'saved=nomail' : 'saved=1'
     await visit(`${next.pathname}${next.search}`, true)
   } catch {
     showError(form, 'Could not save that. Try again.')
