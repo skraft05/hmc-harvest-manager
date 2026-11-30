@@ -13,8 +13,9 @@
  * The post limit, the per-kind quota, and the question-mail limit are stored too,
  * when the tag can be saved, so a restart does not clear them.
  * A saved update writes that visitor's rows. It does not rewrite every limit row.
- * A limit row older than thirty days is removed. A quota still inside that
- * window stays. Removing a limit row does not drop a current note.
+ * A post-limit row older than thirty days is removed. A quota row older than
+ * one hour is removed, and a quota row that old never refuses a visitor. A quota
+ * still inside the hour stays. Removing a limit row does not drop a current note.
  * Never prints the connection string.
  */
 import crypto from 'node:crypto'
@@ -32,9 +33,11 @@ const LIMIT_LOCK = 7272745
 const KNOWN_TAG_KEY = 'local-visitor-tag'
 const TAG_KEY = /^[0-9a-f]{64}$/
 const HIT_ROW_SQL = 'select start_ms, count from limit_hits where tag = $1'
-const QUOTA_ROW_SQL = 'select questions, features, reviews from limit_quotas where tag = $1'
+const QUOTA_ROW_SQL = 'select questions, features, reviews, start_ms from limit_quotas where tag = $1'
 
 export const NOTE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+export const QUOTA_WINDOW_MS = 60 * 60 * 1000
+const DEFAULT_PERSONAL = 5
 export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
 export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at, visitor) values ($1, $2, $3, $4, $5, $6)'
 export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where kind = $1'
@@ -164,15 +167,19 @@ function createFileStore(dataPath) {
       const row = recordToMap(load().hits, hitState).get(tag)
       return hitRowRefused(row, now, options && options.windowMs, options && options.maxHits)
     },
-    quotaRefused(tag, kind, visitorMax) {
+    quotaRefused(tag, kind, visitorMax, now, windowMs) {
       if (!isTag(tag)) return false
       const row = recordToMap(load().visitors, quotaState).get(tag)
-      return quotaRowRefused(row, kind, visitorMax)
+      return quotaRowRefused(row, kind, visitorMax, now, windowMs)
     },
-    withLimits(fn) {
+    withLimits(fn, tags, now) {
       return lock(async () => {
         const data = load()
         const state = mapsFrom(data)
+        const quotaCutoff = limitClock(now) - QUOTA_WINDOW_MS
+        for (const [tag, row] of state.visitors) {
+          if (row.start < quotaCutoff) state.visitors.delete(tag)
+        }
         const result = fn(state)
         data.hits = mapToRecord(state.hits, hitState)
         data.visitors = mapToRecord(state.visitors, quotaState)
@@ -210,10 +217,10 @@ function createPostgresStore() {
       const maxHits = options && options.maxHits
       return refusedHit(db, tag, now, windowMs, maxHits)
     },
-    async quotaRefused(tag, kind, visitorMax) {
+    async quotaRefused(tag, kind, visitorMax, now, windowMs) {
       const db = getPool()
       await ensureSchema(db)
-      return refusedQuota(db, tag, kind, visitorMax)
+      return refusedQuota(db, tag, kind, visitorMax, now, windowMs)
     },
     async withLimits(fn, tags, now) {
       const db = getPool()
@@ -269,9 +276,9 @@ function ensureSchema(db) {
 }
 
 export async function applyLimitUpdate(client, tags, fn, now) {
-  const cutoff = limitClock(now) - NOTE_MAX_AGE_MS
-  await client.query(DELETE_STALE_HITS_SQL, [cutoff])
-  await client.query(DELETE_STALE_QUOTAS_SQL, [cutoff])
+  const clock = limitClock(now)
+  await client.query(DELETE_STALE_HITS_SQL, [clock - NOTE_MAX_AGE_MS])
+  await client.query(DELETE_STALE_QUOTAS_SQL, [clock - QUOTA_WINDOW_MS])
   const state = await readLimitState(client, tags)
   const result = fn(state)
   await writeLimitState(client, state, tags)
@@ -424,7 +431,7 @@ function readCap(listMax) {
 }
 
 function readPersonal(options) {
-  if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'visitorMax')) return 2
+  if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'visitorMax')) return DEFAULT_PERSONAL
   return normalizeCap(options.visitorMax)
 }
 
@@ -517,11 +524,12 @@ export function hitRowRefused(row, now, windowMs, maxHits) {
   return count >= max
 }
 
-export function quotaRowRefused(row, kind, visitorMax) {
+export function quotaRowRefused(row, kind, visitorMax, now, windowMs) {
   if (!row || typeof row !== 'object') return false
   if (!KINDS.has(kind)) return false
   const max = whole(visitorMax)
   if (max < 1) return false
+  if (now != null && quotaExpired(row.start_ms != null ? row.start_ms : row.start, now, windowMs)) return false
   return whole(row[kind]) >= max
 }
 
@@ -532,11 +540,16 @@ export async function refusedHit(client, tag, now, windowMs, maxHits) {
   return hitRowRefused(row, now, windowMs, maxHits)
 }
 
-export async function refusedQuota(client, tag, kind, visitorMax) {
+export function quotaExpired(start, now, windowMs) {
+  const span = windowMs == null ? QUOTA_WINDOW_MS : whole(windowMs)
+  return Number(now) - whole(start) >= span
+}
+
+export async function refusedQuota(client, tag, kind, visitorMax, now, windowMs) {
   if (!isTag(tag)) return false
   const result = await client.query(QUOTA_ROW_SQL, [tag])
   const row = result && result.rows ? result.rows[0] : undefined
-  return quotaRowRefused(row, kind, visitorMax)
+  return quotaRowRefused(row, kind, visitorMax, now, windowMs)
 }
 
 function isTag(value) {

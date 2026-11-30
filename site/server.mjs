@@ -10,11 +10,11 @@
  * site name. A note from https://simple-harvest.apps.grok.bot still belongs
  * here. A browser on another site is refused.
  * The site does not show questions, feature requests, or reviews.
- * One visitor can send five posts in ten minutes, and can save two notes of
- * each kind. Those counts belong to that visitor. A few posts do not lock
- * the forms for everyone else. A full list refuses a new visitor. It does
+ * One visitor can send five posts in ten minutes, and can send five of each
+ * kind (questions, features, reviews) in one hour. Those counts belong to
+ * that visitor. A few posts do not lock the forms for everyone else. A full list refuses a new visitor. It does
  * not drop someone else's current note.
- * That visitor's kind count does not start over when the ten minutes end.
+ * That visitor's kind count starts over one hour after their first counted post.
  * The visitor is x-vercel-forwarded-for only when VERCEL is "1" and the whole
  * value is one real address. Otherwise it is the socket, when that socket is
  * one real address. A missing socket is not one shared visitor. A visitor
@@ -32,8 +32,9 @@
  * A post that is empty, too large, or from another site is refused before the
  * limit lock. A visitor already over a limit is refused before that lock too.
  * An accepted post records the post limit, the kind quota, and the question
- * mail limit in that one lock. The same lock drops limit rows older than
- * thirty days. It still writes only that visitor's rows.
+ * mail limit in that one lock. The same lock drops post-limit rows older than
+ * thirty days and kind-quota rows older than one hour. It still writes only
+ * that visitor's rows.
  * A saved question is mailed when mail settings are present.
  * Only a few of those emails go out in ten minutes, and sending one does not hold the page.
  */
@@ -43,7 +44,7 @@ import net from 'node:net'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { openStore, savedVisitorTag, NOTE_MAX_AGE_MS } from './store.mjs'
+import { openStore, savedVisitorTag, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS } from './store.mjs'
 import { sendQuestionMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
@@ -92,7 +93,7 @@ const NAME_MAX = 80
 const TEXT_MAX = 2000
 const BODY_MAX = 8000
 const LIST_MAX = 500
-const VISITOR_MAX = 2
+const VISITOR_MAX = 5
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000
@@ -118,6 +119,7 @@ export function createHandler(options = {}) {
   const bodyTimeoutMs = options.bodyTimeoutMs ?? options.requestTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS
   const listMax = options.listMax ?? LIST_MAX
   const visitorMax = options.visitorMax ?? VISITOR_MAX
+  const quotaWindowMs = options.quotaWindowMs ?? QUOTA_WINDOW_MS
   const visitorCap = options.visitorCap ?? DEFAULT_VISITOR_CAP
   const visitors = options.visitors || new Map()
   const mail = options.mail || ((message) => sendQuestionMail(message))
@@ -133,7 +135,7 @@ export function createHandler(options = {}) {
     && typeof store.withLimits === 'function'
   const ctx = {
     root, store, hits, visitors, mail, mailSends,
-    maxHits, windowMs, hitCap, visitorMax, visitorCap,
+    maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
     mailMax, mailWindowMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
   }
   return (req, res) => {
@@ -713,6 +715,10 @@ export function takeVisitorSlot(visitors, id, kind, options) {
   const visitorCap = options.visitorCap
   const now = options.now ?? Date.now()
   let row = visitors.get(id)
+  if (row && quotaExpired(row.start, now, options.quotaWindowMs)) {
+    visitors.delete(id)
+    row = undefined
+  }
   if (!row) {
     while (visitors.size >= visitorCap) {
       let oldestKey = null
@@ -767,7 +773,7 @@ function limited(ctx, ip) {
 
 async function admit(ctx, visitor, key, now) {
   const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits, hitCap: ctx.hitCap }
-  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, now }
+  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, quotaWindowMs: ctx.quotaWindowMs, now }
   const tag = tagFor(ctx, visitor)
   const question = key === 'questions'
   if (!ctx.persistLimits || !tag) {
@@ -778,7 +784,7 @@ async function admit(ctx, visitor, key, now) {
   if (typeof ctx.store.hitRefused === 'function' && await ctx.store.hitRefused(tag, now, opts)) {
     return { refused: 'rate' }
   }
-  if (typeof ctx.store.quotaRefused === 'function' && await ctx.store.quotaRefused(tag, key, ctx.visitorMax)) {
+  if (typeof ctx.store.quotaRefused === 'function' && await ctx.store.quotaRefused(tag, key, ctx.visitorMax, now, ctx.quotaWindowMs)) {
     return { refused: 'quota' }
   }
   return ctx.store.withLimits((state) => {
