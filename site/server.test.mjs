@@ -409,6 +409,142 @@ test('a web request from the public site saves hello', async () => {
   }
 })
 
+test('one web visitor does not share another visitor bucket', async () => {
+  const previous = process.env.VERCEL
+  delete process.env.VERCEL
+  const secret = 'web-visitor-key'
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-visitor-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const shared = {
+    dataPath,
+    root: ROOT,
+    storage: 'file',
+    tagSecret: secret,
+    mailMax: 20,
+    mail: async () => ({ sent: false }),
+  }
+  const spoofed = {
+    'x-forwarded-for': '198.51.100.20',
+    'x-real-ip': '198.51.100.21',
+  }
+  async function post(handler, pathname, text, extra) {
+    return acceptWeb(new Request(`https://10.0.0.8${pathname}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+        ...extra,
+      },
+      body: JSON.stringify({ text }),
+    }), pathname, handler)
+  }
+  try {
+    const open = createHandler({ ...shared, visitorMax: 1, maxHits: 1 })
+    assert.equal((await post(open, '/api/question', 'one question', spoofed)).status, 200)
+    assert.equal((await post(open, '/api/feature', 'one feature', spoofed)).status, 200)
+    assert.equal((await post(open, '/api/review', 'one review', spoofed)).status, 200)
+    const raw = fs.readFileSync(dataPath, 'utf8')
+    const saved = JSON.parse(raw)
+    assert.deepEqual(saved.questions.map((row) => row.text), ['one question'])
+    assert.deepEqual(saved.features.map((row) => row.text), ['one feature'])
+    assert.deepEqual(saved.reviews.map((row) => row.text), ['one review'])
+    assert.equal(Object.keys(saved.hits).length, 3)
+    assert.equal(Object.keys(saved.visitors).length, 3)
+    for (const row of Object.values(saved.hits)) assert.equal(row.count, 1)
+    assert.equal('tag' in saved.questions[0], false)
+    const unknownTag = crypto.createHmac('sha256', secret).update('unknown').digest('hex')
+    assert.equal(Object.hasOwn(saved.hits, unknownTag), false)
+    assert.equal(raw.includes(unknownTag), false)
+    assert.equal(raw.includes('unknown'), false)
+    assert.equal(raw.includes('198.51.100.20'), false)
+    assert.equal(raw.includes('198.51.100.21'), false)
+    assert.equal(raw.includes('local-visitor-tag'), false)
+
+    process.env.VERCEL = '1'
+    const separate = createHandler({
+      ...shared,
+      dataPath: path.join(dir, 'separated.json'),
+      visitorMax: 1,
+      maxHits: 30,
+    })
+    assert.equal((await post(separate, '/api/question', 'first', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
+    const again = await post(separate, '/api/question', 'same visitor', { 'x-vercel-forwarded-for': '203.0.113.10' })
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post(separate, '/api/question', 'other question', { 'x-vercel-forwarded-for': '203.0.113.11' })).status, 200)
+    assert.equal((await post(separate, '/api/feature', 'other feature', { 'x-vercel-forwarded-for': '203.0.113.11' })).status, 200)
+    assert.equal((await post(separate, '/api/review', 'other review', { 'x-vercel-forwarded-for': '203.0.113.11' })).status, 200)
+    const separated = JSON.parse(fs.readFileSync(path.join(dir, 'separated.json'), 'utf8'))
+    assert.deepEqual(separated.questions.map((row) => row.text), ['first', 'other question'])
+    assert.deepEqual(separated.features.map((row) => row.text), ['other feature'])
+    assert.deepEqual(separated.reviews.map((row) => row.text), ['other review'])
+    assert.deepEqual(Object.values(separated.hits).map((row) => row.count).sort(), [1, 3])
+    const quotas = Object.values(separated.visitors)
+    assert.equal(quotas.filter((row) => row.questions === 1 && row.features === 0 && row.reviews === 0).length, 1)
+    assert.equal(quotas.filter((row) => row.questions === 1 && row.features === 1 && row.reviews === 1).length, 1)
+    assert.equal(JSON.stringify(separated).includes('203.0.113'), false)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a web request stops reading once the body passes the size limit', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-body-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const handler = createHandler({
+    dataPath,
+    root: ROOT,
+    storage: 'file',
+    mail: async () => ({ sent: false }),
+  })
+  const chunk = new Uint8Array(1000)
+  chunk.fill(120)
+  let pulled = 0
+  const total = 50000
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (pulled >= total) {
+        controller.close()
+        return
+      }
+      pulled += chunk.byteLength
+      controller.enqueue(chunk)
+    },
+  })
+  try {
+    const refused = await acceptWeb(new Request('https://10.0.0.8/api/question', {
+      method: 'POST',
+      duplex: 'half',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+      },
+      body: stream,
+    }), '/api/question', handler)
+    assert.equal(refused.status, 413)
+    assert.equal((await refused.json()).error, 'That message is too large.')
+    assert.ok(pulled < total, `read ${pulled}`)
+    assert.ok(pulled <= 8000 + chunk.byteLength, `read ${pulled}`)
+    const saved = await acceptWeb(new Request('https://10.0.0.8/api/question', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+      },
+      body: JSON.stringify({ text: 'short note' }),
+    }), '/api/question', handler)
+    assert.equal(saved.status, 200)
+    assert.equal(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((row) => row.text).join('\n'), 'short note')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('schema statements are sent one at a time', async () => {
   const seen = []
   await prepareSchema({

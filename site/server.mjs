@@ -16,7 +16,11 @@
  * not drop someone else's current note.
  * That visitor's kind count does not start over when the ten minutes end.
  * The visitor is x-vercel-forwarded-for only when VERCEL is "1" and the whole
- * value is one real address. Otherwise it is the socket. A visitor cannot supply it.
+ * value is one real address. Otherwise it is the socket, when that socket is
+ * one real address. A missing socket is not one shared visitor. A visitor
+ * cannot supply the address.
+ * A web request is kept only up to 8000 bytes. Anything larger is refused
+ * before the rest of that body is read.
  * A new note does not drop someone else's current note. A visitor can still save
  * a later note in place of their own oldest one. Notes older than thirty days are
  * left out.
@@ -181,14 +185,19 @@ export async function acceptWeb(request, pathname, handler) {
     headers[key] = value
   })
   if (!headers.host) headers.host = target.host
-  const bytes = Buffer.from(await request.arrayBuffer())
-  headers['content-length'] = String(bytes.length)
+  const body = await webBody(request, BODY_MAX)
+  let bytes = Buffer.alloc(0)
+  if (body.tooLarge) headers['content-length'] = String(BODY_MAX + 1)
+  else if (!body.bad) {
+    bytes = body.bytes
+    headers['content-length'] = String(bytes.length)
+  }
   const listeners = { data: [], end: [], error: [] }
   const req = {
     method: request.method,
     url: pathname,
     headers,
-    socket: { remoteAddress: 'unknown' },
+    socket: {},
     resume() {},
     destroy() {},
     on(event, cb) {
@@ -228,10 +237,14 @@ export async function acceptWeb(request, pathname, handler) {
     }
     run(req, res)
     if (settled) return
-    if (bytes.length) {
+    if (body.bad) {
+      for (const cb of listeners.error) cb()
+    } else if (bytes.length) {
       for (const cb of listeners.data) cb(bytes)
     }
-    for (const cb of listeners.end) cb()
+    if (!body.tooLarge) {
+      for (const cb of listeners.end) cb()
+    }
   })
   return new Response(sink.body, { status: sink.status, headers: sink.headers })
 }
@@ -623,10 +636,12 @@ export function rememberHit(hits, ip, now, options) {
 }
 
 function clientAddress(req) {
-  const socketAddress = (req.socket && req.socket.remoteAddress) || 'unknown'
+  const socketAddress = (req.socket && req.socket.remoteAddress) || ''
   // The per-visitor caps use this value.
   // A list, a quoted string, or an address with a port is something a visitor
   // can write. The host sets one real address, and only while VERCEL is "1".
+  // The socket counts only when it is one real address. A missing socket is
+  // not a bucket every visitor shares.
   if (process.env.VERCEL === '1') {
     const header = req.headers && req.headers['x-vercel-forwarded-for']
     if (typeof header === 'string') {
@@ -634,7 +649,63 @@ function clientAddress(req) {
       if (net.isIP(address)) return address
     }
   }
-  return socketAddress
+  if (typeof socketAddress === 'string' && net.isIP(socketAddress)) return socketAddress
+  return crypto.randomBytes(16).toString('hex')
+}
+
+async function webBody(request, limit) {
+  const declared = declaredLength(request.headers && request.headers.get('content-length'))
+  if (declared > limit) {
+    await dropWebBody(request)
+    return { tooLarge: true }
+  }
+  if (!request.body) return { bytes: Buffer.alloc(0) }
+  const reader = request.body.getReader()
+  const chunks = []
+  let size = 0
+  try {
+    for (;;) {
+      const step = await reader.read()
+      if (step.done) break
+      const value = step.value
+      const piece = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+      if (size + piece.length > limit) {
+        await cancelReader(reader)
+        return { tooLarge: true }
+      }
+      size += piece.length
+      chunks.push(piece)
+    }
+  } catch {
+    await cancelReader(reader)
+    return { bad: true }
+  }
+  return { bytes: size === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, size) }
+}
+
+function declaredLength(value) {
+  if (typeof value !== 'string' || !value.trim()) return 0
+  const length = Number(value)
+  if (!Number.isFinite(length) || length < 0) return 0
+  return length
+}
+
+async function dropWebBody(request) {
+  const body = request && request.body
+  if (!body || typeof body.cancel !== 'function') return
+  try {
+    await body.cancel()
+  } catch {
+    // The body was already closed.
+  }
+}
+
+async function cancelReader(reader) {
+  try {
+    await reader.cancel()
+  } catch {
+    // The body was already closed.
+  }
 }
 
 export function takeVisitorSlot(visitors, id, kind, options) {
