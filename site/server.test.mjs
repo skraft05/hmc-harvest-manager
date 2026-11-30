@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createServer, createHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -411,7 +411,7 @@ test('a web request from the public site saves hello', async () => {
   }
 })
 
-test('one web visitor does not share another visitor bucket', async () => {
+test('web requests with no readable address share one limited bucket and spoofed headers pick no visitor', async () => {
   const previous = process.env.VERCEL
   delete process.env.VERCEL
   const secret = 'web-visitor-key'
@@ -444,16 +444,17 @@ test('one web visitor does not share another visitor bucket', async () => {
   try {
     const open = createHandler({ ...shared, visitorMax: 1, maxHits: 1 })
     assert.equal((await post(open, '/api/question', 'one question', spoofed)).status, 200)
-    assert.equal((await post(open, '/api/feature', 'one feature', spoofed)).status, 200)
-    assert.equal((await post(open, '/api/review', 'one review', spoofed)).status, 200)
+    const sharedFeature = await post(open, '/api/feature', 'one feature', spoofed)
+    assert.equal(sharedFeature.status, 429)
+    assert.equal((await sharedFeature.json()).error, 'Please wait a little while before sending another one.')
+    assert.equal((await post(open, '/api/review', 'one review', { 'x-forwarded-for': '198.51.100.99' })).status, 429)
     const raw = fs.readFileSync(dataPath, 'utf8')
     const saved = JSON.parse(raw)
     assert.deepEqual(saved.questions.map((row) => row.text), ['one question'])
-    assert.deepEqual(saved.features.map((row) => row.text), ['one feature'])
-    assert.deepEqual(saved.reviews.map((row) => row.text), ['one review'])
-    assert.equal(Object.keys(saved.hits).length, 3)
-    assert.equal(Object.keys(saved.visitors).length, 3)
-    for (const row of Object.values(saved.hits)) assert.equal(row.count, 1)
+    assert.deepEqual(saved.features, [])
+    assert.deepEqual(saved.reviews, [])
+    assert.equal(Object.keys(saved.hits).length, 1)
+    assert.equal(Object.keys(saved.visitors).length, 1)
     assert.equal('tag' in saved.questions[0], false)
     const unknownTag = crypto.createHmac('sha256', secret).update('unknown').digest('hex')
     assert.equal(Object.hasOwn(saved.hits, unknownTag), false)
@@ -929,6 +930,15 @@ function memoryClient(rows) {
             rows.splice(i, 1)
           }
         }
+        return { rows: [] }
+      }
+      if (text === DELETE_STALE_OLDEST_SQL) {
+        const cutoff = params[1] instanceof Date ? params[1].getTime() : Date.parse(params[1])
+        const stale = rows
+          .filter((row) => row.kind === params[0] && Date.parse(row.at || '') < cutoff)
+          .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+          .slice(0, params[2])
+        for (const row of stale) rows.splice(rows.indexOf(row), 1)
         return { rows: [] }
       }
       if (text === DELETE_OWN_SQL) {
@@ -1792,8 +1802,8 @@ test('a visitor cannot pick the address the cap keys on', async () => {
     })
   }
   try {
-    assert.equal((await post('from the socket', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
-    const again = await post('same socket, new header', { 'x-vercel-forwarded-for': '203.0.113.11' })
+    assert.equal((await post('from the socket')).status, 200)
+    const again = await post('same socket, other headers', { 'x-forwarded-for': '203.0.113.11', forwarded: 'for=203.0.113.12' })
     assert.equal(again.status, 429)
     assert.equal((await again.json()).error, 'You have sent enough of these for now.')
     const listed = await post('client listed a chain', { 'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.12' })
@@ -1804,7 +1814,6 @@ test('a visitor cannot pick the address the cap keys on', async () => {
     })
     assert.equal(otherHeaders.status, 429)
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
-    assert.doesNotMatch(raw, /203\.0\.113\.10/)
     assert.doesNotMatch(raw, /203\.0\.113\.11/)
     const saved = JSON.parse(raw)
     assert.deepEqual(saved.questions.map((row) => row.text), ['from the socket'])
@@ -2146,7 +2155,7 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
     assert.match(source, /const VISITOR_MAX = 5/)
     assert.match(source, /x-vercel-forwarded-for/)
-    assert.match(source, /process\.env\.VERCEL === '1'/)
+    assert.doesNotMatch(source, /process\.env\.VERCEL/)
     assert.match(source, /net\.isIP\(address\)/)
     assert.match(source, /function limited\(ctx, ip\)/)
     assert.match(source, /rememberHit\(ctx\.hits, ip/)
@@ -2829,5 +2838,183 @@ test('pages do not invent an email address or phone number', () => {
     if (name.endsWith('.html')) {
       assert.match(text, /<a href="https:\/\/www\.facebook\.com\/profile\.php\?id=61597208992272">Facebook<\/a>/, name)
     }
+  }
+})
+
+test('the host forwarded address is read without VERCEL and a visitor cannot choose another', async () => {
+  const previous = process.env.VERCEL
+  delete process.env.VERCEL
+  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
+  async function post(text, extra) {
+    return fetch(`${ctx.base}/question.html`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...extra },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    assert.equal((await post('v4 one', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
+    assert.equal((await post('v4 again', { 'x-vercel-forwarded-for': ' 203.0.113.10 ' })).status, 429)
+    assert.equal((await post('v4 other', { 'x-vercel-forwarded-for': '203.0.113.11' })).status, 200)
+    assert.equal((await post('v6 one', { 'x-vercel-forwarded-for': '2001:DB8::2' })).status, 200)
+    assert.equal((await post('v6 again', { 'x-vercel-forwarded-for': '2001:db8::2' })).status, 429)
+    const trusted = await post('trusted header wins', {
+      'x-forwarded-for': '198.51.100.9',
+      'x-real-ip': '198.51.100.8',
+      'x-vercel-forwarded-for': '203.0.113.10',
+    })
+    assert.equal(trusted.status, 429)
+
+    assert.equal((await post('several addresses', { 'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.12' })).status, 200)
+    assert.equal((await post('other list', { 'x-vercel-forwarded-for': '198.51.100.50, 203.0.113.51' })).status, 429)
+    assert.equal((await post('invalid', { 'x-vercel-forwarded-for': 'not-an-address' })).status, 429)
+    assert.equal((await post('with port', { 'x-vercel-forwarded-for': '203.0.113.70:443' })).status, 429)
+    assert.equal((await post('missing')).status, 429)
+    assert.equal((await post('only untrusted headers', { 'x-forwarded-for': '198.51.100.77', 'x-real-ip': '198.51.100.78' })).status, 429)
+  } finally {
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('a request with no readable address is still held to both limits', async () => {
+  for (const tagSecret of ['no-address-key', undefined]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-no-address-'))
+    const dataPath = path.join(dir, 'submissions.json')
+    const handler = createHandler({
+      dataPath,
+      root: ROOT,
+      storage: 'file',
+      tagSecret,
+      visitorMax: 5,
+      maxHits: 5,
+      mail: async () => ({ sent: true }),
+    })
+    async function post(pathname, text, extra) {
+      const res = await acceptWeb(new Request(`https://10.0.0.8${pathname}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Origin: 'https://simple-harvest.apps.grok.bot',
+          ...extra,
+        },
+        body: JSON.stringify({ text }),
+      }), pathname, handler)
+      return { status: res.status, body: await res.json() }
+    }
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        const sent = await post('/api/question', `q ${i}`, { 'x-forwarded-for': `198.51.100.${i + 1}`, 'x-vercel-forwarded-for': 'junk' })
+        assert.equal(sent.status, 200, `${tagSecret} ${i}`)
+      }
+      const rate = await post('/api/question', 'q 6', { 'x-forwarded-for': '198.51.100.99' })
+      assert.equal(rate.status, 429)
+      assert.equal(rate.body.error, 'Please wait a little while before sending another one.')
+      const other = await post('/api/feature', 'f 1')
+      assert.equal(other.status, 429)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-no-address-quota-'))
+  const handler = createHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    tagSecret: 'no-address-key',
+    visitorMax: 2,
+    maxHits: 50,
+    mail: async () => ({ sent: true }),
+  })
+  async function post(text) {
+    const res = await acceptWeb(new Request('https://10.0.0.8/api/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot' },
+      body: JSON.stringify({ text }),
+    }), '/api/review', handler)
+    return { status: res.status, body: await res.json() }
+  }
+  try {
+    assert.equal((await post('r 1')).status, 200)
+    assert.equal((await post('r 2')).status, 200)
+    const quota = await post('r 3')
+    assert.equal(quota.status, 429)
+    assert.equal(quota.body.error, 'You have sent enough of these for now.')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a full list recovers as its oldest rows pass seven days and the 500 stop holds', async () => {
+  const secret = 'recover-key'
+  const day = 24 * 60 * 60 * 1000
+  const now = Date.parse('2026-11-30T12:00:00.000Z')
+  const at = (days) => new Date(now - days * day).toISOString()
+  const row = (id, days, who) => ({ id, kind: 'questions', visitor: visitorTag(who, secret), text: id, at: at(days) })
+  const next = (id, who) => ({ id, name: '', text: id, at: at(0), visitor: who })
+  const opts = { listMax: 3, visitorMax: 5, tagSecret: secret, now }
+
+  const stale = [row('a', 20, '203.0.113.1'), row('b', 9, '203.0.113.2'), row('c', 1, '203.0.113.3')]
+  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n1', '203.0.113.9'), opts), { full: false })
+  assert.deepEqual(stale.map((item) => item.id), ['b', 'c', 'n1'])
+  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n2', '203.0.113.9'), opts), { full: false })
+  assert.deepEqual(stale.map((item) => item.id), ['c', 'n1', 'n2'])
+  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n3', '203.0.113.8'), opts), { full: true })
+  assert.deepEqual(stale.map((item) => item.id), ['c', 'n1', 'n2'])
+
+  const fresh = [row('x', 6, '203.0.113.1'), row('y', 3, '203.0.113.2'), row('z', 1, '203.0.113.3')]
+  const blocked = memoryClient(fresh)
+  assert.deepEqual(await addSubmission(blocked, 'questions', next('late', '203.0.113.9'), opts), { full: true })
+  assert.deepEqual(fresh.map((item) => item.id), ['x', 'y', 'z'])
+  assert.equal(blocked.queries.some((query) => query.text === INSERT_SQL), false)
+
+  const own = [row('o1', 10, '203.0.113.1'), row('o2', 9, '203.0.113.1'), row('p', 8, '203.0.113.2')]
+  assert.deepEqual(await addSubmission(memoryClient(own), 'questions', next('o3', '203.0.113.1'), { ...opts, visitorMax: 2 }), { full: false })
+  assert.deepEqual(own.map((item) => item.id), ['o2', 'p', 'o3'])
+
+  const mine = []
+  for (let i = 0; i < 8; i += 1) {
+    assert.deepEqual(await addSubmission(memoryClient(mine), 'questions', next(`k${i}`, '203.0.113.5'), { ...opts, listMax: 500 }), { full: false })
+  }
+  assert.deepEqual(mine.map((item) => item.id), ['k3', 'k4', 'k5', 'k6', 'k7'])
+
+  const flood = Array.from({ length: 500 }, (_, i) => row(`f${i}`, 0.5, `198.51.100.${i}`))
+  const all = { listMax: 500, visitorMax: 5, tagSecret: secret, now }
+  assert.deepEqual(await addSubmission(memoryClient(flood), 'questions', next('one-more', '203.0.113.200'), all), { full: true })
+  assert.equal(flood.length, 500)
+  const old = Array.from({ length: 500 }, (_, i) => row(`g${i}`, 8 + i / 1000, `198.51.100.${i}`))
+  assert.deepEqual(await addSubmission(memoryClient(old), 'questions', next('room', '203.0.113.200'), all), { full: false })
+  assert.equal(old.length, 500)
+  assert.equal(old.some((item) => item.id === 'room'), true)
+  assert.equal(old.some((item) => item.id === 'g499'), false)
+  assert.deepEqual(await addSubmission(memoryClient(old), 'questions', next('room2', '203.0.113.201'), all), { full: false })
+  assert.equal(old.length, 500)
+})
+
+test('the file store lets a full list recover and still stops at the cap', async () => {
+  const day = 24 * 60 * 60 * 1000
+  const now = Date.parse('2026-11-30T12:00:00.000Z')
+  const at = (days) => new Date(now - days * day).toISOString()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-recover-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const store = openStore({ storage: 'file', dataPath })
+  const opts = { listMax: 3, visitorMax: 5, tagSecret: 'recover-key', now }
+  const row = (id, days, who) => ({ id, name: '', text: id, at: at(days), visitor: who })
+  const ids = () => JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.id)
+  try {
+    assert.deepEqual(await store.add('questions', row('a', 12, '203.0.113.1'), opts), { full: false })
+    assert.deepEqual(await store.add('questions', row('b', 8, '203.0.113.2'), opts), { full: false })
+    assert.deepEqual(await store.add('questions', row('c', 1, '203.0.113.3'), opts), { full: false })
+    assert.deepEqual(await store.add('questions', row('d', 0, '203.0.113.4'), opts), { full: false })
+    assert.deepEqual(ids(), ['b', 'c', 'd'])
+    assert.deepEqual(await store.add('questions', row('e', 0, '203.0.113.5'), opts), { full: false })
+    assert.deepEqual(ids(), ['c', 'd', 'e'])
+    assert.deepEqual(await store.add('questions', row('f', 0, '203.0.113.6'), opts), { full: true })
+    assert.deepEqual(ids(), ['c', 'd', 'e'])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })

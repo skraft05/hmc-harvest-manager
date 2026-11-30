@@ -15,15 +15,15 @@
  * that visitor. A few posts do not lock the forms for everyone else. A full list refuses a new visitor. It does
  * not drop someone else's current note.
  * That visitor's kind count starts over one hour after their first counted post.
- * The visitor is x-vercel-forwarded-for only when VERCEL is "1" and the whole
- * value is one real address. Otherwise it is the socket, when that socket is
- * one real address. A missing socket is not one shared visitor. A visitor
- * cannot supply the address.
+ * The visitor is x-vercel-forwarded-for when the whole value is one real
+ * address, whether or not VERCEL is set. Otherwise it is the socket, when that
+ * socket is one real address. With neither, the request goes in one shared
+ * bucket that is still limited. No other header picks the visitor.
  * A web request is kept only up to 8000 bytes. Anything larger is refused
  * before the rest of that body is read.
  * A new note does not drop someone else's current note. A visitor can still save
  * a later note in place of their own oldest one. Notes older than thirty days are
- * left out.
+ * left out, and a list at its cap also lets its oldest note past seven days go to make room.
  * The saved visitor tag is a one-way HMAC when the host sets a key that is not
  * already known. The raw address is not stored. A missing or known key does not
  * write a tag. The post limit and the per-kind quota still apply for that request.
@@ -133,6 +133,7 @@ export function createHandler(options = {}) {
   const mailWaitMs = options.mailWaitMs ?? DEFAULT_MAIL_WAIT_MS
   const mailSends = options.mailSends || { start: null, count: 0 }
   const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
+  const fullNoteMaxAgeMs = options.fullNoteMaxAgeMs
   const tagSecret = options.tagSecret
   const persistLimits = options.persistLimits !== false
     && !options.hits
@@ -142,7 +143,7 @@ export function createHandler(options = {}) {
   const ctx = {
     root, store, hits, visitors, mail, mailSends,
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
-    mailMax, mailWindowMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
+    mailMax, mailWindowMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
   }
   return (req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -327,6 +328,7 @@ async function postSubmission(req, res, ctx, pathname) {
       listMax: ctx.listMax,
       visitorMax: ctx.visitorMax,
       noteMaxAgeMs: ctx.noteMaxAgeMs,
+      fullNoteMaxAgeMs: ctx.fullNoteMaxAgeMs,
       now,
       tagSecret: ctx.tagSecret,
     })
@@ -684,22 +686,28 @@ export function rememberHit(hits, ip, now, options) {
   return row.count > options.maxHits
 }
 
+const NO_ADDRESS = 'no-address'
+
 function clientAddress(req) {
-  const socketAddress = (req.socket && req.socket.remoteAddress) || ''
   // The per-visitor caps use this value.
-  // A list, a quoted string, or an address with a port is something a visitor
-  // can write. The host sets one real address, and only while VERCEL is "1".
-  // The socket counts only when it is one real address. A missing socket is
-  // not a bucket every visitor shares.
-  if (process.env.VERCEL === '1') {
-    const header = req.headers && req.headers['x-vercel-forwarded-for']
-    if (typeof header === 'string') {
-      const address = header.trim()
-      if (net.isIP(address)) return address
-    }
-  }
-  if (typeof socketAddress === 'string' && net.isIP(socketAddress)) return socketAddress
-  return crypto.randomBytes(16).toString('hex')
+  // The host sets x-vercel-forwarded-for to the one address it saw, replacing
+  // anything the visitor sent, so it comes first whenever it is exactly one
+  // real address. A list, a quoted string, or an address with a port is not
+  // that, and no other forwarded header is trusted. Next is the socket, when
+  // it is one real address. With neither, every such request shares one
+  // bucket, so the limits still apply and a missing address is never a free pass.
+  const forwarded = singleAddress(req.headers && req.headers['x-vercel-forwarded-for'])
+  if (forwarded) return forwarded
+  const socket = singleAddress(req.socket && req.socket.remoteAddress)
+  if (socket) return socket
+  return NO_ADDRESS
+}
+
+function singleAddress(value) {
+  const text = Array.isArray(value) ? (value.length === 1 ? value[0] : '') : value
+  if (typeof text !== 'string') return ''
+  const address = text.trim()
+  return net.isIP(address) ? address.toLowerCase() : ''
 }
 
 async function webBody(request, limit) {
