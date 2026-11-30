@@ -108,8 +108,28 @@ test('strips quarantine and does not ad-hoc sign', { skip: !unix }, () => {
   assert.doesNotMatch(script, /codesign/)
   const release = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'release-mac.sh'), 'utf8')
   assert.doesNotMatch(release, /codesign\s+--force\s+--deep\s+--sign/)
-  assert.match(release, /Set :CFBundleDisplayName \$DISPLAY_NAME/)
   assert.doesNotMatch(release, /Set :CFBundleName/)
+  assert.doesNotMatch(release, /Set :CFBundleExecutable/)
+  assert.doesNotMatch(release, /Set :CFBundleDisplayName \$DISPLAY_NAME/)
+})
+
+test('the Dock and menu name is the localized display name', () => {
+  const release = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'release-mac.sh'), 'utf8')
+  assert.match(release, /APP_NAME="HMC Harvest Manager"/)
+  assert.match(release, /DISPLAY_NAME="Simple Harvest"/)
+  assert.match(release, /APP_BUNDLE="\$\{APP_NAME\} \(Apple Silicon\)\.app"/)
+  assert.match(release, /PACK_ARGS=\(\. "\$APP_NAME"/)
+  assert.doesNotMatch(release, /--executable-name|executableName/)
+  // Finder shows InfoPlist.strings only when Info.plist CFBundleDisplayName
+  // equals the .app file name. That strings file is what the Dock reads.
+  assert.match(release, /BUNDLE_FILE_NAME="\$\{APP_BUNDLE%\.app\}"/)
+  assert.match(release, /Set :CFBundleDisplayName \$BUNDLE_FILE_NAME/)
+  assert.match(release, /Add :LSHasLocalizedDisplayName bool true/)
+  assert.match(release, /CFBundleDisplayName = \\"\$\{DISPLAY_NAME\}\\";/)
+  assert.match(release, /CFBundleName = \\"\$\{DISPLAY_NAME\}\\";/)
+  assert.match(release, /Contents\/MacOS\/\$APP_NAME/)
+  assert.doesNotMatch(release, /codesign\s+--force/)
+  assert.doesNotMatch(release, /\n\s*strip\s/)
 })
 
 test('refuses a translocated app before quitting', () => {
