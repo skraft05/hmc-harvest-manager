@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { createServer, createHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -1271,9 +1271,9 @@ test('old limit rows are removed and a current visitor stays', async () => {
     { tag: stale, start_ms: now - age - 1, count: 5 },
   ]
   const quotas = [
-    { tag: current, questions: 1, features: 0, reviews: 0, start_ms: now - 10 * 24 * 60 * 60 * 1000 },
-    { tag: recentOther, questions: 2, features: 1, reviews: 0, start_ms: now - age },
-    { tag: stale, questions: 2, features: 2, reviews: 2, start_ms: now - age - 1 },
+    { tag: current, questions: 1, features: 0, reviews: 0, start_ms: now - 10 * 60 * 1000 },
+    { tag: recentOther, questions: 2, features: 1, reviews: 0, start_ms: now - QUOTA_WINDOW_MS },
+    { tag: stale, questions: 2, features: 2, reviews: 2, start_ms: now - QUOTA_WINDOW_MS - 1 },
   ]
   const notes = [
     { id: 'current-note', visitor: recentOther, text: 'still here', at: new Date(now - 1000).toISOString() },
@@ -1295,13 +1295,13 @@ test('old limit rows are removed and a current visitor stays', async () => {
   assert.equal(currentQuota.questions, 2)
   assert.equal(currentQuota.features, 0)
   assert.equal(currentQuota.reviews, 0)
-  assert.equal(currentQuota.start_ms, now - 10 * 24 * 60 * 60 * 1000)
+  assert.equal(currentQuota.start_ms, now - 10 * 60 * 1000)
   assert.deepEqual(quotas.find((row) => row.tag === recentOther), {
     tag: recentOther,
     questions: 2,
     features: 1,
     reviews: 0,
-    start_ms: now - age,
+    start_ms: now - QUOTA_WINDOW_MS,
   })
   assert.equal(quotas.some((row) => row.tag === stale), false)
   assert.equal(hits.some((row) => row.tag === stale), false)
@@ -1311,7 +1311,7 @@ test('old limit rows are removed and a current visitor stays', async () => {
   const staleHit = client.queries.find((query) => query.text === DELETE_STALE_HITS_SQL)
   const staleQuota = client.queries.find((query) => query.text === DELETE_STALE_QUOTAS_SQL)
   assert.deepEqual(staleHit.params, [now - age])
-  assert.deepEqual(staleQuota.params, [now - age])
+  assert.deepEqual(staleQuota.params, [now - QUOTA_WINDOW_MS])
   const writes = client.queries.filter((query) => query.text.startsWith('insert into limit_'))
   assert.equal(writes.length, 3)
   for (const query of writes) {
@@ -2144,7 +2144,7 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /const DEFAULT_HITS = 5/)
     assert.match(source, /const DEFAULT_WINDOW_MS = 10 \* 60 \* 1000/)
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
-    assert.match(source, /const VISITOR_MAX = 2/)
+    assert.match(source, /const VISITOR_MAX = 5/)
     assert.match(source, /x-vercel-forwarded-for/)
     assert.match(source, /process\.env\.VERCEL === '1'/)
     assert.match(source, /net\.isIP\(address\)/)
@@ -2194,26 +2194,110 @@ test('the visitor cap map stays within its cap', () => {
   assert.equal(visitors.has('c'), true)
 })
 
-test('a visitor quota stays closed after the post window', () => {
+test('a visitor quota clears one hour after it started', () => {
   const visitors = new Map()
-  const opts = { visitorMax: 1, visitorCap: 5, windowMs: 1000, now: 0 }
-  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', opts), true)
-  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 999 }), false)
-  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 1000 }), false)
-  assert.equal(takeVisitorSlot(visitors, '203.0.113.10', 'questions', { ...opts, now: 100000 }), false)
-  assert.equal(visitors.get('203.0.113.10').questions, 1)
-  assert.equal(takeVisitorSlot(visitors, '203.0.113.11', 'questions', { ...opts, now: 100000 }), true)
+  const hour = 60 * 60 * 1000
+  const opts = { visitorMax: 5, visitorCap: 5, now: 0 }
+  const id = '203.0.113.10'
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(takeVisitorSlot(visitors, id, 'questions', { ...opts, now: i * 1000 }), true)
+  }
+  assert.equal(takeVisitorSlot(visitors, id, 'questions', { ...opts, now: 10 * 60 * 1000 }), false)
+  assert.equal(takeVisitorSlot(visitors, id, 'questions', { ...opts, now: hour - 1 }), false)
+  assert.equal(visitors.get(id).questions, 5)
+  assert.equal(takeVisitorSlot(visitors, id, 'questions', { ...opts, now: hour }), true)
+  assert.equal(visitors.get(id).questions, 1)
+  assert.equal(visitors.get(id).start, hour)
+  assert.equal(takeVisitorSlot(visitors, id, 'features', { ...opts, now: hour + 1 }), true)
+  assert.equal(QUOTA_WINDOW_MS, hour)
 })
 
-test('one visitor stops at two of a kind and another visitor can still save', async () => {
+test('a quota row older than one hour never refuses a visitor', async () => {
+  const tag = visitorTag('203.0.113.10', 'alpha-key')
+  const hour = QUOTA_WINDOW_MS
+  const full = { questions: 5, features: 5, reviews: 5, start_ms: 1000 }
+  assert.equal(quotaRowRefused(full, 'questions', 5, 1000 + hour - 1), true)
+  assert.equal(quotaRowRefused(full, 'questions', 5, 1000 + hour), false)
+  assert.equal(quotaRowRefused({ ...full, questions: 4 }, 'questions', 5, 1000 + hour - 1), false)
+  assert.equal(quotaRowRefused({ start_ms: 1000, questions: 5 }, 'reviews', 5, 1000 + hour - 1), false)
+  const client = {
+    async query() {
+      return { rows: [full] }
+    },
+  }
+  assert.equal(await refusedQuota(client, tag, 'reviews', 5, 1000 + hour - 1), true)
+  assert.equal(await refusedQuota(client, tag, 'reviews', 5, 1000 + hour), false)
+
+  const now = Date.parse('2026-06-15T12:00:00.000Z')
+  const other = visitorTag('203.0.113.30', 'alpha-key')
+  const quotas = [
+    { tag, questions: 5, features: 5, reviews: 5, start_ms: now - hour - 1 },
+    { tag: other, questions: 5, features: 0, reviews: 0, start_ms: now - hour - 1 },
+  ]
+  const db = limitTables([], quotas)
+  const result = await applyLimitUpdate(db, [tag], (state) => {
+    assert.equal(state.visitors.has(tag), false)
+    state.visitors.set(tag, { questions: 1, features: 0, reviews: 0, start: now })
+    return 'fresh'
+  }, now)
+  assert.equal(result, 'fresh')
+  assert.deepEqual(quotas, [{ tag, questions: 1, features: 0, reviews: 0, start_ms: now }])
+})
+
+test('the count clears after one hour and the post limit still applies', async () => {
+  const previous = process.env.VERCEL
+  process.env.VERCEL = '1'
+  const realNow = Date.now
+  let clock = Date.parse('2026-06-15T12:00:00.000Z')
+  Date.now = () => clock
+  const ctx = await start({ tagSecret: 'hour-window-key', listMax: 50, mailMax: 50 })
+  async function post(path, text) {
+    return fetch(`${ctx.base}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-vercel-forwarded-for': '203.0.113.77',
+      },
+      body: JSON.stringify({ text }),
+    })
+  }
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal((await post('/question.html', `a${i}`)).status, 200, String(i))
+    }
+    const sixth = await post('/question.html', 'a5')
+    assert.equal(sixth.status, 429)
+    assert.equal((await sixth.json()).error, 'Please wait a little while before sending another one.')
+    clock += 11 * 60 * 1000
+    const quota = await post('/question.html', 'a5')
+    assert.equal(quota.status, 429)
+    assert.equal((await quota.json()).error, 'You have sent enough of these for now.')
+    clock += 48 * 60 * 1000
+    assert.equal((await post('/question.html', 'still blocked')).status, 429)
+    clock += 2 * 60 * 1000
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal((await post('/question.html', `b${i}`)).status, 200, `b${i}`)
+    }
+    assert.equal((await post('/question.html', 'b5')).status, 429)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), ['b0', 'b1', 'b2', 'b3', 'b4'])
+  } finally {
+    Date.now = realNow
+    if (previous === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('one visitor stops at five of a kind and another visitor can still save', async () => {
   const previous = process.env.VERCEL
   process.env.VERCEL = '1'
   const sent = []
   const ctx = await start({
-    listMax: 10,
+    listMax: 50,
     maxHits: 30,
     mailMax: 30,
-    windowMs: 1000,
     mail: async (message) => {
       sent.push(message.text)
     },
@@ -2231,31 +2315,37 @@ test('one visitor stops at two of a kind and another visitor can still save', as
     })
   }
   try {
-    assert.equal((await post('/question.html', 'first', '203.0.113.1')).status, 200)
-    assert.equal((await post('/question.html', 'second', '203.0.113.1')).status, 200)
-    const third = await post('/question.html', 'third', '203.0.113.1', {
+    const questions = ['q1', 'q2', 'q3', 'q4', 'q5']
+    for (const text of questions) {
+      assert.equal((await post('/question.html', text, '203.0.113.1')).status, 200, text)
+    }
+    const sixth = await post('/question.html', 'q6', '203.0.113.1', {
       'x-forwarded-for': '203.0.113.50',
       'x-real-ip': '203.0.113.51',
     })
-    assert.equal(third.status, 429)
-    assert.equal((await third.json()).error, 'You have sent enough of these for now.')
+    assert.equal(sixth.status, 429)
+    assert.equal((await sixth.json()).error, 'You have sent enough of these for now.')
     assert.equal((await post('/question.html', 'other visitor', '203.0.113.2')).status, 200)
-    assert.equal((await post('/feature.html', 'feature one', '198.51.100.8')).status, 200)
-    assert.equal((await post('/feature.html', 'feature two', '198.51.100.8')).status, 200)
-    const featureThree = await post('/feature.html', 'feature three', '198.51.100.8')
-    assert.equal(featureThree.status, 429)
-    assert.equal((await featureThree.json()).error, 'You have sent enough of these for now.')
+    const features = ['f1', 'f2', 'f3', 'f4', 'f5']
+    for (const text of features) {
+      assert.equal((await post('/feature.html', text, '198.51.100.8')).status, 200, text)
+    }
+    const featureSix = await post('/feature.html', 'f6', '198.51.100.8')
+    assert.equal(featureSix.status, 429)
+    assert.equal((await featureSix.json()).error, 'You have sent enough of these for now.')
     assert.equal((await post('/feature.html', 'other feature', '198.51.100.9')).status, 200)
-    await new Promise((resolve) => setTimeout(resolve, 1200))
-    const sameAfter = await post('/question.html', 'same after', '203.0.113.1')
-    assert.equal(sameAfter.status, 429)
-    assert.equal((await sameAfter.json()).error, 'You have sent enough of these for now.')
+    const reviews = ['r1', 'r2', 'r3', 'r4', 'r5']
+    for (const text of reviews) {
+      assert.equal((await post('/review.html', text, '198.51.100.20')).status, 200, text)
+    }
+    assert.equal((await post('/review.html', 'r6', '198.51.100.20')).status, 429)
     assert.equal((await post('/question.html', 'later', '203.0.113.3')).status, 200)
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
     const saved = JSON.parse(raw)
-    assert.deepEqual(saved.questions.map((row) => row.text), ['first', 'second', 'other visitor', 'later'])
-    assert.deepEqual(saved.features.map((row) => row.text), ['feature one', 'feature two', 'other feature'])
-    assert.deepEqual(sent, ['first', 'second', 'other visitor', 'later'])
+    assert.deepEqual(saved.questions.map((row) => row.text), [...questions, 'other visitor', 'later'])
+    assert.deepEqual(saved.features.map((row) => row.text), [...features, 'other feature'])
+    assert.deepEqual(saved.reviews.map((row) => row.text), reviews)
+    assert.deepEqual(sent, [...questions, 'other visitor', 'later'])
     assert.equal('visitor' in saved.questions[0], false)
     assert.doesNotMatch(raw, /client-picked|203\.0\.113\.1/)
   } finally {
@@ -2288,7 +2378,10 @@ test('a few questions do not lock the form for the next visitor', async () => {
     assert.equal((await post('kept two', '203.0.113.2')).status, 200)
     assert.equal((await post('kept three', '203.0.113.3')).status, 200)
     assert.equal((await post('second from the first', '203.0.113.1')).status, 200)
-    const blocked = await post('third from the first', '203.0.113.1')
+    assert.equal((await post('third from the first', '203.0.113.1')).status, 200)
+    assert.equal((await post('fourth from the first', '203.0.113.1')).status, 200)
+    assert.equal((await post('fifth from the first', '203.0.113.1')).status, 200)
+    const blocked = await post('sixth from the first', '203.0.113.1')
     assert.equal(blocked.status, 429)
     assert.equal((await blocked.json()).error, 'You have sent enough of these for now.')
     assert.equal((await post('still open', '203.0.113.4')).status, 200)
@@ -2298,6 +2391,9 @@ test('a few questions do not lock the form for the next visitor', async () => {
       'kept two',
       'kept three',
       'second from the first',
+      'third from the first',
+      'fourth from the first',
+      'fifth from the first',
       'still open',
     ])
     assert.deepEqual(sent, saved.questions.map((row) => row.text))
