@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Shows the copyright notice next to the sidebar version and in the Help footer.
+ * Shows the copyright notice at the bottom of each page, and in the Help footer.
+ * It is not in the sidebar, and there is no copyright page.
  *
  * Exact text: © 2026 Stratton Kraft
  *
@@ -41,15 +42,50 @@ main = once(
   'var Nn=`' + NOTICE + '`',
 )
 
-main = once(
-  'sidebar copyright line under the version',
-  main,
-  '(0,X.jsxs)(`span`,{className:`nav-version`,children:[`© `,Mn,` `,jn]})',
-  '(0,X.jsx)(`span`,{className:`nav-version`,children:Nn})',
-)
+const ancientSidebar = '(0,X.jsxs)(`span`,{className:`nav-version`,children:[`© `,Mn,` `,jn]})'
+if (main.includes(ancientSidebar)) {
+  main = once(
+    'old sidebar copyright span uses the notice',
+    main,
+    ancientSidebar,
+    '(0,X.jsx)(`span`,{className:`nav-version`,children:Nn})',
+  )
+} else {
+  changes.push('already applied: old sidebar copyright span uses the notice')
+}
 
-if (!main.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn})')) {
-  throw new Error('sidebar version line is not followed by the copyright notice')
+const sidebarNotice = ',(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn})'
+if (main.includes(sidebarNotice)) {
+  const count = main.split(sidebarNotice).length - 1
+  if (count !== 1) throw new Error(`sidebar copyright: expected exactly one match in ${mainName}, found ${count}`)
+  main = main.replace(sidebarNotice, '')
+  changes.push('patched: copyright leaves the sidebar')
+} else {
+  changes.push('already applied: copyright leaves the sidebar')
+}
+
+const pageFooter = '(0,X.jsx)(`footer`,{className:`page-copyright`,children:Nn})'
+const oldMain = '(0,X.jsx)(`main`,{className:`main`,children:(__hmcDemo&&(__hmcDemo.pending||__hmcDemo.locked))?(__hmcDemo.locked?__hmcDemoLock(__hmcDemo,__hmcSetDemo):null):e})'
+const newMain = '(0,X.jsxs)(`main`,{className:`main`,children:[(0,X.jsx)(`div`,{className:`page-stage`,children:(__hmcDemo&&(__hmcDemo.pending||__hmcDemo.locked))?(__hmcDemo.locked?__hmcDemoLock(__hmcDemo,__hmcSetDemo):null):e}),' + pageFooter + ']})'
+if (main.includes(pageFooter)) {
+  changes.push('already applied: copyright at the bottom of each page')
+} else if (main.includes(oldMain)) {
+  const count = main.split(oldMain).length - 1
+  if (count !== 1) throw new Error(`page footer: expected exactly one main shell in ${mainName}, found ${count}`)
+  main = main.replace(oldMain, () => newMain)
+  changes.push('patched: copyright at the bottom of each page')
+} else {
+  throw new Error('could not place the copyright footer on the page shell in ' + mainName)
+}
+
+if (main.includes('nav-version`,children:Nn')) {
+  throw new Error('copyright notice is still in the sidebar')
+}
+if (main.includes('label:`Copyright`')) {
+  throw new Error('a copyright page was added')
+}
+if (!main.includes('className:`page-copyright`,children:Nn')) {
+  throw new Error('copyright notice is not at the bottom of the page')
 }
 if (!main.includes('children:[`App v`,zn') || !main.includes(',children:Nn})')) {
   throw new Error('Help footer no longer shows the copyright notice under the app version')

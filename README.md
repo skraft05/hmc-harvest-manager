@@ -19,7 +19,7 @@ Filebin feeds (`hmc-kfd-updates`, `hmc-kraft-kfd`) are retired.
 
 ## Demo and purchase
 
-The first launch starts a 30-day demo. The days left sit in the sidebar under the version and the copyright line, with the computer code under that. When 30 days have passed, the app still opens and the working screens lock. Saved harvest data is left as it is. Setting the clock back does not add days.
+The first launch starts a 30-day demo. The days left sit in the sidebar under the version, with the computer code under that. The copyright line is at the bottom of each page. When 30 days have passed, the app still opens and the working screens lock. Saved harvest data is left as it is. Setting the clock back does not add days.
 
 Prices live in `app-work/electron/demoLicense.cjs`. `PURCHASE_PRICE_USD` is the one-time price. `MONTHLY_PRICE_USD` and `MONTHLY_MONTHS` are the monthly plan. `RENEWAL_PRICE_USD` is the yearly update payment. The lock screen shows both ways to buy. During the demo, the same choice sits quietly in the sidebar under the computer code.
 
