@@ -19,6 +19,11 @@
  * address, whether or not VERCEL is set. Otherwise it is the socket, when that
  * socket is one real address. With neither, the request goes in one shared
  * bucket that is still limited. No other header picks the visitor.
+ * The host may not overwrite that header, so a visitor can write it. Every
+ * request whose visitor is not the socket itself is also counted against that
+ * socket, or against one shared bucket when there is no socket, with limits ten
+ * times the visitor's own. A real visitor on a new address still starts fresh,
+ * but a header changed on every request runs into that ceiling.
  * A web request is kept only up to 8000 bytes. Anything larger is refused
  * before the rest of that body is read.
  * A new note does not drop someone else's current note. A visitor can still save
@@ -98,6 +103,7 @@ const TEXT_MAX = 2000
 const BODY_MAX = 8000
 const LIST_MAX = 500
 const VISITOR_MAX = 5
+const SOCKET_SCALE = 10
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000
@@ -313,9 +319,21 @@ async function postSubmission(req, res, ctx, pathname) {
   const visitor = clientAddress(req)
   const key = KINDS[pathname]
   const now = Date.now()
+  const peer = socketAddress(req)
+  const outerId = peer === visitor ? '' : `ceiling:${peer}`
+  if (outerId) {
+    const outer = await admit(ctx, outerId, key, now, SOCKET_SCALE)
+    if (outer.refused) return fail(res, wantsJson, pathname, 429, outer.refused)
+  }
+  async function undoAll() {
+    await undoAdmit(ctx, visitor, key, admission)
+    if (outerId) await undoAdmit(ctx, outerId, key, {})
+  }
   const admission = await admit(ctx, visitor, key, now)
-  if (admission.refused === 'rate') return fail(res, wantsJson, pathname, 429, 'rate')
-  if (admission.refused === 'quota') return fail(res, wantsJson, pathname, 429, 'quota')
+  if (admission.refused) {
+    if (outerId) await undoAdmit(ctx, outerId, key, {})
+    return fail(res, wantsJson, pathname, 429, admission.refused)
+  }
   let saved
   try {
     saved = await ctx.store.add(key, {
@@ -333,11 +351,11 @@ async function postSubmission(req, res, ctx, pathname) {
       tagSecret: ctx.tagSecret,
     })
   } catch {
-    await undoAdmit(ctx, visitor, key, admission)
+    await undoAll()
     return fail(res, wantsJson, pathname, 500, 'save')
   }
   if (saved && saved.full) {
-    await undoAdmit(ctx, visitor, key, admission)
+    await undoAll()
     return fail(res, wantsJson, pathname, 409, 'full')
   }
   const mailed = key === 'questions'
@@ -688,6 +706,10 @@ export function rememberHit(hits, ip, now, options) {
 
 const NO_ADDRESS = 'no-address'
 
+function socketAddress(req) {
+  return singleAddress(req.socket && req.socket.remoteAddress) || NO_ADDRESS
+}
+
 function clientAddress(req) {
   // The per-visitor caps use this value.
   // The host sets x-vercel-forwarded-for to the one address it saw, replacing
@@ -820,26 +842,25 @@ function tagFor(ctx, visitor) {
   return savedVisitorTag(visitor, ctx.tagSecret)
 }
 
-function limited(ctx, ip) {
-  const now = Date.now()
-  const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits, hitCap: ctx.hitCap }
+function limited(ctx, ip, now, opts) {
   return rememberHit(ctx.hits, ip, now, opts)
 }
 
-async function admit(ctx, visitor, key, now) {
-  const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits, hitCap: ctx.hitCap }
-  const slot = { visitorMax: ctx.visitorMax, visitorCap: ctx.visitorCap, quotaWindowMs: ctx.quotaWindowMs, now }
+async function admit(ctx, visitor, key, now, scale = 1) {
+  const opts = { windowMs: ctx.windowMs, maxHits: ctx.maxHits * scale, hitCap: ctx.hitCap }
+  const visitorMax = ctx.visitorMax * scale
+  const slot = { visitorMax, visitorCap: ctx.visitorCap, quotaWindowMs: ctx.quotaWindowMs, now }
   const tag = tagFor(ctx, visitor)
-  const question = key === 'questions'
+  const question = key === 'questions' && scale === 1
   if (!ctx.persistLimits || !tag) {
-    if (limited(ctx, visitor)) return { refused: 'rate' }
+    if (limited(ctx, visitor, now, opts)) return { refused: 'rate' }
     if (!takeVisitorSlot(ctx.visitors, visitor, key, slot)) return { refused: 'quota' }
     return { mail: question && takeMailSend(ctx.mailSends, now, ctx.mailMax, ctx.mailWindowMs) }
   }
   if (typeof ctx.store.hitRefused === 'function' && await ctx.store.hitRefused(tag, now, opts)) {
     return { refused: 'rate' }
   }
-  if (typeof ctx.store.quotaRefused === 'function' && await ctx.store.quotaRefused(tag, key, ctx.visitorMax, now, ctx.quotaWindowMs)) {
+  if (typeof ctx.store.quotaRefused === 'function' && await ctx.store.quotaRefused(tag, key, visitorMax, now, ctx.quotaWindowMs)) {
     return { refused: 'quota' }
   }
   return ctx.store.withLimits((state) => {

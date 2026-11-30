@@ -482,8 +482,8 @@ test('web requests with no readable address share one limited bucket and spoofed
     assert.deepEqual(separated.questions.map((row) => row.text), ['first', 'other question'])
     assert.deepEqual(separated.features.map((row) => row.text), ['other feature'])
     assert.deepEqual(separated.reviews.map((row) => row.text), ['other review'])
-    assert.deepEqual(Object.values(separated.hits).map((row) => row.count).sort(), [1, 3])
-    const quotas = Object.values(separated.visitors)
+    assert.deepEqual(Object.values(separated.hits).map((row) => row.count).sort(), [1, 3, 5])
+    const quotas = Object.values(separated.visitors).filter((row) => row.questions + row.features + row.reviews < 4)
     assert.equal(quotas.filter((row) => row.questions === 1 && row.features === 0 && row.reviews === 0).length, 1)
     assert.equal(quotas.filter((row) => row.questions === 1 && row.features === 1 && row.reviews === 1).length, 1)
     assert.equal(JSON.stringify(separated).includes('203.0.113'), false)
@@ -2157,7 +2157,7 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /x-vercel-forwarded-for/)
     assert.doesNotMatch(source, /process\.env\.VERCEL/)
     assert.match(source, /net\.isIP\(address\)/)
-    assert.match(source, /function limited\(ctx, ip\)/)
+    assert.match(source, /function limited\(ctx, ip/)
     assert.match(source, /rememberHit\(ctx\.hits, ip/)
     assert.doesNotMatch(source, /sharedMaxHits|sharedVisitorMax|rememberSharedHit|sharedHits/)
     assert.doesNotMatch(source, /split\(','\)/)
@@ -2598,6 +2598,139 @@ test('migrate does nothing when the database setting is absent', () => {
   assert.equal(child.status, 0)
   assert.match(child.stdout, /migrate: nothing to do/)
   assert.doesNotMatch(`${child.stdout}${child.stderr}`, /postgres(ql)?:\/\//i)
+})
+
+async function postFrom(ctx, pathname, text, headers) {
+  return fetch(`${ctx.base}${pathname}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headers },
+    body: JSON.stringify({ text }),
+  })
+}
+
+test('a header changed on every request runs into the socket limit and gets no fresh bucket', async () => {
+  const previous = process.env.VERCEL
+  delete process.env.VERCEL
+  const sent = []
+  const ctx = await start({ visitorMax: 100, maxHits: 2, mailMax: 100, mail: async (m) => { sent.push(m.text); return { sent: true } } })
+  try {
+    const statuses = []
+    for (let i = 0; i < 30; i += 1) {
+      const res = await postFrom(ctx, '/question.html', `forged ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${i + 1}` })
+      statuses.push(res.status)
+      if (res.status === 429) assert.equal((await res.json()).error, 'Please wait a little while before sending another one.')
+    }
+    assert.deepEqual(statuses.slice(0, 20), Array(20).fill(200))
+    assert.deepEqual(statuses.slice(20), Array(10).fill(429))
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions.length, 20)
+    assert.equal(sent.length, 20)
+    assert.equal((await postFrom(ctx, '/feature.html', 'forged feature', { 'x-vercel-forwarded-for': '203.0.113.200' })).status, 429)
+  } finally {
+    if (previous !== undefined) process.env.VERCEL = previous
+    await stop(ctx)
+  }
+})
+
+test('a header changed on every request cannot beat the per-kind hour limit either', async () => {
+  const ctx = await start({ visitorMax: 1, maxHits: 100, mailMax: 100 })
+  try {
+    const statuses = []
+    for (let i = 0; i < 14; i += 1) {
+      const res = await postFrom(ctx, '/review.html', `forged ${i}`, { 'x-vercel-forwarded-for': `198.51.100.${i + 1}` })
+      statuses.push(res.status)
+      if (res.status === 429) assert.equal((await res.json()).error, 'You have sent enough of these for now.')
+    }
+    assert.deepEqual(statuses, [...Array(10).fill(200), ...Array(4).fill(429)])
+    assert.equal((await postFrom(ctx, '/question.html', 'other kind', { 'x-vercel-forwarded-for': '198.51.100.99' })).status, 200)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a real visitor with one address is limited on their own and a refusal gives back the socket slot', async () => {
+  const ctx = await start({ visitorMax: 1, maxHits: 100, mailMax: 100 })
+  try {
+    const mine = { 'x-vercel-forwarded-for': '203.0.113.10' }
+    assert.equal((await postFrom(ctx, '/question.html', 'mine', mine)).status, 200)
+    for (let i = 0; i < 25; i += 1) {
+      const again = await postFrom(ctx, '/question.html', 'again', mine)
+      assert.equal(again.status, 429)
+      assert.equal((await again.json()).error, 'You have sent enough of these for now.')
+    }
+    for (let i = 0; i < 9; i += 1) {
+      const res = await postFrom(ctx, '/question.html', `other ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${20 + i}` })
+      assert.equal(res.status, 200, String(i))
+    }
+    assert.equal((await postFrom(ctx, '/question.html', 'tenth other', { 'x-vercel-forwarded-for': '203.0.113.60' })).status, 429)
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions.length, 10)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a list, a bad value, or no header all land in the socket bucket and stay limited', async () => {
+  const ctx = await start({ visitorMax: 100, maxHits: 3, mailMax: 100 })
+  try {
+    const odd = [
+      { 'x-vercel-forwarded-for': '203.0.113.1, 203.0.113.2' },
+      { 'x-vercel-forwarded-for': 'not-an-address' },
+      { 'x-vercel-forwarded-for': '203.0.113.3:8080' },
+      { 'x-vercel-forwarded-for': '' },
+      {},
+      { 'x-forwarded-for': '203.0.113.4' },
+      { 'x-vercel-forwarded-for': '999.1.1.1' },
+    ]
+    const statuses = []
+    for (let i = 0; i < odd.length; i += 1) {
+      statuses.push((await postFrom(ctx, '/feature.html', `odd ${i}`, odd[i])).status)
+    }
+    assert.deepEqual(statuses, [200, 200, 200, 429, 429, 429, 429])
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.features.length, 3)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('with no socket at all, a header changed on every request still shares one limited bucket', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-ceiling-'))
+  const handler = createHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    tagSecret: 'web-ceiling-key',
+    visitorMax: 100,
+    maxHits: 1,
+    mailMax: 100,
+    mail: async () => ({ sent: true }),
+  })
+  async function post(extra) {
+    return acceptWeb(new Request('https://10.0.0.8/api/question', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+        ...extra,
+      },
+      body: JSON.stringify({ text: 'hello' }),
+    }), '/api/question', handler)
+  }
+  try {
+    const statuses = []
+    for (let i = 0; i < 14; i += 1) {
+      statuses.push((await post({ 'x-vercel-forwarded-for': `203.0.113.${i + 1}` })).status)
+    }
+    assert.deepEqual(statuses, [...Array(10).fill(200), ...Array(4).fill(429)])
+    const raw = fs.readFileSync(path.join(dir, 'submissions.json'), 'utf8')
+    assert.equal(raw.includes('203.0.113'), false)
+    assert.equal((await post({})).status, 200)
+    assert.equal((await post({})).status, 429)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 function startSmtp(identity) {
