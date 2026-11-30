@@ -8,9 +8,10 @@ import net from 'node:net'
 import tls from 'node:tls'
 import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import pg from 'pg'
 import { createServer, createHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -482,7 +483,7 @@ test('web requests with no readable address share one limited bucket and spoofed
     assert.deepEqual(separated.questions.map((row) => row.text), ['first', 'other question'])
     assert.deepEqual(separated.features.map((row) => row.text), ['other feature'])
     assert.deepEqual(separated.reviews.map((row) => row.text), ['other review'])
-    assert.deepEqual(Object.values(separated.hits).map((row) => row.count).sort(), [1, 3, 5])
+    assert.deepEqual(Object.values(separated.hits).map((row) => row.count).sort(), [1, 3, 4])
     const quotas = Object.values(separated.visitors).filter((row) => row.questions + row.features + row.reviews < 4)
     assert.equal(quotas.filter((row) => row.questions === 1 && row.features === 0 && row.reviews === 0).length, 1)
     assert.equal(quotas.filter((row) => row.questions === 1 && row.features === 1 && row.reviews === 1).length, 1)
@@ -1229,15 +1230,17 @@ test('a limit update writes only that visitor', async () => {
   assert.match(text, /insert into limit_hits \(tag, start_ms, count\) values \(\$1, \$2, \$3\) on conflict/)
   assert.match(text, /insert into limit_quotas \(tag, questions, features, reviews, start_ms\) values/)
   assert.match(text, /on conflict \(tag\) do update set questions/)
-  assert.equal(queries.filter((query) => query.text === DELETE_STALE_HITS_SQL).length, 1)
-  assert.equal(queries.filter((query) => query.text === DELETE_STALE_QUOTAS_SQL).length, 1)
+  assert.equal(queries.some((query) => query.text === DELETE_STALE_HITS_SQL), false)
+  assert.equal(queries.some((query) => query.text === DELETE_STALE_QUOTAS_SQL), false)
   assert.equal(queries.some((query) => query.text === 'delete from limit_hits where tag = $1'), false)
   assert.equal(queries.some((query) => query.text === 'delete from limit_quotas where tag = $1'), false)
   assert.equal(JSON.stringify(queries).includes(other), false)
   const hitWrite = queries.find((query) => query.text.startsWith('insert into limit_hits'))
   assert.deepEqual(hitWrite.params, [tag, 5, 2])
-  const staleHit = queries.find((query) => query.text === DELETE_STALE_HITS_SQL)
-  assert.ok(Math.abs(staleHit.params[0] - (Date.now() - NOTE_MAX_AGE_MS)) < 10000)
+  const swept = []
+  await sweepLimitRows({ async query(text, params) { swept.push({ text, params }); return { rows: [] } } })
+  assert.deepEqual(swept.map((query) => query.text), [DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL])
+  assert.ok(Math.abs(swept[0].params[0] - (Date.now() - NOTE_MAX_AGE_MS)) < 10000)
   const dropped = []
   const dropping = {
     async query(sql, params) {
@@ -1256,8 +1259,8 @@ test('a limit update writes only that visitor', async () => {
   assert.deepEqual(removal.params, [tag])
   const quotaRemoval = dropped.find((query) => query.text === 'delete from limit_quotas where tag = $1')
   assert.deepEqual(quotaRemoval.params, [tag])
-  assert.equal(dropped.filter((query) => query.text === DELETE_STALE_HITS_SQL).length, 1)
-  assert.equal(dropped.filter((query) => query.text === DELETE_STALE_QUOTAS_SQL).length, 1)
+  assert.equal(dropped.some((query) => query.text === DELETE_STALE_HITS_SQL), false)
+  assert.equal(dropped.some((query) => query.text === DELETE_STALE_QUOTAS_SQL), false)
   assert.equal(JSON.stringify(dropped).includes(other), false)
   const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
   assert.doesNotMatch(source, /delete from limit_hits['"`]/)
@@ -1297,6 +1300,11 @@ test('old limit rows are removed and a current visitor stays', async () => {
     return 'saved'
   }, now)
   assert.equal(result, 'saved')
+  assert.equal(hits.some((row) => row.tag === stale), true)
+  assert.equal(client.queries.some((query) => query.text.startsWith('delete')), false)
+  await sweepLimitRows(client, now)
+  assert.equal(quotas.some((row) => row.tag === stale), true)
+  await sweepLimitRows(client, now + SWEEP_MARGIN_MS)
   assert.deepEqual(hits.map((row) => row.tag).sort(), [current, recentOther].sort())
   assert.equal(hits.find((row) => row.tag === current).count, 3)
   assert.equal(hits.find((row) => row.tag === current).start_ms, now - 60 * 1000)
@@ -1321,7 +1329,7 @@ test('old limit rows are removed and a current visitor stays', async () => {
   const staleHit = client.queries.find((query) => query.text === DELETE_STALE_HITS_SQL)
   const staleQuota = client.queries.find((query) => query.text === DELETE_STALE_QUOTAS_SQL)
   assert.deepEqual(staleHit.params, [now - age])
-  assert.deepEqual(staleQuota.params, [now - QUOTA_WINDOW_MS])
+  assert.deepEqual(staleQuota.params, [now - QUOTA_WINDOW_MS - SWEEP_MARGIN_MS])
   const writes = client.queries.filter((query) => query.text.startsWith('insert into limit_'))
   assert.equal(writes.length, 3)
   for (const query of writes) {
@@ -1332,6 +1340,124 @@ test('old limit rows are removed and a current visitor stays', async () => {
   assert.equal(JSON.stringify(client.queries).includes(recentOther), false)
   const serverSource = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
   assert.match(serverSource, /const LIST_MAX = 500/)
+})
+
+test('old limit rows are swept outside the limit lock and only once in a while', async () => {
+  const tag = visitorTag('203.0.113.30', 'sweep-key')
+  const log = []
+  let sweepFails = false
+  const answer = (where, text) => {
+    log.push(`${where}: ${text}`)
+    if (where === 'pool' && text.startsWith('delete') && sweepFails) throw new Error('sweep down')
+    if (text.includes('from limit_mail')) return { rows: [] }
+    return { rows: [] }
+  }
+  const pool = {
+    async query(text) {
+      return answer('pool', String(text))
+    },
+    async connect() {
+      return {
+        async query(text) {
+          return answer('client', String(text))
+        },
+        release() {
+          log.push('release')
+        },
+      }
+    },
+  }
+  const store = openStore({ storage: 'postgres', pool })
+  const now = Date.parse('2026-11-30T12:00:00.000Z')
+  const update = (at) => store.withLimits((state) => {
+    state.hits.set(tag, { start: at, count: 1 })
+    return 'ok'
+  }, tag, at)
+  const run = (step) => log.filter((line) => !/create |alter table/.test(line)).slice(step)
+
+  assert.equal(await update(now), 'ok')
+  const first = run(0)
+  const locked = first.findIndex((line) => line.includes('pg_advisory_xact_lock'))
+  const committed = first.indexOf('client: commit')
+  const released = first.indexOf('release')
+  assert.ok(locked >= 0 && committed > locked && released > committed)
+  assert.equal(first.slice(locked, released).some((line) => line.includes('start_ms <')), false)
+  assert.deepEqual(first.slice(released + 1), [`pool: ${DELETE_STALE_HITS_SQL}`, `pool: ${DELETE_STALE_QUOTAS_SQL}`])
+
+  let mark = run(0).length
+  assert.equal(await update(now + SWEEP_EVERY_MS - 1), 'ok')
+  assert.equal(run(mark).some((line) => line.includes('start_ms <')), false)
+
+  mark = run(0).length
+  sweepFails = true
+  assert.equal(await update(now + SWEEP_EVERY_MS), 'ok')
+  assert.deepEqual(run(mark).filter((line) => line.includes('start_ms <')), [`pool: ${DELETE_STALE_HITS_SQL}`])
+})
+
+test('with a real database, concurrent posts still meet every limit and the sweep keeps live rows', { skip: !process.env.TEST_DATABASE_URL && 'set TEST_DATABASE_URL to a scratch database to run' }, async () => {
+  const schema = `harvest_test_${crypto.randomBytes(4).toString('hex')}`
+  const admin = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL })
+  await admin.connect()
+  await admin.query(`create schema ${schema}`)
+  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema}`, max: 10 })
+  const secret = 'real-db-key'
+  const store = openStore({ storage: 'postgres', pool })
+  const handler = (extra = {}) => createHandler({ root: ROOT, store, tagSecret: secret, mail: async () => ({ sent: true }), ...extra })
+  const post = (run, kind, address, text) => acceptWeb(new Request(`https://10.0.0.8/api/${kind}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Origin: 'https://simple-harvest.apps.grok.bot',
+      'x-vercel-forwarded-for': address,
+    },
+    body: JSON.stringify({ text }),
+  }), `/api/${kind}`, run)
+  const count = async (sql, params) => (await pool.query(sql, params)).rows[0].n
+  const now = Date.now()
+  try {
+    await prepareSchema(pool)
+    const old = visitorTag('192.0.2.1', secret)
+    const expired = visitorTag('192.0.2.2', secret)
+    const live = visitorTag('192.0.2.3', secret)
+    await pool.query('insert into limit_hits values ($1, $2, 5)', [old, now - NOTE_MAX_AGE_MS - 1000])
+    await pool.query('insert into limit_quotas values ($1, 5, 5, 5, $2)', [expired, now - QUOTA_WINDOW_MS - SWEEP_MARGIN_MS - 1000])
+    await pool.query('insert into limit_quotas values ($1, 0, 5, 0, $2)', [live, now - 30 * 60 * 1000])
+
+    const plain = handler()
+    const kinds = ['question', 'feature', 'review']
+    const burst = await Promise.all(Array.from({ length: 12 }, (_, i) => post(plain, kinds[i % 3], '203.0.113.10', `burst ${i}`)))
+    assert.equal(burst.filter((res) => res.status === 200).length, 5)
+    assert.equal(await count('select count(*)::int as n from submissions'), 5)
+    assert.equal(await count('select count(*)::int as n from limit_hits where tag = $1', [old]), 0)
+    assert.equal(await count('select count(*)::int as n from limit_quotas where tag = $1', [expired]), 0)
+    assert.equal(await count('select count(*)::int as n from limit_quotas where tag = $1', [live]), 1)
+    assert.equal((await post(plain, 'feature', '192.0.2.3', 'live quota')).status, 429)
+    assert.equal((await post(plain, 'question', '192.0.2.3', 'other kind')).status, 200)
+
+    const quick = handler({ windowMs: 300 })
+    const first = await Promise.all(Array.from({ length: 8 }, (_, i) => post(quick, 'review', '203.0.113.20', `review ${i}`)))
+    assert.equal(first.filter((res) => res.status === 200).length, 5)
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    const later = await Promise.all(Array.from({ length: 3 }, (_, i) => post(quick, 'review', '203.0.113.20', `later ${i}`)))
+    assert.deepEqual(later.map((res) => res.status), [429, 429, 429])
+    assert.equal((await later[0].json()).error, 'You have sent enough of these for now.')
+    assert.equal((await post(quick, 'question', '203.0.113.20', 'new kind')).status, 200)
+
+    await pool.query("delete from submissions where kind = 'features'")
+    for (let i = 0; i < 499; i += 1) {
+      await pool.query(INSERT_SQL, [`pre${i}`, 'features', '', 'pre', new Date(now - 1000), visitorTag(`198.18.${i >> 8}.${i & 255}`, secret)])
+    }
+    const race = await Promise.all(Array.from({ length: 10 }, (_, i) => post(plain, 'feature', `198.51.100.${i + 1}`, `race ${i}`)))
+    assert.deepEqual(race.map((res) => res.status).sort(), [200, ...Array(9).fill(409)])
+    assert.equal(await count("select count(*)::int as n from submissions where kind = 'features'"), 500)
+    assert.equal((await post(plain, 'feature', '198.51.100.99', 'one more')).status, 409)
+    assert.equal(await count("select count(*)::int as n from submissions where kind = 'features'"), 500)
+  } finally {
+    await pool.end()
+    await admin.query(`drop schema ${schema} cascade`)
+    await admin.end()
+  }
 })
 
 test('a refused post does not take the limit lock', async () => {
@@ -2245,11 +2371,15 @@ test('a quota row older than one hour never refuses a visitor', async () => {
   ]
   const db = limitTables([], quotas)
   const result = await applyLimitUpdate(db, [tag], (state) => {
-    assert.equal(state.visitors.has(tag), false)
-    state.visitors.set(tag, { questions: 1, features: 0, reviews: 0, start: now })
+    assert.equal(takeVisitorSlot(state.visitors, tag, 'questions', { visitorMax: 5, visitorCap: 1000, quotaWindowMs: hour, now }), true)
     return 'fresh'
   }, now)
   assert.equal(result, 'fresh')
+  assert.deepEqual(quotas, [
+    { tag, questions: 1, features: 0, reviews: 0, start_ms: now },
+    { tag: other, questions: 5, features: 0, reviews: 0, start_ms: now - hour - 1 },
+  ])
+  await sweepLimitRows(db, now + SWEEP_MARGIN_MS)
   assert.deepEqual(quotas, [{ tag, questions: 1, features: 0, reviews: 0, start_ms: now }])
 })
 
@@ -2648,7 +2778,7 @@ test('a header changed on every request cannot beat the per-kind hour limit eith
   }
 })
 
-test('a real visitor with one address is limited on their own and a refusal gives back the socket slot', async () => {
+test('a real visitor with one address is limited on their own and a refusal does not use the socket slot', async () => {
   const ctx = await start({ visitorMax: 1, maxHits: 100, mailMax: 100 })
   try {
     const mine = { 'x-vercel-forwarded-for': '203.0.113.10' }
@@ -2729,6 +2859,59 @@ test('with no socket at all, a header changed on every request still shares one 
     assert.equal((await post({})).status, 200)
     assert.equal((await post({})).status, 429)
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('one address flooding the forms cannot use up the shared ceiling for everyone', async () => {
+  const secret = 'flood-ceiling-key'
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-flood-'))
+  const web = (dataPath, tagSecret) => {
+    const handler = createHandler({ dataPath, root: ROOT, storage: 'file', tagSecret, mail: async () => ({ sent: true }) })
+    return async (address, text) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: 'https://simple-harvest.apps.grok.bot',
+        'x-vercel-forwarded-for': address,
+      },
+      body: JSON.stringify({ text }),
+    }), '/api/feature', handler)
+  }
+  const node = async (tagSecret) => {
+    const ctx = await start(tagSecret ? { tagSecret } : {})
+    const send = (address, text) => postFrom(ctx, '/feature.html', text, { 'x-vercel-forwarded-for': address })
+    send.close = () => stop(ctx)
+    return send
+  }
+  const setups = [
+    ['web, saved limits', web(path.join(dir, 'web.json'), secret), path.join(dir, 'web.json')],
+    ['node, saved limits', await node(secret)],
+    ['node, memory limits', await node('')],
+  ]
+  try {
+    for (const [label, send, dataPath] of setups) {
+      const flood = []
+      for (let i = 0; i < 60; i += 1) flood.push((await send('203.0.113.10', `flood ${i}`)).status)
+      assert.deepEqual(flood, [...Array(5).fill(200), ...Array(55).fill(429)], label)
+      for (let v = 0; v < 9; v += 1) {
+        for (let i = 0; i < 5; i += 1) {
+          assert.equal((await send(`198.51.100.${v + 1}`, `other ${v} ${i}`)).status, 200, `${label} ${v} ${i}`)
+        }
+      }
+      const capped = await send('198.51.100.50', 'past the ceiling')
+      assert.equal(capped.status, 429, label)
+      assert.equal((await capped.json()).error, 'Please wait a little while before sending another one.')
+      if (dataPath) {
+        const saved = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
+        assert.equal(saved.features.length, 50, label)
+        assert.equal(saved.visitors[visitorTag('198.51.100.50', secret)].features, 0, label)
+        assert.equal(saved.visitors[visitorTag('203.0.113.10', secret)].features, 5, label)
+      }
+    }
+  } finally {
+    for (const [, send] of setups) if (send.close) await send.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

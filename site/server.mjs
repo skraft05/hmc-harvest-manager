@@ -23,7 +23,11 @@
  * request whose visitor is not the socket itself is also counted against that
  * socket, or against one shared bucket when there is no socket, with limits ten
  * times the visitor's own. A real visitor on a new address still starts fresh,
- * but a header changed on every request runs into that ceiling.
+ * but a header changed on every request runs into that ceiling. Only a post the
+ * visitor's own limits accept is counted there, so one address can use at most
+ * a tenth of it and cannot lock the forms for others. Without a socket the
+ * ceiling is still one site-wide bucket, so a header changed on every request
+ * can still fill it for the rest of the window.
  * A web request is kept only up to 8000 bytes. Anything larger is refused
  * before the rest of that body is read.
  * A new note does not drop someone else's current note. A visitor can still save
@@ -37,9 +41,8 @@
  * A post that is empty, too large, or from another site is refused before the
  * limit lock. A visitor already over a limit is refused before that lock too.
  * An accepted post records the post limit, the kind quota, and the question
- * mail limit in that one lock. The same lock drops post-limit rows older than
- * thirty days and kind-quota rows older than one hour. It still writes only
- * that visitor's rows.
+ * mail limit in that one lock, and writes only that visitor's rows. Old limit
+ * rows are swept outside the lock, at most once every ten minutes.
  * A saved question is mailed when mail settings are present.
  * Only a few of those emails go out in ten minutes. The visitor waits for the
  * send, up to a short limit, so the host cannot stop it after the reply. When
@@ -321,18 +324,20 @@ async function postSubmission(req, res, ctx, pathname) {
   const now = Date.now()
   const peer = socketAddress(req)
   const outerId = peer === visitor ? '' : `ceiling:${peer}`
-  if (outerId) {
-    const outer = await admit(ctx, outerId, key, now, SOCKET_SCALE)
-    if (outer.refused) return fail(res, wantsJson, pathname, 429, outer.refused)
-  }
   async function undoAll() {
     await undoAdmit(ctx, visitor, key, admission)
     if (outerId) await undoAdmit(ctx, outerId, key, {})
   }
+  // The visitor's own limits run first, so a post they refuse never reaches
+  // the shared ceiling. One address can then use only its own five of it.
   const admission = await admit(ctx, visitor, key, now)
-  if (admission.refused) {
-    if (outerId) await undoAdmit(ctx, outerId, key, {})
-    return fail(res, wantsJson, pathname, 429, admission.refused)
+  if (admission.refused) return fail(res, wantsJson, pathname, 429, admission.refused)
+  if (outerId) {
+    const outer = await admit(ctx, outerId, key, now, SOCKET_SCALE)
+    if (outer.refused) {
+      await undoAdmit(ctx, visitor, key, admission)
+      return fail(res, wantsJson, pathname, 429, outer.refused)
+    }
   }
   let saved
   try {
