@@ -167,8 +167,10 @@ test('the demo page plays a narrated walkthrough instead of a typed request', as
     assert.match(vtt, /Simple Harvest/)
     assert.match(vtt, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
     assert.match(vtt, /Colorado Corn Promotion Council/)
-    assert.match(vtt, /Pull-out, feed, and pad docks are paid by the grower/)
-    assert.match(vtt, /Simple Harvest, Fort Morgan, Colorado/)
+    assert.match(vtt, /Pull-out, feed, and pad docks belong to the grower, so they stay on the grower's check/)
+    assert.match(vtt, /That number leaves out the corn assessment and the docks, because those are not the buyer's cost/)
+    assert.match(vtt, /four thousand dollars once, or five hundred dollars a month for twelve months, then one thousand dollars a year/)
+    assert.match(vtt, /thirty-day demo/)
     assert.doesNotMatch(vtt, /Stratton|you still pay them out/)
   } finally {
     await stop(ctx)
