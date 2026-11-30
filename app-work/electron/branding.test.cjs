@@ -73,6 +73,8 @@ test('copyright notice sits at the bottom of each page and in Help', () => {
     'page content sits above the copyright footer',
   )
   assert.ok(!bundle.includes('nav-version`,children:Nn'), 'copyright is not in the sidebar')
+  assert.ok(!bundle.includes('className:`nav-foot`'), 'sidebar status block is gone')
+  assert.ok(bundle.includes('className:`page-status`'), 'status sits with the page footer')
   assert.ok(!bundle.includes('label:`Copyright`'), 'there is no copyright page')
   assert.ok(
     bundle.includes('children:[`App v`,zn,j?` · Desktop`:``,` — step-by-step guides, not a support ticket`]}),(0,X.jsx)(`p`,{className:`muted`,style:{margin:`2px 0 0`,fontSize:11},children:Nn})'),

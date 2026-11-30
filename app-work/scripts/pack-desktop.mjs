@@ -72,7 +72,7 @@ function readmeText(version) {
     `The window title is Simple Harvest. The first time it opens, a ${DEMO_DAYS}-day demo starts.`,
     `When the demo ends, the working screens lock. ${lockMessage()}`,
     buyOffer(),
-    'The computer code is in the sidebar under the version. Send that code to get a purchase code.',
+    'The computer code is at the bottom of the page, with the version. Send that code to get a purchase code.',
     '',
   ].join('\n')
 }

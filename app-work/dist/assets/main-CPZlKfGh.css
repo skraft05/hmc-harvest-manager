@@ -6,10 +6,22 @@
   line-height: 1.3;
   color: #f2ebe0e0;
 }
-.page-copyright {
-  margin: var(--space-5) 0 0;
+.page-status {
+  margin-top: var(--space-5);
   padding-top: var(--space-3);
   border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.page-status-line {
+  margin: 0;
+  line-height: 1.5;
+}
+.page-status-line button {
+  color: inherit;
+}
+.page-copyright {
+  margin: 2px 0 0;
   color: var(--muted);
   font-size: var(--text-xs);
 }
@@ -56,7 +68,7 @@
     flex-direction: column;
   }
   .page-stage { flex: 1 0 auto; }
-  .page-copyright { margin-top: auto; }
+  .page-status { margin-top: auto; }
   .side-nav .btn-secondary {
     color: #f7f1e6;
     border-color: #f2ebe080;

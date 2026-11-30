@@ -67,7 +67,7 @@ if (main.includes(sidebarNotice)) {
 const pageFooter = '(0,X.jsx)(`footer`,{className:`page-copyright`,children:Nn})'
 const oldMain = '(0,X.jsx)(`main`,{className:`main`,children:(__hmcDemo&&(__hmcDemo.pending||__hmcDemo.locked))?(__hmcDemo.locked?__hmcDemoLock(__hmcDemo,__hmcSetDemo):null):e})'
 const newMain = '(0,X.jsxs)(`main`,{className:`main`,children:[(0,X.jsx)(`div`,{className:`page-stage`,children:(__hmcDemo&&(__hmcDemo.pending||__hmcDemo.locked))?(__hmcDemo.locked?__hmcDemoLock(__hmcDemo,__hmcSetDemo):null):e}),' + pageFooter + ']})'
-if (main.includes(pageFooter)) {
+if (main.includes(pageFooter) || main.includes('className:`page-copyright`,children:Nn')) {
   changes.push('already applied: copyright at the bottom of each page')
 } else if (main.includes(oldMain)) {
   const count = main.split(oldMain).length - 1

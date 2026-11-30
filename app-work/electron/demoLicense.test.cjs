@@ -499,7 +499,7 @@ test('the unlock script prints the code for a computer code', () => {
   assert.match(help.stdout, /The demo has ended\. Purchase Simple Harvest for \$4,000/)
 })
 
-test('the sidebar days line and the lock screen are in the built window', () => {
+test('the page status line and the lock screen are in the built window', () => {
   const root = path.join(__dirname, '..')
   const html = fs.readFileSync(path.join(root, 'dist', 'index.html'), 'utf8')
   const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
@@ -507,9 +507,10 @@ test('the sidebar days line and the lock screen are in the built window', () => 
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
   assert.ok(bundle.includes('zn=`' + version + '`'))
   assert.ok(
-    bundle.includes('children:[`v`,zn]}),__hmcDemoFoot(__hmcDemo)'),
-    'days left sits under the version',
+    bundle.includes('className:`page-status-line`,children:[x,` · `,r?`${r.toLocaleString()} loads on file`:`2026 season`,c.cityStateZip?` · ${c.cityStateZip}`:null,` · v`,zn,__hmcDemoFoot(__hmcDemo)]'),
+    'status sits on one line at the bottom of the page',
   )
+  assert.ok(!bundle.includes('className:`nav-foot`'), 'status block is not in the sidebar')
   assert.ok(!bundle.includes('nav-version`,children:Nn'), 'copyright is not in the sidebar')
   assert.ok(bundle.includes('1 day left'))
   assert.ok(bundle.includes('days left'))
