@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Shows the demo days left under the sidebar version and copyright, and locks
+ * Shows the demo days left under the sidebar version, and locks
  * the working screens when the demo has ended. The price and the lock sentence
  * come from electron/demoLicense.cjs (the desktop bridge), not from this file.
  *
@@ -89,11 +89,18 @@ once(
   `${HELPERS}${MOVE}function Pr({children:e}){let __hmcDemoState=(0,__hmcUseDemo)(),__hmcDemo=__hmcDemoState[0],__hmcSetDemo=__hmcDemoState[1],t=Y(e=>e.screen)`,
 )
 
-once(
-  'days left under the copyright and locked working screens',
-  'children:Nn})]})]}),(0,X.jsx)(`main`,{className:`main`,children:e})',
-  'children:Nn}),__hmcDemoFoot(__hmcDemo)]})]}),(0,X.jsx)(`main`,{className:`main`,children:(__hmcDemo&&(__hmcDemo.pending||__hmcDemo.locked))?(__hmcDemo.locked?__hmcDemoLock(__hmcDemo,__hmcSetDemo):null):e})',
-)
+const daysUnderVersion =
+  main.includes('children:[`v`,zn]}),__hmcDemoFoot(__hmcDemo)') ||
+  main.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn}),__hmcDemoFoot(__hmcDemo)')
+if (daysUnderVersion) {
+  changes.push('already applied: days left under the version')
+} else {
+  once(
+    'days left under the version and locked working screens',
+    'children:Nn})]})]}),(0,X.jsx)(`main`,{className:`main`,children:e})',
+    'children:Nn}),__hmcDemoFoot(__hmcDemo)]})]}),(0,X.jsx)(`main`,{className:`main`,children:(__hmcDemo&&(__hmcDemo.pending||__hmcDemo.locked))?(__hmcDemo.locked?__hmcDemoLock(__hmcDemo,__hmcSetDemo):null):e})',
+  )
+}
 
 once(
   'welcome tour stays behind the lock',
@@ -119,8 +126,11 @@ once(
   'children:[`This computer: `,s.machineCode]}),(0,X.jsx)(`p`,{className:`muted`,children:`Import company data here if you moved from another computer. The license does not come with it.`}),(0,X.jsxs)(`form`',
 )
 
-if (!main.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn}),__hmcDemoFoot(__hmcDemo)')) {
-  throw new Error('days left is not under the version and copyright line')
+if (
+  !main.includes('children:[`v`,zn]}),__hmcDemoFoot(__hmcDemo)') &&
+  !main.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn}),__hmcDemoFoot(__hmcDemo)')
+) {
+  throw new Error('days left is not under the version line')
 }
 if (!main.includes('s.lockMessage') || !main.includes('This computer: ') || !main.includes('demoLicenseStatus') || !main.includes('demoLicenseUnlock')) {
   throw new Error('lock screen is missing the purchase message or the unlock call')

@@ -507,9 +507,10 @@ test('the sidebar days line and the lock screen are in the built window', () => 
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
   assert.ok(bundle.includes('zn=`' + version + '`'))
   assert.ok(
-    bundle.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn}),__hmcDemoFoot(__hmcDemo)'),
-    'days left sits under the version and copyright',
+    bundle.includes('children:[`v`,zn]}),__hmcDemoFoot(__hmcDemo)'),
+    'days left sits under the version',
   )
+  assert.ok(!bundle.includes('nav-version`,children:Nn'), 'copyright is not in the sidebar')
   assert.ok(bundle.includes('1 day left'))
   assert.ok(bundle.includes('days left'))
   assert.ok(bundle.includes('This computer: '))

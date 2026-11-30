@@ -11,7 +11,12 @@ test('the visible name is Simple Harvest', () => {
   assert.match(html, /<title>Simple Harvest<\/title>/)
   const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
   const bundle = read('dist', 'assets', entry)
-  assert.ok(bundle.includes('children:`Simple Harvest`'), 'sidebar brand')
+  assert.ok(
+    bundle.includes(
+      'className:`brand-block`,children:[(0,X.jsx)(`p`,{className:`brand-name`,children:c.shortName||c.legalName}),c.shortName&&c.legalName&&c.legalName!==c.shortName?(0,X.jsx)(`p`,{className:`brand-legal`,children:c.legalName}):null,(0,X.jsx)(`p`,{className:`brand-sub`,children:`Simple Harvest`})]',
+    ),
+    'sidebar brand is the short name, then the legal name, then Simple Harvest',
+  )
   assert.ok(!/HMC Harvest Manager(?!\\\\|\.bat|\.exe| folder together)/.test(bundle), 'old name left in main bundle')
   const main = read('electron', 'main.cjs')
   assert.match(main, /title: APP_DISPLAY_NAME,/)
@@ -53,16 +58,22 @@ test('renaming keeps the saved-data folder, storage keys and update feed', () =>
   assert.match(read('electron', 'githubReleases.cjs'), /GITHUB_REPO = 'hmc-harvest-manager'/)
 })
 
-test('copyright notice sits under the version and in Help', () => {
+test('copyright notice sits at the bottom of each page and in Help', () => {
   const html = read('dist', 'index.html')
   const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
   const bundle = read('dist', 'assets', entry)
   const notice = '© 2026 Stratton Kraft'
   assert.ok(bundle.includes('Nn=`' + notice + '`'), 'exact notice text')
   assert.ok(
-    bundle.includes('children:[`v`,zn]}),(0,X.jsx)(`br`,{}),(0,X.jsx)(`span`,{className:`nav-version`,children:Nn})'),
-    'sidebar line under the version',
+    bundle.includes('className:`page-copyright`,children:Nn'),
+    'footer at the bottom of the page',
   )
+  assert.ok(
+    bundle.includes('className:`page-stage`'),
+    'page content sits above the copyright footer',
+  )
+  assert.ok(!bundle.includes('nav-version`,children:Nn'), 'copyright is not in the sidebar')
+  assert.ok(!bundle.includes('label:`Copyright`'), 'there is no copyright page')
   assert.ok(
     bundle.includes('children:[`App v`,zn,j?` · Desktop`:``,` — step-by-step guides, not a support ticket`]}),(0,X.jsx)(`p`,{className:`muted`,style:{margin:`2px 0 0`,fontSize:11},children:Nn})'),
     'Help footer under the app version',
