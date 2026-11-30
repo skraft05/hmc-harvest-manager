@@ -240,7 +240,7 @@ function createWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    title: 'HMC Harvest Manager',
+    title: 'Simple Harvest',
     webPreferences: security.secureWebPreferences({
       preload: path.join(__dirname, 'preload.cjs'),
     }),
@@ -251,7 +251,7 @@ function createWindow() {
   if (app.isPackaged || fs.existsSync(distIndex)) {
     if (!fs.existsSync(distIndex)) {
       dialog.showErrorBox(
-        'HMC Harvest Manager',
+        'Simple Harvest',
         `Missing app files:\n${distIndex}\n\nReinstall from the desktop zip.`,
       )
       app.quit()
@@ -490,12 +490,10 @@ async function applyDesktopUpdate(url, feedData) {
     // Prefer in-place install on macOS packaged app
     if (process.platform === 'darwin' && app.isPackaged) {
       await extractZip(zipPath, tmpRoot)
-      const archLabel =
-        process.arch === 'arm64' ? 'Apple Silicon' : 'Intel'
       const preferred = path.join(
         tmpRoot,
         'HMC_Harvest_Manager_Desktop',
-        `HMC Harvest Manager (${archLabel}).app`,
+        'Simple Harvest.app',
       )
       let newApp = preferred
       if (!fs.existsSync(newApp)) {
@@ -536,7 +534,7 @@ open "$APP_DST"
         defaultId: 0,
         cancelId: 1,
         title: 'Update ready',
-        message: 'Update downloaded. Install and restart HMC Harvest Manager?',
+        message: 'Update downloaded. Install and restart Simple Harvest?',
         detail: `Current: ${APP_VERSION}\nThe app will quit briefly, replace itself, and reopen.`,
       })
       if (response !== 0) {
@@ -590,7 +588,7 @@ start "" "%DST%\\${exeName.replace(/"/g, '')}"
         defaultId: 0,
         cancelId: 1,
         title: 'Update ready',
-        message: 'Update downloaded. Install and restart HMC Harvest Manager?',
+        message: 'Update downloaded. Install and restart Simple Harvest?',
         detail: `Current: ${APP_VERSION}\nThe app will quit briefly, replace itself, and reopen.`,
       })
       if (response !== 0) {

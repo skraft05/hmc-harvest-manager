@@ -26,7 +26,7 @@ keeps just the current build on this Mac:
 
 - Removes unzipped `HMC_Harvest_Manager_Desktop` folders from **earlier** builds, in `~/Downloads` and in
   `~/hmc-harvest-manager-release/release-*/`. A folder that contains `.xlsx` files is kept.
-- In `/Applications`, any `HMC Harvest Manager*.app` older than the new build (version read from its Info.plist, not
+- In `/Applications`, any `Simple Harvest*.app` older than the new build (version read from its Info.plist, not
   its name) is replaced by the new build under the same name; extra older copies are removed. If the app is running,
   nothing in `/Applications` is changed and the script says so: quit the app and run the script again.
 - Keeps the newest release zip in `~/hmc-harvest-manager-release` as a backup. Zips, `.xlsx` files,
@@ -66,7 +66,7 @@ Tip: run `bash "$f" --dry-run` first to preview the removals. (The one-paste lin
 ## 4. Install on this Mac / beta Macs
 **Preferred while private:** install the zip (or run `scripts/install-mac.sh`).
 
-`install-mac.sh` tags **Applications → HMC Harvest Manager** with Finder tag **Keep** (green).  
+`install-mac.sh` tags **Applications → Simple Harvest** with Finder tag **Keep** (green).  
 Downloads / Desktop copies stay untagged — trash those when cleaning up.
 
 To retag after a manual install:
@@ -78,7 +78,7 @@ To retag after a manual install:
 
 ## 5. Smoke check
 - [ ] Open app → sidebar shows new version
-- [ ] Finder shows **Keep** (green) on Applications → HMC Harvest Manager
+- [ ] Finder shows **Keep** (green) on Applications → Simple Harvest
 - [ ] Help → Updates → Check for updates → “You’re on the latest…”
 - [ ] Spot-check the thing you fixed
 - [ ] Trash any other HMC zips/apps that do **not** have the Keep tag
@@ -97,7 +97,7 @@ Private Releases return **HTTP 404** without a token. On each beta Mac:
    ./scripts/set-github-token.sh
    ```
    Paste the token when asked.
-3. Quit and reopen HMC Harvest Manager, then Help → Updates → Check.
+3. Quit and reopen Simple Harvest, then Help → Updates → Check.
 
 Token file (do not share or commit):  
 `~/Library/Application Support/hmc-harvest-manager/github-token.txt`

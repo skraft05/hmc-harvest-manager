@@ -23,4 +23,4 @@ fi
 printf '%s\n' "$TOKEN" > "$TOKEN_FILE"
 chmod 600 "$TOKEN_FILE"
 echo "Saved → $TOKEN_FILE"
-echo "Quit and reopen HMC Harvest Manager, then Help → Updates → Check for updates."
+echo "Quit and reopen Simple Harvest, then Help → Updates → Check for updates."

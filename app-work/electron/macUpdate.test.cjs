@@ -115,10 +115,11 @@ test('strips quarantine and does not ad-hoc sign', { skip: !unix }, () => {
 
 test('the Dock and menu name is the localized display name', () => {
   const release = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'release-mac.sh'), 'utf8')
-  assert.match(release, /APP_NAME="HMC Harvest Manager"/)
+  assert.match(release, /APP_NAME="Simple Harvest"/)
   assert.match(release, /DISPLAY_NAME="Simple Harvest"/)
-  assert.match(release, /APP_BUNDLE="\$\{APP_NAME\} \(Apple Silicon\)\.app"/)
+  assert.match(release, /APP_BUNDLE="\$\{APP_NAME\}\.app"/)
   assert.match(release, /PACK_ARGS=\(\. "\$APP_NAME"/)
+  assert.match(release, /--app-bundle-id=com\.electron\.hmc-harvest-manager/)
   assert.doesNotMatch(release, /--executable-name|executableName/)
   // Finder shows InfoPlist.strings only when Info.plist CFBundleDisplayName
   // equals the .app file name. That strings file is what the Dock reads.
