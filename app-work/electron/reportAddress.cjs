@@ -7,10 +7,14 @@
  * at runtime from a host setting. The request runs here, in the main process, so
  * the page never needs a cross-origin read and the site sends no CORS header.
  * Only the production site is asked, over https, with no redirects followed.
+ * The site answers null unless the app's client header is sent. A browser page
+ * on another site cannot send that header, but the header is not a secret.
  */
 
 const REPORT_ADDRESS_URL = 'https://simple-harvest.apps.grok.bot/api/report-address'
 const REPORT_ADDRESS_TIMEOUT_MS = 3000
+const CLIENT_HEADER = 'X-Simple-Harvest-Client'
+const CLIENT_NAME = 'hmc-desktop'
 const BODY_MAX = 2000
 const EMAIL_PATTERN = /^[^@\s,;<>]+@[^@\s,;<>]+\.[A-Za-z]{2,}$/
 const EMAIL_MAX = 254
@@ -55,7 +59,7 @@ async function fetchReportAddress(options = {}) {
   const work = (async () => {
     const res = await fetchImpl(REPORT_ADDRESS_URL, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', [CLIENT_HEADER]: CLIENT_NAME },
       redirect: 'error',
       cache: 'no-store',
       credentials: 'omit',
@@ -81,4 +85,4 @@ function register({ ipcMain, fetchImpl }) {
   ipcMain.handle('hmc:report-address', () => fetchReportAddress({ fetchImpl }))
 }
 
-module.exports = { REPORT_ADDRESS_URL, REPORT_ADDRESS_TIMEOUT_MS, cleanAddress, fetchReportAddress, register }
+module.exports = { REPORT_ADDRESS_URL, REPORT_ADDRESS_TIMEOUT_MS, CLIENT_HEADER, CLIENT_NAME, cleanAddress, fetchReportAddress, register }

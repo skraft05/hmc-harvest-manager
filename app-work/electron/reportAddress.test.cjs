@@ -34,7 +34,23 @@ test('main process: a valid address from the production site is returned', async
   assert.equal(calls[0].options.redirect, 'error')
   assert.equal(calls[0].options.credentials, 'omit')
   assert.equal(calls[0].options.method, 'GET')
+  assert.equal(calls[0].options.headers['X-Simple-Harvest-Client'], 'hmc-desktop')
+  assert.equal(calls[0].options.headers.Accept, 'application/json')
   assert.equal(RA.REPORT_ADDRESS_TIMEOUT_MS, 3000)
+})
+
+test('main process: the client header matches the one the site checks', () => {
+  const server = fs.readFileSync(path.join(__dirname, '../../site/server.mjs'), 'utf8')
+  const name = /export const REPORT_ADDRESS_HEADER = '([^']+)'/.exec(server)
+  const value = /export const REPORT_ADDRESS_CLIENT = '([^']+)'/.exec(server)
+  assert.ok(name && value)
+  assert.equal(RA.CLIENT_HEADER.toLowerCase(), name[1])
+  assert.equal(RA.CLIENT_NAME, value[1])
+})
+
+test('main process: a null answer, as the site gives without the header, offers no address', async () => {
+  const result = await RA.fetchReportAddress({ fetchImpl: answer({ address: null }) })
+  assert.deepEqual(result, { ok: false, reason: 'none' })
 })
 
 test('main process: failures, bad values, and an empty answer give no address', async () => {
