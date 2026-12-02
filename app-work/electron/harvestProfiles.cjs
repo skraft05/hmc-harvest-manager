@@ -124,9 +124,9 @@ const HARVEST_PROFILES = [
 const DRY_CORN_PROFILE = {
   id: 'dry_corn',
   label: 'Dry Corn',
-  intakeMode: 'manual',
+  intakeMode: 'gac',
   unitBasis: 'bushels',
-  defaultTargetMoisture: 15,
+  defaultTargetMoisture: 15.5,
   targetDmPct: null,
   defaultMatchMode: 'nearest',
   scaleCommodityMatchers: ['DRY CORN', 'DRY GRAIN CORN', 'SHELLED CORN'],

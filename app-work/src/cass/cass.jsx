@@ -4,6 +4,7 @@ import { useCass, updateCass, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
 import { ProfileFlags } from './haulers.jsx'
 import { HandLoad } from './handLoad.jsx'
+import { SampleStation, printDryCornLabel } from './dryCornSamples.jsx'
 import { InhouseMoisture } from './inhouseMoisture.jsx'
 import { takeCassFocus } from './auditFocus.js'
 
@@ -67,7 +68,7 @@ function ruleNote(commodity, pricing) {
   if (M.isDryCorn(commodity)) {
     const dc = pricing.dryCorn
     const price = dc.defaultPricePerBu > 0 ? `${fmtMoney(dc.defaultPricePerBu)} / bu unless the contract says otherwise` : 'grower price comes from each contract'
-    return `Dry Corn pays on bushels corrected to ${dc.baseMoisturePct}% moisture (${dc.shrinkPctPerPoint}% shrink per point), plus a moisture premium or discount per bushel${dc.assessment.enabled ? ' and the Colorado Corn Assessment' : ''}. ${price}. Type each load's moisture below.`
+    return `Dry Corn pays on bushels corrected to ${dc.baseMoisturePct}% moisture (${dc.shrinkPctPerPoint}% shrink per point), plus a moisture premium or discount per bushel${dc.assessment.enabled ? ' and the Colorado Corn Assessment' : ''}. ${price}. Moisture comes from a GAC reading or is typed on each load.`
   }
   const basis = pricing.payTargetDmPct === 88 ? 'hay at 12% moisture (88% DM)' : `${pricing.payTargetDmPct}% dry matter`
   const price = pricing.growerPerPayTon > 0 ? `${fmtMoney(pricing.growerPerPayTon)} / pay ton unless the contract says otherwise` : 'grower price comes from each contract'
@@ -95,6 +96,7 @@ export function CassScreen() {
   const [placeId, setPlaceId] = R.useState('')
   const [contractPick, setContractPick] = R.useState('')
   const [placeNote, setPlaceNote] = R.useState('')
+  const [sampleNote, setSampleNote] = R.useState('')
   const totals = M.summarize(lines)
   const alfalfa = commodity === 'alfalfa_silage'
   const dry = M.isDryCorn(commodity)
@@ -268,10 +270,9 @@ export function CassScreen() {
       const hv = d.harvests[commodity]
       hv.loads = (hv.loads || []).map((load) => {
         if (String(load.ticketNumber).trim() !== String(ticket).trim()) return load
-        const next = { ...load }
-        if (value !== '' && Number.isFinite(parsed) && parsed > 0) next.moisturePct = parsed
-        else delete next.moisturePct
-        return next
+        if (value !== '' && Number.isFinite(parsed) && parsed > 0 && parsed === Number(load.moisturePct)) return load
+        if (value === '' && load.moisturePct == null) return load
+        return M.DS.typeMoisture(load, value)
       })
     })
   }
@@ -319,11 +320,8 @@ export function CassScreen() {
 
   function applyImportedHarvest(draft, id, built, paths, extraNote = '') {
     const hv = draft.harvests[id]
-    const typedMoisture = new Map((hv.loads || []).filter((load) => load.moisturePct != null).map((load) => [String(load.ticketNumber || '').trim(), load.moisturePct]))
-    const imported = importedLoads(built).map((load) => {
-      const typed = typedMoisture.get(String(load.ticketNumber || '').trim())
-      return typed == null ? load : { ...load, moisturePct: typed }
-    })
+    const earlier = new Map((hv.loads || []).map((load) => [String(load.ticketNumber || '').trim(), load]))
+    const imported = importedLoads(built).map((load) => M.DS.keepDeviceFields(load, earlier.get(String(load.ticketNumber || '').trim())))
     hv.loads = mergeImported(hv.loads, imported, (load) => String(load.ticketNumber || '').trim())
     hv.samples = mergeImported(
       hv.samples,
@@ -454,7 +452,7 @@ export function CassScreen() {
         <p className="muted" style={{ marginBottom: 0 }}>{busy || harvest.fileNote || 'No scale file loaded for this commodity yet.'}</p>
         {dry ? (
           <p className="muted" style={{ marginBottom: 0 }}>
-            A scale file brings in the tickets and weights. Dry corn has no lab file, GAC unit, or sample label: type the moisture on each load in the table (or when you add a load by hand). Scale rows whose product reads “Dry Corn” are sorted here.
+            A scale file brings in the tickets and weights. Moisture comes from a GAC reading with the same Sample ID as the ticket, or type it on the load in the table (or when you add a load by hand). Scale rows whose product reads “Dry Corn” are sorted here.
           </p>
         ) : (
         <p className="muted" style={{ marginBottom: 0 }}>
@@ -463,7 +461,7 @@ export function CassScreen() {
         )}
       </section>
 
-      {dry ? null : <LabSamples commodity={commodity} />}
+      {dry ? <SampleStation commodity={commodity} lines={lines} growerName={growerName} note={sampleNote} setNote={setSampleNote} /> : <LabSamples commodity={commodity} />}
 
       {dry ? null : <InhouseMoisture commodity={commodity} lines={lines} moisture={moisture} />}
 
@@ -661,6 +659,14 @@ export function CassScreen() {
                           if (e.key === 'Enter') e.currentTarget.blur()
                         }}
                       />
+                      <div className="muted" data-moisture-source={line.moistureSource} data-dry-moisture-source={line.ticketNumber}>
+                        {line.moistureNeeded ? line.moistureSourceLabel : `${line.moistureSourceLabel}${line.testWeightLbsBu ? ` · ${line.testWeightLbsBu} lb/bu` : ''}`}
+                      </div>
+                      {line.moisturePct != null ? (
+                        <button type="button" className="btn btn-secondary btn-sm" data-print-label={line.ticketNumber} onClick={() => printDryCornLabel(line, growerName(line.growerId)).then(setSampleNote)}>
+                          Print label
+                        </button>
+                      ) : null}
                     </td>
                   ) : (
                     <td>
@@ -725,7 +731,7 @@ export function CassScreen() {
           {!visible.length ? <Empty>No loads on this filter.</Empty> : null}
         </div>
         <p className="muted cass-hint">
-          {dry ? 'Moisture is typed per load and saved when you leave the box. The moisture range, premium or discount, and the Colorado Corn Assessment are figured from Pricing rules. ' : null}
+          {dry ? 'Moisture comes from the GAC unit or is typed per load; a typed value is saved when you leave the box. The moisture range, premium or discount, and the Colorado Corn Assessment are figured from Pricing rules. ' : null}
           Truck numbers come from the scale file. A hauler fills in from a Hauler column on that file, or from the trucking company that owns the truck number. Choosing a hauler on one load sets it for every load on that truck. A scale customer that contains a grower’s name is matched to that grower, and the load goes on that grower’s contract when only one contract fits. Extra words on the scale customer are the field.
           {alfalfa ? ' On alfalfa, the cutting picks that cutting’s price and acres. If the contract has only one cutting selected, loads use it until you choose another.' : ''}
         </p>

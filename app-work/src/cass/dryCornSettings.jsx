@@ -83,15 +83,15 @@ export function DryCornSettings() {
       <Header
         kicker="Pricing rules"
         title="Pricing Rules — Dry Corn"
-        lead="Dry corn is paid on bushels corrected to the base moisture, then a moisture premium or discount per bushel is added, and the Colorado Corn Assessment comes off. Moisture is typed on each load; no GAC unit, bridge, or sample label is used."
+        lead="Dry corn is paid on bushels corrected to the base moisture, then a moisture premium or discount per bushel is added, and the Colorado Corn Assessment comes off. Moisture comes from the GAC units (Sample ID = scale ticket) or is typed on each load."
       />
       <section className="panel panel-pad cass-section" data-dry-corn-settings="1">
         <h2 className="section-title">Moisture and shrink</h2>
         <div className="field-grid cols-4">
-          <Field label="Base moisture %" hint="Corn at this moisture is paid as delivered. 15% is a common dry corn base.">
+          <Field label="Base moisture %" hint="Corn at this moisture is paid as delivered. The default is 15.5%, the same as HMC.">
             <NumberBox label="Base moisture %" step="0.1" value={draft.baseMoisturePct} onChange={(v) => set('baseMoisturePct', v)} />
           </Field>
-          <Field label="Shrink % per point of moisture" hint="Tons lost for each point over base. Water shrink alone is about 1.2% per point at 15%; 1.0 mirrors HMC.">
+          <Field label="Shrink % per point of moisture" hint="Tons lost for each point over base. The default is 1.0% per point, the same as HMC.">
             <NumberBox label="Shrink % per point of moisture" step="0.05" value={draft.shrinkPctPerPoint} onChange={(v) => set('shrinkPctPerPoint', v)} />
           </Field>
           <Field label="Moisture limit % (harvest stop)" hint="A load over this is flagged on CASS. It is still paid.">

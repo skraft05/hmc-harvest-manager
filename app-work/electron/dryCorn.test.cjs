@@ -17,6 +17,7 @@ const M = require('../src/cass/cassMath.cjs')
 const T = require('../src/cass/auditTrace.cjs')
 const Fx = require('../src/cass/mathFormulas.cjs')
 const MC = require('../src/cass/mathCheck.cjs')
+const DS = require('../src/cass/dryCornSamples.cjs')
 const DC = require('../src/cass/dryCorn.cjs')
 const { auditAll } = require('../src/cass/auditChecks.cjs')
 const profiles = require('./harvestProfiles.cjs')
@@ -66,10 +67,10 @@ const lineOf = (present, ticket) => present.lines.find((row) => row.ticketNumber
 
 test('dry corn shrinks tons above the base moisture and prices the corrected bushels', () => {
   const calc = DC.calculateDryCornLoad({ wetTons: 25, moisturePct: 18, pricePerBu: 5 })
-  near(calc.shrinkPoints, 3)
-  near(calc.factor, 1 - 0.012 * 3)
-  near(calc.correctedTons, 25 * 0.964)
-  near(calc.correctedBushels, 25 * 0.964 * 35.71)
+  near(calc.shrinkPoints, 2.5)
+  near(calc.factor, 1 - 0.01 * 2.5)
+  near(calc.correctedTons, 25 * 0.975)
+  near(calc.correctedBushels, 25 * 0.975 * 35.71)
   assert.equal(calc.band.perBu, -0.05, '17% up to 20% is a five cent discount by default')
   near(calc.cornValue, 5 * calc.correctedBushels)
   near(calc.premium, -0.05 * calc.correctedBushels)
@@ -83,7 +84,7 @@ test('corn at or under the base gets no shrink unless the company credits dry co
   assert.equal(dry.correctedTons, 24)
   assert.equal(dry.moisturePerBu, 0)
   const credited = DC.calculateDryCornLoad({ wetTons: 24, moisturePct: 13, pricePerBu: 5, settings: { creditBelowBase: true } })
-  near(credited.factor, 1 + 0.012 * 2)
+  near(credited.factor, 1 + 0.01 * 2.5)
   assert.ok(credited.correctedTons > 24)
 })
 
@@ -139,8 +140,11 @@ test('the starting settings are valid and have no gaps', () => {
   const check = DC.validateSettings(DC.defaultSettings())
   assert.deepEqual(check.errors, [])
   assert.deepEqual(check.warnings, [])
-  assert.equal(DC.defaultSettings().baseMoisturePct, 15)
-  assert.equal(DC.defaultSettings().shrinkPctPerPoint, 1.2)
+  assert.equal(DC.defaultSettings().baseMoisturePct, 15.5)
+  assert.equal(DC.defaultSettings().shrinkPctPerPoint, 1)
+  assert.equal(DC.defaultSettings().maxMoisturePct, 25)
+  assert.deepEqual(DC.defaultSettings().assessment, { enabled: true, perBu: 0.01 })
+  assert.deepEqual(DC.defaultBands().map((band) => [band.minPct, band.maxPct, band.perBu]), [[0, 15, 0], [15, 17, -0.02], [17, 20, -0.05], [20, 25, -0.1], [25, 100, -0.2]])
 })
 
 test('overlapping, backwards, missing, and silly values are errors', () => {
@@ -171,7 +175,7 @@ test('ranges that touch are fine, and a gap is a warning rather than an error', 
 test('saved settings of any shape become complete, sane settings', () => {
   for (const saved of [undefined, null, {}, 'junk', 7, { bands: 'x' }]) {
     const normal = DC.normalizeSettings(saved)
-    assert.equal(normal.baseMoisturePct, 15)
+    assert.equal(normal.baseMoisturePct, 15.5)
     assert.equal(normal.bands.length, 5)
     assert.equal(normal.assessment.enabled, true)
   }
@@ -190,7 +194,7 @@ test('Dry Corn is a CASS commodity and HMC is untouched', () => {
   assert.equal(M.COMMODITIES.find((item) => item.id === 'hmc').cass, false)
   assert.deepEqual(M.CASS_IDS.filter((id) => id !== 'dry_corn'), ['corn_silage', 'alfalfa_silage', 'sorghum_silage', 'small_grains_silage'])
   assert.equal(M.defaultPricing('corn_silage').dryCorn, undefined)
-  assert.equal(M.normalizePricing('dry_corn', undefined).dryCorn.baseMoisturePct, 15)
+  assert.equal(M.normalizePricing('dry_corn', undefined).dryCorn.baseMoisturePct, 15.5)
   assert.equal(M.normalizePricing('dry_corn', { dryCorn: { baseMoisturePct: 14.5 } }).dryCorn.baseMoisturePct, 14.5)
   assert.equal(M.normalizePricing('dry_corn', { dryCorn: { maxMoisturePct: 28 } }).maxMoisturePct, 28)
 })
@@ -200,7 +204,7 @@ test('each dry corn load shows its corrected bushels, range, premium, assessment
   const d1 = lineOf(present, 'D1')
   assert.equal(d1.matched, true)
   assert.equal(d1.moisturePct, 18)
-  near(d1.dryCorn.correctedBushels, 25 * 0.964 * 35.71, 0.005)
+  near(d1.dryCorn.correctedBushels, 25 * 0.975 * 35.71, 0.005)
   assert.equal(d1.dryCorn.bandRange, '17% to 20%')
   assert.equal(d1.dryCorn.moisturePerBu, -0.05)
   assert.ok(d1.dryCorn.premium < 0)
@@ -246,7 +250,7 @@ test('totals, the grower settlement, and the commodity statement carry dry corn 
   near(totals.correctedBushels, paid.reduce((sum, line) => sum + line.dryCorn.correctedBushels, 0))
   near(totals.moistureAdjust, paid.reduce((sum, line) => sum + line.dryCorn.premium, 0), 0.005)
   near(totals.assessment, paid.reduce((sum, line) => sum + line.dryCorn.assessment, 0), 0.005)
-  assert.equal(totals.growerTotal, M.money(paid.reduce((sum, line) => sum + line.dryCorn.netPay, 0)))
+  near(totals.growerTotal, paid.reduce((sum, line) => sum + line.dryCorn.netPay, 0), 0.005)
   const settlement = M.settlementFor('grower', 'g1', present.lines, { commodity: 'dry_corn' })
   assert.equal(settlement.net, M.money(totals.growerOnCheck))
   const statement = M.commodityStatement(present.lines, {})
@@ -350,12 +354,12 @@ test('older saved CASS data with no Dry Corn loads and fills in Dry Corn', async
   const { store } = await freshCassStore({ 'hmc-cass-v1': JSON.stringify(saved) })
   const book = store.getCass()
   assert.deepEqual(book.harvests.dry_corn.loads, [])
-  assert.equal(book.pricing.dry_corn.dryCorn.baseMoisturePct, 15)
+  assert.equal(book.pricing.dry_corn.dryCorn.baseMoisturePct, 15.5)
   assert.equal(book.pricing.dry_corn.dryCorn.bands.length, 5)
   assert.equal(book.harvests.corn_silage.loads.length, 1, 'silage data is kept')
   assert.equal(book.pricing.corn_silage.growerPerPayTon, 41)
   const fresh = await freshCassStore({})
-  assert.equal(fresh.store.getCass().pricing.dry_corn.dryCorn.shrinkPctPerPoint, 1.2)
+  assert.equal(fresh.store.getCass().pricing.dry_corn.dryCorn.shrinkPctPerPoint, 1)
 })
 
 test('Dry Corn settings, loads, and contracts are saved with the existing CASS storage and read back', async () => {
@@ -384,7 +388,7 @@ test('settlement and load sheets show the moisture premium or discount on each l
   assert.match(sheet, /Corrected bushels/)
   assert.match(sheet, /Moisture premium \/ discount/)
   assert.match(sheet, /Colorado corn assessment/)
-  assert.match(sheet, /Paid on bushels at 15% moisture/)
+  assert.match(sheet, /Paid on bushels at 15.5% moisture/)
   const loads = loadSheet({ kind: 'grower', commodity: 'dry_corn', settlement, party })
   assert.match(loads, /Moisture premium \/ discount/)
   assert.match(loads, /\$0\.05 \/ bu/, 'the range amount is printed beside the dollars')
@@ -404,10 +408,11 @@ test('the grower export has dry corn settlements and load sheets and skips silag
 
 /* ---------------------------- intake and HMC safety ---------------------------- */
 
-test('a dry corn profile has no lab, GAC, or label workflow and does not change HMC profiles', () => {
+test('the dry corn profile reads GAC moisture like HMC, and HMC profiles are unchanged', () => {
   const dry = profiles.getHarvestProfile('dry_corn')
   assert.equal(dry.id, 'dry_corn')
-  assert.equal(dry.intakeMode, 'manual')
+  assert.equal(dry.intakeMode, 'gac')
+  assert.equal(dry.defaultTargetMoisture, 15.5)
   assert.equal(dry.unitBasis, 'bushels')
   assert.deepEqual(dry.feedstuffMatchers, [])
   assert.equal(profiles.resolveHarvestProfile({ commodity: 'Dry Corn' }).id, 'dry_corn')
@@ -498,4 +503,119 @@ test('a local Dry Corn formula change reaches the load, the Math Check preview, 
   Fx.setActive({})
   assert.deepEqual(M.presentHarvest(dryCtx()).lines.find((line) => line.ticketNumber === 'D1'), baseline, 'reverting restores the stock numbers')
   assert.equal(Fx.formulaFor('hmc', 'dryMoisturePremium'), null, 'HMC does not get the Dry Corn steps')
+})
+
+/* ------------------------- GAC units and sample labels ------------------------- */
+
+const reading = (sampleId, moisturePct, extra = {}) => ({
+  id: `gac_${sampleId}`,
+  receivedAt: '2026-10-05T15:20:00.000Z',
+  gacUnit: 'GAC-A',
+  date: '10/5/2026',
+  time: '14:05',
+  product: 'CORN',
+  sampleId,
+  customerId: 'Test Farm',
+  moisturePct,
+  testWeightLbsBu: 56.4,
+  temperatureF: 61,
+  status: 'pending',
+  ...extra,
+})
+
+test('a GAC reading fills a dry corn load whose ticket is its Sample ID, and only that load', () => {
+  const loads = [load('D1', 25, null), load('D2', 24, null)]
+  const readings = [reading('D1', 18.2), reading(' D 2 ', 16.1, { id: 'gac_two' }), reading('99999', 14, { id: 'gac_hmc' }), reading('D1', 18.4, { id: 'gac_newer' }), reading('D2', 15, { id: 'gac_done', status: 'applied' })]
+  const pending = DS.pendingForLoads(readings, loads)
+  assert.deepEqual(pending.map((item) => item.id).sort(), ['gac_newer', 'gac_two'], 'the newest pending reading per ticket; HMC and applied readings are left alone')
+  assert.deepEqual(DS.pendingElsewhere(readings, loads).map((item) => item.id).sort(), ['gac_D1', 'gac_hmc'].sort(), 'readings not used here stay in the shared inbox')
+  assert.equal(DS.pendingForLoads([reading('D1', 0)], loads).length, 0, 'a reading without a moisture is not offered')
+  assert.equal(DS.pendingForLoads([reading('D1', 18, { testWeightLbsBu: 0 })], loads).length, 0, 'the HMC inbox needs a test weight too')
+
+  const filled = DS.applyReading(loads[0], pending.find((item) => item.sampleId === 'D1'))
+  assert.equal(filled.moisturePct, 18.4)
+  assert.equal(filled.testWeightLbsBu, 56.4)
+  assert.equal(filled.moistureSource, 'gac')
+  assert.equal(filled.gacUnit, 'GAC-A')
+  assert.equal(filled.ticketNumber, 'D1')
+  assert.equal(loads[0].moisturePct, undefined, 'the original load is not changed')
+})
+
+test('a GAC moisture is paid exactly like a typed one, and shows where it came from', () => {
+  const typed = M.presentHarvest(dryCtx({ loads: [load('D1', 25, 18.4)] })).lines[0]
+  const gac = M.presentHarvest(dryCtx({ loads: [DS.applyReading(load('D1', 25, null), reading('D1', 18.4))] })).lines[0]
+  assert.equal(gac.growerGross, typed.growerGross)
+  assert.equal(gac.dryCorn.premium, typed.dryCorn.premium)
+  assert.equal(gac.moistureSource, 'gac')
+  assert.equal(gac.moistureSourceLabel, 'GAC-A sample D1')
+  assert.equal(gac.moistureNeeded, false)
+  assert.equal(gac.gacUnit, 'GAC-A')
+  assert.equal(gac.testWeightLbsBu, 56.4)
+  assert.equal(typed.moistureSource, 'typed')
+  assert.equal(M.presentHarvest(dryCtx()).lines.find((row) => row.ticketNumber === 'D4').moistureSource, 'none', 'no moisture, no source')
+})
+
+test('typing a moisture over a GAC reading replaces it, and clearing the box clears it', () => {
+  const filled = DS.applyReading(load('D1', 25, null), reading('D1', 18.4))
+  const typed = DS.typeMoisture(filled, '17.5')
+  assert.equal(typed.moisturePct, 17.5)
+  assert.equal(typed.moistureSource, 'typed')
+  for (const key of DS.DEVICE_FIELDS.filter((key) => key !== 'moistureSource')) assert.equal(typed[key], undefined, key)
+  const cleared = DS.typeMoisture(typed, '  ')
+  assert.equal(cleared.moisturePct, undefined)
+  assert.equal(DS.sourceOf(cleared), null)
+  assert.equal(DS.typeMoisture(filled, 'abc').moisturePct, undefined)
+})
+
+test('importing the scale file again keeps the GAC readings and typed moisture on the loads', () => {
+  const earlier = DS.applyReading(load('D1', 25, null), reading('D1', 18.4))
+  const fresh = { ticketNumber: 'D1', customer: 'Test Farm North', wetTons: 25.1 }
+  const merged = DS.keepDeviceFields(fresh, earlier)
+  assert.equal(merged.wetTons, 25.1, 'the new scale weight wins')
+  assert.equal(merged.moisturePct, 18.4)
+  assert.equal(merged.moistureSource, 'gac')
+  assert.equal(merged.gacReadingId, 'gac_D1')
+  assert.deepEqual(DS.keepDeviceFields(fresh, undefined), fresh)
+})
+
+test('the dry corn label is the HMC sample label with the same eight lines and page', () => {
+  const filled = DS.applyReading(load('D1', 25, null), reading('D1', 18.44))
+  const model = DS.labelModel({ ...filled, growerName: 'Test Farm' }, { facilityName: 'Sample Elevator' })
+  assert.deepEqual(model, {
+    facilityName: 'Sample Elevator',
+    sampleId: 'D1',
+    sampleDate: '10/5/2026',
+    sampleTime: '2:05 PM',
+    growerName: 'Test Farm',
+    commodity: 'Dry Corn',
+    moisture: 18.4,
+    testWeight: 56.4,
+    temperature: 61,
+  })
+  const html = DS.labelHtml(model)
+  for (const text of ['<div class="label-facility">Sample Elevator</div>', '<th>Sample ID</th>', '<td class="label-id">D1</td>', '<th>BU test wt</th>', '56.4 lb/bu', '18.4%', '61 °F', 'Dry Corn']) assert.ok(html.includes(text), text)
+  const page = DS.labelPage(model, { labelWidthIn: 4, labelHeightIn: 6 })
+  assert.equal(page.widthIn, 4)
+  assert.match(page.html, /@page \{ size: 4in 6in; margin: 0; \}/)
+  assert.equal(DS.labelPage(model, {}).widthIn, 3.15, 'the HMC label size is the default')
+  assert.equal(DS.labelPage(model, {}).heightIn, 2)
+  const typedModel = DS.labelModel({ ...load('D9', 20, 19), growerName: '<b>x</b>' }, {}, new Date('2026-10-05T20:00:00Z'))
+  assert.equal(typedModel.testWeight, '—', 'a typed load has no test weight')
+  assert.ok(DS.labelHtml(typedModel).includes('&lt;b&gt;x&lt;/b&gt;'), 'names are escaped')
+})
+
+test('the HMC label markup in the shipped bundle matches the Dry Corn label lines', () => {
+  const dist = path.join(__dirname, '../dist')
+  const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
+  const main = fs.readFileSync(path.join(dist, 'assets', html.match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
+  const hmcLines = [...main.match(/<table class="label-grid">[\s\S]*?<\/table>/)[0].matchAll(/<th>([^<]+)<\/th>/g)].map((match) => match[1])
+  const dryLines = [...DS.labelHtml(DS.labelModel(load('D1', 1, 18), {})).matchAll(/<th>([^<]+)<\/th>/g)].map((match) => match[1])
+  assert.deepEqual(dryLines, hmcLines)
+})
+
+test('the Dry Corn screen reuses the HMC device calls and leaves the HMC bundle alone', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/cass/dryCornSamples.jsx'), 'utf8')
+  for (const call of ['onGacReading', 'getGacStatus', 'restartGacBridge', 'importGacCsv', 'revealGacFolder', 'printHtmlSilent', 'ingestGacReading', 'setGacReadingStatus', 'sampleLabelSettings']) assert.ok(source.includes(call), call)
+  const built = fs.readFileSync(path.join(__dirname, '../dist/assets/cass.js'), 'utf8')
+  for (const text of ['Sample station', 'Pending GAC samples for these loads', 'Print label']) assert.ok(built.includes(text), text)
 })

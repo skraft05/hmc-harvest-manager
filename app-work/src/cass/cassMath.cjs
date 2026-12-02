@@ -15,6 +15,7 @@ const F = require('../harvest-day/figuring.cjs')
 const forms = require('./contractForms.cjs')
 const R = require('./hmcRules.cjs')
 const DC = require('./dryCorn.cjs')
+const DS = require('./dryCornSamples.cjs')
 const Fx = require('./mathFormulas.cjs')
 const Moist = require('./inhouseMoisture.cjs')
 
@@ -453,19 +454,23 @@ function presentHarvest(ctx) {
   }
 }
 
-/** Dry Corn takes the moisture typed on the load; it has no lab or in-house readings, so only the load's own moisture is reported. */
+/**
+ * Dry Corn takes the moisture on the load itself: typed, or filled in from a GAC reading whose
+ * Sample ID is the ticket. It has no in-house range readings, so only the load's own moisture is reported.
+ */
 function typedMoistureSources(pairs) {
   return {
     report: null,
     pairs: pairs.map((pair) => {
       const missing = typedMoisture(pair.load, pair.sample) == null
+      const gac = !missing && DS.sourceOf(pair.load) === 'gac'
       return {
         ...pair,
         moisture: {
-          source: missing ? 'none' : 'typed',
-          label: missing ? 'Moisture needed' : 'Typed on the load',
+          source: missing ? 'none' : gac ? 'gac' : 'typed',
+          label: missing ? 'Moisture needed' : gac ? DS.sourceText(pair.load) : 'Typed on the load',
           needed: missing,
-          reason: missing ? 'Type the moisture on the load.' : '',
+          reason: missing ? 'Type the moisture on the load, or apply a GAC reading with the ticket as its Sample ID.' : '',
           overridden: false,
           choice: '',
           readingId: '',
@@ -540,6 +545,18 @@ function presentHarvestLines(ctx) {
       moistureFieldAliases: source.fieldAliases,
       moistureAlternatives: source.alternatives,
       moistureConflict: source.conflict,
+      ...(dry
+        ? {
+            testWeightLbsBu: load.testWeightLbsBu ?? null,
+            temperatureF: load.temperatureF ?? null,
+            gacUnit: load.gacUnit || '',
+            gacSampleId: load.gacSampleId || '',
+            gacReadingId: load.gacReadingId || '',
+            sampleDate: load.sampleDate || '',
+            sampleTime: load.sampleTime || '',
+            sampledAt: load.sampledAt || '',
+          }
+        : {}),
     }
   })
   const program = F.normalizeProgram(ctx.program || F.defaultSilageProgram())
@@ -2420,6 +2437,7 @@ module.exports = {
   isCass,
   isDryCorn,
   DC,
+  DS,
   defaultPricing,
   normalizePricing,
   payTons,
