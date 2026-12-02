@@ -18,6 +18,7 @@ const DC = require('./dryCorn.cjs')
 const DS = require('./dryCornSamples.cjs')
 const Fx = require('./mathFormulas.cjs')
 const Moist = require('./inhouseMoisture.cjs')
+const Held = require('./heldLoads.cjs')
 
 const COMMODITIES = [
   { id: 'hmc', label: 'High Moisture Corn', short: 'HMC', cass: false },
@@ -2450,6 +2451,7 @@ module.exports = {
   isDryCorn,
   DC,
   DS,
+  Held,
   defaultPricing,
   normalizePricing,
   payTons,

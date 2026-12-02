@@ -12,7 +12,7 @@ const KEY = 'hmc-cass-v1'
 const OLD_KEY = 'hmc-harvest-day-v2'
 
 function blankHarvest() {
-  return { loads: [], samples: [], holds: {}, excluded: {}, assign: {}, fileNote: '', paths: null, readings: [], moistureChoice: {}, readingLog: [] }
+  return { loads: [], samples: [], holds: {}, excluded: {}, assign: {}, fileNote: '', paths: null, readings: [], moistureChoice: {}, readingLog: [], held: [] }
 }
 
 export function blankState() {
@@ -22,6 +22,7 @@ export function blankState() {
     harvests[id] = blankHarvest()
     pricing[id] = M.defaultPricing(id)
   }
+  harvests.hmc = blankHarvest()
   return {
     version: 1,
     commodity: 'corn_silage',
@@ -91,6 +92,7 @@ function load() {
     next.harvests[id] = { ...blankHarvest(), ...savedHarvest, ...M.Moist.normalizeHarvestMoisture(savedHarvest) }
     next.pricing[id] = M.normalizePricing(id, (saved.pricing || {})[id])
   }
+  next.harvests.hmc = { ...blankHarvest(), ...((saved.harvests || {}).hmc || {}) }
   next.pileScales = (saved.pileScales || []).map(normalizePlace)
   next.fields = Array.isArray(saved.fields) ? saved.fields : []
   next.homeLocation = normalizeHome(saved.homeLocation)

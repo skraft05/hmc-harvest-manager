@@ -122,7 +122,7 @@ function stripSecrets(data) {
 }
 
 function cassLoadCount(cass) {
-  return Object.values((cass && cass.harvests) || {}).reduce((n, h) => n + ((h && h.loads) || []).length, 0)
+  return Object.values((cass && cass.harvests) || {}).reduce((n, h) => n + ((h && h.loads) || []).length + ((h && h.held) || []).length, 0)
 }
 
 function liveCounts(hmc, cass) {

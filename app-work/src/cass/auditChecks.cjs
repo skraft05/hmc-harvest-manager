@@ -551,6 +551,17 @@ function auditAll(input = {}) {
     sections.push(`cass:${commodity}`)
     auditCassCommodity(add, { ...ctx, commodity }, shared, statementOptions)
   }
+  const parked = input.heldLoads || {}
+  for (const [commodity, tickets] of Object.entries(parked)) {
+    if (!tickets || !tickets.length) continue
+    const name = commodity === 'hmc' ? 'High Moisture Corn' : M.commodityLabel(commodity)
+    add(
+      'growers',
+      'info',
+      'Loads waiting for a grower / field',
+      `${tickets.length} ${name} load${tickets.length === 1 ? '' : 's'} (ticket${tickets.length === 1 ? '' : 's'} ${tickets.slice(0, 8).join(', ')}${tickets.length > 8 ? ', …' : ''}) ${tickets.length === 1 ? 'is' : 'are'} flagged Needs grower / field. They are left out of this audit until a grower is assigned on Harvest Day.`,
+    )
+  }
   const hmc = input.hmc || {}
   if ((hmc.loads || []).length || (hmc.contracts || []).length) sections.push('hmc', 'loadAudit')
   auditHmc(add, { ...hmc, growers: input.growers || hmc.growers, calculateLoad: input.calculateLoad, tranchePrice: input.tranchePrice, asOf: input.asOf }, shared)

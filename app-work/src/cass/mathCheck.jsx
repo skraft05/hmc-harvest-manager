@@ -815,6 +815,7 @@ export function MathCheckScreen() {
   }
 
   const noMath = typeof D.calculateLoad !== 'function'
+  const heldTotal = Object.values(M.Held.heldTickets(cass)).reduce((sum, list) => sum + list.length, 0)
   return (
     <div className="page cass-page math-check" data-cass-screen="mathcheck">
       <style>{SCREEN_CSS}</style>
@@ -824,6 +825,11 @@ export function MathCheckScreen() {
         lead="Picks random loads from your own data, runs the full calculation, and shows exactly how each answer was reached and why. Verify each one. If it fails your math, find the exact step that differs, propose a corrected formula with your reason, and choose where to use it."
       />
       <ChangesPanel cass={cass} />
+      {heldTotal ? (
+        <div className="banner warn" data-math-held="1" style={{ marginTop: 16 }}>
+          {heldTotal} load{heldTotal === 1 ? ' is' : 's are'} flagged Needs grower / field on Harvest Day and left out of this check until a grower is assigned.
+        </div>
+      ) : null}
       <section className="panel panel-pad" style={{ marginTop: 16 }}>
         <div className="mc-bar">
           <div>
@@ -849,7 +855,7 @@ export function MathCheckScreen() {
       </section>
       {sample && !checks.length ? (
         <section className="panel panel-pad" style={{ marginTop: 16 }}>
-          <Empty>There are no loads with enough information to check yet. Add scale tickets and lab moisture (CASS) or loads with moisture and tons (HMC harvest).</Empty>
+          <Empty>There are no loads with enough information to check yet. Add scale tickets and lab moisture (CASS) or loads with moisture and tons (Harvest Day).</Empty>
         </section>
       ) : null}
       {checks.map((check) => (

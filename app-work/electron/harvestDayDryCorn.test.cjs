@@ -47,11 +47,12 @@ test('the Harvest Day screen carries the whole Dry Corn workflow', () => {
     assert.ok(day.includes(part), part)
   }
   assert.match(day, /useView\('harvestDay', 'hmc'\)/, 'High Moisture Corn is the default view')
-  assert.match(day, /dry \? <DryCornDay \/> : Hmc \? <Hmc \/> : null/, 'HMC renders as it did')
+  assert.match(day, /dry \? <DryCornDay \/> : <HeldLoads commodity="hmc" \/>/, 'parked HMC loads sit above the HMC form')
+  assert.match(day, /dry \? null : Hmc \? <Hmc \/> : null/, 'the HMC screen renders as it did')
   assert.match(src('index.jsx'), /HarvestDay: HarvestDayScreen/)
 })
 
-test('the shipped HMC harvest route hands the HMC screen to HarvestDay', () => {
+test('the shipped Harvest Day route hands the HMC screen to HarvestDay', () => {
   const main = shippedMain()
   assert.match(main, /e===`harvest`\?__cw\(`HarvestDay`,\w+\):null,/)
   assert.ok(!/e===`harvest`\?\(0,X\.jsx\)\(\w+,\{\}\):null/.test(main), 'no direct HMC route left')
@@ -59,18 +60,27 @@ test('the shipped HMC harvest route hands the HMC screen to HarvestDay', () => {
   assert.ok(cass.includes('data-harvest-day-crop') && cass.includes('data-dry-tab'), 'the built CASS bundle has the Harvest Day screen')
 })
 
-test('the shipped HMC harvest form stays on screen with no growers', () => {
+test('the shipped HMC harvest form stays on screen and saves with no growers', () => {
   const main = shippedMain()
-  assert.ok(main.includes('data-hmc-no-growers'))
-  assert.ok(main.includes('data-hmc-save-off'))
+  assert.ok(!main.includes('data-hmc-no-growers'), 'the old banner is gone')
+  assert.ok(!main.includes('data-hmc-save-off'), 'Save is no longer switched off')
   assert.ok(!main.includes('e.length?(0,X.jsxs)(X.Fragment,{children:[(0,X.jsx)(`div`,{className:`grower-picker`,'), 'the form is not gated on the grower list')
   assert.ok(!main.includes('Add a grower or import harvest data first — then log loads here.'))
+  assert.ok(main.includes('disabled:!ne||!!W,onClick:me'), 'Save needs only a ticket, moisture, and bushel weight')
+  assert.ok(main.includes('function me(){if(!ne)return;'))
+  assert.ok(main.includes('(z&&B?a:window.HmcCass.holdHmcLoad)'), 'a load with no grower or contract is parked, not refused')
+  assert.ok(main.includes('under Needs grower / field'))
+  assert.ok(main.includes('data-hmc-held-hint'))
 })
 
-test('the sidebar order puts Math Check between Export and Season Archive and keeps the version', () => {
+test('the sidebar names the tab Harvest Day, puts Math Check between Export and Season Archive and keeps the version', () => {
   const main = shippedMain()
   const order = [...main.matchAll(/\{id:`(\w+)`,label:`([^`]+)`/g)].map((m) => m[2])
   const at = (label) => order.indexOf(label)
+  assert.ok(at('Harvest Day') > 0, 'the sidebar tab is called Harvest Day')
+  assert.equal(at('HMC harvest'), -1, 'no tab still carries the old label')
+  assert.ok(main.includes('{id:`harvest`,label:`Harvest Day`}'))
+  assert.ok(main.includes('title:`HMC Harvest`,lead:`Enter ticket'), 'the High Moisture Corn view keeps its own heading')
   assert.equal(at('Math Check'), at('Export') + 1)
   assert.equal(at('Season Archive'), at('Math Check') + 1)
   assert.ok(main.includes('var zn=`1.20.79`'))

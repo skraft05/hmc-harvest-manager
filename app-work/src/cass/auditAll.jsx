@@ -168,6 +168,7 @@ export function AuditAllScreen() {
       truckingCompanies,
       calculateLoad: D.calculateLoad,
       tranchePrice: D.tranchePrice,
+      heldLoads: M.Held.heldTickets(cass),
       rfv: cass.rfv,
       cmeMarket: cass.cmeMarket,
       asOf: today(),

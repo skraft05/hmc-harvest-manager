@@ -5,6 +5,7 @@ import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtP
 import { ProfileFlags } from './haulers.jsx'
 import { HandLoad } from './handLoad.jsx'
 import { SampleStation, printDryCornLabel } from './dryCornSamples.jsx'
+import { HeldLoads, useHeldCount } from './heldLoads.jsx'
 import { InhouseMoisture } from './inhouseMoisture.jsx'
 import { takeCassFocus } from './auditFocus.js'
 
@@ -98,6 +99,7 @@ export function CassScreen({ fixedCommodity, openSection }) {
   const [placeNote, setPlaceNote] = R.useState('')
   const [sampleNote, setSampleNote] = R.useState('')
   const totals = M.summarize(lines)
+  const heldCount = useHeldCount(commodity)
   const alfalfa = commodity === 'alfalfa_silage'
   const dry = M.isDryCorn(commodity)
   const showOther = (program.extras || []).some((row) => row.name || row.rate || row.perMile)
@@ -406,6 +408,7 @@ export function CassScreen({ fixedCommodity, openSection }) {
       </CommodityBar>
       <ProfileFlags />
       <HandLoad commodity={commodity} />
+      <HeldLoads commodity={commodity} />
 
       <section className="panel panel-pad">
         <div className="btn-row" style={{ marginTop: 0 }}>
@@ -470,6 +473,7 @@ export function CassScreen({ fixedCommodity, openSection }) {
           ['Loads', String(totals.loads)],
           ...(dry ? [] : [['Over cap', String(totals.overCap), totals.overCap ? 'is-warn' : '']]),
           ['Moisture needed', String(totals.moistureNeeded), totals.moistureNeeded ? 'is-warn' : ''],
+          ...(heldCount ? [['Needs grower / field', String(heldCount), 'is-warn']] : []),
           ...(dry ? [['Corrected bushels', fmtTons(totals.correctedBushels, 0)]] : [['Pay tons', fmtTons(totals.payTons)]]),
           ...(dry ? [['Corn value', fmtMoney(totals.cornValue)], ['Moisture premium / discount', fmtMoney(totals.moistureAdjust)], ['Colorado Corn Assessment', fmtMoney(totals.assessment)]] : []),
           ['Grower on check', fmtMoney(totals.growerOnCheck), 'is-good'],

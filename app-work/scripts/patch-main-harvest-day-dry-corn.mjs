@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Puts Dry Corn on the Harvest Day tab (sidebar "HMC harvest").
+ * Puts Dry Corn on the Harvest Day tab (sidebar "Harvest Day").
  *
  * The tab's route used to render the HMC screen directly. It now hands that
  * screen to __cass.HarvestDay (src/cass/dryCornDay.jsx), which shows a
