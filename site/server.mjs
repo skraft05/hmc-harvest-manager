@@ -4,6 +4,8 @@
  * From the repo root: node site/server.mjs
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
+ * GET /api/report-address hands the desktop app the REPORT_TO_ADDRESS setting when
+ * it is a valid email, and null otherwise. It is rate limited per visitor.
  * The browser posts to /api/question, /api/feature, and /api/review. A static
  * copy of the page answers POST with an empty refusal, before this server runs.
  * That host calls this API with its own Host header, which is not the public
@@ -112,6 +114,7 @@ const DEFAULT_HITS = 5
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000
 const DEFAULT_HIT_CAP = 1000
 const DEFAULT_MAIL_MAX = 5
+const DEFAULT_ADDRESS_HITS = 30
 const DEFAULT_BODY_TIMEOUT_MS = 10000
 const DEFAULT_MAIL_WAIT_MS = 10000
 
@@ -144,6 +147,9 @@ export function createHandler(options = {}) {
   const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
   const fullNoteMaxAgeMs = options.fullNoteMaxAgeMs
   const tagSecret = options.tagSecret
+  const addressHits = options.addressHits || new Map()
+  const addressMax = options.addressMax ?? DEFAULT_ADDRESS_HITS
+  const readReportAddress = options.reportAddress || (() => process.env.REPORT_TO_ADDRESS)
   const persistLimits = options.persistLimits !== false
     && !options.hits
     && !options.visitors
@@ -153,6 +159,7 @@ export function createHandler(options = {}) {
     root, store, hits, visitors, mail, mailSends,
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
     mailMax, mailWindowMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
+    addressHits, addressMax, readReportAddress,
   }
   return (req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -281,11 +288,47 @@ async function handle(req, res, ctx) {
   if (req.method === 'GET' && url.pathname === '/api/reviews') {
     return sendJson(res, 200, { reviews: [] })
   }
+  if (req.method === 'GET' && url.pathname === '/api/report-address') {
+    return reportAddress(req, res, ctx)
+  }
   if (req.method === 'POST' && KINDS[url.pathname]) {
     return postSubmission(req, res, ctx, url.pathname)
   }
   if (req.method === 'GET') return sendFile(req, res, ctx, url)
   sendText(res, 405, 'Method not allowed.')
+}
+
+const REPORT_ADDRESS_MAX = 254
+const REPORT_ADDRESS_SHAPE = /^[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/
+
+export function validReportAddress(value) {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  if (!text || text.length > REPORT_ADDRESS_MAX) return null
+  return REPORT_ADDRESS_SHAPE.test(text) ? text : null
+}
+
+// Read-only. It names exactly one setting and never writes the value to a log.
+// The desktop app asks from its main process, so no CORS header is sent.
+function reportAddress(req, res, ctx) {
+  const visitor = clientAddress(req)
+  const peer = socketAddress(req)
+  const now = Date.now()
+  const opts = { windowMs: ctx.windowMs, maxHits: ctx.addressMax, hitCap: ctx.hitCap }
+  const refused = rememberHit(ctx.addressHits, visitor, now, opts)
+    || (peer !== visitor && rememberHit(ctx.addressHits, `ceiling:${peer}`, now, { ...opts, maxHits: ctx.addressMax * SOCKET_SCALE }))
+  if (refused) {
+    res.writeHead(429, { ...SECURITY, 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': String(Math.ceil(ctx.windowMs / 1000)) })
+    res.end(JSON.stringify({ error: ERRORS.rate }))
+    return
+  }
+  let address = null
+  try {
+    address = validReportAddress(ctx.readReportAddress())
+  } catch {
+    address = null
+  }
+  sendJson(res, 200, { address })
 }
 
 async function postSubmission(req, res, ctx, pathname) {
