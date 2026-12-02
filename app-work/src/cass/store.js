@@ -12,7 +12,7 @@ const KEY = 'hmc-cass-v1'
 const OLD_KEY = 'hmc-harvest-day-v2'
 
 function blankHarvest() {
-  return { loads: [], samples: [], holds: {}, excluded: {}, assign: {}, fileNote: '', paths: null }
+  return { loads: [], samples: [], holds: {}, excluded: {}, assign: {}, fileNote: '', paths: null, readings: [], moistureChoice: {}, readingLog: [] }
 }
 
 export function blankState() {
@@ -87,7 +87,8 @@ function load() {
   next.views = { ...base.views, ...(saved.views || {}) }
   next.parts = F.normalizeParts(saved.parts || {})
   for (const id of M.CASS_IDS) {
-    next.harvests[id] = { ...blankHarvest(), ...((saved.harvests || {})[id] || {}) }
+    const savedHarvest = (saved.harvests || {})[id] || {}
+    next.harvests[id] = { ...blankHarvest(), ...savedHarvest, ...M.Moist.normalizeHarvestMoisture(savedHarvest) }
     next.pricing[id] = M.normalizePricing(id, (saved.pricing || {})[id])
   }
   next.pileScales = (saved.pileScales || []).map(normalizePlace)

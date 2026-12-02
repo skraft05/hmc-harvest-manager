@@ -155,6 +155,11 @@ function CommoditySettlements({ commodity }) {
                 <h2 className="section-title" style={{ marginTop: 0 }}>
                   {current.id ? current.party?.name || current.id : unassignedLabel}
                 </h2>
+                {current.s.totals.moistureNeeded ? (
+                  <p className="banner warn" data-settlement-moisture-needed="1">
+                    {current.s.totals.moistureNeeded} load{current.s.totals.moistureNeeded === 1 ? ' needs' : 's need'} moisture. {current.s.totals.moistureNeeded === 1 ? 'It is' : 'They are'} not figured into grower pay until a lab test or an in-house reading for the load's own field is entered in CASS.
+                  </p>
+                ) : null}
                 {!current.id ? (
                   <p className="banner warn">
                     {kind === 'grower'

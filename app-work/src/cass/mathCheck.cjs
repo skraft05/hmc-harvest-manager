@@ -27,7 +27,8 @@ const { num } = M
 const WHY = {
   net: 'The scale only records gross and tare. What the truck hauled is the difference.',
   wetTons: 'Pay and hauling are figured in tons. A ton is 2,000 pounds.',
-  dryMatter: 'Dry matter is what is left once the water is taken out, so it is 100 minus the moisture the lab measured.',
+  moistureNeeded: 'No lab test or in-house reading applies to this load yet, so it is not figured from a guess. Enter a reading for its field or import the lab file.',
+  dryMatter: 'Dry matter is what is left once the water is taken out, so it is 100 minus the moisture that was measured (lab import or in-house reading, whichever the load uses).',
   moistureStop: 'A load wetter than the harvest stop is a sign to stop cutting. The load is still paid.',
   payTons: 'Growers are paid for dry feed, not water. Wet tons are restated to the pay target dry matter: a wetter load is worth fewer pay tons, a drier load more.',
   price: 'The price is the grower contract price for this crop, or the Pricing Rules default when the contract does not set one, plus any information premium the contract earns.',

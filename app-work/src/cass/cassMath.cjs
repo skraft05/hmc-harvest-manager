@@ -15,6 +15,7 @@ const F = require('../harvest-day/figuring.cjs')
 const forms = require('./contractForms.cjs')
 const R = require('./hmcRules.cjs')
 const Fx = require('./mathFormulas.cjs')
+const Moist = require('./inhouseMoisture.cjs')
 
 const COMMODITIES = [
   { id: 'hmc', label: 'High Moisture Corn', short: 'HMC', cass: false },
@@ -428,8 +429,16 @@ function presentHarvestLines(ctx) {
   const assign = harvest.assign || {}
   const fields = ctx.fields || []
   const full = { ...ctx, pricing }
-  const pairs = matchedLoads(harvest)
-  const settled = pairs.map(({ load, sample, gapMinutes }) => {
+  const moisture = Moist.resolveMoisture({
+    pairs: matchedLoads(harvest),
+    readings: harvest.readings,
+    choices: harvest.moistureChoice,
+    fieldFor: (load) => {
+      const found = lineMiles(load, fields, yearOf(load), assign[String(load.ticketNumber || '')] || {}, ctx.pileScales)
+      return Moist.fieldIdentity(found.field, load.customer)
+    },
+  })
+  const settled = moisture.pairs.map(({ load, sample, gapMinutes, moisture: source }) => {
     const matched = Boolean(sample && sample.dryMatterPct != null)
     const moisturePct = matched ? num(sample.moisturePct) : null
     const dryMatterPct = matched ? num(sample.dryMatterPct) : null
@@ -454,6 +463,17 @@ function presentHarvestLines(ctx) {
       contractStatus: status,
       overCap: status === 'refused',
       payTons: matched ? payTons(load.wetTons, dryMatterPct, commodity, pricing) : null,
+      moistureSource: source.source,
+      moistureSourceLabel: source.label,
+      moistureNeeded: source.needed,
+      moistureNote: source.reason,
+      moistureOverridden: source.overridden,
+      moistureChoice: source.choice,
+      moistureReadingId: source.readingId,
+      moistureFieldKey: source.fieldKey,
+      moistureFieldLabel: source.fieldLabel,
+      moistureAlternatives: source.alternatives,
+      moistureConflict: source.conflict,
     }
   })
   const program = F.normalizeProgram(ctx.program || F.defaultSilageProgram())
@@ -590,7 +610,7 @@ function presentHarvestLines(ctx) {
     spreadOwnedCost(group, () => true, group[0].ownedChopConfig, 'chopping')
     spreadOwnedCost(group, () => true, group[0].ownedSupportConfig, 'supportVehiclesInhouse', 'supportVehicles')
   }
-  return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program) }
+  return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program), moisture: moisture.report }
 }
 
 function spreadOwnedCost(lines, predicate, config, field, also) {
@@ -775,6 +795,7 @@ function summarize(lines) {
   const totals = {
     loads: list.length,
     matched: matched.length,
+    moistureNeeded: list.filter((l) => l.moistureNeeded).length,
     overCap: list.filter((l) => l.overCap).length,
     held: list.filter((l) => l.holdGrower).length,
     days: days.size,
@@ -2356,4 +2377,5 @@ module.exports = {
   money,
   num,
   F,
+  Moist,
 }
