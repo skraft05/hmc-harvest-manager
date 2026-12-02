@@ -139,6 +139,21 @@ function truckingText(trucking) {
   return `${usd(t.flatPerLoad)} per load`
 }
 
+function moistureSourceText(line) {
+  const label = line.moistureSourceLabel || (line.moistureNeeded ? 'Moisture needed' : 'Lab import')
+  return line.moistureOverridden ? `${label} (chosen on the load)` : label
+}
+
+function altText(alt) {
+  return alt ? `${pct(alt.moisturePct)} (${alt.label})` : '—'
+}
+
+function inhouseTestText(present, line) {
+  const reading = (present.moisture?.readings || []).find((item) => item.id === line.moistureReadingId)
+  if (!reading) return '—'
+  return [`${pct(reading.moisturePct)} at ${reading.testedAt}`, reading.testedBy ? `by ${reading.testedBy}` : '', reading.note].filter(Boolean).join(' · ')
+}
+
 function dryCornInputs(ctx, present, line, raw) {
   const dc = present.pricing.dryCorn
   const contract = (ctx.contracts || []).find((item) => item.id === line.contractId) || null
@@ -209,13 +224,18 @@ function cassInputs(ctx, present, line, raw, rec) {
       ],
     },
     {
-      title: 'Lab moisture',
+      title: 'Moisture',
       rows: [
+        ['Moisture source', moistureSourceText(line)],
+        ['Moisture field', text(line.moistureFieldLabel)],
         ['Sample ID', text(line.sampleId)],
         ['Lab #', text(line.labNumber)],
-        ['Moisture %', line.moisturePct == null ? 'No sample matched' : pct(line.moisturePct)],
+        ['In-house test', inhouseTestText(present, line)],
+        ['Moisture %', line.moisturePct == null ? 'Moisture needed' : pct(line.moisturePct)],
         ['Dry matter %', line.dryMatterPct == null ? '—' : pct(line.dryMatterPct)],
         ['Minutes between load and sample', line.gapMinutes == null ? '—' : fixed(line.gapMinutes, 0)],
+        ['Lab import value', altText(line.moistureAlternatives?.lab)],
+        ['In-house value', altText(line.moistureAlternatives?.truck || line.moistureAlternatives?.range)],
       ],
     },
     {
@@ -386,9 +406,9 @@ function cassSteps(ctx, present, line, rec) {
     return steps
   }
   if (!line.matched) {
-    add({ id: 'moisture', group: 'Moisture', title: 'Lab moisture', formula: 'A lab sample (or moisture on the load) is needed for pay tons', plugged: 'No sample matched this load', result: null, shown: 'Not figured', note: 'Pay tons, grower pay, and per-ton PGCIL stay blank until a moisture is matched.' })
+    add({ id: 'moistureNeeded', group: 'Moisture', title: 'Moisture needed', formula: 'A lab test or an in-house reading for this load\'s field is needed for pay tons', plugged: 'No moisture for this load', result: null, shown: 'Not figured', note: `${line.moistureNote ? `${line.moistureNote} ` : ''}Pay tons, grower pay, and per-ton PGCIL stay blank until a moisture is matched.` })
   } else {
-    add({ id: 'dryMatter', group: 'Moisture', title: 'Dry matter', formula: 'Dry matter % = 100 − Moisture %', plugged: `100 − ${fixed(line.moisturePct, 2)}`, result: line.dryMatterPct, shown: pct(line.dryMatterPct), expected: 100 - num(line.moisturePct), tolerance: 0.051 })
+    add({ id: 'dryMatter', group: 'Moisture', title: 'Dry matter', formula: 'Dry matter % = 100 − Moisture %', plugged: `100 − ${fixed(line.moisturePct, 2)}`, result: line.dryMatterPct, shown: pct(line.dryMatterPct), expected: 100 - num(line.moisturePct), tolerance: 0.051, note: `Moisture source: ${moistureSourceText(line)}${line.moistureFieldLabel ? ` · ${line.moistureFieldLabel}` : ''}.${line.moistureConflict ? ' Another source reads more than 2 points different; both are listed under Moisture.' : ''}` })
     add({
       id: 'moistureStop',
       group: 'Moisture',

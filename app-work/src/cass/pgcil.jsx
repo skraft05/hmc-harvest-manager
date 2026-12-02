@@ -412,6 +412,11 @@ function SilagePricing({ commodity }) {
     updateCass((d) => {
       d.pricing[commodity] = { ...M.normalizePricing(commodity, d.pricing[commodity]), [key]: value }
     })
+  const setRangeHours = (value) =>
+    updateCass((d) => {
+      const hours = M.Moist.normalizeRangeHours(value)
+      for (const id of M.CASS_IDS) d.pricing[id] = { ...M.normalizePricing(id, d.pricing[id]), inhouseRangeHours: hours }
+    })
   const dryHay = F.contractRule(commodity)?.pricing === 'dry_hay'
   const t = program.trucking
   const example = { payTons: 25, miles: 10 }
@@ -431,6 +436,14 @@ function SilagePricing({ commodity }) {
           <Num label="Default grower $ / pay ton" value={pricing.growerPerPayTon} onChange={(v) => setPricing('growerPerPayTon', v)} />
           <Num label={dryHay ? 'Pay basis % DM (88 = 12% moisture hay)' : 'Pay basis % DM'} step="0.1" value={pricing.payTargetDmPct} onChange={(v) => setPricing('payTargetDmPct', v)} />
           <Num label="Harvest stop over moisture %" step="0.1" value={pricing.maxMoisturePct} onChange={(v) => setPricing('maxMoisturePct', v)} />
+          <Num
+            label="In-house range reading limit (hours)"
+            step="0.5"
+            min={String(M.Moist.MIN_RANGE_HOURS)}
+            value={pricing.inhouseRangeHours}
+            onChange={setRangeHours}
+            hint={`Company setting for every silage commodity. An in-house reading assigned to all trucks stops covering loads after this long, and those loads show Moisture needed. Default ${M.Moist.DEFAULT_RANGE_HOURS} hours; held between ${M.Moist.MIN_RANGE_HOURS} and ${M.Moist.MAX_RANGE_HOURS}.`}
+          />
         </div>
         <div className="field-grid cols-4" style={{ marginTop: 12 }}>
           <Num

@@ -5,6 +5,7 @@ import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtP
 import { ProfileFlags } from './haulers.jsx'
 import { HandLoad } from './handLoad.jsx'
 import { SampleStation, printDryCornLabel } from './dryCornSamples.jsx'
+import { InhouseMoisture } from './inhouseMoisture.jsx'
 import { takeCassFocus } from './auditFocus.js'
 
 /** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
@@ -59,7 +60,7 @@ function statusLabel(line, dry) {
   if (line.holdGrower) return 'Held'
   if (line.overCap) return 'Stop'
   if (line.contractStatus === 'accepted') return 'Paid'
-  if (line.contractStatus === 'unmatched') return dry ? 'No moisture' : 'No sample'
+  if (line.contractStatus === 'unmatched') return dry ? 'No moisture' : 'Moisture needed'
   return 'No moisture'
 }
 
@@ -79,7 +80,7 @@ export function CassScreen() {
   const commodity = M.isCass(s.commodity) ? s.commodity : 'corn_silage'
   const harvest = s.harvests[commodity]
   const pricing = M.normalizePricing(commodity, s.pricing[commodity])
-  const { lines, program } = useHarvestLines(commodity)
+  const { lines, program, moisture } = useHarvestLines(commodity)
   const growers = D.useStore((st) => st.growers)
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   const setScreen = D.useStore((st) => st.setScreen)
@@ -247,6 +248,21 @@ export function CassScreen() {
     for (const [destinationId, group] of groups) await assignPlaces(group, destinationId)
   }
 
+  function chooseMoisture(line, choice) {
+    if (choice !== 'auto') {
+      const alt = line.moistureAlternatives || {}
+      const target = choice === 'lab' ? alt.lab : alt.truck || alt.range
+      const now = line.moistureNeeded ? 'no moisture' : `${line.moistureSourceLabel} ${fmtPct(line.moisturePct)}`
+      const message = target
+        ? `Ticket ${line.ticketNumber} now uses ${now}. Use ${target.label} ${fmtPct(target.moisturePct)} instead? Pay tons and grower pay for this load will be recalculated.`
+        : `Ticket ${line.ticketNumber} has no ${choice === 'lab' ? 'lab import' : 'in-house'} value. It will show Moisture needed until one exists. Continue?`
+      if (!window.confirm(message)) return
+    }
+    updateCass((d) => {
+      M.Moist.setMoistureChoice(d.harvests[commodity], line.ticketNumber, choice)
+    })
+  }
+
   function setLoadMoisture(ticket, text) {
     const value = String(text).trim()
     const parsed = Number(value)
@@ -383,7 +399,7 @@ export function CassScreen() {
       <Header
         kicker="Corn · Alfalfa · Sorghum · Small grains · Dry corn"
         title="CASS"
-        lead={dry ? 'Dry corn harvest. Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount shown on each load. Set the base moisture, shrink, and premium table on Pricing rules.' : 'Silage harvest by commodity. Every matched load is paid from its lab-adjusted tons. A moisture reading over the cap is a harvest stop, not a hold on the check.'}
+        lead={dry ? 'Dry corn harvest. Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount shown on each load. Set the base moisture, shrink, and premium table on Pricing rules.' : 'Silage harvest by commodity. Every load with a moisture, from the lab file or an in-house reading for its own field, is paid from its adjusted tons. A moisture reading over the cap is a harvest stop, not a hold on the check.'}
       />
       <CommodityBar note={ruleNote(commodity, pricing)}>
         <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_IDS} label="Working commodity" />
@@ -447,10 +463,13 @@ export function CassScreen() {
 
       {dry ? <SampleStation commodity={commodity} lines={lines} growerName={growerName} note={sampleNote} setNote={setSampleNote} /> : <LabSamples commodity={commodity} />}
 
+      {dry ? null : <InhouseMoisture commodity={commodity} lines={lines} moisture={moisture} />}
+
       <Results
         cells={[
           ['Loads', String(totals.loads)],
           ...(dry ? [] : [['Over cap', String(totals.overCap), totals.overCap ? 'is-warn' : '']]),
+          ['Moisture needed', String(totals.moistureNeeded), totals.moistureNeeded ? 'is-warn' : ''],
           ...(dry ? [['Corrected bushels', fmtTons(totals.correctedBushels, 0)]] : [['Pay tons', fmtTons(totals.payTons)]]),
           ...(dry ? [['Corn value', fmtMoney(totals.cornValue)], ['Moisture premium / discount', fmtMoney(totals.moistureAdjust)], ['Colorado Corn Assessment', fmtMoney(totals.assessment)]] : []),
           ['Grower on check', fmtMoney(totals.growerOnCheck), 'is-good'],
@@ -475,7 +494,7 @@ export function CassScreen() {
               ...(dry ? [] : [['refused', 'Over cap']]),
               ['held', 'Held'],
               ['accepted', 'Paid'],
-              ['unmatched', dry ? 'No moisture' : 'No sample'],
+              ['unmatched', dry ? 'No moisture' : 'Moisture needed'],
               ['nocontract', 'Unsure contract'],
               ['unsure', 'Unsure field / delivery'],
             ].map(([id, text]) => (
@@ -558,7 +577,7 @@ export function CassScreen() {
             </thead>
             <tbody>
               {visible.map((line) => (
-                <tr key={line.ticketNumber} className={line.holdGrower ? 'cass-row-held' : line.overCap ? 'cass-row-over' : ''}>
+                <tr key={line.ticketNumber} className={line.holdGrower ? 'cass-row-held' : line.overCap || line.moistureNeeded ? 'cass-row-over' : ''}>
                   <td>
                     <input type="checkbox" aria-label={`Select ticket ${line.ticketNumber}`} checked={picked.has(line.ticketNumber)} onChange={(e) => togglePicked(line.ticketNumber, e.target.checked)} />
                   </td>
@@ -640,11 +659,9 @@ export function CassScreen() {
                           if (e.key === 'Enter') e.currentTarget.blur()
                         }}
                       />
-                      {line.moistureSource ? (
-                        <div className="muted" data-moisture-source={line.ticketNumber}>
-                          {line.moistureSource === 'gac' ? `${line.gacUnit || 'GAC'} sample${line.testWeightLbsBu ? ` · ${line.testWeightLbsBu} lb/bu` : ''}` : line.moistureSource === 'lab' ? 'lab sample' : 'typed'}
-                        </div>
-                      ) : null}
+                      <div className="muted" data-moisture-source={line.moistureSource} data-dry-moisture-source={line.ticketNumber}>
+                        {line.moistureNeeded ? line.moistureSourceLabel : `${line.moistureSourceLabel}${line.testWeightLbsBu ? ` · ${line.testWeightLbsBu} lb/bu` : ''}`}
+                      </div>
                       {line.moisturePct != null ? (
                         <button type="button" className="btn btn-secondary btn-sm" data-print-label={line.ticketNumber} onClick={() => printDryCornLabel(line, growerName(line.growerId)).then(setSampleNote)}>
                           Print label
@@ -653,8 +670,17 @@ export function CassScreen() {
                     </td>
                   ) : (
                     <td>
-                      <div>{fmtPct(line.moisturePct)}</div>
-                      {line.matched && (line.sampleId || line.labNumber) && (harvest.samples || []).length ? (
+                      {line.moistureNeeded ? <span className="flag flag-warn" title={line.moistureNote} data-moisture-needed-flag="1">Moisture needed</span> : <div>{fmtPct(line.moisturePct)}</div>}
+                      <div className="muted" data-moisture-source={line.moistureSource}>{line.moistureNeeded ? line.moistureFieldLabel || 'No field' : line.moistureSourceLabel}{line.moistureOverridden ? ' (chosen)' : ''}</div>
+                      {line.moistureAlternatives && ((line.moistureAlternatives.lab && (line.moistureAlternatives.truck || line.moistureAlternatives.range)) || line.moistureOverridden) ? (
+                        <select aria-label={`Moisture source for ticket ${line.ticketNumber}`} value={line.moistureChoice || 'auto'} onChange={(e) => chooseMoisture(line, e.target.value)}>
+                          <option value="auto">Standard rule</option>
+                          <option value="lab">Lab import</option>
+                          <option value="inhouse">In-house</option>
+                        </select>
+                      ) : null}
+                      {line.moistureConflict ? <div className="muted">Sources differ</div> : null}
+                      {line.matched && line.moistureSource === 'lab' && (line.sampleId || line.labNumber) && (harvest.samples || []).length ? (
                         <button type="button" className="btn btn-secondary btn-sm" data-drop-test={line.sampleId || line.labNumber} onClick={() => dropLabTest(commodity, line.sampleId || line.labNumber)}>
                           Drop test
                         </button>
@@ -697,7 +723,7 @@ export function CassScreen() {
                   {showOther && !dry ? <td>{fmtMoney(line.pgcil.other)}</td> : null}
                   {dry ? null : <td>{fmtMoney(line.pgcil.trucking + line.pgcil.fuelSurcharge)}</td>}
                   {dry ? null : <td>{fmtMoney(line.pgcil.total)}</td>}
-                  {dry ? null : <td>{line.sampleId || line.labNumber || '—'}</td>}
+                  {dry ? null : <td>{line.sampleId || line.labNumber || (line.moistureSource === 'inhouse-truck' || line.moistureSource === 'inhouse-range' ? 'In-house' : '—')}</td>}
                 </tr>
               ))}
             </tbody>

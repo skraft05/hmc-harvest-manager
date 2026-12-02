@@ -79,6 +79,16 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
   }
   const link = (line) => ({ kind: 'cass-load', commodity, ticket: line.ticketNumber })
 
+  for (const reading of present.moisture?.readings || []) {
+    const field = reading.fieldLabel || 'a field'
+    const name = reading.scope === 'truck' ? `In-house reading for ticket ${reading.ticketNumber}` : `In-house reading for ${field}`
+    const readingLink = { kind: 'screen', screen: 'cass' }
+    if (reading.status === 'blocked') add(section, 'warn', 'In-house reading not applied', `${name} (${pct(reading.moisturePct)}): ${reading.statusNote}`, { link: readingLink })
+    else if (reading.status === 'unused') add(section, 'info', 'In-house reading covers no loads', `${name} (${pct(reading.moisturePct)}): ${reading.statusNote}`, { link: readingLink })
+    if (Number.isFinite(reading.moisturePct) && (reading.moisturePct < 20 || reading.moisturePct > 90)) {
+      add(section, 'warn', 'Moisture looks wrong', `${name} reads ${pct(reading.moisturePct)} moisture. Check the entry.`, { link: readingLink })
+    }
+  }
   for (const [ticket, count] of duplicates(lines.map((line) => line.ticketNumber))) {
     add(section, 'error', 'Duplicate ticket number', `Ticket ${ticket} is on ${count} ${label} load${count === 1 ? '' : 's'}. Each scale ticket should be entered once.`, { link: { kind: 'cass-load', commodity, ticket } })
   }
@@ -96,14 +106,21 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
     if (num(line.netLb) > 0 && Math.abs(num(line.netLb) / 2000 - num(line.wetTons)) > 0.0051) {
       add(section, 'warn', 'Tons do not match net pounds', `${where}: ${fixed(line.netLb, 0)} lb ÷ 2,000 = ${fixed(num(line.netLb) / 2000, 3)} tons, but the load has ${fixed(line.wetTons, 3)} wet tons.`, { link: to, traceable: true })
     }
-    if (!line.matched) {
+    if (!line.matched && dry) {
       add(section, 'warn', 'No lab moisture', `${where} has no moisture matched, so pay tons and grower pay are not figured yet.`, { link: to })
+    } else if (!line.matched) {
+      add(section, 'warn', 'Moisture needed', `${where} (${line.moistureFieldLabel || line.customer || 'no field'}) has no moisture, so pay tons and grower pay are not figured yet. ${line.moistureNote || ''}`.trim(), { link: to })
     } else {
       if (Math.abs(num(line.moisturePct) + num(line.dryMatterPct) - 100) > 0.05) {
         add(section, 'error', 'Moisture and dry matter disagree', `${where}: moisture ${pct(line.moisturePct)} + dry matter ${pct(line.dryMatterPct)} should be 100%.`, { link: to, traceable: true })
       }
       if (M.isDryCorn(commodity) ? num(line.moisturePct) > 40 : num(line.moisturePct) < 20 || num(line.moisturePct) > 90) {
-        add(section, 'warn', 'Moisture looks wrong', `${where} reads ${pct(line.moisturePct)} moisture. Check the lab file.`, { link: to })
+        add(section, 'warn', 'Moisture looks wrong', `${where} reads ${pct(line.moisturePct)} moisture. ${M.isDryCorn(commodity) ? 'Check the moisture typed on the load.' : 'Check the lab file or the in-house reading.'}`, { link: to })
+      }
+      if (line.moistureConflict) {
+        const alt = line.moistureAlternatives || {}
+        const others = [alt.lab, alt.truck, alt.range].filter(Boolean).map((item) => `${item.label} ${pct(item.moisturePct)}`).join(', ')
+        add(section, 'info', 'Moisture sources disagree', `${where} uses ${line.moistureSourceLabel} (${pct(line.moisturePct)}). Available: ${others}.`, { link: to })
       }
       if (line.overCap) add(section, 'info', 'Harvest stop (over the moisture cap)', `${where} is ${pct(line.moisturePct)} moisture, over the ${pct(pricing.maxMoisturePct, 0)} cap. The load is still paid.`, { link: to })
     }

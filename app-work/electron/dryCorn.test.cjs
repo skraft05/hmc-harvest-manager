@@ -547,10 +547,12 @@ test('a GAC moisture is paid exactly like a typed one, and shows where it came f
   assert.equal(gac.growerGross, typed.growerGross)
   assert.equal(gac.dryCorn.premium, typed.dryCorn.premium)
   assert.equal(gac.moistureSource, 'gac')
+  assert.equal(gac.moistureSourceLabel, 'GAC-A sample D1')
+  assert.equal(gac.moistureNeeded, false)
   assert.equal(gac.gacUnit, 'GAC-A')
   assert.equal(gac.testWeightLbsBu, 56.4)
   assert.equal(typed.moistureSource, 'typed')
-  assert.equal(M.presentHarvest(dryCtx()).lines.find((row) => row.ticketNumber === 'D4').moistureSource, null, 'no moisture, no source')
+  assert.equal(M.presentHarvest(dryCtx()).lines.find((row) => row.ticketNumber === 'D4').moistureSource, 'none', 'no moisture, no source')
 })
 
 test('typing a moisture over a GAC reading replaces it, and clearing the box clears it', () => {
