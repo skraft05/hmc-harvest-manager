@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   companyExport: (stores) => ipcRenderer.invoke('hmc:company-export', stores),
   companyImport: () => ipcRenderer.invoke('hmc:company-import'),
   securityStatus: () => ipcRenderer.invoke('hmc:security-status'),
+  getReportAddress: () => ipcRenderer.invoke('hmc:report-address'),
   getFeedUrl: () => ipcRenderer.invoke('hmc:get-feed-url'),
   setFeedUrl: (url) => ipcRenderer.invoke('hmc:set-feed-url', url),
   githubTokenStatus: () => ipcRenderer.invoke('hmc:github-token-status'),

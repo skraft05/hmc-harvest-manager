@@ -605,6 +605,33 @@ function ChangesPanel({ cass }) {
 function ReportsPanel({ cass, focusId, version }) {
   const reports = [...(cass.mathReports || [])].reverse()
   const [message, setMessage] = R.useState('')
+  const [suggested, setSuggested] = R.useState('')
+  const [lookupNote, setLookupNote] = R.useState('')
+  const typed = R.useRef(false)
+  const stored = R.useRef('')
+  stored.current = cass.mathReportTo || ''
+  R.useEffect(() => {
+    if (stored.current.trim()) return undefined
+    let live = true
+    MC.reportAddressSuggestion({
+      current: stored.current,
+      online: typeof navigator === 'undefined' ? true : navigator.onLine,
+      fetcher: window.hmcDesktop?.getReportAddress,
+    }).then((result) => {
+      if (!live || typed.current || stored.current.trim()) return
+      if (result.status === 'suggested') setSuggested(result.address)
+      else if (result.status === 'unavailable') setLookupNote('No address could be suggested right now (you may be offline). Type the address to send reports to.')
+    })
+    return () => { live = false }
+  }, [])
+  const reportTo = (cass.mathReportTo || '').trim() ? cass.mathReportTo : suggested
+  function acceptSuggested() {
+    if (!suggested) return ''
+    updateCass((draft) => { draft.mathReportTo = suggested })
+    const address = suggested
+    setSuggested('')
+    return address
+  }
   function record(report, kind) {
     updateCass((draft) => {
       const row = (draft.mathReports || []).find((item) => item.id === report.id)
@@ -644,13 +671,15 @@ function ReportsPanel({ cass, focusId, version }) {
   async function draft(report) {
     await copy(report)
     record(report, 'email-draft')
-    const link = MC.reportMailto(report, cass.mathReportTo)
+    const to = (cass.mathReportTo || '').trim() ? cass.mathReportTo : suggested
+    const link = MC.reportMailto(report, to)
+    if (link && to === suggested && suggested) acceptSuggested()
     if (!link) {
       setMessage('Type the email address to send reports to first. The report is copied.')
       return
     }
     window.open(link, '_blank')
-    setMessage(`Opened an email draft to ${cass.mathReportTo.trim()}. Nothing is sent until you send it from your mail program. The full report is also copied, so paste it in.`)
+    setMessage(`Opened an email draft to ${String(to).trim()}. Nothing is sent until you send it from your mail program. The full report is also copied, so paste it in.`)
   }
   return (
     <section className="panel panel-pad" style={{ marginTop: 16 }} data-math-reports="1">
@@ -662,12 +691,26 @@ function ReportsPanel({ cass, focusId, version }) {
         <span>Send reports to (email address)</span>
         <input
           type="email"
-          value={cass.mathReportTo || ''}
+          value={reportTo || ''}
           placeholder="name@example.com"
           data-math-report-to="1"
-          onChange={(event) => updateCass((draft) => { draft.mathReportTo = event.target.value })}
+          onChange={(event) => {
+            typed.current = true
+            setSuggested('')
+            setLookupNote('')
+            updateCass((draft) => { draft.mathReportTo = event.target.value })
+          }}
         />
       </label>
+      {suggested && !(cass.mathReportTo || '').trim() ? (
+        <p className="muted" style={{ margin: '0 0 10px' }} data-math-report-suggested="1">
+          Suggested by Simple Harvest. You can change it. It is saved on this computer once you use it.{' '}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={acceptSuggested}>
+            Use this address
+          </button>
+        </p>
+      ) : null}
+      {lookupNote && !suggested ? <p className="muted" style={{ margin: '0 0 10px' }} data-math-report-note="1">{lookupNote}</p> : null}
       {message ? <p className="banner ok" style={{ marginBottom: 10 }}>{message}</p> : null}
       {!reports.length ? <Empty>No reports yet.</Empty> : null}
       {reports.map((report, index) => (
