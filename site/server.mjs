@@ -5,7 +5,14 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * GET /api/report-address hands the desktop app the REPORT_TO_ADDRESS setting when
- * it is a valid email, and null otherwise. It is rate limited per visitor.
+ * it is a valid email, and null otherwise. Only a request carrying the app's
+ * X-Simple-Harvest-Client header, and not marked as coming from another site,
+ * gets the address. Every other request gets null. A web page on another site
+ * cannot add that header without a preflight, and the preflight is refused with
+ * no CORS headers. Anyone who copies the header from the app can still read the
+ * address, so this keeps it from crawlers and other sites, not from a person
+ * who looks for it. Asks that carry the header are limited to five per visitor
+ * in ten minutes.
  * The browser posts to /api/question, /api/feature, and /api/review. A static
  * copy of the page answers POST with an empty refusal, before this server runs.
  * That host calls this API with its own Host header, which is not the public
@@ -46,7 +53,9 @@
  * mail limit in that one lock, and writes only that visitor's rows. Old limit
  * rows are swept outside the lock, at most once every ten minutes.
  * A saved question is mailed when mail settings are present.
- * Only a few of those emails go out in ten minutes. The visitor waits for the
+ * Only a few of those emails go out in ten minutes, and one visitor gets at most
+ * one of them in ten minutes, so one visitor cannot use them all. A question
+ * past either limit is still saved. The visitor waits for the
  * send, up to a short limit, so the host cannot stop it after the reply. When
  * the question is saved but no email went out, the reply says so, and the
  * reason is logged without any setting value.
@@ -57,7 +66,7 @@ import net from 'node:net'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { openStore, savedVisitorTag, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS } from './store.mjs'
+import { openStore, savedVisitorTag, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS } from './store.mjs'
 import { sendQuestionMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
@@ -111,10 +120,12 @@ const VISITOR_MAX = 5
 const SOCKET_SCALE = 10
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
-const DEFAULT_WINDOW_MS = 10 * 60 * 1000
+const DEFAULT_WINDOW_MS = RATE_WINDOW_MS
 const DEFAULT_HIT_CAP = 1000
 const DEFAULT_MAIL_MAX = 5
-const DEFAULT_ADDRESS_HITS = 30
+const DEFAULT_ADDRESS_HITS = 5
+export const REPORT_ADDRESS_HEADER = 'x-simple-harvest-client'
+export const REPORT_ADDRESS_CLIENT = 'hmc-desktop'
 const DEFAULT_BODY_TIMEOUT_MS = 10000
 const DEFAULT_MAIL_WAIT_MS = 10000
 
@@ -144,6 +155,8 @@ export function createHandler(options = {}) {
   const mailWindowMs = options.mailWindowMs ?? windowMs
   const mailWaitMs = options.mailWaitMs ?? DEFAULT_MAIL_WAIT_MS
   const mailSends = options.mailSends || { start: null, count: 0 }
+  const mailVisitors = options.mailVisitors || new Map()
+  const mailVisitorGapMs = options.mailVisitorGapMs ?? mailWindowMs
   const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
   const fullNoteMaxAgeMs = options.fullNoteMaxAgeMs
   const tagSecret = options.tagSecret
@@ -154,11 +167,12 @@ export function createHandler(options = {}) {
     && !options.hits
     && !options.visitors
     && !options.mailSends
+    && !options.mailVisitors
     && typeof store.withLimits === 'function'
   const ctx = {
-    root, store, hits, visitors, mail, mailSends,
+    root, store, hits, visitors, mail, mailSends, mailVisitors,
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
-    mailMax, mailWindowMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
+    mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
     addressHits, addressMax, readReportAddress,
   }
   return (req, res) => {
@@ -288,8 +302,9 @@ async function handle(req, res, ctx) {
   if (req.method === 'GET' && url.pathname === '/api/reviews') {
     return sendJson(res, 200, { reviews: [] })
   }
-  if (req.method === 'GET' && url.pathname === '/api/report-address') {
-    return reportAddress(req, res, ctx)
+  if (url.pathname === '/api/report-address') {
+    if (req.method === 'GET') return reportAddress(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportAddressPreflight(res)
   }
   if (req.method === 'POST' && KINDS[url.pathname]) {
     return postSubmission(req, res, ctx, url.pathname)
@@ -309,8 +324,32 @@ export function validReportAddress(value) {
 }
 
 // Read-only. It names exactly one setting and never writes the value to a log.
-// The desktop app asks from its main process, so no CORS header is sent.
+// The desktop app asks from its main process, so no CORS header is ever sent.
+// A browser page on another site must preflight the custom header, and that
+// preflight gets no Access-Control-Allow-* header, so the GET is never sent.
+const REPORT_ADDRESS_HEADERS = {
+  ...SECURITY,
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+}
+
+function fromDesktopApp(req) {
+  const headers = req.headers || {}
+  if (headerToken(headers[REPORT_ADDRESS_HEADER]) !== REPORT_ADDRESS_CLIENT) return false
+  return !foreignOrigin(req)
+}
+
+function refuseReportAddressPreflight(res) {
+  res.writeHead(403, { ...REPORT_ADDRESS_HEADERS, Allow: 'GET' })
+  res.end(JSON.stringify({ address: null }))
+}
+
 function reportAddress(req, res, ctx) {
+  if (!fromDesktopApp(req)) {
+    res.writeHead(200, REPORT_ADDRESS_HEADERS)
+    res.end(JSON.stringify({ address: null }))
+    return
+  }
   const visitor = clientAddress(req)
   const peer = socketAddress(req)
   const now = Date.now()
@@ -318,7 +357,7 @@ function reportAddress(req, res, ctx) {
   const refused = rememberHit(ctx.addressHits, visitor, now, opts)
     || (peer !== visitor && rememberHit(ctx.addressHits, `ceiling:${peer}`, now, { ...opts, maxHits: ctx.addressMax * SOCKET_SCALE }))
   if (refused) {
-    res.writeHead(429, { ...SECURITY, 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': String(Math.ceil(ctx.windowMs / 1000)) })
+    res.writeHead(429, { ...REPORT_ADDRESS_HEADERS, 'Retry-After': String(Math.ceil(ctx.windowMs / 1000)) })
     res.end(JSON.stringify({ error: ERRORS.rate }))
     return
   }
@@ -328,7 +367,8 @@ function reportAddress(req, res, ctx) {
   } catch {
     address = null
   }
-  sendJson(res, 200, { address })
+  res.writeHead(200, REPORT_ADDRESS_HEADERS)
+  res.end(JSON.stringify({ address }))
 }
 
 async function postSubmission(req, res, ctx, pathname) {
@@ -414,7 +454,9 @@ async function postSubmission(req, res, ctx, pathname) {
 
 async function mailQuestion(ctx, admission, message) {
   if (!admission.mail) {
-    console.error('question mail not sent: the mail limit for this window is used up')
+    console.error(admission.mailHeld === 'visitor'
+      ? 'question mail not sent: this visitor already had an alert in this window'
+      : 'question mail not sent: the mail limit for this window is used up')
     return false
   }
   let result
@@ -886,6 +928,38 @@ function releaseMailSend(sends) {
   sends.count -= 1
 }
 
+// The visitor's own gap is checked first, so a visitor who already had an
+// alert never takes one of the site-wide sends from someone else.
+export function takeVisitorMail(sends, visitors, id, now, options) {
+  const gapMs = options.gapMs
+  for (const [key, at] of visitors) {
+    if (now - at >= gapMs) visitors.delete(key)
+  }
+  const last = visitors.has(id) ? visitors.get(id) : null
+  if (last != null) return { mail: false, mailHeld: 'visitor' }
+  if (!takeMailSend(sends, now, options.mailMax, options.mailWindowMs)) return { mail: false, mailHeld: 'site' }
+  const cap = options.visitorCap ?? Infinity
+  while (visitors.size >= cap) {
+    let oldestKey = null
+    let oldestAt = Infinity
+    for (const [key, at] of visitors) {
+      if (at < oldestAt) {
+        oldestAt = at
+        oldestKey = key
+      }
+    }
+    if (oldestKey === null) break
+    visitors.delete(oldestKey)
+  }
+  visitors.set(id, now)
+  return { mail: true, mailAt: now }
+}
+
+function releaseVisitorMail(visitors, id, admission) {
+  if (!visitors || visitors.get(id) !== admission.mailAt) return
+  visitors.delete(id)
+}
+
 function tagFor(ctx, visitor) {
   return savedVisitorTag(visitor, ctx.tagSecret)
 }
@@ -900,10 +974,11 @@ async function admit(ctx, visitor, key, now, scale = 1) {
   const slot = { visitorMax, visitorCap: ctx.visitorCap, quotaWindowMs: ctx.quotaWindowMs, now }
   const tag = tagFor(ctx, visitor)
   const question = key === 'questions' && scale === 1
+  const mailOpts = { mailMax: ctx.mailMax, mailWindowMs: ctx.mailWindowMs, gapMs: ctx.mailVisitorGapMs, visitorCap: ctx.visitorCap }
   if (!ctx.persistLimits || !tag) {
     if (limited(ctx, visitor, now, opts)) return { refused: 'rate' }
     if (!takeVisitorSlot(ctx.visitors, visitor, key, slot)) return { refused: 'quota' }
-    return { mail: question && takeMailSend(ctx.mailSends, now, ctx.mailMax, ctx.mailWindowMs) }
+    return question ? takeVisitorMail(ctx.mailSends, ctx.mailVisitors, visitor, now, mailOpts) : { mail: false }
   }
   if (typeof ctx.store.hitRefused === 'function' && await ctx.store.hitRefused(tag, now, opts)) {
     return { refused: 'rate' }
@@ -914,8 +989,17 @@ async function admit(ctx, visitor, key, now, scale = 1) {
   return ctx.store.withLimits((state) => {
     if (rememberHit(state.hits, tag, now, opts)) return { refused: 'rate' }
     if (!takeVisitorSlot(state.visitors, tag, key, slot)) return { refused: 'quota' }
-    return { mail: question && takeMailSend(state.mail, now, ctx.mailMax, ctx.mailWindowMs) }
-  }, tag, now)
+    return question ? takeVisitorMail(state.mail, mailVisitorMap(state), tag, now, mailOpts) : { mail: false }
+  }, tag, now, limitWindows(ctx))
+}
+
+function mailVisitorMap(state) {
+  if (!(state.mailVisitors instanceof Map)) state.mailVisitors = new Map()
+  return state.mailVisitors
+}
+
+function limitWindows(ctx) {
+  return { hitWindowMs: ctx.windowMs, quotaWindowMs: ctx.quotaWindowMs, mailGapMs: ctx.mailVisitorGapMs }
 }
 
 async function undoAdmit(ctx, visitor, key, admission) {
@@ -923,13 +1007,19 @@ async function undoAdmit(ctx, visitor, key, admission) {
   const mail = Boolean(admission && admission.mail)
   if (!ctx.persistLimits || !tag) {
     releaseVisitorSlot(ctx.visitors, visitor, key)
-    if (mail) releaseMailSend(ctx.mailSends)
+    if (mail) {
+      releaseMailSend(ctx.mailSends)
+      releaseVisitorMail(ctx.mailVisitors, visitor, admission)
+    }
     return
   }
   await ctx.store.withLimits((state) => {
     releaseVisitorSlot(state.visitors, tag, key)
-    if (mail) releaseMailSend(state.mail)
-  }, tag, Date.now())
+    if (mail) {
+      releaseMailSend(state.mail)
+      releaseVisitorMail(mailVisitorMap(state), tag, admission)
+    }
+  }, tag, Date.now(), limitWindows(ctx))
 }
 
 function staticPath(root, pathname) {

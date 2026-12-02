@@ -14,15 +14,17 @@
  * that is past seven days, one row per new note, so a flood cannot hold the list
  * shut for the full thirty days. The cap itself does not change, and a list of
  * notes all newer than seven days stays full.
- * The post limit, the per-kind quota, and the question-mail limit are stored too,
- * when the tag can be saved, so a restart does not clear them.
+ * The post limit, the per-kind quota, the question-mail limit, and each visitor's
+ * last question alert are stored too, when the tag can be saved, so a restart
+ * does not clear them.
  * A saved update writes that visitor's rows. It does not rewrite every limit row.
- * A quota row older than one hour never refuses a visitor. In Postgres, old limit
+ * A limit row past its window never refuses a visitor. In Postgres, old limit
  * rows are swept at most once every ten minutes per server, after the limit lock
- * is released, so a post never waits on the sweep. The sweep removes post-limit
- * rows older than thirty days and quota rows more than ten minutes past their
- * hour. A quota still inside the hour stays. Removing a limit row does not drop
- * a current note.
+ * is released, so a post never waits on the sweep. The sweep removes a row once
+ * it is ten minutes past its own window: post-limit rows after the ten-minute
+ * post window, quota rows after their hour, and alert rows after the alert gap.
+ * A row still inside its window stays. Removing a limit row does not drop a
+ * current note.
  * Never prints the connection string.
  */
 import crypto from 'node:crypto'
@@ -34,6 +36,7 @@ import pg from 'pg'
 const SCHEMA_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/001_submissions.sql', import.meta.url)), 'utf8')
 const VISITOR_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/002_visitor.sql', import.meta.url)), 'utf8')
 const LIMITS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/003_limits.sql', import.meta.url)), 'utf8')
+const MAIL_VISITORS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/004_mail_visitors.sql', import.meta.url)), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
@@ -44,10 +47,12 @@ const QUOTA_ROW_SQL = 'select questions, features, reviews, start_ms from limit_
 
 export const NOTE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 export const QUOTA_WINDOW_MS = 60 * 60 * 1000
+export const RATE_WINDOW_MS = 10 * 60 * 1000
+export const MAIL_VISITOR_GAP_MS = 10 * 60 * 1000
 export const FULL_NOTE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 export const SWEEP_EVERY_MS = 10 * 60 * 1000
-// The sweep runs outside the limit lock, so it keeps a quota row until well past
-// its hour. A post still in flight never has a row it counts on removed.
+// The sweep runs outside the limit lock, so it keeps every limit row until well
+// past its window. A post still in flight never has a row it counts on removed.
 export const SWEEP_MARGIN_MS = 10 * 60 * 1000
 const DEFAULT_PERSONAL = 5
 export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
@@ -59,6 +64,7 @@ export const DELETE_STALE_OLDEST_SQL = 'delete from submissions where id in (sel
 export const DELETE_EXPIRED_SQL = 'delete from submissions where kind = $1 and created_at < $2'
 export const DELETE_STALE_HITS_SQL = 'delete from limit_hits where start_ms < $1'
 export const DELETE_STALE_QUOTAS_SQL = 'delete from limit_quotas where start_ms < $1'
+export const DELETE_STALE_MAIL_VISITORS_SQL = 'delete from limit_mail_visitors where sent_ms < $1'
 
 let pool
 const schemaReady = new WeakMap()
@@ -204,18 +210,26 @@ function createFileStore(dataPath) {
       const row = recordToMap(load().visitors, quotaState).get(tag)
       return quotaRowRefused(row, kind, visitorMax, now, windowMs)
     },
-    withLimits(fn, tags, now) {
+    withLimits(fn, tags, now, windows) {
       return lock(async () => {
         const data = load()
         const state = mapsFrom(data)
-        const quotaCutoff = limitClock(now) - QUOTA_WINDOW_MS
+        const clock = limitClock(now)
+        const spans = keptWindows(windows)
+        for (const [tag, row] of state.hits) {
+          if (row.start < clock - spans.hitWindowMs) state.hits.delete(tag)
+        }
         for (const [tag, row] of state.visitors) {
-          if (row.start < quotaCutoff) state.visitors.delete(tag)
+          if (row.start < clock - spans.quotaWindowMs) state.visitors.delete(tag)
+        }
+        for (const [tag, sent] of state.mailVisitors) {
+          if (sent < clock - spans.mailGapMs) state.mailVisitors.delete(tag)
         }
         const result = fn(state)
         data.hits = mapToRecord(state.hits, hitState)
         data.visitors = mapToRecord(state.visitors, quotaState)
         data.mail = mailState(state.mail)
+        data.mailVisitors = sentToRecord(state.mailVisitors)
         writeData(dataPath, data)
         return result
       })
@@ -226,12 +240,12 @@ function createFileStore(dataPath) {
 function createPostgresStore(injected) {
   const getPool = injected ? () => injected : sharedPool
   let sweptAt = null
-  async function sweepWhenDue(db, now) {
+  async function sweepWhenDue(db, now, windows) {
     const clock = limitClock(now)
     if (sweptAt != null && clock >= sweptAt && clock - sweptAt < SWEEP_EVERY_MS) return
     sweptAt = clock
     try {
-      await sweepLimitRows(db, clock)
+      await sweepLimitRows(db, clock, windows)
     } catch {
       // A missed sweep only leaves expired rows, which never refuse anyone.
     }
@@ -266,7 +280,7 @@ function createPostgresStore(injected) {
       await ensureSchema(db)
       return refusedQuota(db, tag, kind, visitorMax, now, windowMs)
     },
-    async withLimits(fn, tags, now) {
+    async withLimits(fn, tags, now, windows) {
       const db = getPool()
       await ensureSchema(db)
       const client = await db.connect()
@@ -282,7 +296,7 @@ function createPostgresStore(injected) {
       } finally {
         client.release()
       }
-      await sweepWhenDue(db, now)
+      await sweepWhenDue(db, now, windows)
       return result
     },
   }
@@ -303,7 +317,7 @@ export function sqlStatements(sql) {
 }
 
 export async function prepareSchema(db) {
-  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL]
+  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL]
   for (const sql of files) {
     const statements = sqlStatements(sql)
     for (const statement of statements) {
@@ -327,15 +341,30 @@ function ensureSchema(db) {
 
 export async function applyLimitUpdate(client, tags, fn) {
   const state = await readLimitState(client, tags)
+  const sentBefore = new Map(state.mailVisitors)
   const result = fn(state)
-  await writeLimitState(client, state, tags)
+  await writeLimitState(client, state, tags, sentBefore)
   return result
 }
 
-export async function sweepLimitRows(db, now) {
+// A window shorter than the default never shortens how long a row is kept, so
+// one handler with a short test window cannot sweep rows another still needs.
+function keptWindows(windows) {
+  const given = windows && typeof windows === 'object' ? windows : {}
+  const longer = (value, floor) => Math.max(whole(value), floor)
+  return {
+    hitWindowMs: longer(given.hitWindowMs, RATE_WINDOW_MS),
+    quotaWindowMs: longer(given.quotaWindowMs, QUOTA_WINDOW_MS),
+    mailGapMs: longer(given.mailGapMs, MAIL_VISITOR_GAP_MS),
+  }
+}
+
+export async function sweepLimitRows(db, now, windows) {
   const clock = limitClock(now)
-  await db.query(DELETE_STALE_HITS_SQL, [clock - NOTE_MAX_AGE_MS])
-  await db.query(DELETE_STALE_QUOTAS_SQL, [clock - QUOTA_WINDOW_MS - SWEEP_MARGIN_MS])
+  const spans = keptWindows(windows)
+  await db.query(DELETE_STALE_HITS_SQL, [clock - spans.hitWindowMs - SWEEP_MARGIN_MS])
+  await db.query(DELETE_STALE_QUOTAS_SQL, [clock - spans.quotaWindowMs - SWEEP_MARGIN_MS])
+  await db.query(DELETE_STALE_MAIL_VISITORS_SQL, [clock - spans.mailGapMs - SWEEP_MARGIN_MS])
 }
 
 function limitClock(now) {
@@ -349,6 +378,7 @@ async function readLimitState(client, tags) {
   const keys = validTags(tags)
   const hits = new Map()
   const visitors = new Map()
+  const mailVisitors = new Map()
   if (keys.length) {
     const hitRows = await client.query(
       'select tag, start_ms, count from limit_hits where tag = any($1::text[])',
@@ -371,16 +401,25 @@ async function readLimitState(client, tags) {
         start: row.start_ms,
       }))
     }
+    const sentRows = await client.query(
+      'select tag, sent_ms from limit_mail_visitors where tag = any($1::text[])',
+      [keys],
+    )
+    for (const row of sentRows.rows) {
+      if (!isTag(row.tag)) continue
+      mailVisitors.set(row.tag, whole(row.sent_ms))
+    }
   }
   const mailRows = await client.query('select start_ms, count from limit_mail where id = 1')
   const mailRow = mailRows.rows[0]
   const mail = mailRow
     ? mailState({ start: mailRow.start_ms, count: mailRow.count })
     : mailState(null)
-  return { hits, visitors, mail }
+  return { hits, visitors, mail, mailVisitors }
 }
 
-async function writeLimitState(client, state, tags) {
+async function writeLimitState(client, state, tags, sentBefore = new Map()) {
+  const sentNow = state.mailVisitors instanceof Map ? state.mailVisitors : new Map()
   for (const tag of validTags(tags)) {
     if (state.hits.has(tag)) {
       const hit = hitState(state.hits.get(tag))
@@ -399,6 +438,18 @@ async function writeLimitState(client, state, tags) {
       )
     } else {
       await client.query('delete from limit_quotas where tag = $1', [tag])
+    }
+    // Only a question that takes or gives back an alert writes this row.
+    const sent = sentNow.has(tag) ? whole(sentNow.get(tag)) : null
+    const was = sentBefore.has(tag) ? sentBefore.get(tag) : null
+    if (sent === was) continue
+    if (sent == null) {
+      await client.query('delete from limit_mail_visitors where tag = $1', [tag])
+    } else {
+      await client.query(
+        'insert into limit_mail_visitors (tag, sent_ms) values ($1, $2) on conflict (tag) do update set sent_ms = excluded.sent_ms',
+        [tag, sent],
+      )
     }
   }
   const mail = mailState(state.mail)
@@ -429,6 +480,7 @@ function readData(dataPath) {
     hits: asRecord(data.hits),
     visitors: asRecord(data.visitors),
     mail: mailState(data.mail),
+    mailVisitors: asRecord(data.mailVisitors),
   }
 }
 
@@ -441,6 +493,7 @@ function writeData(dataPath, data) {
     hits: limits.hits,
     visitors: limits.visitors,
     mail: limits.mail,
+    mailVisitors: limits.mailVisitors,
   }
   fs.mkdirSync(path.dirname(dataPath), { recursive: true })
   const tmp = dataPath + '.' + String(process.pid) + '.tmp'
@@ -456,6 +509,7 @@ function emptyData() {
     hits: {},
     visitors: {},
     mail: mailState(null),
+    mailVisitors: {},
   }
 }
 
@@ -650,7 +704,32 @@ function mapsFrom(data) {
     hits: recordToMap(data.hits, hitState),
     visitors: recordToMap(data.visitors, quotaState),
     mail: mailState(data.mail),
+    mailVisitors: recordToSent(data.mailVisitors),
   }
+}
+
+function recordToSent(record) {
+  const map = new Map()
+  if (record instanceof Map) {
+    for (const [key, value] of record) {
+      if (isTag(key)) map.set(key, whole(value))
+    }
+    return map
+  }
+  const source = asRecord(record)
+  for (const key of Object.keys(source)) {
+    if (!isTag(key)) continue
+    const value = Number(source[key])
+    if (!Number.isFinite(value)) continue
+    map.set(key, whole(value))
+  }
+  return map
+}
+
+function sentToRecord(map) {
+  const out = {}
+  for (const [key, value] of recordToSent(map)) out[key] = value
+  return out
 }
 
 function recordToMap(record, shape) {
@@ -680,5 +759,6 @@ function storedLimits(data) {
     hits: data.hits instanceof Map ? mapToRecord(data.hits, hitState) : mapToRecord(recordToMap(data.hits, hitState), hitState),
     visitors: data.visitors instanceof Map ? mapToRecord(data.visitors, quotaState) : mapToRecord(recordToMap(data.visitors, quotaState), quotaState),
     mail: mailState(data.mail),
+    mailVisitors: sentToRecord(data.mailVisitors),
   }
 }

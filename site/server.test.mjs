@@ -9,9 +9,9 @@ import tls from 'node:tls'
 import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
-import { createServer, createHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend } from './server.mjs'
+import { createServer, createHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -1239,8 +1239,8 @@ test('a limit update writes only that visitor', async () => {
   assert.deepEqual(hitWrite.params, [tag, 5, 2])
   const swept = []
   await sweepLimitRows({ async query(text, params) { swept.push({ text, params }); return { rows: [] } } })
-  assert.deepEqual(swept.map((query) => query.text), [DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL])
-  assert.ok(Math.abs(swept[0].params[0] - (Date.now() - NOTE_MAX_AGE_MS)) < 10000)
+  assert.deepEqual(swept.map((query) => query.text), [DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL])
+  assert.ok(Math.abs(swept[0].params[0] - (Date.now() - RATE_WINDOW_MS - SWEEP_MARGIN_MS)) < 10000)
   const dropped = []
   const dropping = {
     async query(sql, params) {
@@ -1280,8 +1280,8 @@ test('old limit rows are removed and a current visitor stays', async () => {
   const age = NOTE_MAX_AGE_MS
   const hits = [
     { tag: current, start_ms: now - 60 * 1000, count: 2 },
-    { tag: recentOther, start_ms: now - 20 * 24 * 60 * 60 * 1000, count: 5 },
-    { tag: stale, start_ms: now - age - 1, count: 5 },
+    { tag: recentOther, start_ms: now - RATE_WINDOW_MS, count: 5 },
+    { tag: stale, start_ms: now - RATE_WINDOW_MS - 1, count: 5 },
   ]
   const quotas = [
     { tag: current, questions: 1, features: 0, reviews: 0, start_ms: now - 10 * 60 * 1000 },
@@ -1304,6 +1304,7 @@ test('old limit rows are removed and a current visitor stays', async () => {
   assert.equal(client.queries.some((query) => query.text.startsWith('delete')), false)
   await sweepLimitRows(client, now)
   assert.equal(quotas.some((row) => row.tag === stale), true)
+  assert.equal(hits.some((row) => row.tag === stale), true)
   await sweepLimitRows(client, now + SWEEP_MARGIN_MS)
   assert.deepEqual(hits.map((row) => row.tag).sort(), [current, recentOther].sort())
   assert.equal(hits.find((row) => row.tag === current).count, 3)
@@ -1328,7 +1329,7 @@ test('old limit rows are removed and a current visitor stays', async () => {
   assert.equal(client.mail.count, 1)
   const staleHit = client.queries.find((query) => query.text === DELETE_STALE_HITS_SQL)
   const staleQuota = client.queries.find((query) => query.text === DELETE_STALE_QUOTAS_SQL)
-  assert.deepEqual(staleHit.params, [now - age])
+  assert.deepEqual(staleHit.params, [now - RATE_WINDOW_MS - SWEEP_MARGIN_MS])
   assert.deepEqual(staleQuota.params, [now - QUOTA_WINDOW_MS - SWEEP_MARGIN_MS])
   const writes = client.queries.filter((query) => query.text.startsWith('insert into limit_'))
   assert.equal(writes.length, 3)
@@ -1381,8 +1382,8 @@ test('old limit rows are swept outside the limit lock and only once in a while',
   const committed = first.indexOf('client: commit')
   const released = first.indexOf('release')
   assert.ok(locked >= 0 && committed > locked && released > committed)
-  assert.equal(first.slice(locked, released).some((line) => line.includes('start_ms <')), false)
-  assert.deepEqual(first.slice(released + 1), [`pool: ${DELETE_STALE_HITS_SQL}`, `pool: ${DELETE_STALE_QUOTAS_SQL}`])
+  assert.equal(first.slice(locked, released).some((line) => /_ms </.test(line)), false)
+  assert.deepEqual(first.slice(released + 1), [`pool: ${DELETE_STALE_HITS_SQL}`, `pool: ${DELETE_STALE_QUOTAS_SQL}`, `pool: ${DELETE_STALE_MAIL_VISITORS_SQL}`])
 
   let mark = run(0).length
   assert.equal(await update(now + SWEEP_EVERY_MS - 1), 'ok')
@@ -2112,6 +2113,14 @@ async function postQuestion(ctx, text) {
   })
 }
 
+async function postQuestionFrom(ctx, text, address) {
+  return fetch(`${ctx.base}/question.html`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-vercel-forwarded-for': address },
+    body: JSON.stringify({ text }),
+  })
+}
+
 async function withLoggedErrors(run) {
   const logged = []
   const original = console.error
@@ -2174,11 +2183,11 @@ test('a saved question tells the visitor when the mail limit is used up', async 
   })
   try {
     await withLoggedErrors(async (logged) => {
-      const first = await postQuestion(ctx, 'one')
+      const first = await postQuestionFrom(ctx, 'one', '203.0.113.71')
       assert.deepEqual(await first.json(), { ok: true })
-      const second = await postQuestion(ctx, 'two')
+      const second = await postQuestionFrom(ctx, 'two', '203.0.113.72')
       assert.deepEqual(await second.json(), { ok: true, mailed: false })
-      assert.equal(logged.length, 1)
+      assert.deepEqual(logged, ['question mail not sent: the mail limit for this window is used up'])
     })
     assert.deepEqual(sent, ['one'])
   } finally {
@@ -2277,7 +2286,8 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.equal((await extra.json()).error, 'Please wait a little while before sending another one.')
     const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
     assert.match(source, /const DEFAULT_HITS = 5/)
-    assert.match(source, /const DEFAULT_WINDOW_MS = 10 \* 60 \* 1000/)
+    assert.match(source, /const DEFAULT_WINDOW_MS = RATE_WINDOW_MS/)
+    assert.equal(RATE_WINDOW_MS, 10 * 60 * 1000)
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
     assert.match(source, /const VISITOR_MAX = 5/)
     assert.match(source, /x-vercel-forwarded-for/)
@@ -2484,7 +2494,7 @@ test('one visitor stops at five of a kind and another visitor can still save', a
     assert.deepEqual(saved.questions.map((row) => row.text), [...questions, 'other visitor', 'later'])
     assert.deepEqual(saved.features.map((row) => row.text), [...features, 'other feature'])
     assert.deepEqual(saved.reviews.map((row) => row.text), reviews)
-    assert.deepEqual(sent, [...questions, 'other visitor', 'later'])
+    assert.deepEqual(sent, ['q1', 'other visitor', 'later'])
     assert.equal('visitor' in saved.questions[0], false)
     assert.doesNotMatch(raw, /client-picked|203\.0\.113\.1/)
   } finally {
@@ -2535,7 +2545,7 @@ test('a few questions do not lock the form for the next visitor', async () => {
       'fifth from the first',
       'still open',
     ])
-    assert.deepEqual(sent, saved.questions.map((row) => row.text))
+    assert.deepEqual(sent, ['kept one', 'kept two', 'kept three', 'still open'])
   } finally {
     if (previous === undefined) delete process.env.VERCEL
     else process.env.VERCEL = previous
@@ -2671,10 +2681,11 @@ test('saved limits still apply after a restart', async () => {
     assert.equal('visitor' in saved.questions[0], false)
     assert.equal('tag' in saved.questions[0], false)
     assert.doesNotMatch(raw, /203\.0\.113|local-visitor-tag/)
-    for (const key of [...Object.keys(saved.hits), ...Object.keys(saved.visitors)]) {
+    for (const key of [...Object.keys(saved.hits), ...Object.keys(saved.visitors), ...Object.keys(saved.mailVisitors)]) {
       assert.match(key, /^[0-9a-f]{64}$/)
     }
     assert.equal(saved.mail.count, 1)
+    assert.equal(Object.keys(saved.mailVisitors).length, 1)
   } finally {
     if (previous === undefined) delete process.env.VERCEL
     else process.env.VERCEL = previous
@@ -3030,6 +3041,7 @@ const UPLOAD_KEPT = [
   'migrations/001_submissions.sql',
   'migrations/002_visitor.sql',
   'migrations/003_limits.sql',
+  'migrations/004_mail_visitors.sql',
   'package-lock.json',
   'package.json',
   'question.html',
@@ -3470,27 +3482,33 @@ test('the file store lets a full list recover and still stops at the cap', async
 })
 
 const FAKE_REPORT_ADDRESS = 'reports@example.com'
+const APP_HEADERS = { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT }
+
+function askAddress(base, headers = {}) {
+  return fetch(`${base}/api/report-address`, { headers: { ...APP_HEADERS, ...headers } })
+}
 
 test('the report address route hands out only a valid REPORT_TO_ADDRESS, with no caching or CORS', async () => {
   const previous = process.env.REPORT_TO_ADDRESS
-  const ctx = await start()
+  const ctx = await start({ addressMax: 50 })
   try {
     delete process.env.REPORT_TO_ADDRESS
-    const unset = await fetch(`${ctx.base}/api/report-address`)
+    const unset = await askAddress(ctx.base)
     assert.equal(unset.status, 200)
     assert.deepEqual(await unset.json(), { address: null })
 
     process.env.REPORT_TO_ADDRESS = `  ${FAKE_REPORT_ADDRESS}  `
-    const set = await fetch(`${ctx.base}/api/report-address`)
+    const set = await askAddress(ctx.base)
     assert.equal(set.status, 200)
     assert.match(set.headers.get('content-type'), /^application\/json/)
     assert.equal(set.headers.get('cache-control'), 'no-store')
     assert.equal(set.headers.get('access-control-allow-origin'), null)
+    assert.equal(set.headers.get('cross-origin-resource-policy'), 'same-origin')
     assert.deepEqual(await set.json(), { address: FAKE_REPORT_ADDRESS })
 
     for (const bad of ['', '   ', 'not an email', 'a@b', '@example.com', 'a@@example.com', 'a b@example.com', `a@example.com\nBcc: x@example.com`, '<a@example.com>', `${'a'.repeat(250)}@example.com`]) {
       process.env.REPORT_TO_ADDRESS = bad
-      const res = await fetch(`${ctx.base}/api/report-address`)
+      const res = await askAddress(ctx.base)
       assert.equal(res.status, 200)
       assert.deepEqual(await res.json(), { address: null }, JSON.stringify(bad))
     }
@@ -3515,7 +3533,7 @@ test('the report address route never returns another setting', async () => {
     for (const address of [undefined, FAKE_REPORT_ADDRESS, 'broken']) {
       if (address === undefined) delete process.env.REPORT_TO_ADDRESS
       else process.env.REPORT_TO_ADDRESS = address
-      const res = await fetch(`${ctx.base}/api/report-address`)
+      const res = await askAddress(ctx.base)
       const text = await res.text()
       assert.deepEqual(Object.keys(JSON.parse(text)), ['address'])
       for (const name of names) assert.equal(text.includes(process.env[name]), false, name)
@@ -3538,7 +3556,7 @@ test('the report address route is rate limited per visitor and never logs the ad
   for (const name of Object.keys(originals)) console[name] = (...args) => logged.push(args.join(' '))
   const ctx = await start({ addressMax: 3, reportAddress: () => FAKE_REPORT_ADDRESS })
   try {
-    const ask = (forwarded) => fetch(`${ctx.base}/api/report-address`, { headers: { 'x-vercel-forwarded-for': forwarded } })
+    const ask = (forwarded) => askAddress(ctx.base, { 'x-vercel-forwarded-for': forwarded })
     for (let i = 0; i < 3; i += 1) assert.equal((await ask('203.0.113.7')).status, 200)
     const refused = await ask('203.0.113.7')
     assert.equal(refused.status, 429)
@@ -3559,15 +3577,250 @@ test('the report address web route answers a GET and is part of the upload', asy
     const route = await import('./api/report-address.mjs')
     assert.equal(typeof route.default, 'function')
     assert.equal(typeof route.GET, 'function')
+    const bare = await route.GET(new Request('https://10.0.0.8/api/report-address', {
+      headers: { 'x-vercel-forwarded-for': '203.0.113.49' },
+    }))
+    assert.deepEqual(await bare.json(), { address: null })
     const res = await route.GET(new Request('https://10.0.0.8/api/report-address', {
-      headers: { 'x-vercel-forwarded-for': '203.0.113.50' },
+      headers: { ...APP_HEADERS, 'x-vercel-forwarded-for': '203.0.113.50' },
     }))
     assert.equal(res.status, 200)
     assert.equal(res.headers.get('cache-control'), 'no-store')
     assert.deepEqual(await res.json(), { address: FAKE_REPORT_ADDRESS })
+    const preflight = await route.OPTIONS(new Request('https://10.0.0.8/api/report-address', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': REPORT_ADDRESS_HEADER },
+    }))
+    assert.equal(preflight.status, 403)
+    for (const [name] of preflight.headers) assert.equal(name.startsWith('access-control-'), false, name)
     assert.equal(uploadedFiles().includes('api/report-address.mjs'), true)
   } finally {
     if (previous === undefined) delete process.env.REPORT_TO_ADDRESS
     else process.env.REPORT_TO_ADDRESS = previous
+  }
+})
+
+test('the report address goes only to a request with the app header, never to a plain or cross-site browser read', async () => {
+  const ctx = await start({ addressMax: 100, reportAddress: () => FAKE_REPORT_ADDRESS })
+  try {
+    const plain = await fetch(`${ctx.base}/api/report-address`)
+    assert.equal(plain.status, 200)
+    assert.equal(plain.headers.get('access-control-allow-origin'), null)
+    assert.deepEqual(await plain.json(), { address: null })
+    for (const value of ['', 'other-app', 'HMC-DESKTOP', 'hmc-desktop, other-app']) {
+      const res = await fetch(`${ctx.base}/api/report-address`, { headers: { [REPORT_ADDRESS_HEADER]: value } })
+      assert.deepEqual(await res.json(), { address: null }, JSON.stringify(value))
+    }
+    const crossSite = [
+      { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors', Origin: 'https://evil.example' },
+      { 'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Mode': 'cors', Origin: 'https://other.apps.grok.bot' },
+      { Origin: 'https://evil.example' },
+      { Origin: 'null' },
+    ]
+    for (const extra of crossSite) {
+      const res = await askAddress(ctx.base, extra)
+      assert.equal(res.status, 200)
+      assert.equal(res.headers.get('access-control-allow-origin'), null)
+      assert.deepEqual(await res.json(), { address: null }, JSON.stringify(extra))
+    }
+    const app = await askAddress(ctx.base, { 'Sec-Fetch-Mode': 'cors', 'User-Agent': 'node' })
+    assert.deepEqual(await app.json(), { address: FAKE_REPORT_ADDRESS })
+    const sameSite = await askAddress(ctx.base, { 'Sec-Fetch-Site': 'same-origin', Origin: ctx.base })
+    assert.deepEqual(await sameSite.json(), { address: FAKE_REPORT_ADDRESS })
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a cross-origin preflight for the report address gets no CORS permission', async () => {
+  const ctx = await start({ reportAddress: () => FAKE_REPORT_ADDRESS })
+  try {
+    const preflight = await fetch(`${ctx.base}/api/report-address`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://evil.example',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': REPORT_ADDRESS_HEADER,
+      },
+    })
+    assert.equal(preflight.status, 403)
+    for (const [name] of preflight.headers) assert.equal(name.startsWith('access-control-'), false, name)
+    const text = await preflight.text()
+    assert.equal(text.includes(FAKE_REPORT_ADDRESS), false)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('plain reads of the report address do not use up the app limit', async () => {
+  const ctx = await start({ addressMax: 2, reportAddress: () => FAKE_REPORT_ADDRESS })
+  try {
+    for (let i = 0; i < 20; i += 1) {
+      const res = await fetch(`${ctx.base}/api/report-address`, { headers: { 'x-vercel-forwarded-for': '203.0.113.60' } })
+      assert.equal(res.status, 200)
+    }
+    const ask = () => askAddress(ctx.base, { 'x-vercel-forwarded-for': '203.0.113.60' })
+    assert.deepEqual(await (await ask()).json(), { address: FAKE_REPORT_ADDRESS })
+    assert.deepEqual(await (await ask()).json(), { address: FAKE_REPORT_ADDRESS })
+    assert.equal((await ask()).status, 429)
+    const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+    assert.match(source, /const DEFAULT_ADDRESS_HITS = 5\n/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('one visitor gets one question alert in the gap, and their extra questions leave alerts for others', async () => {
+  const sent = []
+  const ctx = await start({
+    visitorMax: 10,
+    maxHits: 30,
+    mailMax: 3,
+    mailWindowMs: 60000,
+    mail: async (message) => {
+      sent.push(message.text)
+    },
+  })
+  try {
+    await withLoggedErrors(async (logged) => {
+      assert.deepEqual(await (await postQuestionFrom(ctx, 'a1', '203.0.113.81')).json(), { ok: true })
+      for (const text of ['a2', 'a3', 'a4', 'a5']) {
+        const res = await postQuestionFrom(ctx, text, '203.0.113.81')
+        assert.equal(res.status, 200, text)
+        assert.deepEqual(await res.json(), { ok: true, mailed: false }, text)
+      }
+      assert.deepEqual(logged, Array(4).fill('question mail not sent: this visitor already had an alert in this window'))
+      assert.deepEqual(await (await postQuestionFrom(ctx, 'b1', '203.0.113.82')).json(), { ok: true })
+      assert.deepEqual(await (await postQuestionFrom(ctx, 'c1', '203.0.113.83')).json(), { ok: true })
+      assert.deepEqual(await (await postQuestionFrom(ctx, 'd1', '203.0.113.84')).json(), { ok: true, mailed: false })
+      assert.equal(logged.at(-1), 'question mail not sent: the mail limit for this window is used up')
+    })
+    assert.deepEqual(sent, ['a1', 'b1', 'c1'])
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), ['a1', 'a2', 'a3', 'a4', 'a5', 'b1', 'c1', 'd1'])
+    const page = await (await fetch(`${ctx.base}/question.html?saved=nomail`)).text()
+    assert.match(page, /Saved, but the email alert did not go out/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a visitor gets another question alert once their gap has passed', async () => {
+  const sent = []
+  const ctx = await start({
+    visitorMax: 10,
+    maxHits: 30,
+    mailMax: 10,
+    mailWindowMs: 60000,
+    mailVisitorGapMs: 150,
+    mail: async (message) => {
+      sent.push(message.text)
+    },
+  })
+  try {
+    await withLoggedErrors(async () => {
+      assert.deepEqual(await (await postQuestionFrom(ctx, 'first', '203.0.113.91')).json(), { ok: true })
+      assert.deepEqual(await (await postQuestionFrom(ctx, 'too soon', '203.0.113.91')).json(), { ok: true, mailed: false })
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      assert.deepEqual(await (await postQuestionFrom(ctx, 'later', '203.0.113.91')).json(), { ok: true })
+    })
+    assert.deepEqual(sent, ['first', 'later'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a question that is not saved gives back its alert for that visitor and the site', async () => {
+  let adds = 0
+  const sent = []
+  const store = {
+    mode: 'memory',
+    async add() {
+      adds += 1
+      return { full: adds === 1 }
+    },
+  }
+  const ctx = await start({ store, visitorMax: 10, maxHits: 30, mailMax: 1, mailWindowMs: 60000, mail: async (message) => { sent.push(message.text) } })
+  try {
+    const full = await postQuestionFrom(ctx, 'refused', '203.0.113.95')
+    assert.equal(full.status, 409)
+    assert.deepEqual(await (await postQuestionFrom(ctx, 'saved', '203.0.113.95')).json(), { ok: true })
+    assert.deepEqual(sent, ['saved'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the visitor alert gap is checked before the site-wide count and its map stays within its cap', () => {
+  const sends = { start: null, count: 0 }
+  const visitors = new Map()
+  const opts = { mailMax: 2, mailWindowMs: 1000, gapMs: 500, visitorCap: 2 }
+  assert.deepEqual(takeVisitorMail(sends, visitors, 'a', 0, opts), { mail: true, mailAt: 0 })
+  assert.deepEqual(takeVisitorMail(sends, visitors, 'a', 10, opts), { mail: false, mailHeld: 'visitor' })
+  assert.equal(sends.count, 1)
+  assert.deepEqual(takeVisitorMail(sends, visitors, 'b', 20, opts), { mail: true, mailAt: 20 })
+  assert.deepEqual(takeVisitorMail(sends, visitors, 'c', 30, opts), { mail: false, mailHeld: 'site' })
+  assert.equal(visitors.has('c'), false)
+  assert.deepEqual(takeVisitorMail(sends, visitors, 'a', 499, opts), { mail: false, mailHeld: 'visitor' })
+  assert.deepEqual(takeVisitorMail(sends, visitors, 'c', 1000, opts), { mail: true, mailAt: 1000 })
+  assert.deepEqual([...visitors.keys()], ['c'])
+  takeVisitorMail(sends, visitors, 'd', 1001, opts)
+  takeVisitorMail({ start: null, count: 0 }, visitors, 'e', 1002, opts)
+  assert.ok(visitors.size <= 2)
+  assert.equal(MAIL_VISITOR_GAP_MS, 10 * 60 * 1000)
+})
+
+test('with a real database, one visitor gets one alert under a burst and the sweep keeps only rows inside their window', { skip: !process.env.TEST_DATABASE_URL && 'set TEST_DATABASE_URL to a scratch database to run' }, async () => {
+  const schema = `harvest_test_${crypto.randomBytes(4).toString('hex')}`
+  const admin = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL })
+  await admin.connect()
+  await admin.query(`create schema ${schema}`)
+  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema}`, max: 10 })
+  const secret = 'real-db-mail-key'
+  const store = openStore({ storage: 'postgres', pool })
+  const sent = []
+  const run = createHandler({ root: ROOT, store, tagSecret: secret, mailMax: 5, mail: async (message) => { sent.push(message.text); return { sent: true } } })
+  const ask = (address, text) => acceptWeb(new Request('https://10.0.0.8/api/question', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Origin: 'https://simple-harvest.apps.grok.bot',
+      'x-vercel-forwarded-for': address,
+    },
+    body: JSON.stringify({ text }),
+  }), '/api/question', run)
+  const count = async (sql, params) => (await pool.query(sql, params)).rows[0].n
+  const now = Date.now()
+  const margin = SWEEP_MARGIN_MS
+  try {
+    await prepareSchema(pool)
+    const tag = (n) => visitorTag(`192.0.2.${n}`, secret)
+    await pool.query('insert into limit_hits values ($1, $2, 1)', [tag(1), now - RATE_WINDOW_MS - margin - 1000])
+    await pool.query('insert into limit_hits values ($1, $2, 1)', [tag(2), now - RATE_WINDOW_MS - margin + 60000])
+    await pool.query('insert into limit_mail_visitors values ($1, $2)', [tag(3), now - MAIL_VISITOR_GAP_MS - margin - 1000])
+    await pool.query('insert into limit_mail_visitors values ($1, $2)', [tag(4), now - 60000])
+
+    const burst = await Promise.all(Array.from({ length: 4 }, (_, i) => ask('203.0.113.10', `burst ${i}`)))
+    const bodies = await Promise.all(burst.map((res) => res.json()))
+    assert.deepEqual(burst.map((res) => res.status), [200, 200, 200, 200])
+    assert.equal(bodies.filter((body) => body.mailed === false).length, 3)
+    assert.equal(sent.length, 1)
+    assert.equal(await count('select count(*)::int as n from limit_mail_visitors where tag = $1', [visitorTag('203.0.113.10', secret)]), 1)
+
+    assert.equal(await count('select count(*)::int as n from limit_hits where tag = $1', [tag(1)]), 0)
+    assert.equal(await count('select count(*)::int as n from limit_hits where tag = $1', [tag(2)]), 1)
+    assert.equal(await count('select count(*)::int as n from limit_mail_visitors where tag = $1', [tag(3)]), 0)
+    assert.equal(await count('select count(*)::int as n from limit_mail_visitors where tag = $1', [tag(4)]), 1)
+
+    const others = await Promise.all(Array.from({ length: 6 }, (_, i) => ask(`198.51.100.${i + 1}`, `other ${i}`)))
+    assert.deepEqual(others.map((res) => res.status), Array(6).fill(200))
+    assert.equal(sent.length, 5)
+    assert.equal(await count('select count(*)::int as n from submissions'), 10)
+    assert.equal(await count('select count(*)::int as n from limit_mail_visitors'), 6)
+  } finally {
+    await pool.end()
+    await admin.query(`drop schema ${schema} cascade`)
+    await admin.end()
   }
 })
