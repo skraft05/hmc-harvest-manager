@@ -533,3 +533,16 @@ test('editing a reading after its field was mapped keeps the old name as an alia
   assert.equal(moved.ok, true)
   assert.deepEqual(hv.readings[0].fieldAliases, ['customer:TEST FIELD SOUTH'], 'moving a reading to another field drops the old aliases')
 })
+
+test('Dry Corn keeps its typed moisture and ignores in-house readings', () => {
+  const hv = harvest([scaleLoad('1', NORTH, '08:00', { moisturePct: 17.5 }), scaleLoad('2', NORTH, '09:00')], {
+    readings: [{ id: 'r1', scope: 'range', moisturePct: 30, testedAt: at('07:00'), fieldKey: 'field:fn', fieldLabel: NORTH }],
+  })
+  const out = M.presentHarvest({ commodity: 'dry_corn', harvest: hv, program: F.defaultSilageProgram(), pricing: M.defaultPricing('dry_corn'), fields: FIELDS })
+  const lines = byTicket(out)
+  assert.equal(lines['1'].moisturePct, 17.5)
+  assert.equal(lines['1'].moistureSource, 'typed')
+  assert.equal(lines['2'].moistureNeeded, true)
+  assert.equal(lines['2'].matched, false)
+  assert.equal(out.moisture, null)
+})
