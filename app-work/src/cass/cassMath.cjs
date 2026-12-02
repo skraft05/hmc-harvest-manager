@@ -15,6 +15,7 @@ const F = require('../harvest-day/figuring.cjs')
 const forms = require('./contractForms.cjs')
 const R = require('./hmcRules.cjs')
 const DC = require('./dryCorn.cjs')
+const DS = require('./dryCornSamples.cjs')
 const Fx = require('./mathFormulas.cjs')
 
 const COMMODITIES = [
@@ -486,6 +487,19 @@ function presentHarvestLines(ctx) {
       contractStatus: status,
       overCap: status === 'refused',
       payTons: matched && !dry ? payTons(load.wetTons, dryMatterPct, commodity, pricing) : null,
+      ...(dry
+        ? {
+            moistureSource: matched ? DS.sourceOf(load) || 'lab' : null,
+            testWeightLbsBu: load.testWeightLbsBu ?? null,
+            temperatureF: load.temperatureF ?? null,
+            gacUnit: load.gacUnit || '',
+            gacSampleId: load.gacSampleId || '',
+            gacReadingId: load.gacReadingId || '',
+            sampleDate: load.sampleDate || '',
+            sampleTime: load.sampleTime || '',
+            sampledAt: load.sampledAt || '',
+          }
+        : {}),
     }
   })
   const program = F.normalizeProgram(ctx.program || F.defaultSilageProgram())
@@ -2365,6 +2379,7 @@ module.exports = {
   isCass,
   isDryCorn,
   DC,
+  DS,
   defaultPricing,
   normalizePricing,
   payTons,

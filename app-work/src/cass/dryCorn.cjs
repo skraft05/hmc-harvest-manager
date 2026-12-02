@@ -10,8 +10,8 @@
  * (id, group, title, formula, plugged, result, shown, expected, checked, ok,
  * note), so a walkthrough can show the steps without knowing dry corn.
  *
- * No hardware workflow: no HMC bridge, GAC unit, or sample label. Moisture is
- * typed per load (or comes from a matched lab sample).
+ * Moisture comes from a GAC reading with the ticket as its Sample ID (see
+ * dryCornSamples.cjs), or is typed per load.
  */
 
 'use strict'
@@ -57,7 +57,7 @@ function round(value, places) {
  */
 function defaultBands() {
   return [
-    { id: 'dry-1', label: 'At or under base', minPct: 0, maxPct: 15, perBu: 0 },
+    { id: 'dry-1', label: 'Under 15%', minPct: 0, maxPct: 15, perBu: 0 },
     { id: 'dry-2', label: 'Slightly wet', minPct: 15, maxPct: 17, perBu: -0.02 },
     { id: 'dry-3', label: 'Wet', minPct: 17, maxPct: 20, perBu: -0.05 },
     { id: 'dry-4', label: 'Very wet', minPct: 20, maxPct: 25, perBu: -0.1 },
@@ -67,8 +67,8 @@ function defaultBands() {
 
 function defaultSettings() {
   return {
-    baseMoisturePct: 15,
-    shrinkPctPerPoint: 1.2,
+    baseMoisturePct: 15.5,
+    shrinkPctPerPoint: 1,
     creditBelowBase: false,
     maxMoisturePct: 25,
     defaultPricePerBu: 0,
