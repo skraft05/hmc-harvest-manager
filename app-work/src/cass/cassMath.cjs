@@ -30,6 +30,15 @@ const COMMODITIES = [
 
 const CASS_IDS = COMMODITIES.filter((c) => c.cass).map((c) => c.id)
 
+/**
+ * Dry Corn keeps its loads, contracts, and pricing in the CASS book, but it is
+ * worked on the Harvest Day screen. The CASS pickers, dashboard, export, and
+ * analytics list only these.
+ */
+const HARVEST_DAY_IDS = ['dry_corn']
+const CASS_SCREEN_IDS = CASS_IDS.filter((id) => !HARVEST_DAY_IDS.includes(id))
+const CASS_SCREEN_COMMODITIES = COMMODITIES.filter((c) => !HARVEST_DAY_IDS.includes(c.id))
+
 function commodityLabel(id) {
   if (id === 'all') return 'All commodities'
   const hit = COMMODITIES.find((c) => c.id === id)
@@ -2433,6 +2442,9 @@ function invoiceFor(sale, loadIds) {
 module.exports = {
   COMMODITIES,
   CASS_IDS,
+  HARVEST_DAY_IDS,
+  CASS_SCREEN_IDS,
+  CASS_SCREEN_COMMODITIES,
   commodityLabel,
   isCass,
   isDryCorn,

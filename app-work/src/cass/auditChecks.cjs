@@ -74,15 +74,15 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
   if (M.isDryCorn(commodity)) {
     const check = M.DC.validateSettings(ctx.pricing && ctx.pricing.dryCorn ? { ...M.DC.defaultSettings(), ...ctx.pricing.dryCorn } : present.pricing.dryCorn)
     steps += 1
-    for (const message of check.errors) add(section, 'error', 'Dry Corn moisture settings', `${message} (Pricing Rules, Dry Corn).`, { link: { kind: 'screen', screen: 'cass' } })
-    for (const message of check.warnings) add(section, 'warn', 'Dry Corn moisture settings', `${message} (Pricing Rules, Dry Corn).`, { link: { kind: 'screen', screen: 'cass' } })
+    for (const message of check.errors) add(section, 'error', 'Dry Corn moisture settings', `${message} (Pricing rules, Harvest Day, Dry Corn).`, { link: { kind: 'screen', screen: 'pricing', commodity: 'dry_corn' } })
+    for (const message of check.warnings) add(section, 'warn', 'Dry Corn moisture settings', `${message} (Pricing rules, Harvest Day, Dry Corn).`, { link: { kind: 'screen', screen: 'pricing', commodity: 'dry_corn' } })
   }
   const link = (line) => ({ kind: 'cass-load', commodity, ticket: line.ticketNumber })
 
   for (const reading of present.moisture?.readings || []) {
     const field = reading.fieldLabel || 'a field'
     const name = reading.scope === 'truck' ? `In-house reading for ticket ${reading.ticketNumber}` : `In-house reading for ${field}`
-    const readingLink = { kind: 'screen', screen: 'cass' }
+    const readingLink = { kind: 'screen', screen: 'cass', commodity }
     if (reading.status === 'blocked') add(section, 'warn', 'In-house reading not applied', `${name} (${pct(reading.moisturePct)}): ${reading.statusNote}`, { link: readingLink })
     else if (reading.status === 'unused') add(section, 'info', 'In-house reading covers no loads', `${name} (${pct(reading.moisturePct)}): ${reading.statusNote}`, { link: readingLink })
     if (Number.isFinite(reading.moisturePct) && (reading.moisturePct < 20 || reading.moisturePct > 90)) {

@@ -13,7 +13,7 @@ const KINDS = [
   ['truck', 'Trucks'],
 ]
 
-function CommoditySettlements({ commodity }) {
+export function CommoditySettlements({ commodity }) {
   const s = useCass()
   const { lines, pricing } = useHarvestLines(commodity)
   const growers = D.useStore((st) => st.growers)
@@ -253,7 +253,7 @@ function CommoditySettlements({ commodity }) {
   )
 }
 
-function PayoutCalendar({ commodity }) {
+export function PayoutCalendar({ commodity }) {
   const growers = D.useStore((st) => st.growers) || []
   const hmcContracts = D.useStore((st) => st.contracts) || []
   const hmcLoads = D.useStore((st) => st.loads) || []
@@ -428,10 +428,10 @@ export function SettlementsScreen({ Hmc }) {
         </Fragment>
       ) : (
         <Fragment>
-          <Header kicker="Settlements" title={`Settlements — ${M.commodityLabel(commodity)}`} lead={M.isDryCorn(commodity) ? 'Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount and the Colorado Corn Assessment shown on the settlement. Held loads stay off the grower check.' : 'Every matched load is paid from its lab-adjusted tons. Hauler sheets list each truck in its own section. Truck sheets do the same for one truck number. Held loads stay off the grower check only.'} />
+          <Header kicker="Settlements" title={`Settlements — ${M.commodityLabel(commodity)}`} lead="Every matched load is paid from its lab-adjusted tons. Hauler sheets list each truck in its own section. Truck sheets do the same for one truck number. Held loads stay off the grower check only." />
           <CommoditySettlements commodity={commodity} />
           <PayoutCalendar commodity={commodity} />
-          {M.isDryCorn(commodity) ? null : <PackerSettlements commodity={commodity} />}
+          <PackerSettlements commodity={commodity} />
         </Fragment>
       )}
     </div>

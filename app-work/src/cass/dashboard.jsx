@@ -54,7 +54,7 @@ export function DashboardScreen() {
   const cass = useCass()
   const linesByCommodity = R.useMemo(() => {
     const out = {}
-    for (const id of M.CASS_IDS) {
+    for (const id of M.CASS_SCREEN_IDS) {
       out[id] = M.presentHarvest({
         commodity: id,
         harvest: cass.harvests?.[id],
@@ -84,7 +84,7 @@ export function DashboardScreen() {
       }),
     [growers, hmcContracts, hmcLoads, cass.contracts, linesByCommodity, commodity],
   )
-  const ids = commodity === 'all' ? M.COMMODITIES.map((item) => item.id) : [commodity]
+  const ids = commodity === 'all' ? M.CASS_SCREEN_COMMODITIES.map((item) => item.id) : [commodity]
   const stats = ids.map((id) => {
     if (id === 'hmc') {
       const contracts = hmcContracts.filter((contract) => contract && contract.active !== false)
@@ -132,7 +132,7 @@ export function DashboardScreen() {
         title="Dashboard"
         lead="Grower progress for every commodity. All commodities are shown together until you pick one."
       />
-      <CommodityBar note="High moisture corn and dry corn progress is corrected bushels against the contract. Silage progress is contracted acres and delivered tons.">
+      <CommodityBar note="High moisture corn progress is corrected bushels against the contract. Silage progress is contracted acres and delivered tons.">
         <CommodityPicker value={commodity} onChange={setCommodity} allowAll label="Commodity" />
       </CommodityBar>
       {report ? (

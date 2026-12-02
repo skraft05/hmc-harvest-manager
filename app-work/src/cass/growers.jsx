@@ -5,7 +5,6 @@ import { CommodityPicker, CommodityBar, Header, Empty } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
 import { ContractPage } from './contractPage.jsx'
-import { DryCornContracts } from './dryCornContracts.jsx'
 import { ProfileFlags } from './haulers.jsx'
 import { GroundWatch } from './fieldGround.jsx'
 
@@ -16,7 +15,7 @@ function AllCommodities() {
   const setScreen = D.useStore((st) => st.setScreen)
   const rows = growers.map((g) => {
     const counts = { hmc: hmcContracts.filter((c) => c.growerId === g.id).length }
-    for (const id of M.CASS_IDS) counts[id] = s.contracts.filter((c) => c.growerId === g.id && c.commodity === id).length
+    for (const id of M.CASS_SCREEN_IDS) counts[id] = s.contracts.filter((c) => c.growerId === g.id && c.commodity === id).length
     return { grower: g, counts }
   })
   return (
@@ -28,7 +27,7 @@ function AllCommodities() {
           <thead>
             <tr>
               <th>Grower</th>
-              {M.COMMODITIES.map((c) => (
+              {M.CASS_SCREEN_COMMODITIES.map((c) => (
                 <th key={c.id}>{c.short}</th>
               ))}
               <th>Total</th>
@@ -41,7 +40,7 @@ function AllCommodities() {
                   {grower.name}
                   {grower.active === false ? <span className="muted"> (inactive)</span> : null}
                 </td>
-                {M.COMMODITIES.map((c) => (
+                {M.CASS_SCREEN_COMMODITIES.map((c) => (
                   <td key={c.id}>{counts[c.id] || '—'}</td>
                 ))}
                 <td>{Object.values(counts).reduce((a, b) => a + b, 0)}</td>
@@ -60,7 +59,6 @@ function AllCommodities() {
 
 function SilageContracts({ commodity }) {
   const { lines } = useHarvestLines(commodity)
-  if (M.isDryCorn(commodity)) return <DryCornContracts lines={lines} />
   return <ContractPage commodity={commodity} lines={lines} />
 }
 
@@ -89,14 +87,10 @@ export function GrowersScreen({ Hmc }) {
           <AllCommodities />
         </Fragment>
       ) : (
-        M.isDryCorn(commodity) ? (
+        <Fragment>
+          <Header kicker="Grower & contract" title={`Growers — ${M.commodityLabel(commodity)}`} lead="Same contract page as HMC: writer, field map, pricing options, import, and the full Word contract." />
           <SilageContracts commodity={commodity} />
-        ) : (
-          <Fragment>
-            <Header kicker="Grower & contract" title={`Growers — ${M.commodityLabel(commodity)}`} lead="Same contract page as HMC: writer, field map, pricing options, import, and the full Word contract." />
-            <SilageContracts commodity={commodity} />
-          </Fragment>
-        )
+        </Fragment>
       )}
     </div>
   )

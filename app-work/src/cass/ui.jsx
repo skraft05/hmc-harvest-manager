@@ -49,7 +49,7 @@ export function Header({ kicker, title, lead }) {
  * @param {{ value: string, onChange: (id: string) => void, include?: string[], allowAll?: boolean, label?: string }} props
  */
 export function CommodityPicker({ value, onChange, include, allowAll, label = 'Commodity' }) {
-  const options = M.COMMODITIES.filter((c) => !include || include.includes(c.id))
+  const options = (include ? M.COMMODITIES : M.CASS_SCREEN_COMMODITIES).filter((c) => !include || include.includes(c.id))
   return (
     <div className="field cass-commodity-field">
       <label>{label}</label>

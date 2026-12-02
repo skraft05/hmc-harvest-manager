@@ -330,7 +330,7 @@ const FORMULAS = [
     label: 'Dry corn shrink factor',
     stock: '1 - (shrinkPctPerPoint / 100) * shrinkPoints',
     vars: {
-      shrinkPctPerPoint: 'shrink % per point of moisture in Pricing Rules, Dry Corn',
+      shrinkPctPerPoint: 'shrink % per point of moisture in Pricing rules on Harvest Day, Dry Corn',
       shrinkPoints: 'points of moisture over the base moisture (never below 0 unless corn drier than base is credited)',
     },
     cents: false,
@@ -388,7 +388,7 @@ const FORMULAS = [
     stock: 'correctedBushels * -assessmentPerBu',
     vars: {
       correctedBushels: 'corrected bushels',
-      assessmentPerBu: 'assessment $ per bushel in Pricing Rules, Dry Corn (0 when the assessment is off)',
+      assessmentPerBu: 'assessment $ per bushel in Pricing rules on Harvest Day, Dry Corn (0 when the assessment is off)',
     },
     cents: false,
   },

@@ -3,7 +3,7 @@
  * Adds the Math Check page to the built main window and lets the high moisture
  * corn math honor a formula changed on this computer.
  *
- *  - main bundle: the "Math Check" sidebar entry (after Audit all), scale-house
+ *  - main bundle: the "Math Check" sidebar entry (between Export and Season Archive), scale-house
  *    access, and the route to the CASS-bundle screen (src/cass/mathCheck.jsx).
  *    The Health check's golden-case test runs on the stock math so a formula
  *    changed on purpose is not reported as the math drifting.
@@ -46,7 +46,7 @@ function once(label, text, done, from, to, file) {
   return text.replace(from, () => to)
 }
 
-main = once('sidebar', main, '{id:`mathcheck`', '{id:`auditall`,label:`Audit all`}', '{id:`auditall`,label:`Audit all`},{id:`mathcheck`,label:`Math Check`}', mainName)
+main = once('sidebar', main, '{id:`mathcheck`', '{id:`export`,label:`Export`},{id:`archive`', '{id:`export`,label:`Export`},{id:`mathcheck`,label:`Math Check`},{id:`archive`', mainName)
 main = once('scale-house access', main, '`auditall`,`mathcheck`', '`audit`,`auditall`,', '`audit`,`auditall`,`mathcheck`,', mainName)
 main = once(
   'route',
