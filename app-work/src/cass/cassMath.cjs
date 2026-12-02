@@ -14,6 +14,7 @@
 const F = require('../harvest-day/figuring.cjs')
 const forms = require('./contractForms.cjs')
 const R = require('./hmcRules.cjs')
+const Fx = require('./mathFormulas.cjs')
 
 const COMMODITIES = [
   { id: 'hmc', label: 'High Moisture Corn', short: 'HMC', cass: false },
@@ -140,7 +141,9 @@ function yearOf(load) {
 }
 
 function payTons(wetTons, dryMatterPct, commodity, pricing) {
-  return F.payTonsFor(wetTons, dryMatterPct, commodity, pricing?.payTargetDmPct)
+  const stock = F.payTonsFor(wetTons, dryMatterPct, commodity, pricing?.payTargetDmPct)
+  if (stock == null) return stock
+  return Fx.apply(commodity, 'payTons', { wetTons: num(wetTons), dryMatterPct: num(dryMatterPct), payTargetDmPct: num(pricing?.payTargetDmPct) }, () => stock)
 }
 
 function moistureStatus(moisturePct, pricing) {
@@ -155,13 +158,14 @@ function moistureStatus(moisturePct, pricing) {
  * delivery miles are. With no home distance on the field the deduct is figured on the
  * delivery miles as before (Audit all flags the missing distance).
  */
-function mileageDeduct(wetTons, miles, pricing, homeMiles) {
+function mileageDeduct(wetTons, miles, pricing, homeMiles, commodity) {
   const included = num(pricing?.includedMiles)
   const rate = num(pricing?.extraMileDeductPerTon)
   const extra = Math.max(0, num(miles) - included)
   if (!(rate > 0) || !(extra > 0) || !(num(wetTons) > 0)) return 0
   if (homeMiles != null && Number.isFinite(Number(homeMiles)) && Number(homeMiles) <= included) return 0
-  return money(extra * rate * num(wetTons))
+  const stock = () => extra * rate * num(wetTons)
+  return money(Fx.apply(commodity, 'mileageDeduct', { extraMiles: extra, ratePerWetTonMile: rate, wetTons: num(wetTons) }, stock))
 }
 
 /** A field's road distance from the company's home location: a typed distance wins over the route. */
@@ -478,10 +482,10 @@ function presentHarvestLines(ctx) {
     const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
     price += infoPremium
     note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
-    const growerGross = line.payTons != null && price > 0 ? money(line.payTons * price) : null
+    const growerGross = line.payTons != null && price > 0 ? money(Fx.apply(commodity, 'growerGross', { payTons: line.payTons, growerPrice: price }, () => line.payTons * price)) : null
     const home = homeMilesOf(field)
-    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles) : 0
-    const growerAmount = growerGross == null ? null : money(growerGross - deduct)
+    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles, commodity) : 0
+    const growerAmount = growerGross == null ? null : money(Fx.apply(commodity, 'growerAmount', { growerGross, mileageDeduct: deduct }, () => growerGross - deduct))
     const holdGrower = Boolean(holds[line.ticketNumber])
     const chopperId = chopperFor(full, field, assigned)
     const chopper = (ctx.choppers || []).find((item) => item.id === chopperId)
@@ -2299,6 +2303,7 @@ module.exports = {
   payTons,
   moistureStatus,
   mileageDeduct,
+  contractTerms,
   homeMilesOf,
   hmcLoadBushels,
   contractFor,

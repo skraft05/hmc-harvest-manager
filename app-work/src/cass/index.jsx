@@ -13,6 +13,8 @@ import { ResellScreen } from './resell.jsx'
 import { SettlementsScreen } from './settlements.jsx'
 import { ExportScreen } from './exportScreen.jsx'
 import { AuditAllScreen } from './auditAll.jsx'
+import { MathCheckScreen } from './mathCheck.jsx'
+import Formulas from './mathFormulas.cjs'
 import { RfvPricingScreen } from './rfvPricing.jsx'
 import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
 import rfvMath from './rfvMath.cjs'
@@ -44,6 +46,7 @@ function install(deps) {
     Settlements: SettlementsScreen,
     Export: ExportScreen,
     AuditAll: AuditAllScreen,
+    MathCheck: MathCheckScreen,
     Facilities,
     CmeSettings: CmeSettingsPanel,
     cme: cmeApi,
@@ -60,6 +63,7 @@ window.HmcCass = {
   math: M,
   rfvMath,
   cmeSync: CmeSync,
+  formulas: Formulas,
   cme: cmeApi,
   pdfToText,
   FieldGround,
