@@ -115,9 +115,68 @@ function assetDownloadUrl(asset, owner = GITHUB_OWNER, repo = GITHUB_REPO) {
   return asset.browser_download_url || ''
 }
 
+function githubLatestReleaseApiUrl(owner = GITHUB_OWNER, repo = GITHUB_REPO) {
+  return `https://api.github.com/repos/${owner}/${repo}/releases/latest`
+}
+
+function githubRequestInit(token) {
+  return {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'hmc-harvest-manager',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...githubAuthHeaders(token),
+    },
+  }
+}
+
+function releaseHttpError(response) {
+  if (response.status === 404) {
+    return new Error(
+      'GitHub Releases returned HTTP 404. If the repo is private, add a GitHub token (Help → Updates / github-token.txt) with repo read access, then try again.',
+    )
+  }
+  if (response.status === 401 || response.status === 403) {
+    return new Error(
+      `GitHub Releases returned HTTP ${response.status}. Check that your GitHub token is valid and can read skraft05/hmc-harvest-manager.`,
+    )
+  }
+  return new Error(`GitHub Releases returned HTTP ${response.status}`)
+}
+
+async function fetchReleaseJson(fetchImpl, url, token) {
+  const response = await fetchImpl(url, githubRequestInit(token))
+  if (!response.ok) throw releaseHttpError(response)
+  return response.json()
+}
+
+function toPublishedCandidate(release) {
+  if (!release || release.draft || release.prerelease) return null
+  const assets = Array.isArray(release.assets) ? release.assets : []
+  let version = null
+  try {
+    version = release.tag_name ? versionParts(release.tag_name).join('.') : null
+  } catch {
+    version = null
+  }
+  if (version === null) return null
+  return {
+    version,
+    notes: typeof release.body === 'string' ? release.body : '',
+    htmlUrl: release.html_url || null,
+    publishedAt: release.published_at || null,
+    macAsset: selectMacAsset(assets),
+    winAsset: selectWinAsset(assets),
+  }
+}
+
 /**
  * Fetch GitHub Releases and return the same shape the Filebin feed used:
  * { version, url, notes, urls: { darwin, win32 }, publishedAt, releaseUrl }
+ *
+ * The list endpoint can lag behind a fresh publish for several minutes while
+ * /releases/latest and /releases/tags/<tag> are already correct, so both are
+ * read and merged. Either one may fail as long as the other succeeds.
  */
 async function fetchLatestReleaseFeed({
   owner = GITHUB_OWNER,
@@ -127,50 +186,32 @@ async function fetchLatestReleaseFeed({
   arch = process.arch,
 } = {}) {
   const feedUrl = githubReleasesApiUrl(owner, repo)
-  const response = await fetchImpl(feedUrl, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'hmc-harvest-manager',
-      'X-GitHub-Api-Version': '2022-11-28',
-      ...githubAuthHeaders(token),
-    },
-  })
-  if (!response.ok) {
-    if (response.status === 404) {
-      throw new Error(
-        'GitHub Releases returned HTTP 404. If the repo is private, add a GitHub token (Help → Updates / github-token.txt) with repo read access, then try again.',
-      )
-    }
-    if (response.status === 401 || response.status === 403) {
-      throw new Error(
-        `GitHub Releases returned HTTP ${response.status}. Check that your GitHub token is valid and can read skraft05/hmc-harvest-manager.`,
-      )
-    }
-    throw new Error(`GitHub Releases returned HTTP ${response.status}`)
+  const latestUrl = githubLatestReleaseApiUrl(owner, repo)
+  const [listResult, latestResult] = await Promise.allSettled([
+    fetchReleaseJson(fetchImpl, feedUrl, token),
+    fetchReleaseJson(fetchImpl, latestUrl, token),
+  ])
+  if (listResult.status === 'rejected' && latestResult.status === 'rejected') {
+    throw listResult.reason
   }
-  const releases = await response.json()
-  const published = (Array.isArray(releases) ? releases : [])
-    .filter((release) => release && !release.draft && !release.prerelease)
-    .map((release) => {
-      const assets = Array.isArray(release.assets) ? release.assets : []
-      let version = null
-      try {
-        version = release.tag_name
-          ? versionParts(release.tag_name).join('.')
-          : null
-      } catch {
-        version = null
-      }
-      return {
-        version,
-        notes: typeof release.body === 'string' ? release.body : '',
-        htmlUrl: release.html_url || null,
-        publishedAt: release.published_at || null,
-        macAsset: selectMacAsset(assets),
-        winAsset: selectWinAsset(assets),
-      }
-    })
-    .filter((release) => release.version !== null)
+
+  const listed = listResult.status === 'fulfilled' && Array.isArray(listResult.value)
+    ? listResult.value
+    : []
+  const latestRelease = latestResult.status === 'fulfilled' ? latestResult.value : null
+  const byVersion = new Map()
+  const consider = (release) => {
+    const candidate = toPublishedCandidate(release)
+    if (!candidate) return
+    const existing = byVersion.get(candidate.version)
+    const hasInstaller = (c) => Boolean(c.macAsset || c.winAsset)
+    if (!existing || (!hasInstaller(existing) && hasInstaller(candidate))) {
+      byVersion.set(candidate.version, candidate)
+    }
+  }
+  consider(latestRelease)
+  listed.forEach(consider)
+  const published = [...byVersion.values()]
 
   if (published.length === 0) {
     throw new Error(
@@ -216,6 +257,7 @@ module.exports = {
   GITHUB_REPO,
   RETIRED_FILEBIN_BINS,
   githubReleasesApiUrl,
+  githubLatestReleaseApiUrl,
   isGitHubReleasesFeed,
   isRetiredFilebinFeed,
   isGitHubDownloadHost,
