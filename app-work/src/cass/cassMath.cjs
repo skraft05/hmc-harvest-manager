@@ -14,9 +14,11 @@
 const F = require('../harvest-day/figuring.cjs')
 const forms = require('./contractForms.cjs')
 const R = require('./hmcRules.cjs')
+const DC = require('./dryCorn.cjs')
 
 const COMMODITIES = [
   { id: 'hmc', label: 'High Moisture Corn', short: 'HMC', cass: false },
+  { id: 'dry_corn', label: 'Dry Corn', short: 'Dry corn', cass: true },
   { id: 'corn_silage', label: 'Corn Silage', short: 'Corn silage', cass: true },
   { id: 'alfalfa_silage', label: 'Alfalfa Haylage', short: 'Alfalfa haylage', cass: true },
   { id: 'sorghum_silage', label: 'Sorghum Silage', short: 'Sorghum silage', cass: true },
@@ -33,6 +35,11 @@ function commodityLabel(id) {
 
 function isCass(id) {
   return CASS_IDS.includes(id)
+}
+
+/** Dry corn is paid on corrected bushels like HMC, not on pay tons like silage. */
+function isDryCorn(id) {
+  return id === 'dry_corn'
 }
 
 function num(value) {
@@ -64,6 +71,10 @@ function defaultPricing(commodity) {
     privatePacker: false,
   }
   if (commodity === 'alfalfa_silage') pricing.cuttings = cuttingPrices()
+  if (isDryCorn(commodity)) {
+    pricing.dryCorn = DC.defaultSettings()
+    pricing.maxMoisturePct = pricing.dryCorn.maxMoisturePct
+  }
   return pricing
 }
 
@@ -82,6 +93,10 @@ function normalizePricing(commodity, input) {
     privatePacker: src.privatePacker === true,
   }
   if (commodity === 'alfalfa_silage') pricing.cuttings = cuttingPrices(src)
+  if (isDryCorn(commodity)) {
+    pricing.dryCorn = DC.normalizeSettings(src.dryCorn)
+    pricing.maxMoisturePct = pricing.dryCorn.maxMoisturePct
+  }
   return pricing
 }
 
@@ -90,6 +105,21 @@ function alfalfaCutting(assigned, contract) {
   if (forms.CUTTINGS.some((cutting) => cutting.id === chosen)) return chosen
   const selected = forms.selectedCuttingIds(contract)
   return selected.length === 1 ? selected[0] : ''
+}
+
+/** Moisture typed on a dry corn load, else the matched sample's moisture. Percent, or null when neither is known. */
+function typedMoisture(load, sample) {
+  const typed = load && load.moisturePct
+  if (typed !== '' && typed != null && Number.isFinite(Number(typed)) && Number(typed) > 0) return Number(typed)
+  const lab = sample && sample.moisturePct
+  if (lab !== '' && lab != null && Number.isFinite(Number(lab)) && Number(lab) > 0) return Number(lab)
+  return null
+}
+
+/** Dry corn price: a live contract's $ / bu, else the Pricing Rules default. */
+function dryCornRate(contract, pricing) {
+  if (contractIsLive(contract) && num(contract.pricePerBu) > 0) return { rate: num(contract.pricePerBu), source: 'contract' }
+  return { rate: num(pricing.dryCorn?.defaultPricePerBu), source: 'pricing' }
 }
 
 function contractIsLive(contract) {
@@ -425,10 +455,12 @@ function presentHarvestLines(ctx) {
   const fields = ctx.fields || []
   const full = { ...ctx, pricing }
   const pairs = matchedLoads(harvest)
+  const dry = isDryCorn(commodity)
   const settled = pairs.map(({ load, sample, gapMinutes }) => {
-    const matched = Boolean(sample && sample.dryMatterPct != null)
-    const moisturePct = matched ? num(sample.moisturePct) : null
-    const dryMatterPct = matched ? num(sample.dryMatterPct) : null
+    const typed = dry ? typedMoisture(load, sample) : null
+    const matched = dry ? typed != null : Boolean(sample && sample.dryMatterPct != null)
+    const moisturePct = matched ? (dry ? typed : num(sample.moisturePct)) : null
+    const dryMatterPct = matched ? (dry ? 100 - typed : num(sample.dryMatterPct)) : null
     const status = matched ? moistureStatus(moisturePct, pricing) : 'unmatched'
     return {
       ticketNumber: String(load.ticketNumber || ''),
@@ -443,13 +475,13 @@ function presentHarvestLines(ctx) {
       wetTons: num(load.wetTons),
       moisturePct,
       dryMatterPct,
-      sampleId: matched ? sample.sampleId || '' : '',
-      labNumber: matched ? sample.labNumber || '' : '',
+      sampleId: matched && sample ? sample.sampleId || '' : '',
+      labNumber: matched && sample ? sample.labNumber || '' : '',
       gapMinutes: matched ? gapMinutes : null,
       matched,
       contractStatus: status,
       overCap: status === 'refused',
-      payTons: matched ? payTons(load.wetTons, dryMatterPct, commodity, pricing) : null,
+      payTons: matched && !dry ? payTons(load.wetTons, dryMatterPct, commodity, pricing) : null,
     }
   })
   const program = F.normalizeProgram(ctx.program || F.defaultSilageProgram())
@@ -470,15 +502,16 @@ function presentHarvestLines(ctx) {
     const cutting = commodity === 'alfalfa_silage' ? alfalfaCutting(assigned, contract) : ''
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
     const terms = contractTerms(pricing, contract)
-    const payTonsNow = line.matched ? payTons(line.wetTons, line.dryMatterPct, commodity, terms) : line.payTons
+    const rated = dry ? dryCornRate(contract, pricing) : growerRate(contract, terms, cutting)
+    const dryCalc = dry && line.matched ? DC.calculateDryCornLoad({ wetTons: line.wetTons, moisturePct: line.moisturePct, pricePerBu: rated.rate, settings: pricing.dryCorn }) : null
+    const payTonsNow = dryCalc ? dryCalc.correctedTons : dry ? null : line.matched ? payTons(line.wetTons, line.dryMatterPct, commodity, terms) : line.payTons
     const statusNow = line.matched ? moistureStatus(line.moisturePct, terms) : line.contractStatus
     line = { ...line, payTons: payTonsNow, contractStatus: statusNow, overCap: statusNow === 'refused' }
-    const rated = growerRate(contract, terms, cutting)
     let price = rated.rate
     const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
     price += infoPremium
     note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
-    const growerGross = line.payTons != null && price > 0 ? money(line.payTons * price) : null
+    const growerGross = dryCalc ? (price > 0 ? dryCalc.netPay : null) : line.payTons != null && price > 0 ? money(line.payTons * price) : null
     const home = homeMilesOf(field)
     const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles) : 0
     const growerAmount = growerGross == null ? null : money(growerGross - deduct)
@@ -553,6 +586,7 @@ function presentHarvestLines(ctx) {
       contractPinned,
       growerId: contract ? contract.growerId : bestGrower(line.customer, ctx.growers)?.id || '',
       growerPrice: price,
+      dryCorn: dryCalc ? DC.lineFigures(dryCalc) : null,
       growerGross,
       mileageDeduct: deduct,
       homeMiles: home.miles,
@@ -796,11 +830,16 @@ function summarize(lines) {
     labour: sum(list, (l) => l.pgcil.labour),
     pgcil: sum(list, (l) => l.pgcil.total),
     miles: sum(list, (l) => l.miles),
+    correctedBushels: sum(list, (l) => l.dryCorn?.correctedBushels),
+    cornValue: sum(list, (l) => l.dryCorn?.cornValue),
+    moistureAdjust: sum(list, (l) => l.dryCorn?.premium),
+    assessment: sum(list, (l) => l.dryCorn?.assessment),
   }
   totals.growerTotal = totals.growerOnCheck + totals.growerHeld
   totals.allIn = money(totals.growerTotal + totals.pgcil)
   totals.perPayTon = pay > 0 ? totals.allIn / pay : null
   totals.perWetTon = wet > 0 ? totals.allIn / wet : null
+  totals.perBushel = totals.correctedBushels > 0 ? totals.allIn / totals.correctedBushels : null
   return totals
 }
 
@@ -1566,6 +1605,11 @@ function payoutCalendar(input = {}) {
         const priced = growerLines.filter((line) => line.contractId === contract.id)
         priced.forEach((line) => used.add(line))
         const net = priced.reduce((sum, line) => sum + num(line.growerOnCheck), 0)
+        if (isDryCorn(commodity)) {
+          const date = /^\d{4}-\d{2}-\d{2}$/.test(String(contract.payoutDueDate || '')) ? contract.payoutDueDate : ''
+          payments.push({ date, label: date ? forms.formatLong(date) : 'Payout', amount: net, contract })
+          continue
+        }
         const tranches = contract.tranches && contract.tranches.length ? contract.tranches : [forms.blankTranche(commodity)]
         for (const tranche of tranches) {
           const date = forms.trancheDue(contract, tranche, commodity)
@@ -2135,6 +2179,27 @@ function growerProgress(input = {}) {
       if (!contracts.length && !lines.length) continue
       const wetTons = lines.reduce((sum, line) => sum + num(line.wetTons), 0)
       const payTons = lines.reduce((sum, line) => sum + num(line.payTons), 0)
+      if (isDryCorn(commodity)) {
+        const contractedBushels = contracts.reduce((sum, contract) => sum + num(contract.contractedBushels), 0)
+        const correctedBushels = lines.reduce((sum, line) => sum + num(line.dryCorn?.correctedBushels), 0)
+        rows.push({
+          growerId: grower.id,
+          growerName: grower.name || '',
+          commodity,
+          acres: contracts.reduce((sum, contract) => sum + num(contract.acres), 0),
+          contractedBushels,
+          contractedTons: null,
+          deliveredTons: wetTons,
+          correctedBushels,
+          payTons,
+          wetTons,
+          loadCount: lines.length,
+          contractCount: contracts.length,
+          progress: contractedBushels > 0 ? correctedBushels / contractedBushels : null,
+          tone: progressTone(correctedBushels, contractedBushels),
+        })
+        continue
+      }
       rows.push({
         growerId: grower.id,
         growerName: grower.name || '',
@@ -2294,6 +2359,8 @@ module.exports = {
   CASS_IDS,
   commodityLabel,
   isCass,
+  isDryCorn,
+  DC,
   defaultPricing,
   normalizePricing,
   payTons,

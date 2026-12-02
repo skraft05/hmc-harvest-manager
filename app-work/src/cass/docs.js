@@ -91,10 +91,24 @@ export function settlementSheet(opts) {
   const first = s.lines.map((l) => l.arrivedAt).filter(Boolean).sort()[0]
   const last = s.lines.map((l) => l.arrivedAt).filter(Boolean).sort().slice(-1)[0]
   const fields = [...new Set(s.lines.map((l) => l.fieldName || l.customer).filter(Boolean))].join(', ')
-  const basis =
-    pricing.payTargetDmPct === 88 ? 'Paid as hay at 12% moisture (88% DM)' : `Paid at ${pricing.payTargetDmPct}% dry matter`
+  const dryBase = M.isDryCorn(commodity) ? pricing.dryCorn : null
+  const basis = dryBase
+    ? `Paid on bushels at ${dryBase.baseMoisturePct}% moisture`
+    : pricing.payTargetDmPct === 88 ? 'Paid as hay at 12% moisture (88% DM)' : `Paid at ${pricing.payTargetDmPct}% dry matter`
   let body = ''
-  if (kind === 'grower') {
+  if (kind === 'grower' && M.isDryCorn(commodity)) {
+    const prices = [...new Set(s.lines.map((l) => l.growerPrice).filter((p) => p > 0))]
+    body = `
+      ${pair('Loads delivered', String(t.loads), 'Harvest days', String(t.days), 'top')}
+      ${pair('Delivered tons', tons(t.wetTons), 'Corrected bushels', tons(t.correctedBushels, 2))}
+      ${pair('Avg moisture', pct(t.avgMoisturePct), 'Loads over moisture limit', `${t.overCap} (limit ${pricing.maxMoisturePct}%)`)}
+      ${pair('Price $ / bu', prices.length === 1 ? usd(prices[0]) : prices.length ? 'See loads' : '—', '', '', 'bot')}
+      ${gap}
+      ${pair('Corn value', usd(t.cornValue), 'Moisture premium / discount', usd(t.moistureAdjust), 'top')}
+      ${pair('Colorado corn assessment', usd(t.assessment), 'Gross grower payout', usd(s.gross))}
+      ${pair('Held off this check', usd(s.held), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}
+      ${lienNote(party)}`
+  } else if (kind === 'grower') {
     const prices = [...new Set(s.lines.map((l) => l.growerPrice).filter((p) => p > 0))]
     body = `
       ${pair('Loads delivered', String(t.loads), 'Harvest days', String(t.days), 'top')}
@@ -213,6 +227,7 @@ function statusOf(kind, line) {
 }
 
 function loadLineRow(kind, line) {
+  if (line.dryCorn) return dryCornLineRow(kind, line)
   return `<tr>
         <td>${esc(line.ticketNumber)}</td>
         <td>${esc(line.arrivedWall || dateText(line.arrivedAt))}</td>
@@ -227,6 +242,10 @@ function loadLineRow(kind, line) {
       </tr>`
 }
 
+function headFor(lines) {
+  return (lines || []).some((line) => line.dryCorn) ? DRY_LOAD_HEAD : LOAD_HEAD
+}
+
 function byArrival(lines) {
   return [...(lines || [])].sort(
     (a, b) =>
@@ -235,11 +254,32 @@ function byArrival(lines) {
   )
 }
 
+function dryCornLineRow(kind, line) {
+  const dry = line.dryCorn
+  return `<tr>
+        <td>${esc(line.ticketNumber)}</td>
+        <td>${esc(line.arrivedWall || dateText(line.arrivedAt))}</td>
+        <td>${esc(line.customer)}</td>
+        <td>${esc(line.truckNumber || '')}</td>
+        <td class="n">${tons(line.wetTons)}</td>
+        <td class="n">${line.moisturePct == null ? '—' : pct(line.moisturePct)}</td>
+        <td class="n">${tons(dry.correctedBushels, 0)}</td>
+        <td class="n">${usd(dry.premium)}${dry.bandRange ? ` <span style="font-size:6.5pt">(${esc(M.DC.perBuLabel(dry.moisturePerBu))})</span>` : ''}</td>
+        <td>${esc(statusOf(kind, line))}</td>
+        <td class="n">${usd(amountOf(kind, line))}</td>
+      </tr>`
+}
+
+const DRY_LOAD_HEAD = '<tr><th>Ticket</th><th>Arrived</th><th>Scale customer</th><th>Truck</th><th>Wet tons</th><th>Moisture</th><th>Corrected bu</th><th>Moisture premium / discount</th><th>Status</th><th>Amount</th></tr>'
+
 const LOAD_HEAD = '<tr><th>Ticket</th><th>Arrived</th><th>Scale customer</th><th>Truck</th><th>Wet tons</th><th>Moisture</th><th>Pay tons</th><th>Miles</th><th>Status</th><th>Amount</th></tr>'
 
 function totalsRow(label, lines, kind) {
   const totals = M.summarize(lines)
   const total = lines.reduce((sum, line) => sum + M.num(amountOf(kind, line)), 0)
+  if (lines.some((line) => line.dryCorn)) {
+    return `<tr><td colspan="4"><strong>${esc(label)}</strong></td><td class="n"><strong>${tons(totals.wetTons)}</strong></td><td></td><td class="n"><strong>${tons(totals.correctedBushels, 0)}</strong></td><td class="n"><strong>${usd(totals.moistureAdjust)}</strong></td><td></td><td class="n"><strong>${usd(total)}</strong></td></tr>`
+  }
   return `<tr><td colspan="4"><strong>${esc(label)}</strong></td><td class="n"><strong>${tons(totals.wetTons)}</strong></td><td></td><td class="n"><strong>${tons(totals.payTons)}</strong></td><td class="n">${tons(totals.miles, 1)}</td><td></td><td class="n"><strong>${usd(total)}</strong></td></tr>`
 }
 
@@ -413,7 +453,7 @@ export function loadSheet(opts) {
         .map((group) => {
           const title = group.key ? `Truck ${group.label}` : group.label
           return `<tr><th colspan="10" style="background:#1a3d2b;color:#fff;text-align:left;padding:6px 8px">${esc(title)}</th></tr>
-        ${LOAD_HEAD}
+        ${headFor(group.lines)}
         ${byArrival(group.lines).map((line) => loadLineRow(kind, line)).join('') || '<tr><td colspan="10">No loads.</td></tr>'}
         ${totalsRow(title, group.lines, kind)}`
         })
@@ -424,7 +464,7 @@ export function loadSheet(opts) {
     <table class="load-grid">
       <thead>
         <tr class="title-row"><th colspan="10">${esc(M.commodityLabel(commodity))} loads — ${esc(party?.name || 'Unassigned')}</th></tr>
-        ${groups ? '' : LOAD_HEAD}
+        ${groups ? '' : headFor(s.lines)}
       </thead>
       <tbody>${body || '<tr><td colspan="10">No loads.</td></tr>'}</tbody>
       <tfoot>${totalsRow(groups ? 'All trucks' : 'Totals', s.lines, kind)}</tfoot>
