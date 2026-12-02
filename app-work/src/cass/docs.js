@@ -115,6 +115,7 @@ export function settlementSheet(opts) {
       ${pair('Wet tons delivered', tons(t.wetTons), 'Pay tons (lab adjusted)', tons(t.payTons))}
       ${pair('Avg moisture', pct(t.avgMoisturePct), 'Avg dry matter', pct(t.avgDryMatterPct))}
       ${pair('Loads over moisture cap', `${t.overCap} (cap ${pricing.maxMoisturePct}%)`, 'Price $ / pay ton', prices.length === 1 ? usd(prices[0]) : prices.length ? 'See loads' : '—', 'bot')}
+      ${t.moistureNeeded ? pair('Loads needing moisture (not figured)', String(t.moistureNeeded), '', '') : ''}
       ${gap}
       ${pair('Gross grower payout', usd(s.gross), 'Mileage deduct', usd(-s.deductions), 'top')}
       ${pair('Held off this check', usd(s.held), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}
@@ -222,7 +223,7 @@ function amountOf(kind, line) {
 }
 
 function statusOf(kind, line) {
-  const base = line.overCap ? 'Over cap' : line.matched ? 'Paid' : 'No sample'
+  const base = line.overCap ? 'Over cap' : line.matched ? 'Paid' : 'Moisture needed'
   return line.holdGrower && kind === 'grower' ? `${base} · held` : base
 }
 

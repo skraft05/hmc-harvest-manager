@@ -175,7 +175,7 @@ export function HandLoad({ commodity }) {
       <p className="muted">
         {dry
           ? 'Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. Type the moisture from your meter or elevator ticket; leave it blank to add it later in the load table. Dry corn does not use the GAC unit, a lab file, or sample labels.'
-          : 'For a scale that is not automatic. Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. The grower, field, truck, and hauler are saved with the load. Moisture still comes from the lab file, not from a GAC import.'}
+          : 'For a scale that is not automatic. Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. The grower, field, truck, and hauler are saved with the load. Moisture comes from the lab file or from an in-house reading for the load\'s field, not from a GAC import.'}
       </p>
       <div className="field-grid cols-4">
         <Select label="Grower" blank="Choose a grower" value={growerId} onChange={chooseGrower} options={growers.map((item) => [item.id, item.name])} />

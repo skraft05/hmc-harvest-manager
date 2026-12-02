@@ -176,7 +176,7 @@ test('a CASS walkthrough shows inputs first and every step adds up to the app nu
   const line = M.presentHarvest(ctx).lines.find((row) => row.ticketNumber === '5001')
   assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((step) => !step.ok)))
   assert.deepEqual(trace.steps.map((step) => step.n), trace.steps.map((_, index) => index + 1))
-  assert.deepEqual(trace.inputs.map((section) => section.title), ['Scale ticket', 'Lab moisture', 'Grower, contract, and field', 'CPHT (chopper and hauler)', 'Pricing Rules', 'PGCIL program used on this load'])
+  assert.deepEqual(trace.inputs.map((section) => section.title), ['Scale ticket', 'Moisture', 'Grower, contract, and field', 'CPHT (chopper and hauler)', 'Pricing Rules', 'PGCIL program used on this load'])
   const step = (id) => trace.steps.find((row) => row.id === id)
   assert.equal(step('net').result, 51400)
   assert.equal(step('wetTons').result, 25.7)
@@ -736,7 +736,7 @@ test('CASS entry problems are each found and linked to the load', async () => {
   ctx.harvest.assign['5005'] = { chopperId: 'ch1', truckingCompanyId: 'missing' }
   const report = auditAll({ ...cleanInput(math), cassContexts: { corn_silage: ctx } })
   const found = titles(report, 'cass:corn_silage')
-  for (const title of ['Duplicate ticket number', 'Scale weights do not add up', 'Tons do not match net pounds', 'No lab moisture', 'No grower contract or price', 'No grower', 'Chopper not found', 'Trucking company not found', 'Moisture and dry matter disagree']) {
+  for (const title of ['Duplicate ticket number', 'Scale weights do not add up', 'Tons do not match net pounds', 'Moisture needed', 'No grower contract or price', 'No grower', 'Chopper not found', 'Trucking company not found', 'Moisture and dry matter disagree']) {
     assert.ok(found.includes(title), `${title} in ${found.join(', ')}`)
   }
   const dup = report.findings.find((row) => row.title === 'Duplicate ticket number' && row.section === 'cass:corn_silage')
