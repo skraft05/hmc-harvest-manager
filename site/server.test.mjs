@@ -3018,6 +3018,7 @@ const UPLOAD_KEPT = [
   '.vercelignore',
   'api/feature.mjs',
   'api/question.mjs',
+  'api/report-address.mjs',
   'api/review.mjs',
   'cursor-app.json',
   'feature.html',
@@ -3106,7 +3107,7 @@ test('the build writes a public directory and leaves private files out of it', (
   for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
     assert.equal(fs.existsSync(path.join(dest, name)), true, name)
   }
-  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs']) {
+  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs']) {
     assert.equal(fs.existsSync(path.join(dest, name)), false, name)
   }
   assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
@@ -3140,7 +3141,7 @@ test('the build writes a public directory and leaves private files out of it', (
   for (const name of ['server.test.mjs', 'facebook.txt', 'data/submissions.json']) {
     assert.equal(packed.includes(name), false, name)
   }
-  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'vercel.json', 'server.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'migrations/001_submissions.sql', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs']) {
+  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'vercel.json', 'server.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'migrations/001_submissions.sql', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs']) {
     assert.equal(packed.includes(name), true, name)
   }
   for (const rel of packed) {
@@ -3465,5 +3466,108 @@ test('the file store lets a full list recover and still stops at the cap', async
     assert.deepEqual(ids(), ['c', 'd', 'e'])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+const FAKE_REPORT_ADDRESS = 'reports@example.com'
+
+test('the report address route hands out only a valid REPORT_TO_ADDRESS, with no caching or CORS', async () => {
+  const previous = process.env.REPORT_TO_ADDRESS
+  const ctx = await start()
+  try {
+    delete process.env.REPORT_TO_ADDRESS
+    const unset = await fetch(`${ctx.base}/api/report-address`)
+    assert.equal(unset.status, 200)
+    assert.deepEqual(await unset.json(), { address: null })
+
+    process.env.REPORT_TO_ADDRESS = `  ${FAKE_REPORT_ADDRESS}  `
+    const set = await fetch(`${ctx.base}/api/report-address`)
+    assert.equal(set.status, 200)
+    assert.match(set.headers.get('content-type'), /^application\/json/)
+    assert.equal(set.headers.get('cache-control'), 'no-store')
+    assert.equal(set.headers.get('access-control-allow-origin'), null)
+    assert.deepEqual(await set.json(), { address: FAKE_REPORT_ADDRESS })
+
+    for (const bad of ['', '   ', 'not an email', 'a@b', '@example.com', 'a@@example.com', 'a b@example.com', `a@example.com\nBcc: x@example.com`, '<a@example.com>', `${'a'.repeat(250)}@example.com`]) {
+      process.env.REPORT_TO_ADDRESS = bad
+      const res = await fetch(`${ctx.base}/api/report-address`)
+      assert.equal(res.status, 200)
+      assert.deepEqual(await res.json(), { address: null }, JSON.stringify(bad))
+    }
+
+    const post = await fetch(`${ctx.base}/api/report-address`, { method: 'POST', body: '{}' })
+    assert.equal(post.status, 405)
+  } finally {
+    if (previous === undefined) delete process.env.REPORT_TO_ADDRESS
+    else process.env.REPORT_TO_ADDRESS = previous
+    await stop(ctx)
+  }
+})
+
+test('the report address route never returns another setting', async () => {
+  const names = ['MAIL_PASSWORD', 'DATABASE_URL', 'TAG_SECRET']
+  const previous = Object.fromEntries(names.concat('REPORT_TO_ADDRESS').map((name) => [name, process.env[name]]))
+  const ctx = await start()
+  try {
+    process.env.MAIL_PASSWORD = 'fake-mail-secret-value'
+    process.env.DATABASE_URL = 'postgres://fake-user:fake-db-secret@example.com/db'
+    process.env.TAG_SECRET = 'fake-tag-secret-value'
+    for (const address of [undefined, FAKE_REPORT_ADDRESS, 'broken']) {
+      if (address === undefined) delete process.env.REPORT_TO_ADDRESS
+      else process.env.REPORT_TO_ADDRESS = address
+      const res = await fetch(`${ctx.base}/api/report-address`)
+      const text = await res.text()
+      assert.deepEqual(Object.keys(JSON.parse(text)), ['address'])
+      for (const name of names) assert.equal(text.includes(process.env[name]), false, name)
+      for (const [key, value] of res.headers) {
+        for (const name of names) assert.equal(String(value).includes(process.env[name]), false, `${name} in ${key}`)
+      }
+    }
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await stop(ctx)
+  }
+})
+
+test('the report address route is rate limited per visitor and never logs the address', async () => {
+  const logged = []
+  const originals = { log: console.log, error: console.error, warn: console.warn, info: console.info }
+  for (const name of Object.keys(originals)) console[name] = (...args) => logged.push(args.join(' '))
+  const ctx = await start({ addressMax: 3, reportAddress: () => FAKE_REPORT_ADDRESS })
+  try {
+    const ask = (forwarded) => fetch(`${ctx.base}/api/report-address`, { headers: { 'x-vercel-forwarded-for': forwarded } })
+    for (let i = 0; i < 3; i += 1) assert.equal((await ask('203.0.113.7')).status, 200)
+    const refused = await ask('203.0.113.7')
+    assert.equal(refused.status, 429)
+    assert.equal(refused.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await refused.json(), { error: 'Please wait a little while before sending another one.' })
+    assert.equal((await ask('203.0.113.8')).status, 200)
+  } finally {
+    Object.assign(console, originals)
+    await stop(ctx)
+  }
+  assert.equal(logged.join('\n').includes(FAKE_REPORT_ADDRESS), false)
+})
+
+test('the report address web route answers a GET and is part of the upload', async () => {
+  const previous = process.env.REPORT_TO_ADDRESS
+  process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
+  try {
+    const route = await import('./api/report-address.mjs')
+    assert.equal(typeof route.default, 'function')
+    assert.equal(typeof route.GET, 'function')
+    const res = await route.GET(new Request('https://10.0.0.8/api/report-address', {
+      headers: { 'x-vercel-forwarded-for': '203.0.113.50' },
+    }))
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await res.json(), { address: FAKE_REPORT_ADDRESS })
+    assert.equal(uploadedFiles().includes('api/report-address.mjs'), true)
+  } finally {
+    if (previous === undefined) delete process.env.REPORT_TO_ADDRESS
+    else process.env.REPORT_TO_ADDRESS = previous
   }
 })

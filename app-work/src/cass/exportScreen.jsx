@@ -149,6 +149,7 @@ function CassExportPanel({ commodity }) {
       />
       <section className="panel panel-pad">
         <h2 className="section-title">What to include</h2>
+        {commodity === 'dry_corn' ? <p className="muted">Dry Corn exports grower settlement sheets (with the moisture premium or discount on every load), grower load sheets, and dairy analytics. It has no contract form, chopper, hauler, truck, or packer sheets.</p> : null}
         <div className="export-kind-list">
           {CASS_EXPORT_KINDS.map((kind) => (
             <label key={kind.id} className="export-kind-row">

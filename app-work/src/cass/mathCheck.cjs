@@ -75,8 +75,25 @@ const HMC_WHY = {
   dryMatter: 'Dry matter is what is left once the water is taken out: 1 minus the moisture.',
 }
 
+const DRY_CORN_WHY = {
+  moisture: 'Dry corn is paid at the base moisture. Only the points of moisture over the base cost the grower tons.',
+  shrink: 'Each point of moisture over the base shrinks the load by the company shrink percent, so the factor is 1 minus that percent times the points.',
+  correctedTons: 'Corrected tons are the delivered tons after shrink to the base moisture.',
+  correctedBushels: 'A corrected ton of corn is 35.71 bushels, so bushels are the corrected tons times 35.71.',
+  band: 'The moisture premium or discount comes from the range in Pricing Rules that the moisture falls in. A range includes its From value and stops before its Up to value.',
+  price: 'The price is the dry corn contract $ per bushel, or the Pricing Rules default when the contract has none.',
+  cornValue: 'The corn is worth the price per bushel times the corrected bushels.',
+  premium: 'The premium or discount is the corrected bushels times the range amount per bushel.',
+  gross: 'Gross payout is the corn value plus the moisture premium or discount.',
+  cca: 'The Colorado Corn Assessment is a per-bushel check-off taken from the grower. Pricing Rules sets whether it applies to dry corn and the rate.',
+  netPay: 'Net payout is the gross less the Colorado Corn Assessment.',
+  lineMatches: 'The load line on CASS and the walkthrough run the same calculator, so they must give the same net payout.',
+  growerAmount: 'The grower is paid the net payout less any extra-mile deduct.',
+}
+
 function whyFor(step, commodity) {
   const id = String(step.id || '')
+  if (commodity === 'dry_corn' && DRY_CORN_WHY[id]) return DRY_CORN_WHY[id]
   if (commodity === 'hmc' && HMC_WHY[id]) return HMC_WHY[id]
   if (WHY[id]) return WHY[id]
   if (id.startsWith('extra-')) return 'Other charges follow the method set on that line of the program: per ton, per acre, per mile, per load, or a percent of trucking.'
@@ -142,7 +159,7 @@ function loadPool(sources) {
     const lines = M.presentHarvest(ctx).lines
     for (const line of lines) {
       if (!line.ticketNumber) continue
-      const complete = line.matched && line.contractId && num(line.growerPrice) > 0 && line.fieldId
+      const complete = line.matched && line.contractId && num(line.growerPrice) > 0 && (line.fieldId || M.isDryCorn(id))
       const usable = line.matched && line.payTons != null
       pool.push({ commodity: id, key: line.ticketNumber, rank: complete ? 2 : usable ? 1 : 0 })
     }
@@ -212,6 +229,27 @@ function stepVars(commodity, formula, raw) {
     }
   }
   const { line, pricing, terms } = raw
+  if (commodity === 'dry_corn') {
+    const calc = M.DC.calculateDryCornLoad({ wetTons: line.wetTons, moisturePct: line.moisturePct, pricePerBu: line.growerPrice, settings: pricing.dryCorn })
+    switch (formula.id) {
+      case 'dryShrinkFactor':
+        return { shrinkPctPerPoint: calc.settings.shrinkPctPerPoint, shrinkPoints: calc.shrinkPoints }
+      case 'dryCorrectedTons':
+        return { wetTons: calc.wetTons, shrinkFactor: calc.factor }
+      case 'dryCorrectedBushels':
+        return { correctedTons: calc.correctedTons }
+      case 'dryCornValue':
+        return { pricePerBu: calc.pricePerBu, correctedBushels: calc.correctedBushels }
+      case 'dryMoisturePremium':
+        return { correctedBushels: calc.correctedBushels, moisturePerBu: calc.moisturePerBu }
+      case 'dryAssessment':
+        return { correctedBushels: calc.correctedBushels, assessmentPerBu: calc.settings.assessment.enabled ? calc.settings.assessment.perBu : 0 }
+      case 'dryNetPay':
+        return { cornValue: calc.cornValue, premium: calc.premium, assessment: calc.assessment }
+      default:
+        return null
+    }
+  }
   switch (formula.id) {
     case 'payTons':
       return { wetTons: num(line.wetTons), dryMatterPct: num(line.dryMatterPct), payTargetDmPct: num(terms.payTargetDmPct) }
@@ -270,6 +308,13 @@ function headline(commodity, raw) {
     ]
   }
   const line = raw.line
+  if (commodity === 'dry_corn') {
+    return [
+      ['Corrected bushels', line.dryCorn ? line.dryCorn.correctedBushels : null],
+      ['Moisture premium / discount', line.dryCorn ? line.dryCorn.premium : null],
+      ['Grower amount', line.growerAmount],
+    ]
+  }
   const allIn = line.growerAmount == null ? null : M.money(line.growerAmount + num(line.pgcil?.total))
   return [
     ['Pay tons', line.payTons],
@@ -613,7 +658,33 @@ function reportMailto(report, to) {
   return `mailto:${encodeURIComponent(String(to).trim())}?subject=${encodeURIComponent(report.subject)}&body=${encodeURIComponent(body)}`
 }
 
+/**
+ * The suggested "Send reports to" address. A typed address is never replaced and
+ * never looked up again. With the field empty, the desktop app is asked for the
+ * address the Simple Harvest site hands out; offline, with no desktop bridge, or on
+ * any failure, the answer is 'unavailable' and the field stays a typed field.
+ * Resolves { status: 'kept' | 'suggested' | 'unavailable', address }.
+ */
+async function reportAddressSuggestion({ current, online, fetcher, timeoutMs = 3000 }) {
+  if (String(current || '').trim()) return { status: 'kept', address: String(current).trim() }
+  if (online === false || typeof fetcher !== 'function') return { status: 'unavailable', address: '' }
+  let timer
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs)
+  })
+  try {
+    const result = await Promise.race([Promise.resolve().then(fetcher), timeout])
+    const address = result && result.ok === true && typeof result.address === 'string' ? result.address.trim() : ''
+    return validAddress(address) ? { status: 'suggested', address } : { status: 'unavailable', address: '' }
+  } catch {
+    return { status: 'unavailable', address: '' }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 module.exports = {
+  reportAddressSuggestion,
   validAddress,
   SAMPLE_PER_COMMODITY,
   whyFor,

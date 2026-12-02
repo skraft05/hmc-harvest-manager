@@ -9,7 +9,7 @@ const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
 const { parseScaleXls, matchScaleLoads, catalogLabSamples } = require('./scaleTickets.cjs')
 const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.cjs')
 
-const CASS_PROFILE_IDS = ['corn_silage', 'alfalfa_silage', 'sorghum_silage', 'small_grains_silage']
+const CASS_PROFILE_IDS = ['corn_silage', 'alfalfa_silage', 'sorghum_silage', 'small_grains_silage', 'dry_corn']
 
 function profileForSample(sample) {
   return resolveHarvestProfile({ feedstuff: sample?.feedstuff })?.id || null

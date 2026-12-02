@@ -68,7 +68,15 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
   const program = present.program
   const rawLoads = ctx.harvest?.loads || []
   const growers = ctx.growers || []
+  const dry = M.isDryCorn(commodity)
+  const unit = dry ? 'bu' : 'pay ton'
   let steps = 0
+  if (M.isDryCorn(commodity)) {
+    const check = M.DC.validateSettings(ctx.pricing && ctx.pricing.dryCorn ? { ...M.DC.defaultSettings(), ...ctx.pricing.dryCorn } : present.pricing.dryCorn)
+    steps += 1
+    for (const message of check.errors) add(section, 'error', 'Dry Corn moisture settings', `${message} (Pricing Rules, Dry Corn).`, { link: { kind: 'screen', screen: 'cass' } })
+    for (const message of check.warnings) add(section, 'warn', 'Dry Corn moisture settings', `${message} (Pricing Rules, Dry Corn).`, { link: { kind: 'screen', screen: 'cass' } })
+  }
   const link = (line) => ({ kind: 'cass-load', commodity, ticket: line.ticketNumber })
 
   for (const reading of present.moisture?.readings || []) {
@@ -84,7 +92,7 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
   for (const [ticket, count] of duplicates(lines.map((line) => line.ticketNumber))) {
     add(section, 'error', 'Duplicate ticket number', `Ticket ${ticket} is on ${count} ${label} load${count === 1 ? '' : 's'}. Each scale ticket should be entered once.`, { link: { kind: 'cass-load', commodity, ticket } })
   }
-  const usesMiles = num(program.trucking?.perMile) > 0 || num(pricing.extraMileDeductPerTon) > 0 || ['mile'].includes(program.fuelSurcharge?.basis)
+  const usesMiles = !dry && (num(program.trucking?.perMile) > 0 || num(pricing.extraMileDeductPerTon) > 0 || ['mile'].includes(program.fuelSurcharge?.basis))
 
   lines.forEach((line, index) => {
     const raw = rawLoads[index] && String(rawLoads[index].ticketNumber || '') === line.ticketNumber ? rawLoads[index] : rawLoads.find((load) => String(load.ticketNumber || '') === line.ticketNumber) || {}
@@ -98,14 +106,16 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
     if (num(line.netLb) > 0 && Math.abs(num(line.netLb) / 2000 - num(line.wetTons)) > 0.0051) {
       add(section, 'warn', 'Tons do not match net pounds', `${where}: ${fixed(line.netLb, 0)} lb ÷ 2,000 = ${fixed(num(line.netLb) / 2000, 3)} tons, but the load has ${fixed(line.wetTons, 3)} wet tons.`, { link: to, traceable: true })
     }
-    if (!line.matched) {
+    if (!line.matched && dry) {
+      add(section, 'warn', 'No lab moisture', `${where} has no moisture matched, so pay tons and grower pay are not figured yet.`, { link: to })
+    } else if (!line.matched) {
       add(section, 'warn', 'Moisture needed', `${where} (${line.moistureFieldLabel || line.customer || 'no field'}) has no moisture, so pay tons and grower pay are not figured yet. ${line.moistureNote || ''}`.trim(), { link: to })
     } else {
       if (Math.abs(num(line.moisturePct) + num(line.dryMatterPct) - 100) > 0.05) {
         add(section, 'error', 'Moisture and dry matter disagree', `${where}: moisture ${pct(line.moisturePct)} + dry matter ${pct(line.dryMatterPct)} should be 100%.`, { link: to, traceable: true })
       }
-      if (num(line.moisturePct) < 20 || num(line.moisturePct) > 90) {
-        add(section, 'warn', 'Moisture looks wrong', `${where} reads ${pct(line.moisturePct)} moisture. Check the lab file or the in-house reading.`, { link: to })
+      if (M.isDryCorn(commodity) ? num(line.moisturePct) > 40 : num(line.moisturePct) < 20 || num(line.moisturePct) > 90) {
+        add(section, 'warn', 'Moisture looks wrong', `${where} reads ${pct(line.moisturePct)} moisture. ${M.isDryCorn(commodity) ? 'Check the moisture typed on the load.' : 'Check the lab file or the in-house reading.'}`, { link: to })
       }
       if (line.moistureConflict) {
         const alt = line.moistureAlternatives || {}
@@ -115,10 +125,10 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
       if (line.overCap) add(section, 'info', 'Harvest stop (over the moisture cap)', `${where} is ${pct(line.moisturePct)} moisture, over the ${pct(pricing.maxMoisturePct, 0)} cap. The load is still paid.`, { link: to })
     }
     if (!line.contractId) {
-      if (line.growerPrice > 0) add(section, 'warn', 'No grower contract', `${where} (${line.customer || 'no customer'}) has no contract, so it is paid at the Pricing Rules default of ${usd(line.growerPrice)} / pay ton.`, { link: to })
+      if (line.growerPrice > 0) add(section, 'warn', 'No grower contract', `${where} (${line.customer || 'no customer'}) has no contract, so it is paid at the Pricing Rules default of ${usd(line.growerPrice)} / ${unit}.`, { link: to })
       else add(section, 'error', 'No grower contract or price', `${where} (${line.customer || 'no customer'}) has no contract and no default price, so the grower is not paid.`, { link: to })
     } else if (!(line.growerPrice > 0)) {
-      add(section, 'error', 'Contract has no price', `${where} is on a contract with no $ / pay ton, and Pricing Rules has no default.`, { link: to })
+      add(section, 'error', 'Contract has no price', `${where} is on a contract with no $ / ${unit}, and Pricing Rules has no default.`, { link: to })
     }
     if (!line.growerId) {
       add(section, 'warn', 'No grower', `${where} (${line.customer || 'no customer'}) is not on a grower profile.`, { link: to })
@@ -133,12 +143,14 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
     if (line.miles == null && usesMiles) {
       add(section, 'warn', 'No miles', `${where} has no field miles${line.fieldName ? ` (${line.fieldName})` : ' (no field matched)'}, so mileage is figured as 0.`, { link: to })
     }
-    if (!line.chopperId) {
+    if (!line.chopperId && !dry) {
       add(section, 'warn', 'No chopper', `${where} has no chopper, so it is left off every chopper settlement.`, { link: to })
-    } else if (!byId(ctx.choppers, line.chopperId)) {
+    } else if (!dry && !byId(ctx.choppers, line.chopperId)) {
       add(section, 'error', 'Chopper not found', `${where} points at a chopper that is no longer on CPHT.`, { link: to })
     }
-    if (!line.truckingCompanyId) {
+    if (dry) {
+      // Dry corn is paid by the bushel, so there is no hauling settlement to leave a load off.
+    } else if (!line.truckingCompanyId) {
       add(section, 'warn', 'No trucking company', `${where} (truck ${line.truckNumber || 'blank'}) has no trucking company, so it is left off every hauling settlement.`, { link: to })
     } else {
       const company = byId(ctx.truckingCompanies, line.truckingCompanyId)
@@ -429,6 +441,14 @@ function auditShared(add, input) {
       const when = String(contract.lastImport.at).slice(0, 10)
       const changed = Array.isArray(contract.lastImport.changed) ? contract.lastImport.changed.join(', ') : ''
       add('growers', 'info', 'Contract changed by an import', `${grower ? grower.name : 'A grower'}'s ${M.commodityLabel(contract.commodity)} contract was changed by a contract import on ${when}${changed ? `: ${changed}` : ''}. Check it against the signed paper.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: contract.commodity } : null })
+    }
+    if (M.isDryCorn(contract.commodity)) {
+      if (!(num(contract.pricePerBu) > 0)) {
+        const grower = byId(growers, contract.growerId)
+        const fallback = num(input.cassPricing?.dry_corn?.dryCorn?.defaultPricePerBu)
+        add('growers', fallback > 0 ? 'info' : 'warn', 'Contract has no price', `${grower ? grower.name : 'A grower'}'s ${M.commodityLabel(contract.commodity)} contract has no $ / bu${fallback > 0 ? `, so loads use the Pricing Rules default of ${usd(fallback, 4)}` : ' and Pricing Rules has no default'}.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: contract.commodity } : null })
+      }
+      continue
     }
     if (!(num(contract.pricePerPayTon) > 0) && !(contract.commodity === 'alfalfa_silage' && contract.cuttings && Object.values(contract.cuttings).some((row) => num(row?.price) > 0))) {
       const grower = byId(growers, contract.growerId)

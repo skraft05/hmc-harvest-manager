@@ -5,6 +5,7 @@ import { CommodityPicker, CommodityBar, Header, Empty } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
 import { ContractPage } from './contractPage.jsx'
+import { DryCornContracts } from './dryCornContracts.jsx'
 import { ProfileFlags } from './haulers.jsx'
 import { GroundWatch } from './fieldGround.jsx'
 
@@ -59,6 +60,7 @@ function AllCommodities() {
 
 function SilageContracts({ commodity }) {
   const { lines } = useHarvestLines(commodity)
+  if (M.isDryCorn(commodity)) return <DryCornContracts lines={lines} />
   return <ContractPage commodity={commodity} lines={lines} />
 }
 
@@ -87,10 +89,14 @@ export function GrowersScreen({ Hmc }) {
           <AllCommodities />
         </Fragment>
       ) : (
-        <Fragment>
-          <Header kicker="Grower & contract" title={`Growers — ${M.commodityLabel(commodity)}`} lead="Same contract page as HMC: writer, field map, pricing options, import, and the full Word contract." />
+        M.isDryCorn(commodity) ? (
           <SilageContracts commodity={commodity} />
-        </Fragment>
+        ) : (
+          <Fragment>
+            <Header kicker="Grower & contract" title={`Growers — ${M.commodityLabel(commodity)}`} lead="Same contract page as HMC: writer, field map, pricing options, import, and the full Word contract." />
+            <SilageContracts commodity={commodity} />
+          </Fragment>
+        )
       )}
     </div>
   )

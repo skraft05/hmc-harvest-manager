@@ -54,16 +54,21 @@ function placeLabel(place) {
   return `${place?.name || 'Unnamed'} (${kind})`
 }
 
-function statusLabel(line) {
+function statusLabel(line, dry) {
   if (line.holdGrower && line.overCap) return 'Stop · held'
   if (line.holdGrower) return 'Held'
   if (line.overCap) return 'Stop'
   if (line.contractStatus === 'accepted') return 'Paid'
-  if (line.contractStatus === 'unmatched') return 'Moisture needed'
+  if (line.contractStatus === 'unmatched') return dry ? 'No moisture' : 'Moisture needed'
   return 'No moisture'
 }
 
 function ruleNote(commodity, pricing) {
+  if (M.isDryCorn(commodity)) {
+    const dc = pricing.dryCorn
+    const price = dc.defaultPricePerBu > 0 ? `${fmtMoney(dc.defaultPricePerBu)} / bu unless the contract says otherwise` : 'grower price comes from each contract'
+    return `Dry Corn pays on bushels corrected to ${dc.baseMoisturePct}% moisture (${dc.shrinkPctPerPoint}% shrink per point), plus a moisture premium or discount per bushel${dc.assessment.enabled ? ' and the Colorado Corn Assessment' : ''}. ${price}. Type each load's moisture below.`
+  }
   const basis = pricing.payTargetDmPct === 88 ? 'hay at 12% moisture (88% DM)' : `${pricing.payTargetDmPct}% dry matter`
   const price = pricing.growerPerPayTon > 0 ? `${fmtMoney(pricing.growerPerPayTon)} / pay ton unless the contract says otherwise` : 'grower price comes from each contract'
   return `${M.commodityLabel(commodity)} pays on ${basis}. Harvest stop over ${pricing.maxMoisturePct}% moisture; the load is still paid. ${price}.`
@@ -92,6 +97,7 @@ export function CassScreen() {
   const [placeNote, setPlaceNote] = R.useState('')
   const totals = M.summarize(lines)
   const alfalfa = commodity === 'alfalfa_silage'
+  const dry = M.isDryCorn(commodity)
   const showOther = (program.extras || []).some((row) => row.name || row.rate || row.perMile)
   const contracts = s.contracts.filter((c) => c.commodity === commodity)
   const growerName = (id) => growers.find((g) => g.id === id)?.name || '—'
@@ -255,6 +261,21 @@ export function CassScreen() {
     })
   }
 
+  function setLoadMoisture(ticket, text) {
+    const value = String(text).trim()
+    const parsed = Number(value)
+    updateCass((d) => {
+      const hv = d.harvests[commodity]
+      hv.loads = (hv.loads || []).map((load) => {
+        if (String(load.ticketNumber).trim() !== String(ticket).trim()) return load
+        const next = { ...load }
+        if (value !== '' && Number.isFinite(parsed) && parsed > 0) next.moisturePct = parsed
+        else delete next.moisturePct
+        return next
+      })
+    })
+  }
+
   function setHold(ticket, on) {
     updateCass((d) => {
       if (on) d.harvests[commodity].holds[ticket] = true
@@ -297,8 +318,12 @@ export function CassScreen() {
   }
 
   function applyImportedHarvest(draft, id, built, paths, extraNote = '') {
-    const imported = importedLoads(built)
     const hv = draft.harvests[id]
+    const typedMoisture = new Map((hv.loads || []).filter((load) => load.moisturePct != null).map((load) => [String(load.ticketNumber || '').trim(), load.moisturePct]))
+    const imported = importedLoads(built).map((load) => {
+      const typed = typedMoisture.get(String(load.ticketNumber || '').trim())
+      return typed == null ? load : { ...load, moisturePct: typed }
+    })
     hv.loads = mergeImported(hv.loads, imported, (load) => String(load.ticketNumber || '').trim())
     hv.samples = mergeImported(
       hv.samples,
@@ -374,9 +399,9 @@ export function CassScreen() {
   return (
     <div className="page cass-page">
       <Header
-        kicker="Corn · Alfalfa · Sorghum · Small grains"
+        kicker="Corn · Alfalfa · Sorghum · Small grains · Dry corn"
         title="CASS"
-        lead="Silage harvest by commodity. Every load with a moisture, from the lab file or an in-house reading for its own field, is paid from its adjusted tons. A moisture reading over the cap is a harvest stop, not a hold on the check."
+        lead={dry ? 'Dry corn harvest. Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount shown on each load. Set the base moisture, shrink, and premium table on Pricing rules.' : 'Silage harvest by commodity. Every load with a moisture, from the lab file or an in-house reading for its own field, is paid from its adjusted tons. A moisture reading over the cap is a harvest stop, not a hold on the check.'}
       />
       <CommodityBar note={ruleNote(commodity, pricing)}>
         <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_IDS} label="Working commodity" />
@@ -386,15 +411,23 @@ export function CassScreen() {
 
       <section className="panel panel-pad">
         <div className="btn-row" style={{ marginTop: 0 }}>
-          <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(true)}>
-            Import this commodity
-          </button>
-          <button type="button" className="btn btn-secondary" disabled={Boolean(busy)} onClick={() => void importFiles(false)}>
-            Import this commodity — scale only
-          </button>
-          <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(true, true)}>
-            Import mixed scale + lab
-          </button>
+          {dry ? (
+            <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(false)}>
+              Import scale file
+            </button>
+          ) : (
+            <Fragment>
+              <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(true)}>
+                Import this commodity
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={Boolean(busy)} onClick={() => void importFiles(false)}>
+                Import this commodity — scale only
+              </button>
+              <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void importFiles(true, true)}>
+                Import mixed scale + lab
+              </button>
+            </Fragment>
+          )}
           <button
             type="button"
             className="btn btn-secondary"
@@ -409,32 +442,41 @@ export function CassScreen() {
           <button type="button" className="btn btn-secondary" onClick={() => setScreen('pricing')}>
             Pricing rules
           </button>
-          <button type="button" className="btn btn-secondary" onClick={() => setScreen('pgcil')}>
-            PGCIL math
-          </button>
+          {dry ? null : (
+            <button type="button" className="btn btn-secondary" onClick={() => setScreen('pgcil')}>
+              PGCIL math
+            </button>
+          )}
           <button type="button" className="btn btn-secondary" onClick={() => setScreen('settlements')}>
             Settlements
           </button>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>{busy || harvest.fileNote || 'No scale file loaded for this commodity yet.'}</p>
+        {dry ? (
+          <p className="muted" style={{ marginBottom: 0 }}>
+            A scale file brings in the tickets and weights. Dry corn has no lab file, GAC unit, or sample label: type the moisture on each load in the table (or when you add a load by hand). Scale rows whose product reads “Dry Corn” are sorted here.
+          </p>
+        ) : (
         <p className="muted" style={{ marginBottom: 0 }}>
           A mixed import sorts only rows with an explicit commodity/product or lab feedstuff. “Silage” rows use the commodity selected above. It updates only commodities found in that import and leaves other commodities already in progress alone. A lab sample must match one scale customer inside the same commodity; ambiguous or unidentified rows are left out for review instead of guessed.
         </p>
+        )}
       </section>
 
-      <LabSamples commodity={commodity} />
+      {dry ? null : <LabSamples commodity={commodity} />}
 
-      <InhouseMoisture commodity={commodity} lines={lines} moisture={moisture} />
+      {dry ? null : <InhouseMoisture commodity={commodity} lines={lines} moisture={moisture} />}
 
       <Results
         cells={[
           ['Loads', String(totals.loads)],
-          ['Over cap', String(totals.overCap), totals.overCap ? 'is-warn' : ''],
+          ...(dry ? [] : [['Over cap', String(totals.overCap), totals.overCap ? 'is-warn' : '']]),
           ['Moisture needed', String(totals.moistureNeeded), totals.moistureNeeded ? 'is-warn' : ''],
-          ['Pay tons', fmtTons(totals.payTons)],
+          ...(dry ? [['Corrected bushels', fmtTons(totals.correctedBushels, 0)]] : [['Pay tons', fmtTons(totals.payTons)]]),
+          ...(dry ? [['Corn value', fmtMoney(totals.cornValue)], ['Moisture premium / discount', fmtMoney(totals.moistureAdjust)], ['Colorado Corn Assessment', fmtMoney(totals.assessment)]] : []),
           ['Grower on check', fmtMoney(totals.growerOnCheck), 'is-good'],
           ['Held off check', fmtMoney(totals.growerHeld), totals.held ? 'is-warn' : ''],
-          ['Chopping', fmtMoney(totals.chopping)],
+          ...(dry ? [] : [['Chopping', fmtMoney(totals.chopping)]]),
           ...(alfalfa
             ? [
                 ['Swathing', fmtMoney(totals.swathing)],
@@ -442,8 +484,7 @@ export function CassScreen() {
               ]
             : []),
           ...(showOther ? [['Other', fmtMoney(totals.other)]] : []),
-          ['Trucking + fuel', fmtMoney(totals.trucking + totals.fuelSurcharge)],
-          ['PGCIL total', fmtMoney(totals.pgcil)],
+          ...(dry ? [] : [['Trucking + fuel', fmtMoney(totals.trucking + totals.fuelSurcharge)], ['PGCIL total', fmtMoney(totals.pgcil)]]),
         ]}
       />
 
@@ -452,10 +493,10 @@ export function CassScreen() {
           <div className="btn-row" style={{ marginTop: 0 }}>
             {[
               ['all', 'All'],
-              ['refused', 'Over cap'],
+              ...(dry ? [] : [['refused', 'Over cap']]),
               ['held', 'Held'],
               ['accepted', 'Paid'],
-              ['unmatched', 'Moisture needed'],
+              ['unmatched', dry ? 'No moisture' : 'Moisture needed'],
               ['nocontract', 'Unsure contract'],
               ['unsure', 'Unsure field / delivery'],
             ].map(([id, text]) => (
@@ -514,23 +555,26 @@ export function CassScreen() {
                 <th>Truck</th>
                 <th>Contract</th>
                 {alfalfa ? <th>Cutting</th> : null}
-                <th>Hauler</th>
-                <th>Chopper</th>
+                {dry ? null : <th>Hauler</th>}
+                {dry ? null : <th>Chopper</th>}
                 <th>Wet tons</th>
                 <th>Moisture</th>
-                <th>Pay tons</th>
-                <th>Miles</th>
-                <th>Delivered to</th>
+                {dry ? <th>Corrected bu</th> : <th>Pay tons</th>}
+                {dry ? <th>Moisture range</th> : null}
+                {dry ? <th>Premium / discount</th> : null}
+                {dry ? <th>CCA</th> : null}
+                {dry ? null : <th>Miles</th>}
+                {dry ? null : <th>Delivered to</th>}
                 <th>Status</th>
                 <th>Hold</th>
                 <th>Grower</th>
-                <th>Chopping</th>
+                {dry ? null : <th>Chopping</th>}
                 {alfalfa ? <th>Swathing</th> : null}
                 {alfalfa ? <th>Merging</th> : null}
-                {showOther ? <th>Other</th> : null}
-                <th>Trucking</th>
-                <th>PGCIL</th>
-                <th>Sample</th>
+                {showOther && !dry ? <th>Other</th> : null}
+                {dry ? null : <th>Trucking</th>}
+                {dry ? null : <th>PGCIL</th>}
+                {dry ? null : <th>Sample</th>}
               </tr>
             </thead>
             <tbody>
@@ -573,72 +617,107 @@ export function CassScreen() {
                       </select>
                     </td>
                   ) : null}
-                  <td>
-                    <select value={line.truckingCompanyId} onChange={(e) => setAssign(line.ticketNumber, 'truckingCompanyId', e.target.value)}>
-                      <option value="">—</option>
-                      {haulerOptions.map(([id, text]) => (
-                        <option key={id} value={id}>
-                          {text}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td>
-                    <select value={line.chopperId} onChange={(e) => setAssign(line.ticketNumber, 'chopperId', e.target.value)}>
-                      <option value="">—</option>
-                      {chopperOptions.map(([id, text]) => (
-                        <option key={id} value={id}>
-                          {text}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
+                  {dry ? null : (
+                    <td>
+                      <select value={line.truckingCompanyId} onChange={(e) => setAssign(line.ticketNumber, 'truckingCompanyId', e.target.value)}>
+                        <option value="">—</option>
+                        {haulerOptions.map(([id, text]) => (
+                          <option key={id} value={id}>
+                            {text}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  )}
+                  {dry ? null : (
+                    <td>
+                      <select value={line.chopperId} onChange={(e) => setAssign(line.ticketNumber, 'chopperId', e.target.value)}>
+                        <option value="">—</option>
+                        {chopperOptions.map(([id, text]) => (
+                          <option key={id} value={id}>
+                            {text}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  )}
                   <td>
                     <div>{fmtTons(line.wetTons)}</div>
                     {line.netLb ? <div className="muted">{Number(line.netLb).toLocaleString()} lb net</div> : null}
                   </td>
-                  <td>
-                    {line.moistureNeeded ? <span className="flag flag-warn" title={line.moistureNote} data-moisture-needed-flag="1">Moisture needed</span> : <div>{fmtPct(line.moisturePct)}</div>}
-                    <div className="muted" data-moisture-source={line.moistureSource}>{line.moistureNeeded ? line.moistureFieldLabel || 'No field' : line.moistureSourceLabel}{line.moistureOverridden ? ' (chosen)' : ''}</div>
-                    {line.moistureAlternatives && ((line.moistureAlternatives.lab && (line.moistureAlternatives.truck || line.moistureAlternatives.range)) || line.moistureOverridden) ? (
-                      <select aria-label={`Moisture source for ticket ${line.ticketNumber}`} value={line.moistureChoice || 'auto'} onChange={(e) => chooseMoisture(line, e.target.value)}>
-                        <option value="auto">Standard rule</option>
-                        <option value="lab">Lab import</option>
-                        <option value="inhouse">In-house</option>
+                  {dry ? (
+                    <td>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        className="cass-moisture-input"
+                        aria-label={`Moisture percent for ticket ${line.ticketNumber}`}
+                        data-dry-moisture={line.ticketNumber}
+                        defaultValue={line.moisturePct ?? ''}
+                        key={`${line.ticketNumber}-${line.moisturePct ?? ''}`}
+                        onBlur={(e) => setLoadMoisture(line.ticketNumber, e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') e.currentTarget.blur()
+                        }}
+                      />
+                    </td>
+                  ) : (
+                    <td>
+                      {line.moistureNeeded ? <span className="flag flag-warn" title={line.moistureNote} data-moisture-needed-flag="1">Moisture needed</span> : <div>{fmtPct(line.moisturePct)}</div>}
+                      <div className="muted" data-moisture-source={line.moistureSource}>{line.moistureNeeded ? line.moistureFieldLabel || 'No field' : line.moistureSourceLabel}{line.moistureOverridden ? ' (chosen)' : ''}</div>
+                      {line.moistureAlternatives && ((line.moistureAlternatives.lab && (line.moistureAlternatives.truck || line.moistureAlternatives.range)) || line.moistureOverridden) ? (
+                        <select aria-label={`Moisture source for ticket ${line.ticketNumber}`} value={line.moistureChoice || 'auto'} onChange={(e) => chooseMoisture(line, e.target.value)}>
+                          <option value="auto">Standard rule</option>
+                          <option value="lab">Lab import</option>
+                          <option value="inhouse">In-house</option>
+                        </select>
+                      ) : null}
+                      {line.moistureConflict ? <div className="muted">Sources differ</div> : null}
+                      {line.matched && line.moistureSource === 'lab' && (line.sampleId || line.labNumber) && (harvest.samples || []).length ? (
+                        <button type="button" className="btn btn-secondary btn-sm" data-drop-test={line.sampleId || line.labNumber} onClick={() => dropLabTest(commodity, line.sampleId || line.labNumber)}>
+                          Drop test
+                        </button>
+                      ) : null}
+                    </td>
+                  )}
+                  {dry ? (
+                    <td>
+                      <div>{line.dryCorn ? `${fmtTons(line.dryCorn.correctedBushels, 1)} bu` : '—'}</div>
+                      {line.dryCorn ? <div className="muted">{fmtTons(line.dryCorn.correctedTons, 3)} t</div> : null}
+                    </td>
+                  ) : (
+                    <td>{fmtTons(line.payTons)}</td>
+                  )}
+                  {dry ? <td>{line.dryCorn ? `${line.dryCorn.bandRange || 'No range'}` : '—'}</td> : null}
+                  {dry ? <td>{line.dryCorn ? <div>{fmtMoney(line.dryCorn.premium)}<div className="muted">{M.DC.perBuLabel(line.dryCorn.moisturePerBu)}</div></div> : '—'}</td> : null}
+                  {dry ? <td>{line.dryCorn ? fmtMoney(line.dryCorn.assessment) : '—'}</td> : null}
+                  {dry ? null : <td>{line.miles == null ? '—' : fmtTons(line.miles)}</td>}
+                  {dry ? null : (
+                    <td>
+                      <select value={line.destinationId || ''} onChange={(e) => void assignPlaces([line.ticketNumber], e.target.value)}>
+                        <option value="">—</option>
+                        {s.pileScales.filter((place) => place.active !== false || place.id === line.destinationId).map((place) => (
+                          <option key={place.id} value={place.id}>{placeLabel(place)}</option>
+                        ))}
                       </select>
-                    ) : null}
-                    {line.moistureConflict ? <div className="muted">Sources differ</div> : null}
-                    {line.matched && line.moistureSource === 'lab' && (line.sampleId || line.labNumber) && (harvest.samples || []).length ? (
-                      <button type="button" className="btn btn-secondary btn-sm" data-drop-test={line.sampleId || line.labNumber} onClick={() => dropLabTest(commodity, line.sampleId || line.labNumber)}>
-                        Drop test
-                      </button>
-                    ) : null}
-                  </td>
-                  <td>{fmtTons(line.payTons)}</td>
-                  <td>{line.miles == null ? '—' : fmtTons(line.miles)}</td>
+                      {line.destinationId && line.miles == null ? <div className="muted">Needs the field entrance and a pin</div> : null}
+                    </td>
+                  )}
                   <td>
-                    <select value={line.destinationId || ''} onChange={(e) => void assignPlaces([line.ticketNumber], e.target.value)}>
-                      <option value="">—</option>
-                      {s.pileScales.filter((place) => place.active !== false || place.id === line.destinationId).map((place) => (
-                        <option key={place.id} value={place.id}>{placeLabel(place)}</option>
-                      ))}
-                    </select>
-                    {line.destinationId && line.miles == null ? <div className="muted">Needs the field entrance and a pin</div> : null}
-                  </td>
-                  <td>
-                    <span className={`flag ${line.holdGrower || line.overCap || line.contractStatus !== 'accepted' ? 'flag-warn' : ''}`}>{statusLabel(line)}</span>
+                    <span className={`flag ${line.holdGrower || line.overCap || line.contractStatus !== 'accepted' ? 'flag-warn' : ''}`}>{statusLabel(line, dry)}</span>
                   </td>
                   <td>
                     <input type="checkbox" checked={line.holdGrower} onChange={(e) => setHold(line.ticketNumber, e.target.checked)} aria-label="Hold grower" />
                   </td>
                   <td>{line.holdGrower ? <span className="cass-held">{fmtMoney(line.growerHeld)} held</span> : fmtMoney(line.growerOnCheck)}</td>
-                  <td>{fmtMoney(line.pgcil.chopping)}</td>
+                  {dry ? null : <td>{fmtMoney(line.pgcil.chopping)}</td>}
                   {alfalfa ? <td>{fmtMoney(line.pgcil.swathing)}</td> : null}
                   {alfalfa ? <td>{fmtMoney(line.pgcil.merging)}</td> : null}
-                  {showOther ? <td>{fmtMoney(line.pgcil.other)}</td> : null}
-                  <td>{fmtMoney(line.pgcil.trucking + line.pgcil.fuelSurcharge)}</td>
-                  <td>{fmtMoney(line.pgcil.total)}</td>
-                  <td>{line.sampleId || line.labNumber || (line.moistureSource === 'inhouse-truck' || line.moistureSource === 'inhouse-range' ? 'In-house' : '—')}</td>
+                  {showOther && !dry ? <td>{fmtMoney(line.pgcil.other)}</td> : null}
+                  {dry ? null : <td>{fmtMoney(line.pgcil.trucking + line.pgcil.fuelSurcharge)}</td>}
+                  {dry ? null : <td>{fmtMoney(line.pgcil.total)}</td>}
+                  {dry ? null : <td>{line.sampleId || line.labNumber || (line.moistureSource === 'inhouse-truck' || line.moistureSource === 'inhouse-range' ? 'In-house' : '—')}</td>}
                 </tr>
               ))}
             </tbody>
@@ -646,6 +725,7 @@ export function CassScreen() {
           {!visible.length ? <Empty>No loads on this filter.</Empty> : null}
         </div>
         <p className="muted cass-hint">
+          {dry ? 'Moisture is typed per load and saved when you leave the box. The moisture range, premium or discount, and the Colorado Corn Assessment are figured from Pricing rules. ' : null}
           Truck numbers come from the scale file. A hauler fills in from a Hauler column on that file, or from the trucking company that owns the truck number. Choosing a hauler on one load sets it for every load on that truck. A scale customer that contains a grower’s name is matched to that grower, and the load goes on that grower’s contract when only one contract fits. Extra words on the scale customer are the field.
           {alfalfa ? ' On alfalfa, the cutting picks that cutting’s price and acres. If the contract has only one cutting selected, loads use it until you choose another.' : ''}
         </p>

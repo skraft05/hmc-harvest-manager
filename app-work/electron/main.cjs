@@ -31,6 +31,7 @@ const { fillSilageContractDocx } = require('./silageContractDocx.cjs')
 const { readScannedPdf } = require('./scanContract.cjs')
 const seasonIpc = require('./seasonIpc.cjs')
 const cmeQuotes = require('./cmeQuotes.cjs')
+const reportAddress = require('./reportAddress.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 const legacyPins = require('./legacyPins.cjs')
 const demoLicense = require('./demoLicense.cjs')
@@ -501,6 +502,7 @@ demoLicense.register({
 companyMove.register({ ipcMain, dialog, userDataDir: () => app.getPath('userData') })
 
 ipcMain.handle('hmc:security-status', () => security.securityStatus())
+reportAddress.register({ ipcMain })
 
 /**
  * Geocode via Photon (primary) + Nominatim (app UA — Chromium UA is blocked).

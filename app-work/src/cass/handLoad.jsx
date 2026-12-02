@@ -69,7 +69,9 @@ export function HandLoad({ commodity }) {
   const [truck, setTruck] = R.useState('')
   const [driver, setDriver] = R.useState('')
   const [chopperId, setChopperId] = R.useState('')
+  const [moisture, setMoisture] = R.useState('')
   const [note, setNote] = R.useState('')
+  const dry = M.isDryCorn(commodity)
   const weights = M.scaleTicket({ grossLb: gross, tareLb: tare, netLb: net })
   const existing = (harvest.loads || []).find((load) => String(load.ticketNumber).trim() === ticket.trim())
   const grower = growers.find((item) => item.id === growerId) || null
@@ -100,6 +102,12 @@ export function HandLoad({ commodity }) {
       setNote('Enter gross and tare, or the net weight. Tons are the net pounds divided by 2,000.')
       return
     }
+    const moistureText = String(moisture).trim()
+    const moistureValue = Number(moistureText)
+    if (dry && moistureText !== '' && !(Number.isFinite(moistureValue) && moistureValue > 0 && moistureValue <= M.DC.LIMITS.maxMoisturePct.max)) {
+      setNote(`Moisture must be a percent between 0 and ${M.DC.LIMITS.maxMoisturePct.max}.`)
+      return
+    }
     const when = arrivedFrom(date, time)
     const customer = [grower.name, field?.name].filter(Boolean).join(' ')
     const hauler = companies.find((company) => company.id === haulerId)
@@ -124,6 +132,7 @@ export function HandLoad({ commodity }) {
         haulerName: hauler?.name || '',
         driverName: driver.trim(),
         handEntered: true,
+        ...(dry && moistureText !== '' ? { moisturePct: moistureValue } : {}),
       }
       const loads = hv.loads || []
       const index = loads.findIndex((load) => String(load.ticketNumber).trim() === number)
@@ -141,6 +150,7 @@ export function HandLoad({ commodity }) {
     setGross('')
     setTare('')
     setNet('')
+    setMoisture('')
     setNote(
       `${replaced ? 'Updated' : 'Saved'} ticket ${number}: ${weights.wetTons} tons from ${Number(weights.netLb).toLocaleString()} lb net.${weights.netMismatch ? ' The typed net did not match gross minus tare, so the calculated net was used.' : ''}${contract ? '' : ' No contract is on this commodity for that grower yet.'}`,
     )
@@ -163,7 +173,9 @@ export function HandLoad({ commodity }) {
     <section className="panel panel-pad" data-hand-load="1">
       <h2 className="section-title">New load</h2>
       <p className="muted">
-        For a scale that is not automatic. Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. The grower, field, truck, and hauler are saved with the load. Moisture comes from the lab file or from an in-house reading for the load's field, not from a GAC import.
+        {dry
+          ? 'Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. Type the moisture from your meter or elevator ticket; leave it blank to add it later in the load table. Dry corn does not use the GAC unit, a lab file, or sample labels.'
+          : 'For a scale that is not automatic. Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. The grower, field, truck, and hauler are saved with the load. Moisture comes from the lab file or from an in-house reading for the load\'s field, not from a GAC import.'}
       </p>
       <div className="field-grid cols-4">
         <Select label="Grower" blank="Choose a grower" value={growerId} onChange={chooseGrower} options={growers.map((item) => [item.id, item.name])} />
@@ -192,7 +204,11 @@ export function HandLoad({ commodity }) {
         <Select label="Hauler" blank="No hauler yet" value={haulerId} onChange={setHaulerId} options={companies.map((company) => [company.id, company.name])} />
         <Text label="Truck number" value={truck} onChange={setTruck} />
         <Text label="Driver" value={driver} onChange={setDriver} />
-        <Select label="Chopper" blank="No chopper yet" value={chopperId} onChange={setChopperId} options={choppers.map((chopper) => [chopper.id, chopper.name])} />
+        {dry ? (
+          <Text label="Moisture (%)" type="number" value={moisture} onChange={setMoisture} />
+        ) : (
+          <Select label="Chopper" blank="No chopper yet" value={chopperId} onChange={setChopperId} options={choppers.map((chopper) => [chopper.id, chopper.name])} />
+        )}
       </div>
       {existing ? <p className="muted">Ticket {ticket.trim()} is already saved. Save replaces the weights and the assignments.</p> : null}
       {weights.netMismatch ? <div className="banner warn">The typed net does not match gross minus tare. Save uses the calculated net.</div> : null}
@@ -206,6 +222,7 @@ export function HandLoad({ commodity }) {
             setGross('')
             setTare('')
             setNet('')
+            setMoisture('')
             setNote('')
           }}
         >
