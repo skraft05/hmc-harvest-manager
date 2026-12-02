@@ -1,0 +1,138 @@
+import { h, Fragment, R } from './react.js'
+import { D } from './deps.js'
+import { useCass, updateCass, newId, M } from './store.js'
+import { Header, Empty, Text, Num } from './ui.jsx'
+
+/**
+ * Dry Corn contracts: the price per bushel, contracted bushels, scale names,
+ * and payout date. The full contract writer and Word form stay with silage and
+ * HMC; Dry Corn pay only reads these few numbers.
+ */
+export function DryCornContracts({ lines }) {
+  const growers = D.useStore((state) => state.growers) || []
+  const addGrower = D.useStore((state) => state.addGrower)
+  const book = useCass()
+  const contracts = (book.contracts || []).filter((row) => row.commodity === 'dry_corn')
+  const [selectedGrower, setSelectedGrower] = R.useState('')
+  const [selectedContract, setSelectedContract] = R.useState('')
+  const [newName, setNewName] = R.useState('')
+  const [showInactive, setShowInactive] = R.useState(false)
+  const list = growers.filter((grower) => showInactive || grower.active !== false)
+  const growerId = selectedGrower && list.some((grower) => grower.id === selectedGrower) ? selectedGrower : list[0]?.id || ''
+  const grower = growers.find((item) => item.id === growerId)
+  const mine = contracts.filter((contract) => contract.growerId === growerId)
+  const contractId = selectedContract && mine.some((contract) => contract.id === selectedContract) ? selectedContract : mine[0]?.id || ''
+  const contract = mine.find((item) => item.id === contractId)
+  const patch = (changes) =>
+    updateCass((draft) => {
+      const row = draft.contracts.find((item) => item.id === contractId)
+      if (row) Object.assign(row, changes)
+    })
+
+  function addContract(forGrower) {
+    const row = M.DC.blankContract(forGrower.id, contracts.filter((item) => item.growerId === forGrower.id).length, newId('dc'))
+    updateCass((draft) => {
+      draft.contracts.push(row)
+    })
+    setSelectedGrower(forGrower.id)
+    setSelectedContract(row.id)
+  }
+  function addGrowerAndContract() {
+    const name = newName.trim()
+    if (!name || !D.newGrower) return
+    const created = D.newGrower(name)
+    addGrower(created)
+    addContract(created)
+    setNewName('')
+  }
+  function removeContract() {
+    updateCass((draft) => {
+      draft.contracts = draft.contracts.filter((item) => item.id !== contractId)
+    })
+    setSelectedContract('')
+  }
+  const unmatched = [...new Set((lines || []).filter((line) => !line.contractId).map((line) => line.customer))]
+
+  return (
+    <Fragment>
+      <Header kicker="Grower & contract" title="Growers — Dry Corn" lead="A Dry Corn contract sets the price per bushel and the contracted bushels. The moisture, shrink, and premium table are company-wide on Pricing rules." />
+      <div className="split-layout grower-workspace" data-dry-corn-contracts="1">
+        <section className="panel">
+          <div className="panel-pad" style={{ borderBottom: '1px solid var(--line)' }}>
+            <div className="field-grid cols-2" style={{ alignItems: 'end' }}>
+              <Text label="Add grower" value={newName} onChange={setNewName} placeholder="Farm or grower name" />
+              <button type="button" className="btn btn-primary" disabled={!newName.trim()} onClick={addGrowerAndContract}>Add</button>
+            </div>
+            <label className="check-row" style={{ marginTop: 8 }}>
+              <input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} /> Show inactive growers
+            </label>
+          </div>
+          <div>
+            {list.map((item) => {
+              const count = contracts.filter((row) => row.growerId === item.id).length
+              return (
+                <button key={item.id} type="button" className={`list-item${item.id === growerId ? ' is-active' : ''}`} onClick={() => { setSelectedGrower(item.id); setSelectedContract('') }}>
+                  <div className="list-title">{item.name}</div>
+                  <div className="list-meta">{count} contract{count === 1 ? '' : 's'}</div>
+                </button>
+              )
+            })}
+            {!list.length ? <Empty>No growers yet.</Empty> : null}
+          </div>
+        </section>
+        <div className="stack">
+          {grower && contract ? (
+            <Fragment>
+              <section className="panel panel-pad">
+                <h2 className="section-title">Contracts for {grower.name}</h2>
+                <div className="btn-row" style={{ marginTop: 0 }}>
+                  {mine.map((item) => (
+                    <button key={item.id} type="button" className={`btn ${item.id === contract.id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setSelectedContract(item.id)}>
+                      {item.name}{item.active === false ? ' (inactive)' : ''}
+                    </button>
+                  ))}
+                  <button type="button" className="btn btn-secondary" onClick={() => addContract(grower)}>+ Add contract</button>
+                  <button type="button" className="btn btn-secondary" onClick={() => patch({ active: contract.active === false })}>
+                    {contract.active === false ? 'Activate contract' : 'Deactivate contract'}
+                  </button>
+                  <button type="button" className="btn btn-secondary" onClick={removeContract}>Delete contract</button>
+                </div>
+              </section>
+              <section className="panel panel-pad">
+                <h2 className="section-title">Dry Corn contract</h2>
+                <div className="field-grid cols-4">
+                  <Text label="Contract name" value={contract.name} onChange={(value) => patch({ name: value })} />
+                  <Text label="Harvest year" value={contract.harvestYear} onChange={(value) => patch({ harvestYear: value })} />
+                  <Text label="Contract date" type="date" value={contract.contractDate} onChange={(value) => patch({ contractDate: value })} />
+                  <Text label="Payout due date" type="date" value={contract.payoutDueDate} onChange={(value) => patch({ payoutDueDate: value })} />
+                  <Num label="Price $ / bu" step="0.01" value={contract.pricePerBu} onChange={(value) => patch({ pricePerBu: value })} hint="0 uses the Pricing rules default." />
+                  <Num label="Contracted bushels" step="1" value={contract.contractedBushels} onChange={(value) => patch({ contractedBushels: value })} />
+                  <Num label="Acres" step="0.1" value={contract.acres} onChange={(value) => patch({ acres: value })} />
+                  <Text label="Scale names (comma separated)" value={contract.scaleNames} onChange={(value) => patch({ scaleNames: value })} placeholder="Names the scale prints for this grower" />
+                </div>
+                <div className="field" style={{ marginTop: 12 }}>
+                  <label>Notes</label>
+                  <textarea rows={3} value={contract.notes || ''} onChange={(event) => patch({ notes: event.target.value })} />
+                </div>
+              </section>
+            </Fragment>
+          ) : grower ? (
+            <section className="panel panel-pad">
+              <h2 className="section-title">{grower.name}</h2>
+              <p className="muted">No Dry Corn contract for this grower yet.</p>
+              <button type="button" className="btn btn-primary" onClick={() => addContract(grower)}>+ Add contract</button>
+            </section>
+          ) : (
+            <Empty>Select or add a grower to enter their Dry Corn contract.</Empty>
+          )}
+          {unmatched.length ? (
+            <section className="panel panel-pad">
+              <h2 className="section-title">Scale customers without a contract</h2>
+              <p className="muted">{unmatched.join(' · ')}. Add the scale name to a contract above, or pick the contract on the load in CASS.</p>
+            </section>
+          ) : null}
+        </div>
+      </div>
+    </Fragment>
+  )
+}

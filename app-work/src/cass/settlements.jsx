@@ -19,6 +19,8 @@ function CommoditySettlements({ commodity }) {
   const growers = D.useStore((st) => st.growers)
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   const company = D.useStore((st) => st.companyProfile)
+  const dry = M.isDryCorn(commodity)
+  const kinds = dry ? KINDS.filter((item) => item[0] === 'grower') : KINDS
   const [kind, setKind] = R.useState('grower')
   const [selected, setSelected] = R.useState('')
   const [docView, openDoc] = useDocument()
@@ -87,7 +89,7 @@ function CommoditySettlements({ commodity }) {
     <Fragment>
       <section className="panel panel-pad cass-section">
         <div className="btn-row" style={{ marginTop: 0 }}>
-          {KINDS.map(([id, text]) => (
+          {kinds.map(([id, text]) => (
             <button
               key={id}
               type="button"
@@ -110,7 +112,7 @@ function CommoditySettlements({ commodity }) {
             cells={[
               [kind === 'grower' ? 'Growers' : kind === 'chopper' ? 'Choppers' : kind === 'truck' ? 'Trucks' : 'Haulers', String(parties.filter((p) => p.id).length)],
               ['Loads', String(lines.length)],
-              ['Pay tons', fmtTons(M.summarize(lines).payTons)],
+              dry ? ['Corrected bushels', fmtTons(M.summarize(lines).correctedBushels, 0)] : ['Pay tons', fmtTons(M.summarize(lines).payTons)],
               ['Total due (assigned)', fmtMoney(totalNet), 'is-good'],
             ]}
           />
@@ -122,7 +124,7 @@ function CommoditySettlements({ commodity }) {
                   <div className="list-meta">
                     {p.s.totals.loads} load{p.s.totals.loads === 1 ? '' : 's'}
                     {kind === 'trucking' && p.s.trucks ? ` · ${p.s.trucks.filter((truck) => truck.key).length} trucks` : ''}
-                    {kind === 'truck' && p.party?.contactName ? ` · ${p.party.contactName}` : ''} · {fmtTons(p.s.totals.payTons)} pay tons · {fmtMoney(p.s.net)}
+                    {kind === 'truck' && p.party?.contactName ? ` · ${p.party.contactName}` : ''} · {dry ? `${fmtTons(p.s.totals.correctedBushels, 0)} bu` : `${fmtTons(p.s.totals.payTons)} pay tons`} · {fmtMoney(p.s.net)}
                   </div>
                 </button>
               ))}
@@ -168,7 +170,17 @@ function CommoditySettlements({ commodity }) {
                   <tbody>
                     <tr><td>Loads</td><td>{current.s.totals.loads}</td></tr>
                     <tr><td>Wet tons</td><td>{fmtTons(current.s.totals.wetTons)}</td></tr>
-                    <tr><td>Pay (adjusted) tons</td><td>{fmtTons(current.s.totals.payTons)}</td></tr>
+                    {dry ? (
+                      <Fragment>
+                        <tr><td>Corrected tons</td><td>{fmtTons(current.s.totals.payTons)}</td></tr>
+                        <tr><td>Corrected bushels</td><td>{fmtTons(current.s.totals.correctedBushels, 2)}</td></tr>
+                        <tr><td>Corn value</td><td>{fmtMoney(current.s.totals.cornValue)}</td></tr>
+                        <tr><td>Moisture premium / discount</td><td>{fmtMoney(current.s.totals.moistureAdjust)}</td></tr>
+                        <tr><td>Colorado Corn Assessment</td><td>{fmtMoney(current.s.totals.assessment)}</td></tr>
+                      </Fragment>
+                    ) : (
+                      <tr><td>Pay (adjusted) tons</td><td>{fmtTons(current.s.totals.payTons)}</td></tr>
+                    )}
                     {kind === 'trucking' || kind === 'truck' ? <tr><td>Loaded miles</td><td>{fmtTons(current.s.totals.miles, 1)}</td></tr> : null}
                     {kind === 'trucking' || kind === 'truck' ? <tr><td>Trucking</td><td>{fmtMoney(current.s.totals.trucking)}</td></tr> : null}
                     {kind === 'trucking' || kind === 'truck' ? <tr><td>Fuel surcharge</td><td>{fmtMoney(current.s.totals.fuelSurcharge)}</td></tr> : null}
@@ -411,10 +423,10 @@ export function SettlementsScreen({ Hmc }) {
         </Fragment>
       ) : (
         <Fragment>
-          <Header kicker="Settlements" title={`Settlements — ${M.commodityLabel(commodity)}`} lead="Every matched load is paid from its lab-adjusted tons. Hauler sheets list each truck in its own section. Truck sheets do the same for one truck number. Held loads stay off the grower check only." />
+          <Header kicker="Settlements" title={`Settlements — ${M.commodityLabel(commodity)}`} lead={M.isDryCorn(commodity) ? 'Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount and the Colorado Corn Assessment shown on the settlement. Held loads stay off the grower check.' : 'Every matched load is paid from its lab-adjusted tons. Hauler sheets list each truck in its own section. Truck sheets do the same for one truck number. Held loads stay off the grower check only.'} />
           <CommoditySettlements commodity={commodity} />
           <PayoutCalendar commodity={commodity} />
-          <PackerSettlements commodity={commodity} />
+          {M.isDryCorn(commodity) ? null : <PackerSettlements commodity={commodity} />}
         </Fragment>
       )}
     </div>

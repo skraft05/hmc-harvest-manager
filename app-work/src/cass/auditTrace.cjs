@@ -139,7 +139,50 @@ function truckingText(trucking) {
   return `${usd(t.flatPerLoad)} per load`
 }
 
+function dryCornInputs(ctx, present, line, raw) {
+  const dc = present.pricing.dryCorn
+  const contract = (ctx.contracts || []).find((item) => item.id === line.contractId) || null
+  return [
+    {
+      title: 'Scale ticket',
+      rows: [
+        ['Ticket #', text(line.ticketNumber)],
+        ['Scale customer name', text(line.customer)],
+        ['Arrived', text(line.arrivedWall || line.arrivedAt)],
+        ['Truck #', text(line.truckNumber)],
+        ['Gross (lb)', line.grossLb == null ? '—' : fixed(line.grossLb, 0)],
+        ['Tare (lb)', line.tareLb == null ? '—' : fixed(line.tareLb, 0)],
+        ['Net (lb)', line.netLb == null ? '—' : fixed(line.netLb, 0)],
+        ['Wet tons on the load', fixed(line.wetTons, 3)],
+        ['Entered by hand', yesNo(raw?.handEntered)],
+      ],
+    },
+    { title: 'Moisture', rows: [['Moisture % (typed on the load)', line.moisturePct == null ? 'Not entered' : pct(line.moisturePct)]] },
+    {
+      title: 'Grower and contract',
+      rows: [
+        ['Grower', text(growerNameFor(ctx, line))],
+        ['Contract', contract ? `${text(growerNameFor(ctx, line))} · ${M.commodityLabel(contract.commodity)}${contract.harvestYear ? ` ${contract.harvestYear}` : ''}` : 'No contract'],
+        ['Contract $ / bu', contract && contract.pricePerBu > 0 ? usd(contract.pricePerBu, 4) : 'None (Pricing Rules default is used)'],
+        ['Held from the grower check', yesNo(line.holdGrower)],
+      ],
+    },
+    {
+      title: 'Pricing Rules (Dry Corn)',
+      rows: [
+        ['Base moisture %', pct(dc.baseMoisturePct)],
+        ['Shrink % per point', pct(dc.shrinkPctPerPoint)],
+        ['Credit corn drier than base', yesNo(dc.creditBelowBase)],
+        ['Default grower $ / bu', usd(dc.defaultPricePerBu, 4)],
+        ['Colorado Corn Assessment', dc.assessment.enabled ? `${usd(dc.assessment.perBu, 4)} / bu` : 'Off'],
+        ...dc.bands.map((band) => [`Moisture range ${M.DC.bandText(band)}`, M.DC.perBuLabel(band.perBu)]),
+      ],
+    },
+  ]
+}
+
 function cassInputs(ctx, present, line, raw, rec) {
+  if (M.isDryCorn(ctx.commodity)) return dryCornInputs(ctx, present, line, raw)
   const pricing = present.pricing
   const contract = (ctx.contracts || []).find((item) => item.id === line.contractId) || null
   const grower = rec.grower[0] || {}
@@ -304,6 +347,26 @@ function ownedSteps(add, label, rows, line) {
   }
 }
 
+/**
+ * Dry corn walkthrough. The corn math comes from the same calculator the load
+ * was paid with, so a step that does not match shows up as a failed check.
+ */
+function dryCornSteps(add, line, steps, pricing) {
+  if (!line.matched) {
+    add({ id: 'moisture', group: 'Moisture', title: 'Moisture', formula: 'A moisture is needed to figure corrected bushels', plugged: 'No moisture on this load', result: null, shown: 'Not figured', note: 'Type the moisture on the load (CASS, Dry Corn) and the load is figured.' })
+    return
+  }
+  const calc = M.DC.calculateDryCornLoad({ wetTons: line.wetTons, moisturePct: line.moisturePct, pricePerBu: line.growerPrice, settings: pricing.dryCorn })
+  for (const step of calc.steps) add(step)
+  const figures = line.dryCorn
+  if (figures) {
+    add({ id: 'lineMatches', group: 'Totals', title: 'Load line matches the calculator', formula: 'The net payout on the load = the walkthrough net payout', plugged: `${usd(figures.netPay)} vs ${usd(calc.netPay)}`, result: figures.netPay, shown: usd(figures.netPay), expected: calc.netPay, tolerance: 0.005 })
+  }
+  if (line.growerGross != null) {
+    add({ id: 'growerAmount', group: 'Totals', title: 'Grower amount', formula: 'Grower amount = Net payout − Extra-mile deduct', plugged: `${usd(line.growerGross)} − ${usd(line.mileageDeduct)}`, result: line.growerAmount, shown: `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ' on the grower check'}`, expected: money(line.growerGross - line.mileageDeduct) })
+  }
+}
+
 function cassSteps(ctx, present, line, rec) {
   const { steps, add } = stepList(ctx.commodity)
   const pricing = present.pricing
@@ -317,6 +380,10 @@ function cassSteps(ctx, present, line, rec) {
   }
   if (line.netLb != null && num(line.netLb) > 0) {
     add({ id: 'wetTons', group: 'Scale weights', title: 'Wet tons', formula: 'Wet tons = Net (lb) ÷ 2,000', plugged: `${fixed(line.netLb, 0)} ÷ 2,000`, result: line.wetTons, shown: `${fixed(line.wetTons, 3)} tons`, expected: num(line.netLb) / 2000, tolerance: 0.0051 })
+  }
+  if (M.isDryCorn(commodity)) {
+    dryCornSteps(add, line, steps, pricing)
+    return steps
   }
   if (!line.matched) {
     add({ id: 'moisture', group: 'Moisture', title: 'Lab moisture', formula: 'A lab sample (or moisture on the load) is needed for pay tons', plugged: 'No sample matched this load', result: null, shown: 'Not figured', note: 'Pay tons, grower pay, and per-ton PGCIL stay blank until a moisture is matched.' })
@@ -522,6 +589,18 @@ function cassSteps(ctx, present, line, rec) {
 }
 
 function cassResults(line) {
+  if (line.dryCorn) {
+    return [
+      ['Delivered tons', fixed(line.wetTons, 3)],
+      ['Moisture', pct(line.moisturePct)],
+      ['Corrected tons', fixed(line.dryCorn.correctedTons, 3)],
+      ['Corrected bushels', fixed(line.dryCorn.correctedBushels, 2)],
+      ['Moisture range', `${line.dryCorn.bandRange || 'none'} (${M.DC.perBuLabel(line.dryCorn.moisturePerBu)})`],
+      ['Moisture premium / discount', usd(line.dryCorn.premium)],
+      ['Colorado Corn Assessment', usd(line.dryCorn.assessment)],
+      ['Grower amount', line.growerAmount == null ? '—' : `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ''}`],
+    ]
+  }
   const allIn = money((line.growerAmount == null ? 0 : line.growerAmount) + num(line.pgcil.total))
   return [
     ['Wet tons', fixed(line.wetTons, 3)],

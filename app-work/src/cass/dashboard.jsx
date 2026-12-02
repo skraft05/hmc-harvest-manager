@@ -7,12 +7,16 @@ function statusText(row) {
   if (row.tone === 'over') return 'Over contract'
   if (row.tone === 'done') return 'Complete'
   if (row.tone === 'active') return 'In progress'
-  if (row.commodity === 'hmc') return row.contractedBushels > 0 ? 'Not started' : 'No contract qty'
+  if (isBushelRow(row.commodity)) return row.contractedBushels > 0 ? 'Not started' : 'No contract qty'
   return row.contractCount ? 'Not started' : 'No contract'
 }
 
+function isBushelRow(commodity) {
+  return commodity === 'hmc' || M.isDryCorn(commodity)
+}
+
 function rowSummary(row) {
-  if (row.commodity === 'hmc') {
+  if (isBushelRow(row.commodity)) {
     const acres = row.acres ? `${fmtTons(row.acres, 0)} ac` : ''
     const delivered = fmtTons(row.correctedBushels, 0)
     const contracted = row.contractedBushels > 0 ? fmtTons(row.contractedBushels, 0) : '—'
@@ -95,6 +99,16 @@ export function DashboardScreen() {
     }
     const lines = linesByCommodity[id] || []
     const contracts = (cass.contracts || []).filter((contract) => contract && contract.commodity === id && contract.active !== false)
+    if (M.isDryCorn(id)) {
+      return {
+        id,
+        loads: lines.length,
+        acres: contracts.reduce((sum, contract) => sum + (Number(contract.acres) || 0), 0),
+        delivered: lines.reduce((sum, line) => sum + (Number(line.dryCorn?.correctedBushels) || 0), 0),
+        unit: 'bu',
+        unassigned: lines.filter((line) => !line.growerId).length,
+      }
+    }
     return {
       id,
       loads: lines.length,
@@ -118,7 +132,7 @@ export function DashboardScreen() {
         title="Dashboard"
         lead="Grower progress for every commodity. All commodities are shown together until you pick one."
       />
-      <CommodityBar note="High moisture corn progress is corrected bushels against the contract. Silage progress is contracted acres and delivered tons.">
+      <CommodityBar note="High moisture corn and dry corn progress is corrected bushels against the contract. Silage progress is contracted acres and delivered tons.">
         <CommodityPicker value={commodity} onChange={setCommodity} allowAll label="Commodity" />
       </CommodityBar>
       {report ? (
@@ -135,7 +149,7 @@ export function DashboardScreen() {
               <strong>
                 {growerCount} grower{growerCount === 1 ? '' : 's'}
                 <span className="dash-season-sub">
-                  {stat.loads} loads · {fmtTons(stat.acres, 0)} ac · {fmtTons(stat.delivered, stat.id === 'hmc' ? 0 : 1)} {stat.unit}
+                  {stat.loads} loads · {fmtTons(stat.acres, 0)} ac · {fmtTons(stat.delivered, isBushelRow(stat.id) ? 0 : 1)} {stat.unit}
                 </span>
               </strong>
             </div>

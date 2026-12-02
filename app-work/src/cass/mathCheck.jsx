@@ -845,7 +845,7 @@ export function MathCheckScreen() {
             </button>
           </div>
         </div>
-        {noMath ? <p className="banner warn" style={{ marginTop: 12 }}>This window did not hand over the HMC load math, so only the silage commodities can be checked.</p> : null}
+        {noMath ? <p className="banner warn" style={{ marginTop: 12 }}>This window did not hand over the HMC load math, so only the silage and dry corn commodities can be checked.</p> : null}
       </section>
       {sample && !checks.length ? (
         <section className="panel panel-pad" style={{ marginTop: 16 }}>

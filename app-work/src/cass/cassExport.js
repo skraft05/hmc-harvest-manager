@@ -213,7 +213,8 @@ export function buildCassExport(input = {}) {
     fields: input.fields || [],
   }
 
-  if (wanted.has('contracts')) {
+  const dry = M.isDryCorn(commodity)
+  if (wanted.has('contracts') && !dry) {
     const contracts = (input.contracts || []).filter((contract) => contract && contract.commodity === commodity && contract.active !== false)
     for (const contract of contracts) {
       const grower = (input.growers || []).find((item) => item.id === contract.growerId) || { name: 'Grower' }
@@ -245,6 +246,7 @@ export function buildCassExport(input = {}) {
   ]
   for (const [key, kind, sheetKind, label] of sets) {
     if (!wanted.has(key)) continue
+    if (dry && kind !== 'grower') continue
     const rows = parties(kind, lines, ctx).map((row) => ({
       ...row,
       commodity,
@@ -253,7 +255,7 @@ export function buildCassExport(input = {}) {
     writePartySet(files, used, counts, key, folder, kind, rows, sheetKind, label)
   }
 
-  if (wanted.has('packerSettlements')) {
+  if (wanted.has('packerSettlements') && !dry) {
     const tons = input.packerTons != null ? input.packerTons : M.summarize(lines).payTons
     const tonLabel = input.packerTonLabel || 'pay ton'
     const packers =

@@ -323,6 +323,88 @@ const FORMULAS = [
     vars: { correctedBushels: 'corrected bushels from the step above' },
     cents: false,
   },
+  {
+    id: 'dryShrinkFactor',
+    trace: 'shrink',
+    commodities: ['dry_corn'],
+    label: 'Dry corn shrink factor',
+    stock: '1 - (shrinkPctPerPoint / 100) * shrinkPoints',
+    vars: {
+      shrinkPctPerPoint: 'shrink % per point of moisture in Pricing Rules, Dry Corn',
+      shrinkPoints: 'points of moisture over the base moisture (never below 0 unless corn drier than base is credited)',
+    },
+    cents: false,
+  },
+  {
+    id: 'dryCorrectedTons',
+    trace: 'correctedTons',
+    commodities: ['dry_corn'],
+    label: 'Dry corn corrected tons',
+    stock: 'wetTons * shrinkFactor',
+    vars: {
+      wetTons: 'delivered tons on the scale ticket',
+      shrinkFactor: 'shrink factor from the step above',
+    },
+    cents: false,
+  },
+  {
+    id: 'dryCorrectedBushels',
+    trace: 'correctedBushels',
+    commodities: ['dry_corn'],
+    label: 'Dry corn corrected bushels',
+    stock: 'correctedTons * 35.71',
+    vars: { correctedTons: 'corrected tons from the step above' },
+    cents: false,
+  },
+  {
+    id: 'dryCornValue',
+    trace: 'cornValue',
+    commodities: ['dry_corn'],
+    label: 'Dry corn value',
+    stock: 'pricePerBu * correctedBushels',
+    vars: {
+      pricePerBu: 'grower $ per bushel (contract, or the Pricing Rules default)',
+      correctedBushels: 'corrected bushels from the step above',
+    },
+    cents: false,
+  },
+  {
+    id: 'dryMoisturePremium',
+    trace: 'premium',
+    commodities: ['dry_corn'],
+    label: 'Dry corn moisture premium / discount',
+    stock: 'correctedBushels * moisturePerBu',
+    vars: {
+      correctedBushels: 'corrected bushels',
+      moisturePerBu: 'the premium (+) or discount (-) per bushel for the moisture range this load falls in',
+    },
+    cents: false,
+  },
+  {
+    id: 'dryAssessment',
+    trace: 'cca',
+    commodities: ['dry_corn'],
+    label: 'Dry corn Colorado Corn Assessment',
+    stock: 'correctedBushels * -assessmentPerBu',
+    vars: {
+      correctedBushels: 'corrected bushels',
+      assessmentPerBu: 'assessment $ per bushel in Pricing Rules, Dry Corn (0 when the assessment is off)',
+    },
+    cents: false,
+  },
+  {
+    id: 'dryNetPay',
+    trace: 'netPay',
+    commodities: ['dry_corn'],
+    label: 'Dry corn net payout',
+    stock: 'cornValue + premium + assessment',
+    vars: {
+      cornValue: 'corn value from the steps above',
+      premium: 'moisture premium (+) or discount (-) in dollars',
+      assessment: 'Colorado Corn Assessment in dollars (a negative number)',
+    },
+    cents: true,
+  },
 ]
 
 function formulaFor(commodity, id) {

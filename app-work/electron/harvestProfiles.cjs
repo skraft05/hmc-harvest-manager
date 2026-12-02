@@ -5,7 +5,7 @@
 
 'use strict'
 
-/** @typedef {'gac' | 'lab'} IntakeMode */
+/** @typedef {'gac' | 'lab' | 'manual'} IntakeMode */
 /** @typedef {'bushels' | 'tons_dm'} UnitBasis */
 /** @typedef {'nearest' | 'previous' | 'interpolate'} MatchMode */
 
@@ -120,6 +120,19 @@ const HARVEST_PROFILES = [
     ],
   },
 ]
+
+const DRY_CORN_PROFILE = {
+  id: 'dry_corn',
+  label: 'Dry Corn',
+  intakeMode: 'manual',
+  unitBasis: 'bushels',
+  defaultTargetMoisture: 15,
+  targetDmPct: null,
+  defaultMatchMode: 'nearest',
+  scaleCommodityMatchers: ['DRY CORN', 'DRY GRAIN CORN', 'SHELLED CORN'],
+  feedstuffMatchers: [],
+}
+HARVEST_PROFILES.push(DRY_CORN_PROFILE)
 
 const DEFAULT_PROFILE_ID = 'hmc'
 
