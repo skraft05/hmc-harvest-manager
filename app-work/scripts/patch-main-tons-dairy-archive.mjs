@@ -111,7 +111,7 @@ inMain(
   'let __tn=__hrTons(y.deliveredTons);if(__tn.bad){w(__hrTonsNote(y.deliveredTons)),S(``);return}let e=__tn.tons,t=y.truckingCompanyId?',
 )
 inMain('HMC Harvest save keeps the pounds on the load', 'deliveredTons:Number.isFinite(e)&&e>0?e:0,nightBefore:y.nightBefore,truckingCompanyId:', 'deliveredTons:Number.isFinite(e)&&e>0?e:0,tonsConvertedFromLb:__tn.fromLb||void 0,nightBefore:y.nightBefore,truckingCompanyId:')
-inMain('HMC Harvest says the tons were converted', 'w(``),S(`Saved ticket ${c}`)', 'w(``),S(`Saved ticket ${c}`+(__tn.fromLb?`. ${__hrTonsNote(__tn.fromLb)}`:``))')
+inMain('HMC Harvest says the tons were converted', 'w(``),S(`Saved ticket ${c}`)', 'w(``),S((z&&B?`Saved ticket ${c}`:`Saved ticket ${c} under Needs grower / field`)+(__tn.fromLb?`. ${__hrTonsNote(__tn.fromLb)}`:``))')
 inMain('HMC Harvest preview uses the converted tons', 'r=Number(y.deliveredTons);return L(', 'r=__hrTons(y.deliveredTons).tons;return L(')
 inMain('HMC Harvest shows the conversion under the tons box', 'onChange:e=>ue(`deliveredTons`,e.target.value),placeholder:`32.09`})]})', 'onChange:e=>ue(`deliveredTons`,e.target.value),placeholder:`32.09`}),__tonsHint(y.deliveredTons)]})')
 

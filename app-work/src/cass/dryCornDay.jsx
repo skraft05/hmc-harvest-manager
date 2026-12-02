@@ -7,6 +7,7 @@ import { CommoditySettlements, PayoutCalendar } from './settlements.jsx'
 import { CassExportPanel } from './exportScreen.jsx'
 import { DryCornContracts } from './dryCornContracts.jsx'
 import { DryCornSettings } from './dryCornSettings.jsx'
+import { HeldLoads } from './heldLoads.jsx'
 import { useView } from './pgcil.jsx'
 
 const DRY = 'dry_corn'
@@ -126,7 +127,8 @@ export function HarvestDayScreen({ Hmc }) {
           </div>
         </CommodityBar>
       </div>
-      {dry ? <DryCornDay /> : Hmc ? <Hmc /> : null}
+      {dry ? <DryCornDay /> : <HeldLoads commodity="hmc" />}
+      {dry ? null : Hmc ? <Hmc /> : null}
     </div>
   )
 }

@@ -26,7 +26,7 @@ function arrivedFrom(date, time) {
   }
 }
 
-function fieldChoices(contract, book, growerId) {
+export function fieldChoices(contract, book, growerId) {
   const rows = []
   const seen = new Set()
   const add = (field, id) => {
@@ -90,11 +90,7 @@ export function HandLoad({ commodity }) {
       setNote('Enter the ticket number.')
       return
     }
-    if (!grower) {
-      setNote('Choose the grower.')
-      return
-    }
-    if (growerContracts.length > 1 && !contract) {
+    if (grower && growerContracts.length > 1 && !contract) {
       setNote('Choose which contract this load belongs to.')
       return
     }
@@ -109,11 +105,55 @@ export function HandLoad({ commodity }) {
       return
     }
     const when = arrivedFrom(date, time)
-    const customer = [grower.name, field?.name].filter(Boolean).join(' ')
     const hauler = companies.find((company) => company.id === haulerId)
+    if (!grower) {
+      if (existing) {
+        setNote(`Ticket ${number} is already on the loads list. Choose its grower to replace it, or remove it first.`)
+        return
+      }
+      const parked = M.Held.hasTicket(harvest, number)
+      let result = { ok: false, message: '' }
+      updateCass((draft) => {
+        result = M.Held.holdLoad(
+          draft.harvests[commodity],
+          {
+            ticketNumber: number,
+            growerId: '',
+            contractId: '',
+            fieldId: '',
+            row: {
+              ticketNumber: number,
+              customer: '',
+              arrivedAt: when.arrivedAt,
+              arrivedWall: when.arrivedWall,
+              wetTons: weights.wetTons,
+              grossLb: weights.grossLb,
+              tareLb: weights.tareLb,
+              netLb: weights.netLb,
+              truckNumber: truck.trim(),
+              haulerName: hauler?.name || '',
+              driverName: driver.trim(),
+              handEntered: true,
+              ...(dry && moistureText !== '' ? { moisturePct: moistureValue } : {}),
+            },
+            assign: { truckingCompanyId: haulerId, chopperId },
+          },
+          newId,
+        )
+      })
+      setTicket('')
+      setGross('')
+      setTare('')
+      setNet('')
+      setMoisture('')
+      setNote(`${parked ? 'Updated' : 'Saved'} ticket ${number}: ${weights.wetTons} tons. No grower yet, so it waits under ${M.Held.FLAG_TEXT} until the office assigns one.`)
+      return
+    }
+    const customer = [grower.name, field?.name].filter(Boolean).join(' ')
     updateCass((draft) => {
       const hv = draft.harvests[commodity]
       if (!hv.assign) hv.assign = {}
+      hv.held = (hv.held || []).filter((item) => String(item.ticketNumber).trim() !== number)
       let bookId = field && !String(field.id).startsWith('contract:') ? field.id : ''
       if (field && String(field.id).startsWith('contract:')) {
         draft.fields = M.rememberFields(draft.fields, grower.id, [field.field], String(date).slice(0, 4), () => newId('field'))

@@ -1,6 +1,6 @@
 /**
  * Dry Corn on the shared sample equipment: the GAC moisture units (through the
- * bridge program), and the sample label printer. The HMC Harvest tab keeps its own
+ * bridge program), and the sample label printer. The HMC side of Harvest Day keeps its own
  * wiring untouched; Dry Corn reads the same readings inbox and the same label
  * settings from the main app store, and ties a reading to a scale load the same
  * way HMC does: the GAC Sample ID is the scale ticket number.
@@ -13,7 +13,7 @@
 /** Load fields that say where a moisture came from. Kept when a scale file is imported again. */
 const DEVICE_FIELDS = ['moistureSource', 'gacReadingId', 'gacSampleId', 'gacUnit', 'testWeightLbsBu', 'temperatureF', 'sampleDate', 'sampleTime', 'sampledAt']
 
-/** Same ticket cleanup as the HMC Harvest tab: spaces do not count. */
+/** Same ticket cleanup as the HMC side of Harvest Day: spaces do not count. */
 function ticketKey(value) {
   return String(value ?? '').trim().replace(/\s+/g, '')
 }
@@ -156,7 +156,7 @@ function labelModel(line, labelSettings, now = new Date()) {
   }
 }
 
-/** The same label markup the HMC Harvest tab prints. */
+/** The same label markup the HMC side of Harvest Day prints. */
 function labelHtml(model) {
   const cell = (value) => (typeof value === 'number' ? (Number.isFinite(value) ? String(value) : '—') : String(value ?? '').trim() || '—')
   return `

@@ -1,6 +1,6 @@
 import { setReact } from './react.js'
 import { setDeps } from './deps.js'
-import { settleExamples, getCass, updateCass, flushCass, blankState, M } from './store.js'
+import { settleExamples, getCass, updateCass, flushCass, blankState, newId, M } from './store.js'
 import { pdfToText } from './contractImport.cjs'
 import { CassScreen, Facilities } from './cass.jsx'
 import { HaulersScreen, ScaleImportScreen } from './haulers.jsx'
@@ -69,4 +69,22 @@ window.HmcCass = {
   cme: cmeApi,
   pdfToText,
   FieldGround,
+  /** The HMC entry form parks a load that has no grower or contract yet. */
+  holdHmcLoad(load) {
+    let result = { ok: false, message: 'Could not save the load.' }
+    updateCass((draft) => {
+      result = M.Held.holdLoad(draft.harvests.hmc, { ticketNumber: load.ticketNumber, growerId: load.growerId || '', contractId: load.contractId || '', fieldId: load.fieldId || '', load }, newId)
+    })
+    return { ok: result.ok, message: result.message }
+  },
+  dropHeldTicket(commodity, ticket) {
+    const want = String(ticket || '').trim()
+    updateCass((draft) => {
+      const harvest = draft.harvests[commodity]
+      if (harvest) harvest.held = (harvest.held || []).filter((item) => String(item.ticketNumber).trim() !== want)
+    })
+  },
+  heldHasTicket(commodity, ticket) {
+    return M.Held.hasTicket(getCass().harvests[commodity], ticket)
+  },
 }

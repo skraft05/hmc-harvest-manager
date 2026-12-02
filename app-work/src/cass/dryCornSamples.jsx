@@ -11,7 +11,7 @@ function readLabelSettings() {
 
 /**
  * Print the sample label for one dry corn load on the same label printer and
- * settings the HMC Harvest tab uses. Without a chosen printer it opens the label
+ * settings the Harvest Day tab uses. Without a chosen printer it opens the label
  * for printing, as HMC does. Returns the note to show.
  */
 export async function printDryCornLabel(line, growerName) {
@@ -41,7 +41,7 @@ function Pill({ on, title, children }) {
 
 /**
  * Dry corn at the sample bench: the GAC bridge, the GAC-A and GAC-B moisture units,
- * and the sample label printer, shared with the HMC Harvest tab. A GAC reading is
+ * and the sample label printer, shared with the HMC side of Harvest Day. A GAC reading is
  * matched to a scale load by ticket number (Sample ID = ticket), the same rule HMC
  * uses. Typed moisture in the load table always works without any equipment.
  */
@@ -114,7 +114,7 @@ export function SampleStation({ commodity, lines, growerName, note, setNote }) {
     <section className="panel panel-pad" aria-label="Dry corn sample station" data-dry-station>
       <h2 className="section-title">Sample station</h2>
       <p className="muted" style={{ marginTop: 0 }}>
-        The GAC units and the sample label printer are the same equipment the HMC Harvest tab uses. A GAC reading fills a load when its Sample ID is the scale ticket number. You can still type the moisture on any load.
+        The GAC units and the sample label printer are the same equipment the Harvest Day tab uses. A GAC reading fills a load when its Sample ID is the scale ticket number. You can still type the moisture on any load.
       </p>
       <div className="gac-status-strip" aria-label="GAC status">
         <Pill on={status && status.bridgeRunning} title={(status && status.bridgeLog) || ''}>
@@ -192,7 +192,7 @@ export function SampleStation({ commodity, lines, growerName, note, setNote }) {
       ) : null}
       {elsewhere ? (
         <p className="muted" style={{ marginBottom: 0 }}>
-          {elsewhere} other pending GAC sample{elsewhere === 1 ? '' : 's'} {elsewhere === 1 ? 'has' : 'have'} no matching dry corn ticket here. They stay in the HMC Harvest inbox.
+          {elsewhere} other pending GAC sample{elsewhere === 1 ? '' : 's'} {elsewhere === 1 ? 'has' : 'have'} no matching dry corn ticket here. They stay in the HMC pending inbox on Harvest Day.
         </p>
       ) : null}
     </section>
