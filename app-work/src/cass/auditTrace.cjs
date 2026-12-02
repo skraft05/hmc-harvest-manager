@@ -10,6 +10,7 @@
 
 const M = require('./cassMath.cjs')
 const R = require('./hmcRules.cjs')
+const Fx = require('./mathFormulas.cjs')
 
 const { num, money } = M
 
@@ -67,12 +68,13 @@ const BASIS_LABEL = {
 }
 
 /** Collects numbered steps. `expected` is recomputed from the plugged-in numbers. */
-function stepList() {
+function stepList(commodity) {
   const steps = []
   function add(row) {
     const tolerance = row.tolerance ?? 0.0051
     const hasCheck = row.expected != null && row.result != null && Number.isFinite(Number(row.expected)) && Number.isFinite(Number(row.result))
-    const ok = hasCheck ? Math.abs(Number(row.expected) - Number(row.result)) <= tolerance : true
+    const changed = Boolean(commodity && Fx.formulaForTrace(commodity, row.id) && Fx.activeFor(commodity, Fx.formulaForTrace(commodity, row.id).id))
+    const ok = hasCheck && !changed ? Math.abs(Number(row.expected) - Number(row.result)) <= tolerance : true
     steps.push({
       n: steps.length + 1,
       id: row.id,
@@ -85,7 +87,9 @@ function stepList() {
       expected: hasCheck ? Number(row.expected) : null,
       checked: hasCheck,
       ok,
-      note: row.note || '',
+      tolerance,
+      localChange: changed,
+      note: changed ? 'A formula change saved on this computer (Math Check) is used for this step, so it is not compared with the stock formula here.' : row.note || '',
     })
     return steps[steps.length - 1]
   }
@@ -364,7 +368,7 @@ function dryCornSteps(add, line, steps, pricing) {
 }
 
 function cassSteps(ctx, present, line, rec) {
-  const { steps, add } = stepList()
+  const { steps, add } = stepList(ctx.commodity)
   const pricing = present.pricing
   const commodity = ctx.commodity
   const grower = rec.grower[0] || {}
@@ -763,7 +767,7 @@ function hmcInputs(load, input, contract) {
 }
 
 function hmcSteps(load, input, contract, r) {
-  const { steps, add } = stepList()
+  const { steps, add } = stepList('hmc')
   const entered = Number(load.testedMoisture)
   const fm = Number(load.foreignMaterial)
   add({ id: 'moisture', group: 'Moisture', title: 'Moisture as a fraction', formula: 'Moisture = Entry ÷ 100 (the entry is always a percent)', plugged: `${text(load.testedMoisture)} ÷ 100`, result: r.moisture, shown: pct(r.moisture * 100), expected: asFraction(entered), tolerance: 1e-9, note: entered > 0 && entered < 5 ? `An entry of ${entered} is ${entered}% moisture. If you meant ${entered * 100}%, correct the load.` : '' })

@@ -16,6 +16,8 @@
 
 'use strict'
 
+const Fx = require('./mathFormulas.cjs')
+
 /** Same constant HMC uses: 2,000 lb / 56 lb bushel. */
 const BUSHELS_PER_TON = 35.71
 
@@ -279,16 +281,18 @@ function calculateDryCornLoad(input = {}) {
 
   const rawPoints = moisturePct - settings.baseMoisturePct
   const shrinkPoints = settings.creditBelowBase ? rawPoints : Math.max(0, rawPoints)
-  const factor = 1 - (settings.shrinkPctPerPoint / 100) * shrinkPoints
-  const correctedTons = wetTons * factor
-  const correctedBushels = correctedTons * BUSHELS_PER_TON
+  const shrinkPctPerPoint = settings.shrinkPctPerPoint
+  const factor = Fx.apply('dry_corn', 'dryShrinkFactor', { shrinkPctPerPoint, shrinkPoints }, () => 1 - (shrinkPctPerPoint / 100) * shrinkPoints)
+  const correctedTons = Fx.apply('dry_corn', 'dryCorrectedTons', { wetTons, shrinkFactor: factor }, () => wetTons * factor)
+  const correctedBushels = Fx.apply('dry_corn', 'dryCorrectedBushels', { correctedTons }, () => correctedTons * BUSHELS_PER_TON)
   const band = bandFor(moisturePct, settings.bands)
   const moisturePerBu = band ? band.perBu : 0
-  const cornValue = price * correctedBushels
-  const premium = correctedBushels * moisturePerBu
+  const cornValue = Fx.apply('dry_corn', 'dryCornValue', { pricePerBu: price, correctedBushels }, () => price * correctedBushels)
+  const premium = Fx.apply('dry_corn', 'dryMoisturePremium', { correctedBushels, moisturePerBu }, () => correctedBushels * moisturePerBu) || 0
   const grossPay = cornValue + premium
-  const assessment = settings.assessment.enabled ? -correctedBushels * settings.assessment.perBu : 0
-  const netPay = money(grossPay + assessment)
+  const assessmentPerBu = settings.assessment.enabled ? settings.assessment.perBu : 0
+  const assessment = Fx.apply('dry_corn', 'dryAssessment', { correctedBushels, assessmentPerBu }, () => -correctedBushels * assessmentPerBu) || 0
+  const netPay = money(Fx.apply('dry_corn', 'dryNetPay', { cornValue, premium, assessment }, () => grossPay + assessment))
 
   const { steps, add } = stepList()
   const base = settings.baseMoisturePct
@@ -405,7 +409,7 @@ function calculateDryCornLoad(input = {}) {
     tolerance: 0.0001,
   })
   add({
-    id: 'net',
+    id: 'netPay',
     group: 'Grower pay',
     title: 'Net payout',
     formula: 'Net = Gross + CCA, to the cent',

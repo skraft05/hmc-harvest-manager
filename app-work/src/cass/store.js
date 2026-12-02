@@ -1,6 +1,8 @@
 import M from './cassMath.cjs'
 import Rfv from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
+import Fx from './mathFormulas.cjs'
+import MathCheck from './mathCheck.cjs'
 import { R } from './react.js'
 import { normalizeHistory } from './importUndo.cjs'
 import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
@@ -42,6 +44,11 @@ export function blankState() {
     nextSaleNumber: 1001,
     rfv: Rfv.defaultRfvState(),
     cmeMarket: CmeSync.defaultCmeMarket(),
+    mathOverrides: {},
+    mathLog: [],
+    mathReports: [],
+    mathReportTo: '',
+    mathChecks: [],
     seededDemo: true,
     exampleTrucksApplied: true,
   }
@@ -91,6 +98,7 @@ function load() {
   next.importHistory = normalizeHistory(saved.importHistory, saved.contracts)
   next.rfv = Rfv.normalizeRfvState(saved.rfv)
   next.cmeMarket = CmeSync.normalizeCmeMarket(saved.cmeMarket)
+  Object.assign(next, MathCheck.normalizeMathState(saved))
   next.seededDemo = !!saved.seededDemo
   next.exampleTrucksApplied = !!saved.exampleTrucksApplied
   return next
@@ -119,6 +127,7 @@ function normalizePlace(place) {
 }
 
 let state = load()
+Fx.setActive(state.mathOverrides)
 const listeners = new Set()
 let saveTimer = 0
 
@@ -142,6 +151,7 @@ export function updateCass(mutate) {
   const draft = structuredClone(state)
   mutate(draft)
   state = draft
+  Fx.setActive(state.mathOverrides)
   persist()
   for (const listener of listeners) listener()
 }

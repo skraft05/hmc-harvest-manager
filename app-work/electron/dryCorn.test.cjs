@@ -15,6 +15,8 @@ const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const M = require('../src/cass/cassMath.cjs')
 const T = require('../src/cass/auditTrace.cjs')
+const Fx = require('../src/cass/mathFormulas.cjs')
+const MC = require('../src/cass/mathCheck.cjs')
 const DC = require('../src/cass/dryCorn.cjs')
 const { auditAll } = require('../src/cass/auditChecks.cjs')
 const profiles = require('./harvestProfiles.cjs')
@@ -123,7 +125,7 @@ test('a load with no moisture is not figured and carries no steps', () => {
 
 test('the steps use the walkthrough shape Audit all and Math Check read, and every check passes', () => {
   const calc = DC.calculateDryCornLoad({ wetTons: 25, moisturePct: 18, pricePerBu: 5 })
-  assert.deepEqual(calc.steps.map((step) => step.id), ['moisture', 'shrink', 'correctedTons', 'correctedBushels', 'band', 'price', 'cornValue', 'premium', 'gross', 'cca', 'net'])
+  assert.deepEqual(calc.steps.map((step) => step.id), ['moisture', 'shrink', 'correctedTons', 'correctedBushels', 'band', 'price', 'cornValue', 'premium', 'gross', 'cca', 'netPay'])
   for (const step of calc.steps) {
     for (const key of ['n', 'id', 'group', 'title', 'formula', 'plugged', 'result', 'shown', 'expected', 'checked', 'ok', 'note']) assert.ok(key in step, `${step.id} has ${key}`)
     assert.equal(step.ok, true, step.id)
@@ -285,7 +287,7 @@ test('the dry corn walkthrough shows every step and they all add up to the load'
   const trace = T.traceCassLoad(dryCtx(), 'D1')
   assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((step) => !step.ok)))
   const ids = trace.steps.map((step) => step.id)
-  for (const id of ['net', 'wetTons', 'moisture', 'shrink', 'correctedBushels', 'band', 'premium', 'cca', 'net', 'lineMatches', 'growerAmount']) assert.ok(ids.includes(id), id)
+  for (const id of ['net', 'wetTons', 'moisture', 'shrink', 'correctedBushels', 'band', 'premium', 'cca', 'netPay', 'lineMatches', 'growerAmount']) assert.ok(ids.includes(id), id)
   assert.deepEqual(trace.steps.map((step) => step.n), trace.steps.map((_, index) => index + 1))
   assert.ok(trace.inputs.some((section) => section.title === 'Pricing Rules (Dry Corn)'))
   assert.ok(trace.results.some(([label]) => label === 'Moisture premium / discount'))
@@ -429,4 +431,71 @@ test('the shipped HMC bundle is not touched by Dry Corn', () => {
 test('the built CASS bundle carries the Dry Corn screens', () => {
   const built = fs.readFileSync(path.join(__dirname, '../dist/assets/cass.js'), 'utf8')
   for (const text of ['Pricing Rules \\u2014 Dry Corn', 'Moisture premium / discount', 'Growers \\u2014 Dry Corn', 'Moisture (%)']) assert.ok(built.includes(text), text)
+})
+
+/* ----------------------------- Math Check ----------------------------- */
+
+function mathSources(pricing) {
+  return {
+    cassContext: () => dryCtx({ pricing }),
+    hmc: { loads: [], contracts: [], growers: [], settings: {} },
+    calculateLoad: () => null,
+    tranchePrice: () => 0,
+    asOf: '2026-11-25',
+  }
+}
+
+test('Math Check lists Dry Corn loads and shows every Dry Corn step with its formula and plugged-in numbers', () => {
+  Fx.setActive({})
+  const src = mathSources()
+  const pool = MC.loadPool(src).filter((item) => item.commodity === 'dry_corn')
+  assert.ok(pool.length >= 3, 'dry corn loads are offered to check')
+  const check = MC.buildCheck(src, 'dry_corn', 'D1')
+  assert.ok(check)
+  const withFormula = check.steps.filter((step) => step.formulaId)
+  assert.deepEqual(
+    withFormula.map((step) => step.formulaId),
+    ['dryShrinkFactor', 'dryCorrectedTons', 'dryCorrectedBushels', 'dryCornValue', 'dryMoisturePremium', 'dryAssessment', 'dryNetPay'],
+  )
+  for (const step of withFormula) {
+    assert.equal(step.ok, true, `${step.id}: ${step.plugged} gives ${step.expected}, app says ${step.result}`)
+    assert.equal(step.expression, step.stock)
+  }
+  for (const step of check.steps) assert.ok(step.why && step.why.length > 20, `${step.id} has a reason`)
+  const net = check.steps.find((step) => step.id === 'netPay')
+  assert.equal(net.formulaId, 'dryNetPay')
+  assert.equal(net.result, M.presentHarvest(dryCtx()).lines.find((line) => line.ticketNumber === 'D1').growerGross)
+  const labels = check.headline.map(([label]) => label)
+  assert.ok(labels.includes('Corrected bushels') && labels.includes('Moisture premium / discount'))
+  assert.ok(check.inputs.length >= 3)
+})
+
+test('Math Check follows the company moisture settings', () => {
+  Fx.setActive({})
+  const pricing = { ...M.defaultPricing('dry_corn'), dryCorn: { ...DC.defaultSettings(), baseMoisturePct: 14, shrinkPctPerPoint: 1.5, assessment: { enabled: false, perBu: 0.01 } } }
+  const check = MC.buildCheck(mathSources(pricing), 'dry_corn', 'D1')
+  const shrink = check.steps.find((step) => step.formulaId === 'dryShrinkFactor')
+  near(shrink.result, 1 - 0.015 * 4)
+  assert.equal(check.steps.find((step) => step.formulaId === 'dryAssessment').result, 0)
+  assert.ok(check.steps.every((step) => step.ok !== false))
+})
+
+test('a local Dry Corn formula change reaches the load, the Math Check preview, and leaves HMC alone', () => {
+  const baseline = M.presentHarvest(dryCtx()).lines.find((line) => line.ticketNumber === 'D1')
+  const change = { formulaId: 'dryMoisturePremium', expr: 'correctedBushels * moisturePerBu * 2', commodities: ['dry_corn'] }
+  assert.deepEqual(MC.proposalProblems({ ...change, explanation: 'Our moisture discounts are double the posted table, per the grain buyer.' }), [])
+  const rows = MC.previewChange(mathSources(), change, {}, [{ commodity: 'dry_corn', key: 'D1' }])
+  const first = rows.find((row) => row.key === 'D1')
+  assert.ok(first.changed)
+  near(first.stepAfter, first.stepBefore * 2, 0.01)
+  Fx.setActive({ dry_corn: { dryMoisturePremium: { expr: change.expr } } })
+  const changed = M.presentHarvest(dryCtx()).lines.find((line) => line.ticketNumber === 'D1')
+  assert.ok(changed.growerGross < baseline.growerGross, 'a bigger discount lowers the payout')
+  const trace = T.traceCassLoad(dryCtx(), 'D1')
+  const premiumStep = trace.steps.find((step) => step.id === 'premium')
+  assert.equal(premiumStep.localChange, true, 'the walkthrough says a local change is in use')
+  assert.equal(premiumStep.ok, true)
+  Fx.setActive({})
+  assert.deepEqual(M.presentHarvest(dryCtx()).lines.find((line) => line.ticketNumber === 'D1'), baseline, 'reverting restores the stock numbers')
+  assert.equal(Fx.formulaFor('hmc', 'dryMoisturePremium'), null, 'HMC does not get the Dry Corn steps')
 })
