@@ -12,7 +12,8 @@
  *   range  All trucks until the next test. The reading covers every load of
  *          the commodity from the same field whose arrival time is at or
  *          after the test time, up to the next range reading in that field
- *          (a load at exactly the next test time belongs to the next test).
+ *          (a load at exactly the next test time belongs to the next test),
+ *          and for no longer than the range limit below.
  *
  * Field boundary: a reading only ever applies to loads from the field it was
  * entered for. A load with no applicable reading, and no lab test, is
@@ -28,13 +29,22 @@
  * range estimate, so loads the lab already covers keep their numbers when
  * in-house readings are added. Both values stay visible on the load.
  *
- * A range reading stops covering loads RANGE_MAX_HOURS after its test, so a
- * reading from one day or cutting is never carried into the next.
+ * A range reading stops covering loads after the range limit (a company
+ * setting on Pricing Rules: default 4 hours, from 0.5 up to 5 hours), so a
+ * reading is never carried into later loads once it is stale.
+ *
+ * Field identity: a load's field key is `field:<id>` when it matches a field
+ * record, else `customer:<name>` (the scale customer). A reading remembers the
+ * key it was entered under and, at entry, every other key for the same field
+ * (`fieldAliases`). A reading follows its field when the field is mapped later
+ * (customer key to field record) or unmapped (record to customer key).
  */
 
 'use strict'
 
-const RANGE_MAX_HOURS = 24
+const DEFAULT_RANGE_HOURS = 4
+const MIN_RANGE_HOURS = 0.5
+const MAX_RANGE_HOURS = 5
 const DISAGREE_POINTS = 2
 
 const SOURCE = { LAB: 'lab', TRUCK: 'inhouse-truck', RANGE: 'inhouse-range', NONE: 'none' }
@@ -50,6 +60,18 @@ function text(value) {
   return String(value == null ? '' : value).trim()
 }
 
+/** The range limit in hours: blank or unreadable is the default, anything else is held between the minimum and maximum. */
+function normalizeRangeHours(value) {
+  if (value === '' || value == null) return DEFAULT_RANGE_HOURS
+  const hours = Number(value)
+  if (!Number.isFinite(hours)) return DEFAULT_RANGE_HOURS
+  return Math.min(MAX_RANGE_HOURS, Math.max(MIN_RANGE_HOURS, hours))
+}
+
+function hoursText(hours) {
+  return `${Number(hours.toFixed(2))} hour${hours === 1 ? '' : 's'}`
+}
+
 function round(value, places) {
   const scale = 10 ** places
   return Math.round(value * scale) / scale
@@ -63,11 +85,45 @@ function normalizeName(value) {
     .trim()
 }
 
-/** Stable key for the field a load came from: the mapped field record, else the scale customer. */
+/**
+ * Stable key for the field a load came from: the mapped field record, else the
+ * scale customer name. A mapped field also lists the customer key as an alias.
+ */
 function fieldIdentity(field, customer) {
-  if (field && field.id) return { key: `field:${field.id}`, label: text(field.name) || text(customer) || String(field.id) }
   const name = normalizeName(customer)
-  return { key: name ? `customer:${name}` : '', label: text(customer) }
+  const customerKey = name ? `customer:${name}` : ''
+  if (field && field.id) {
+    return { key: `field:${field.id}`, label: text(field.name) || text(customer) || String(field.id), aliases: customerKey ? [customerKey] : [] }
+  }
+  return { key: customerKey, label: text(customer), aliases: [] }
+}
+
+function cleanAliases(list, primary) {
+  return [...new Set((Array.isArray(list) ? list : []).map(text).filter((key) => key && key !== primary))]
+}
+
+/**
+ * Every key a reading answers to. A reading entered under a bare customer name
+ * also answers to the field record that customer is mapped to now (aliasToField).
+ */
+function readingKeys(reading, aliasToField) {
+  const keys = new Set([reading.fieldKey, ...(reading.fieldAliases || [])].filter(Boolean))
+  if (reading.fieldKey.startsWith('customer:') && aliasToField) {
+    for (const fieldKey of aliasToField.get(reading.fieldKey) || []) keys.add(fieldKey)
+  }
+  return keys
+}
+
+function aliasMap(loadFields) {
+  const map = new Map()
+  for (const field of loadFields) {
+    if (!field || !field.key.startsWith('field:')) continue
+    for (const alias of field.aliases || []) {
+      if (!map.has(alias)) map.set(alias, new Set())
+      map.get(alias).add(field.key)
+    }
+  }
+  return map
 }
 
 function normalizeReading(raw) {
@@ -80,6 +136,7 @@ function normalizeReading(raw) {
     moisturePct: row.moisturePct === '' || row.moisturePct == null ? NaN : Number(row.moisturePct),
     testedAt: Number.isFinite(at) ? new Date(at).toISOString() : '',
     fieldKey: text(row.fieldKey),
+    fieldAliases: cleanAliases(row.fieldAliases, text(row.fieldKey)),
     fieldLabel: text(row.fieldLabel),
     ticketNumber: scope === 'truck' ? text(row.ticketNumber) : '',
     note: text(row.note),
@@ -150,36 +207,30 @@ function briefReading(reading, source) {
  * @param {{ load: object, sample: object|null, gapMinutes: number|null }[]} opts.pairs   lab match per load (existing behaviour)
  * @param {object[]} [opts.readings]         in-house readings saved on the harvest
  * @param {Record<string,string>} [opts.choices]  ticket -> 'lab' | 'inhouse'
- * @param {(load: object) => {key: string, label: string}} opts.fieldFor
- * @param {number} [opts.rangeMaxHours]
+ * @param {(load: object) => {key: string, label: string, aliases?: string[]}} opts.fieldFor
+ * @param {number} [opts.rangeMaxHours]  range limit in hours (held between the minimum and maximum)
  */
 function resolveMoisture(opts) {
   const pairs = opts.pairs || []
   const choices = opts.choices || {}
-  const maxMs = (Number.isFinite(opts.rangeMaxHours) ? opts.rangeMaxHours : RANGE_MAX_HOURS) * 3600000
+  const rangeHours = normalizeRangeHours(opts.rangeMaxHours)
+  const maxMs = rangeHours * 3600000
   const all = (opts.readings || []).map(normalizeReading)
   const valid = all.filter((reading) => !readingProblem(reading))
-  const rangeByField = new Map()
-  const truckByTicket = new Map()
-  for (const reading of valid) {
-    if (reading.scope === 'range') {
-      if (!rangeByField.has(reading.fieldKey)) rangeByField.set(reading.fieldKey, [])
-      rangeByField.get(reading.fieldKey).push(reading)
-    } else {
-      if (!truckByTicket.has(reading.ticketNumber)) truckByTicket.set(reading.ticketNumber, [])
-      truckByTicket.get(reading.ticketNumber).push(reading)
-    }
-  }
+  const fieldOfLoad = pairs.map((pair) => opts.fieldFor(pair.load))
+  const aliasToField = aliasMap(fieldOfLoad)
+  const keysByReading = new Map(valid.map((reading) => [reading.id, readingKeys(reading, aliasToField)]))
+  const forField = (reading, key) => Boolean(key) && keysByReading.get(reading.id).has(key)
   const stats = new Map(all.map((reading) => [reading.id, { covers: [], used: [], blocked: '' }]))
   const needed = []
   const knownTickets = new Set()
   const out = []
 
-  for (const pair of pairs) {
+  for (const [index, pair] of pairs.entries()) {
     const load = pair.load
     const ticket = text(load.ticketNumber)
     knownTickets.add(ticket)
-    const field = opts.fieldFor(load)
+    const field = fieldOfLoad[index]
     const loadMs = Date.parse(load.arrivedAt)
     const sample = pair.sample
     const lab =
@@ -187,12 +238,12 @@ function resolveMoisture(opts) {
         ? { source: SOURCE.LAB, label: SOURCE_LABEL.lab, moisturePct: Number(sample.moisturePct), sample, gapMinutes: pair.gapMinutes ?? null }
         : null
 
-    const truckHere = (truckByTicket.get(ticket) || []).filter((reading) => reading.fieldKey === field.key)
+    const truckHere = valid.filter((reading) => reading.scope === 'truck' && reading.ticketNumber === ticket && forField(reading, field.key))
     const truck = latest(truckHere, (reading) => Date.parse(reading.testedAt))
     let rangeStale = null
     let range = null
     if (Number.isFinite(loadMs)) {
-      const before = (rangeByField.get(field.key) || []).filter((reading) => Date.parse(reading.testedAt) <= loadMs)
+      const before = valid.filter((reading) => reading.scope === 'range' && forField(reading, field.key) && Date.parse(reading.testedAt) <= loadMs)
       const found = latest(before, (reading) => Date.parse(reading.testedAt))
       if (found && loadMs - Date.parse(found.testedAt) <= maxMs) range = found
       else if (found) rangeStale = found
@@ -232,8 +283,8 @@ function resolveMoisture(opts) {
       let reason
       if (choice === 'lab') reason = 'Lab import was chosen for this load, but no lab test matches it.'
       else if (choice === 'inhouse') reason = `In-house was chosen for this load, but no in-house reading applies to ${field.label || 'its field'}.`
-      else if (rangeStale) reason = `The last in-house reading for ${field.label || 'this field'} is more than ${RANGE_MAX_HOURS} hours older than this load, so it is not carried forward.`
-      else if (all.some((reading) => reading.fieldKey !== field.key && !readingProblem(reading))) {
+      else if (rangeStale) reason = `The last in-house reading for ${field.label || 'this field'} is more than ${hoursText(rangeHours)} older than this load, so it is not carried forward (range limit ${hoursText(rangeHours)}, set in Pricing Rules).`
+      else if (valid.some((reading) => !forField(reading, field.key))) {
         reason = `No lab test or in-house reading for ${field.label || 'this field'} yet. Readings entered for other fields are not carried over.`
       } else reason = `No lab test or in-house reading for ${field.label || 'this field'} yet.`
       info = { source: SOURCE.NONE, label: SOURCE_LABEL.none, moisturePct: null, needed: true, readingId: '', gapMinutes: null, sample: null, reason }
@@ -258,6 +309,7 @@ function resolveMoisture(opts) {
         choice,
         fieldKey: field.key,
         fieldLabel: field.label,
+        fieldAliases: field.aliases || [],
         alternatives,
         conflict,
       },
@@ -286,7 +338,7 @@ function resolveMoisture(opts) {
       statusNote = stat.blocked
     } else if (!stat.covers.length) {
       status = 'unused'
-      statusNote = `No loads from ${reading.fieldLabel || 'that field'} arrive at or after this time within ${RANGE_MAX_HOURS} hours, before the next test.`
+      statusNote = `No loads from ${reading.fieldLabel || 'that field'} arrive at or after this time within the ${hoursText(rangeHours)} range limit, before the next test.`
     } else if (!stat.used.length) {
       status = 'covered'
       statusNote = 'Every load it covers uses another source (a truck reading, a lab test, or a choice on the load).'
@@ -294,7 +346,7 @@ function resolveMoisture(opts) {
     return { ...reading, status, statusNote, covers: stat.covers.slice(), used: stat.used.slice() }
   })
 
-  return { pairs: out, report: { readings, needed, rangeMaxHours: opts.rangeMaxHours ?? RANGE_MAX_HOURS } }
+  return { pairs: out, report: { readings, needed, rangeMaxHours: rangeHours } }
 }
 
 /* ------------------------- edits, with an audit trail ------------------------- */
@@ -313,8 +365,8 @@ function stamp(ctx) {
 
 function snapshot(reading) {
   if (!reading) return null
-  const { id, scope, moisturePct, testedAt, fieldKey, fieldLabel, ticketNumber, note, testedBy } = reading
-  return { id, scope, moisturePct, testedAt, fieldKey, fieldLabel, ticketNumber, note, testedBy }
+  const { id, scope, moisturePct, testedAt, fieldKey, fieldAliases, fieldLabel, ticketNumber, note, testedBy } = reading
+  return { id, scope, moisturePct, testedAt, fieldKey, fieldAliases: fieldAliases.slice(), fieldLabel, ticketNumber, note, testedBy }
 }
 
 function describe(reading) {
@@ -335,7 +387,8 @@ function truckFieldProblem(reading, loads) {
   if (reading.scope !== 'truck') return ''
   const load = (loads || []).find((item) => text(item.ticketNumber) === reading.ticketNumber)
   if (!load) return `Ticket ${reading.ticketNumber} is not on this commodity's loads.`
-  if (load.fieldKey !== reading.fieldKey) {
+  const aliasToField = aliasMap((loads || []).map((item) => ({ key: text(item.fieldKey), aliases: item.fieldAliases || [] })))
+  if (!readingKeys(reading, aliasToField).has(load.fieldKey)) {
     return `Ticket ${reading.ticketNumber} was hauled from ${load.fieldLabel || 'another field'}, not ${reading.fieldLabel || 'the field chosen'}. A reading only applies to the field it was entered for.`
   }
   return ''
@@ -344,7 +397,7 @@ function truckFieldProblem(reading, loads) {
 /**
  * @param {object} harvest  draft harvest (mutated)
  * @param {object} input    reading fields
- * @param {{ loads: {ticketNumber: string, fieldKey: string, fieldLabel: string}[], now?: Date|string, newId?: Function }} ctx
+ * @param {{ loads: {ticketNumber: string, fieldKey: string, fieldLabel: string, fieldAliases?: string[]}[], now?: Date|string, newId?: Function }} ctx
  */
 function addReading(harvest, input, ctx) {
   const reading = normalizeReading({ ...input, id: makeId(ctx, 'moist'), createdAt: stamp(ctx), updatedAt: stamp(ctx) })
@@ -361,6 +414,10 @@ function updateReading(harvest, id, patch, ctx) {
   if (index < 0) return { ok: false, message: 'That reading is no longer on file.' }
   const before = normalizeReading(harvest.readings[index])
   const next = normalizeReading({ ...before, ...patch, id: before.id, createdAt: before.createdAt, updatedAt: stamp(ctx) })
+  const beforeKeys = readingKeys(before)
+  if ([next.fieldKey, ...next.fieldAliases].some((key) => beforeKeys.has(key))) {
+    next.fieldAliases = cleanAliases([before.fieldKey, ...before.fieldAliases, ...next.fieldAliases], next.fieldKey)
+  }
   const problem = readingProblem(next) || truckFieldProblem(next, ctx && ctx.loads)
   if (problem) return { ok: false, message: problem }
   harvest.readings[index] = next
@@ -392,8 +449,19 @@ function setMoistureChoice(harvest, ticket, choice, ctx) {
   return { ok: true, message: `Ticket ${key} now uses ${label[next]}.` }
 }
 
+/** The current field row (key, aliases) a saved reading belongs to, so it can be edited after its field was mapped or unmapped. */
+function matchFieldRow(reading, rows) {
+  const keys = readingKeys(normalizeReading(reading), aliasMap(rows))
+  return (rows || []).find((row) => keys.has(row.key)) || null
+}
+
 module.exports = {
-  RANGE_MAX_HOURS,
+  matchFieldRow,
+  DEFAULT_RANGE_HOURS,
+  MIN_RANGE_HOURS,
+  MAX_RANGE_HOURS,
+  normalizeRangeHours,
+  hoursText,
   DISAGREE_POINTS,
   SOURCE,
   SOURCE_LABEL,

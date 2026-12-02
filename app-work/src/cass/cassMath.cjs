@@ -64,6 +64,7 @@ function defaultPricing(commodity) {
     defaultChopperId: '',
     defaultTruckingCompanyId: '',
     privatePacker: false,
+    inhouseRangeHours: Moist.DEFAULT_RANGE_HOURS,
   }
   if (commodity === 'alfalfa_silage') pricing.cuttings = cuttingPrices()
   return pricing
@@ -82,6 +83,7 @@ function normalizePricing(commodity, input) {
     defaultChopperId: String(src.defaultChopperId || ''),
     defaultTruckingCompanyId: String(src.defaultTruckingCompanyId || ''),
     privatePacker: src.privatePacker === true,
+    inhouseRangeHours: Moist.normalizeRangeHours(src.inhouseRangeHours),
   }
   if (commodity === 'alfalfa_silage') pricing.cuttings = cuttingPrices(src)
   return pricing
@@ -433,6 +435,7 @@ function presentHarvestLines(ctx) {
     pairs: matchedLoads(harvest),
     readings: harvest.readings,
     choices: harvest.moistureChoice,
+    rangeMaxHours: pricing.inhouseRangeHours,
     fieldFor: (load) => {
       const found = lineMiles(load, fields, yearOf(load), assign[String(load.ticketNumber || '')] || {}, ctx.pileScales)
       return Moist.fieldIdentity(found.field, load.customer)
@@ -472,6 +475,7 @@ function presentHarvestLines(ctx) {
       moistureReadingId: source.readingId,
       moistureFieldKey: source.fieldKey,
       moistureFieldLabel: source.fieldLabel,
+      moistureFieldAliases: source.fieldAliases,
       moistureAlternatives: source.alternatives,
       moistureConflict: source.conflict,
     }

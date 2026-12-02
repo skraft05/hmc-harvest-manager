@@ -48,7 +48,7 @@ function byTicket(out) {
 }
 
 function loadsInfo(out) {
-  return out.lines.map((line) => ({ ticketNumber: line.ticketNumber, fieldKey: line.moistureFieldKey, fieldLabel: line.moistureFieldLabel }))
+  return out.lines.map((line) => ({ ticketNumber: line.ticketNumber, fieldKey: line.moistureFieldKey, fieldLabel: line.moistureFieldLabel, fieldAliases: line.moistureFieldAliases }))
 }
 
 let seq = 0
@@ -162,14 +162,60 @@ test('trucks from two fields can alternate without mixing readings', () => {
   assert.deepEqual(['1', '2', '3', '4'].map((t) => lines[t].moisturePct), [65, 57, 65, 57])
 })
 
-test('a range reading does not carry past the time limit', () => {
-  const hv = harvest([scaleLoad('1', NORTH, '08:00'), { ...scaleLoad('2', NORTH, '08:00'), arrivedAt: at('09:00', '27') }])
+test('a range reading stops at the range limit: 4 hours by default, and the reason names the limit', () => {
+  const hv = harvest([scaleLoad('1', NORTH, '08:00'), scaleLoad('2', NORTH, '11:00'), scaleLoad('3', NORTH, '11:01'), scaleLoad('4', NORTH, '14:00')])
   const out = run(hv)
   add(hv, out, range('field:fn', NORTH, '07:00', 64))
-  const lines = byTicket(run(hv))
+  assert.equal(out.pricing.inhouseRangeHours, 4)
+  const present = run(hv)
+  assert.equal(present.moisture.rangeMaxHours, 4)
+  const lines = byTicket(present)
+  assert.equal(lines['1'].moisturePct, 64)
+  assert.equal(lines['2'].moisturePct, 64, 'exactly at the limit still counts')
+  assert.equal(lines['3'].moistureNeeded, true)
+  assert.match(lines['3'].moistureNote, /more than 4 hours older than this load/)
+  assert.match(lines['3'].moistureNote, /range limit 4 hours/)
+  assert.equal(lines['4'].moistureNeeded, true)
+  add(hv, out, range('field:fn', NORTH, '10:59', 62))
+  assert.equal(byTicket(run(hv))['3'].moisturePct, 62, 'a new test restarts the window')
+})
+
+test('the range limit is a pricing setting: shorter, longer, never above 5 hours, never below half an hour', () => {
+  assert.equal(M.defaultPricing('corn_silage').inhouseRangeHours, 4)
+  for (const id of M.CASS_IDS) assert.equal(M.normalizePricing(id, {}).inhouseRangeHours, 4, 'legacy pricing has no setting')
+  assert.equal(M.normalizePricing('corn_silage', null).inhouseRangeHours, 4)
+  const hours = (value) => M.normalizePricing('corn_silage', { inhouseRangeHours: value }).inhouseRangeHours
+  assert.equal(hours(2), 2)
+  assert.equal(hours('1.5'), 1.5)
+  assert.equal(hours(5), 5)
+  assert.equal(hours(8), 5)
+  assert.equal(hours(0.1), 0.5)
+  assert.equal(hours(0), 0.5)
+  assert.equal(hours(-3), 0.5)
+  assert.equal(hours(''), 4)
+  assert.equal(hours('abc'), 4)
+  assert.equal(Moist.normalizeRangeHours(undefined), 4)
+
+  const hv = harvest([scaleLoad('1', NORTH, '08:00'), scaleLoad('2', NORTH, '09:00'), scaleLoad('3', NORTH, '10:30')])
+  add(hv, run(hv), range('field:fn', NORTH, '07:00', 64))
+  const withCap = (value) => byTicket(run(hv, { pricing: { ...M.defaultPricing('corn_silage'), growerPerPayTon: 40, inhouseRangeHours: value } }))
+  let lines = withCap(1)
   assert.equal(lines['1'].moisturePct, 64)
   assert.equal(lines['2'].moistureNeeded, true)
-  assert.match(lines['2'].moistureNote, /more than 24 hours/)
+  assert.match(lines['2'].moistureNote, /more than 1 hour older/)
+  lines = withCap(0.5)
+  assert.equal(lines['1'].moistureNeeded, true)
+  assert.match(lines['1'].moistureNote, /more than 0.5 hours older/)
+  lines = withCap(3)
+  assert.equal(lines['3'].moistureNeeded, true, '3.5 hours is past a 3 hour limit')
+  lines = withCap(4)
+  assert.equal(lines['3'].moisturePct, 64)
+  lines = withCap(24)
+  assert.equal(lines['3'].moisturePct, 64)
+  assert.equal(run(hv, { pricing: { ...M.defaultPricing('corn_silage'), inhouseRangeHours: 24 } }).moisture.rangeMaxHours, 5, 'a stored value above 5 is held to 5')
+  const far = harvest([scaleLoad('1', NORTH, '07:50'), scaleLoad('2', NORTH, '13:00')])
+  add(far, run(far), range('field:fn', NORTH, '07:50', 64))
+  assert.equal(byTicket(run(far, { pricing: { ...M.defaultPricing('corn_silage'), inhouseRangeHours: 99 } }))['2'].moistureNeeded, true, 'five hours and ten minutes is past the highest limit')
 })
 
 test('a reading is refused for a ticket from another field, and a moved load stops using it', () => {
@@ -400,4 +446,90 @@ test('moisture saved on the load itself still counts as the lab value, and a tru
   assert.deepEqual(run(hv).lines.map((line) => line.moisturePct), [67, 66], 'a range reading does not replace loads that already have a value')
   add(hv, out, { scope: 'truck', moisturePct: 62, testedAt: at('09:05'), fieldKey: 'field:fn', fieldLabel: NORTH, ticketNumber: '2' })
   assert.deepEqual(run(hv).lines.map((line) => line.moisturePct), [67, 62])
+})
+
+test('a reading entered under a customer name keeps applying after that field is mapped to a field record', () => {
+  const loads = [scaleLoad('1', 'Test Field Mapped', '08:00'), scaleLoad('2', 'Test Field Mapped', '09:00'), scaleLoad('3', NORTH, '09:00')]
+  const hv = harvest(loads)
+  const unmapped = run(hv, { fields: [] })
+  assert.equal(byTicket(unmapped)['1'].moistureFieldKey, 'customer:TEST FIELD MAPPED')
+  const reading = add(hv, unmapped, range('customer:TEST FIELD MAPPED', 'Test Field Mapped', '07:30', 63, { fieldAliases: byTicket(unmapped)['1'].moistureFieldAliases }))
+  assert.equal(byTicket(run(hv, { fields: [] }))['2'].moisturePct, 63)
+
+  const fields = [...FIELDS, { id: 'fm', name: 'Test Field Mapped', acres: 30, year: '2026', milesManual: 5, active: true }]
+  const mapped = run(hv, { fields })
+  const lines = byTicket(mapped)
+  assert.equal(lines['1'].moistureFieldKey, 'field:fm', 'now matched to the field record')
+  assert.equal(lines['1'].moisturePct, 63)
+  assert.equal(lines['2'].moisturePct, 63)
+  assert.equal(lines['1'].moistureSource, 'inhouse-range')
+  assert.equal(lines['3'].moistureNeeded, true, 'another field is still not covered')
+  assert.equal(mapped.moisture.readings.find((row) => row.id === reading.id).status, 'applied')
+  assert.deepEqual(hv.readings[0].fieldAliases, [], 'the saved reading is not rewritten')
+})
+
+test('a second customer name that maps to the same field record also follows a reading entered under the first', () => {
+  const hv = harvest([scaleLoad('1', 'Test Field Mapped', '08:00'), scaleLoad('2', 'Test Field Mapped Back Forty', '09:00')])
+  const first = run(hv, { fields: [] })
+  add(hv, first, range('customer:TEST FIELD MAPPED', 'Test Field Mapped', '07:30', 63))
+  assert.equal(byTicket(first)['2'].moistureNeeded, true, 'different customer names are different fields until mapped')
+  const fields = [{ id: 'fm', name: 'Test Field Mapped', acres: 30, year: '2026', milesManual: 5, active: true }]
+  const lines = byTicket(run(hv, { fields }))
+  assert.equal(lines['1'].moistureFieldKey, 'field:fm')
+  assert.equal(lines['2'].moistureFieldKey, 'field:fm')
+  assert.equal(lines['2'].moisturePct, 63)
+})
+
+test('a reading entered against a field record still applies if the field is unmapped later, and records its alias at entry', () => {
+  const hv = base()
+  const out = run(hv)
+  const reading = add(hv, out, range('field:fn', NORTH, '08:00', 64, { fieldAliases: byTicket(out)['1'].moistureFieldAliases }))
+  assert.deepEqual(reading.fieldAliases, ['customer:TEST FIELD NORTH'])
+  assert.deepEqual(hv.readingLog[0].after.fieldAliases, ['customer:TEST FIELD NORTH'])
+  const lines = byTicket(run(hv, { fields: [FIELDS[1]] }))
+  assert.equal(lines['1'].moistureFieldKey, 'customer:TEST FIELD NORTH')
+  assert.deepEqual(['1', '2', '3'].map((t) => lines[t].moisturePct), [64, 64, 64])
+  assert.equal(lines['4'].moistureNeeded, true)
+})
+
+test('following a field never reaches a different field', () => {
+  const hv = harvest([scaleLoad('1', NORTH, '08:00'), scaleLoad('2', SOUTH, '08:30'), scaleLoad('3', 'Test Field West', '08:40')])
+  const bare = run(hv, { fields: [] })
+  add(hv, bare, range('customer:TEST FIELD NORTH', NORTH, '07:30', 63, { fieldAliases: [] }))
+  const lines = byTicket(run(hv, { fields: FIELDS }))
+  assert.equal(lines['1'].moisturePct, 63)
+  assert.equal(lines['2'].moistureNeeded, true, 'South is a different field record')
+  assert.equal(lines['3'].moistureNeeded, true, 'West is still an unmapped different customer')
+})
+
+test('a per-truck reading follows its field through mapping, and a wrong-field ticket is still refused', () => {
+  const hv = harvest([scaleLoad('1', 'Test Field Mapped', '08:00'), scaleLoad('2', SOUTH, '09:00')])
+  const bare = run(hv, { fields: [] })
+  const fields = [...FIELDS, { id: 'fm', name: 'Test Field Mapped', acres: 30, year: '2026', milesManual: 5, active: true }]
+  const mapped = run(hv, { fields })
+  add(hv, bare, { scope: 'truck', moisturePct: 61, testedAt: at('08:05'), fieldKey: 'customer:TEST FIELD MAPPED', fieldLabel: 'Test Field Mapped', ticketNumber: '1' })
+  assert.equal(byTicket(run(hv, { fields }))['1'].moisturePct, 61)
+  const refused = Moist.addReading(hv, { scope: 'truck', moisturePct: 61, testedAt: at('09:05'), fieldKey: 'customer:TEST FIELD MAPPED', fieldLabel: 'Test Field Mapped', ticketNumber: '2' }, ctxFor(mapped))
+  assert.equal(refused.ok, false)
+  const viaAlias = Moist.addReading(hv, { scope: 'truck', moisturePct: 60, testedAt: at('08:06'), fieldKey: 'customer:TEST FIELD MAPPED', fieldLabel: 'Test Field Mapped', ticketNumber: '1' }, ctxFor(mapped))
+  assert.equal(viaAlias.ok, true, 'the old customer key is accepted for a ticket now on the mapped field')
+})
+
+test('editing a reading after its field was mapped keeps the old name as an alias', () => {
+  const hv = harvest([scaleLoad('1', 'Test Field Mapped', '08:00')])
+  const bare = run(hv, { fields: [] })
+  const reading = add(hv, bare, range('customer:TEST FIELD MAPPED', 'Test Field Mapped', '07:30', 63))
+  const fields = [{ id: 'fm', name: 'Test Field Mapped', acres: 30, year: '2026', milesManual: 5, active: true }]
+  const mapped = run(hv, { fields })
+  const rows = [{ key: 'field:fm', aliases: ['customer:TEST FIELD MAPPED'] }]
+  assert.equal(Moist.matchFieldRow(hv.readings[0], rows).key, 'field:fm')
+  const result = Moist.updateReading(hv, reading.id, { moisturePct: 65, fieldKey: 'field:fm', fieldAliases: ['customer:TEST FIELD MAPPED'], fieldLabel: 'Test Field Mapped' }, ctxFor(mapped))
+  assert.equal(result.ok, true)
+  assert.equal(hv.readings[0].fieldKey, 'field:fm')
+  assert.deepEqual(hv.readings[0].fieldAliases, ['customer:TEST FIELD MAPPED'])
+  assert.equal(byTicket(run(hv, { fields }))['1'].moisturePct, 65)
+  assert.equal(byTicket(run(hv, { fields: [] }))['1'].moisturePct, 65, 'and it still works if the field is unmapped again')
+  const moved = Moist.updateReading(hv, reading.id, { fieldKey: 'field:fs', fieldAliases: ['customer:TEST FIELD SOUTH'], fieldLabel: SOUTH }, ctxFor(mapped))
+  assert.equal(moved.ok, true)
+  assert.deepEqual(hv.readings[0].fieldAliases, ['customer:TEST FIELD SOUTH'], 'moving a reading to another field drops the old aliases')
 })

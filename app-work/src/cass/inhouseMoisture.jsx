@@ -1,5 +1,6 @@
 import { h, R } from './react.js'
 import { useCass, updateCass, newId, M } from './store.js'
+import { D } from './deps.js'
 import { fmtPct, fmtWhen, Text, Select, Empty } from './ui.jsx'
 
 const Moist = M.Moist
@@ -37,11 +38,12 @@ export function InhouseMoisture({ commodity, lines, moisture }) {
   for (const line of lines) {
     if (!line.moistureFieldKey) continue
     if (!byKey.has(line.moistureFieldKey)) {
-      const row = { key: line.moistureFieldKey, label: line.moistureFieldLabel || line.customer, loads: 0, lab: 0, inhouse: 0, needed: 0, tickets: [] }
+      const row = { key: line.moistureFieldKey, label: line.moistureFieldLabel || line.customer, aliases: [], loads: 0, lab: 0, inhouse: 0, needed: 0, tickets: [] }
       byKey.set(line.moistureFieldKey, row)
       fields.push(row)
     }
     const row = byKey.get(line.moistureFieldKey)
+    for (const alias of line.moistureFieldAliases || []) if (!row.aliases.includes(alias)) row.aliases.push(alias)
     row.loads += 1
     row.tickets.push(line)
     if (line.moistureNeeded) row.needed += 1
@@ -50,8 +52,10 @@ export function InhouseMoisture({ commodity, lines, moisture }) {
   }
   const readings = (moisture?.readings || []).slice().sort((a, b) => String(b.testedAt).localeCompare(String(a.testedAt)))
   const picked = byKey.get(form.fieldKey)
-  const loadInfo = lines.map((line) => ({ ticketNumber: line.ticketNumber, fieldKey: line.moistureFieldKey, fieldLabel: line.moistureFieldLabel }))
+  const loadInfo = lines.map((line) => ({ ticketNumber: line.ticketNumber, fieldKey: line.moistureFieldKey, fieldLabel: line.moistureFieldLabel, fieldAliases: line.moistureFieldAliases || [] }))
   const log = (harvest.readingLog || []).slice().reverse()
+  const rangeHours = moisture?.rangeMaxHours ?? Moist.DEFAULT_RANGE_HOURS
+  const setScreen = D.useStore((st) => st.setScreen)
   const neededTotal = fields.reduce((sum, row) => sum + row.needed, 0)
 
   function reset() {
@@ -66,6 +70,7 @@ export function InhouseMoisture({ commodity, lines, moisture }) {
       moisturePct: form.moisture,
       testedAt: form.testedAt ? new Date(form.testedAt).toISOString() : '',
       fieldKey: form.fieldKey,
+      fieldAliases: field ? field.aliases : [],
       fieldLabel: field ? field.label : '',
       ticketNumber: form.scope === 'truck' ? form.ticket : '',
       testedBy: form.testedBy,
@@ -83,8 +88,9 @@ export function InhouseMoisture({ commodity, lines, moisture }) {
 
   function edit(reading) {
     setEditing(reading.id)
+    const row = Moist.matchFieldRow(reading, fields)
     setForm({
-      fieldKey: reading.fieldKey,
+      fieldKey: row ? row.key : reading.fieldKey,
       moisture: String(reading.moisturePct),
       testedAt: localStamp(new Date(reading.testedAt)),
       scope: reading.scope,
@@ -111,7 +117,11 @@ export function InhouseMoisture({ commodity, lines, moisture }) {
     <section className="panel panel-pad cass-section" data-inhouse-moisture="1">
       <h2 className="section-title">In-house moisture</h2>
       <p className="muted">
-        For a company that reads its own moisture samples. Each reading is for one field. Assign it to one truck (by ticket), or to all trucks until the next test in that field: every load from that field that arrives at or after the test time, up to the next in-house reading for the same field (and no more than {Moist.RANGE_MAX_HOURS} hours). A reading never applies to another field. A load with no lab test and no reading for its own field shows Moisture needed and is not figured. A lab import keeps working as before; if a load has both, an in-house reading assigned to that truck wins, then the lab test, then an in-house range reading. You can pick a source on a load, and every change is listed in the audit trail below.
+        For a company that reads its own moisture samples. Each reading is for one field. Assign it to one truck (by ticket), or to all trucks until the next test in that field: every load from that field that arrives at or after the test time, up to the next in-house reading for the same field (and never longer than the range limit below). A reading never applies to another field, and it stays with its field if that field is mapped to a field record later. A load with no lab test and no reading for its own field shows Moisture needed and is not figured. A lab import keeps working as before; if a load has both, an in-house reading assigned to that truck wins, then the lab test, then an in-house range reading. You can pick a source on a load, and every change is listed in the audit trail below.
+      </p>
+      <p className="muted" data-range-limit="1">
+        Range limit: <strong>{Moist.hoursText(rangeHours)}</strong>. An all-trucks reading stops covering loads that arrive more than this long after the test, and those loads show Moisture needed. The limit is a company setting on Pricing Rules (default {Moist.DEFAULT_RANGE_HOURS} hours, from {Moist.MIN_RANGE_HOURS} to {Moist.MAX_RANGE_HOURS}).{' '}
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setScreen('pricing')}>Pricing Rules</button>
       </p>
       {neededTotal ? <div className="banner warn" data-moisture-needed="1">{neededTotal} load{neededTotal === 1 ? '' : 's'} need moisture. They are not figured into pay until a lab test or an in-house reading for their own field exists.</div> : null}
       {fields.length ? (
