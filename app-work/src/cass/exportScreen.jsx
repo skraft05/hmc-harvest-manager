@@ -12,7 +12,7 @@ function todayStamp() {
 }
 
 function packetInputs(cass, commodity, extras) {
-  const ids = commodity === ALL ? M.CASS_IDS : [commodity]
+  const ids = commodity === ALL ? M.CASS_SCREEN_IDS : [commodity]
   return ids.map((id) => {
     const presented = M.presentHarvest({
       commodity: id,
@@ -59,7 +59,7 @@ function downloadZip(bytes, name) {
   URL.revokeObjectURL(url)
 }
 
-function CassExportPanel({ commodity }) {
+export function CassExportPanel({ commodity }) {
   const cass = useCass()
   const growers = D.useStore((st) => st.growers) || []
   const truckUnits = D.useStore((st) => st.truckUnits) || []
@@ -338,7 +338,7 @@ export function ExportScreen({ Hmc }) {
             <label>Commodity</label>
             <select value={commodity} data-export-commodity-select="1" onChange={(event) => setCommodity(event.target.value)}>
               <option value="hmc">High Moisture Corn</option>
-              {M.CASS_IDS.map((id) => (
+              {M.CASS_SCREEN_IDS.map((id) => (
                 <option key={id} value={id}>
                   {M.commodityLabel(id)}
                 </option>

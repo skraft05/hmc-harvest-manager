@@ -183,6 +183,15 @@ export function AuditAllScreen() {
   function go(link) {
     if (!link) return
     const store = D.useStore.getState()
+    const dryTarget = link.commodity === 'dry_corn' ? { 'cass-load': 'loads', grower: 'contracts' }[link.kind] || (link.kind === 'screen' ? { cass: 'loads', pricing: 'pricing', pgcil: 'pricing', settlements: 'settlements', export: 'export' }[link.screen] : null) : null
+    if (dryTarget) {
+      if (link.kind === 'cass-load') focusCassTicket(link.commodity, link.ticket)
+      updateCass((draft) => {
+        draft.views = { ...(draft.views || {}), harvestDay: 'dry_corn', dryCornDay: dryTarget }
+      })
+      store.setScreen('harvest')
+      return
+    }
     if (link.kind === 'cass-load') {
       focusCassTicket(link.commodity, link.ticket)
       updateCass((draft) => {

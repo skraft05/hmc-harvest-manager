@@ -460,7 +460,7 @@ test('the shipped app has the Math Check tab, route, screen and the HMC hook, an
   const main = fs.readFileSync(dist('assets', html.match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
   const chunk = fs.readFileSync(dist('assets', main.match(/from"\.\/(jsx-runtime-[\w-]+\.js)"/)[1]), 'utf8')
   const cass = fs.readFileSync(dist('assets', 'cass.js'), 'utf8')
-  assert.ok(main.includes('{id:`auditall`,label:`Audit all`},{id:`mathcheck`,label:`Math Check`}'), 'sidebar tab right after Audit all')
+  assert.ok(main.includes('{id:`export`,label:`Export`},{id:`mathcheck`,label:`Math Check`},{id:`archive`,label:`Season Archive`'), 'sidebar tab sits between Export and Season Archive')
   assert.match(main, /Te=\[[^\]]*`auditall`,`mathcheck`/, 'scale-house users can open it')
   assert.ok(main.includes('e===`mathcheck`&&__cass&&__cass.MathCheck?(0,X.jsx)(__cass.MathCheck,{}):null'))
   assert.ok(main.includes('window.HmcCass?.formulas?.stock'))

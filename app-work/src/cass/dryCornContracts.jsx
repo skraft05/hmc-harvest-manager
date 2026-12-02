@@ -128,7 +128,7 @@ export function DryCornContracts({ lines }) {
           {unmatched.length ? (
             <section className="panel panel-pad">
               <h2 className="section-title">Scale customers without a contract</h2>
-              <p className="muted">{unmatched.join(' · ')}. Add the scale name to a contract above, or pick the contract on the load in CASS.</p>
+              <p className="muted">{unmatched.join(' · ')}. Add the scale name to a contract above, or pick the contract on the load in the Loads view.</p>
             </section>
           ) : null}
         </div>

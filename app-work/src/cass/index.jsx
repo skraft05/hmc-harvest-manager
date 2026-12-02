@@ -14,6 +14,7 @@ import { SettlementsScreen } from './settlements.jsx'
 import { ExportScreen } from './exportScreen.jsx'
 import { AuditAllScreen } from './auditAll.jsx'
 import { MathCheckScreen } from './mathCheck.jsx'
+import { HarvestDayScreen } from './dryCornDay.jsx'
 import Formulas from './mathFormulas.cjs'
 import { RfvPricingScreen } from './rfvPricing.jsx'
 import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
@@ -47,6 +48,7 @@ function install(deps) {
     Export: ExportScreen,
     AuditAll: AuditAllScreen,
     MathCheck: MathCheckScreen,
+    HarvestDay: HarvestDayScreen,
     Facilities,
     CmeSettings: CmeSettingsPanel,
     cme: cmeApi,

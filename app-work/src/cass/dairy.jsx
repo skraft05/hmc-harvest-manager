@@ -297,7 +297,7 @@ function AllAnalytics() {
   const asOf = new Date().toISOString().slice(0, 10)
   const rows = R.useMemo(
     () =>
-      M.CASS_IDS.map((id) => {
+      M.CASS_SCREEN_IDS.map((id) => {
         const { lines } = M.presentHarvest({
           commodity: id,
           harvest: s.harvests[id],

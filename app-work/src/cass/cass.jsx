@@ -75,9 +75,9 @@ function ruleNote(commodity, pricing) {
   return `${M.commodityLabel(commodity)} pays on ${basis}. Harvest stop over ${pricing.maxMoisturePct}% moisture; the load is still paid. ${price}.`
 }
 
-export function CassScreen() {
+export function CassScreen({ fixedCommodity, openSection }) {
   const s = useCass()
-  const commodity = M.isCass(s.commodity) ? s.commodity : 'corn_silage'
+  const commodity = fixedCommodity || (M.CASS_SCREEN_IDS.includes(s.commodity) ? s.commodity : 'corn_silage')
   const harvest = s.harvests[commodity]
   const pricing = M.normalizePricing(commodity, s.pricing[commodity])
   const { lines, program, moisture } = useHarvestLines(commodity)
@@ -397,12 +397,12 @@ export function CassScreen() {
   return (
     <div className="page cass-page">
       <Header
-        kicker="Corn · Alfalfa · Sorghum · Small grains · Dry corn"
-        title="CASS"
-        lead={dry ? 'Dry corn harvest. Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount shown on each load. Set the base moisture, shrink, and premium table on Pricing rules.' : 'Silage harvest by commodity. Every load with a moisture, from the lab file or an in-house reading for its own field, is paid from its adjusted tons. A moisture reading over the cap is a harvest stop, not a hold on the check.'}
+        kicker={fixedCommodity ? 'Harvest Day' : 'Corn · Alfalfa · Sorghum · Small grains'}
+        title={fixedCommodity ? M.commodityLabel(fixedCommodity) : 'CASS'}
+        lead={dry ? 'Dry corn harvest. Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount shown on each load. The base moisture, shrink, and premium table are under Pricing rules on this screen.' : 'Silage harvest by commodity. Every load with a moisture, from the lab file or an in-house reading for its own field, is paid from its adjusted tons. A moisture reading over the cap is a harvest stop, not a hold on the check.'}
       />
       <CommodityBar note={ruleNote(commodity, pricing)}>
-        <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_IDS} label="Working commodity" />
+        {fixedCommodity ? null : <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_SCREEN_IDS} label="Working commodity" />}
       </CommodityBar>
       <ProfileFlags />
       <HandLoad commodity={commodity} />
@@ -437,7 +437,7 @@ export function CassScreen() {
           >
             Clear holds
           </button>
-          <button type="button" className="btn btn-secondary" onClick={() => setScreen('pricing')}>
+          <button type="button" className="btn btn-secondary" onClick={() => (openSection ? openSection('pricing') : setScreen('pricing'))}>
             Pricing rules
           </button>
           {dry ? null : (
@@ -445,7 +445,7 @@ export function CassScreen() {
               PGCIL math
             </button>
           )}
-          <button type="button" className="btn btn-secondary" onClick={() => setScreen('settlements')}>
+          <button type="button" className="btn btn-secondary" onClick={() => (openSection ? openSection('settlements') : setScreen('settlements'))}>
             Settlements
           </button>
         </div>

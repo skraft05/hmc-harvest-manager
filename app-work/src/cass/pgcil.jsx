@@ -5,7 +5,6 @@ import { CommodityPicker, CommodityBar, Header, fmtMoney, fmtTons, Num, Text, Se
 import { useHarvestLines } from './cass.jsx'
 import { HiredPackers } from './operators.jsx'
 import forms from './contractForms.cjs'
-import { DryCornSettings } from './dryCornSettings.jsx'
 
 function setPath(root, path, value) {
   const parts = path.split('.')
@@ -389,8 +388,6 @@ export function PgcilScreen({ Hmc }) {
           {Hmc ? <Hmc /> : null}
           <HmcPackers />
         </Fragment>
-      ) : M.isDryCorn(commodity) ? (
-        <Header kicker="Dairy economics" title="PGCIL Mathematics — Dry Corn" lead="Dry Corn is paid by the bushel and has no PGCIL program. Its base moisture, shrink, and premium table are on Pricing rules." />
       ) : (
         <Fragment>
           <Header kicker="Dairy economics" title={`PGCIL Mathematics — ${M.commodityLabel(commodity)}`} lead="Packing, cover, inoculant, and labour use the same figuring as HMC. Electricity, the loader, and the mill stay on HMC." />
@@ -718,8 +715,6 @@ export function PricingScreen({ Hmc }) {
           <HmcCompanyChoices />
           <OtherCharges commodity="hmc" />
         </Fragment>
-      ) : M.isDryCorn(commodity) ? (
-        <DryCornSettings />
       ) : (
         <Fragment>
           <Header kicker="Pricing rules" title={`Pricing Rules — ${M.commodityLabel(commodity)}`} lead="Choose the chopper company for this commodity, and choose whether a private packer’s rates are added for the campaign. The rate breakout is on each company under CPHT." />

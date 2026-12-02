@@ -94,7 +94,7 @@ export function DryCornSettings() {
           <Field label="Shrink % per point of moisture" hint="Tons lost for each point over base. The default is 1.0% per point, the same as HMC.">
             <NumberBox label="Shrink % per point of moisture" step="0.05" value={draft.shrinkPctPerPoint} onChange={(v) => set('shrinkPctPerPoint', v)} />
           </Field>
-          <Field label="Moisture limit % (harvest stop)" hint="A load over this is flagged on CASS. It is still paid.">
+          <Field label="Moisture limit % (harvest stop)" hint="A load over this is flagged on the Dry Corn loads. It is still paid.">
             <NumberBox label="Moisture limit %" step="0.5" value={draft.maxMoisturePct} onChange={(v) => set('maxMoisturePct', v)} />
           </Field>
           <Field label="Default grower $ / bu" hint="Used when the contract has no price. A contract price wins.">
