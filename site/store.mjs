@@ -17,9 +17,12 @@
  * The post limit, the per-kind quota, and the question-mail limit are stored too,
  * when the tag can be saved, so a restart does not clear them.
  * A saved update writes that visitor's rows. It does not rewrite every limit row.
- * A post-limit row older than thirty days is removed. A quota row older than
- * one hour is removed, and a quota row that old never refuses a visitor. A quota
- * still inside the hour stays. Removing a limit row does not drop a current note.
+ * A quota row older than one hour never refuses a visitor. In Postgres, old limit
+ * rows are swept at most once every ten minutes per server, after the limit lock
+ * is released, so a post never waits on the sweep. The sweep removes post-limit
+ * rows older than thirty days and quota rows more than ten minutes past their
+ * hour. A quota still inside the hour stays. Removing a limit row does not drop
+ * a current note.
  * Never prints the connection string.
  */
 import crypto from 'node:crypto'
@@ -42,6 +45,10 @@ const QUOTA_ROW_SQL = 'select questions, features, reviews, start_ms from limit_
 export const NOTE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 export const QUOTA_WINDOW_MS = 60 * 60 * 1000
 export const FULL_NOTE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+export const SWEEP_EVERY_MS = 10 * 60 * 1000
+// The sweep runs outside the limit lock, so it keeps a quota row until well past
+// its hour. A post still in flight never has a row it counts on removed.
+export const SWEEP_MARGIN_MS = 10 * 60 * 1000
 const DEFAULT_PERSONAL = 5
 export const LIST_REVIEWS_SQL = 'select id, name, text, created_at from submissions where kind = $1 order by created_at desc limit $2'
 export const INSERT_SQL = 'insert into submissions (id, kind, name, text, created_at, visitor) values ($1, $2, $3, $4, $5, $6)'
@@ -54,11 +61,11 @@ export const DELETE_STALE_HITS_SQL = 'delete from limit_hits where start_ms < $1
 export const DELETE_STALE_QUOTAS_SQL = 'delete from limit_quotas where start_ms < $1'
 
 let pool
-let schemaReady
+const schemaReady = new WeakMap()
 
 export function openStore(options = {}) {
   const storage = options.storage || (process.env.DATABASE_URL?.trim() ? 'postgres' : 'file')
-  if (storage === 'postgres') return createPostgresStore()
+  if (storage === 'postgres') return createPostgresStore(options.pool)
   return createFileStore(options.dataPath)
 }
 
@@ -216,7 +223,19 @@ function createFileStore(dataPath) {
   }
 }
 
-function createPostgresStore() {
+function createPostgresStore(injected) {
+  const getPool = injected ? () => injected : sharedPool
+  let sweptAt = null
+  async function sweepWhenDue(db, now) {
+    const clock = limitClock(now)
+    if (sweptAt != null && clock >= sweptAt && clock - sweptAt < SWEEP_EVERY_MS) return
+    sweptAt = clock
+    try {
+      await sweepLimitRows(db, clock)
+    } catch {
+      // A missed sweep only leaves expired rows, which never refuse anyone.
+    }
+  }
   return {
     mode: 'postgres',
     async listReviews(limit) {
@@ -251,23 +270,25 @@ function createPostgresStore() {
       const db = getPool()
       await ensureSchema(db)
       const client = await db.connect()
+      let result
       try {
         await client.query('begin')
         await client.query('select pg_advisory_xact_lock($1)', [LIMIT_LOCK])
-        const result = await applyLimitUpdate(client, tags, fn, now)
+        result = await applyLimitUpdate(client, tags, fn)
         await client.query('commit')
-        return result
       } catch (error) {
         await client.query('rollback').catch(() => {})
         throw error
       } finally {
         client.release()
       }
+      await sweepWhenDue(db, now)
+      return result
     },
   }
 }
 
-function getPool() {
+function sharedPool() {
   const connectionString = process.env.DATABASE_URL?.trim()
   if (!connectionString) throw new Error('database is not configured')
   pool ??= new pg.Pool({ connectionString, max: 5 })
@@ -293,21 +314,28 @@ export async function prepareSchema(db) {
 
 function ensureSchema(db) {
   // A transaction pooler rejects several commands in one query, so the insert never runs.
-  schemaReady ??= prepareSchema(db).catch((error) => {
-    schemaReady = undefined
-    throw error
-  })
-  return schemaReady
+  let ready = schemaReady.get(db)
+  if (!ready) {
+    ready = prepareSchema(db).catch((error) => {
+      schemaReady.delete(db)
+      throw error
+    })
+    schemaReady.set(db, ready)
+  }
+  return ready
 }
 
-export async function applyLimitUpdate(client, tags, fn, now) {
-  const clock = limitClock(now)
-  await client.query(DELETE_STALE_HITS_SQL, [clock - NOTE_MAX_AGE_MS])
-  await client.query(DELETE_STALE_QUOTAS_SQL, [clock - QUOTA_WINDOW_MS])
+export async function applyLimitUpdate(client, tags, fn) {
   const state = await readLimitState(client, tags)
   const result = fn(state)
   await writeLimitState(client, state, tags)
   return result
+}
+
+export async function sweepLimitRows(db, now) {
+  const clock = limitClock(now)
+  await db.query(DELETE_STALE_HITS_SQL, [clock - NOTE_MAX_AGE_MS])
+  await db.query(DELETE_STALE_QUOTAS_SQL, [clock - QUOTA_WINDOW_MS - SWEEP_MARGIN_MS])
 }
 
 function limitClock(now) {
