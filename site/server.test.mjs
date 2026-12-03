@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -1000,14 +1000,6 @@ function memoryClient(rows) {
         }
         return { rows: [] }
       }
-      if (text === DELETE_OLDEST_SQL) {
-        const oldest = rows
-          .filter((row) => row.kind === params[0])
-          .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-          .slice(0, params[1])
-        for (const row of oldest) rows.splice(rows.indexOf(row), 1)
-        return { rows: [] }
-      }
       if (text === DELETE_OWN_SQL) {
         const kind = params[0]
         const tag = params[1]
@@ -1106,12 +1098,13 @@ function limitTables(hits, quotas) {
   }
 }
 
-test('a full list drops its oldest note for a new visitor and keeps every other note', async () => {
+test('a full list refuses a new visitor and leaves every stored note in place', async () => {
   const secret = 'alpha-key'
   const rows = [
-    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'real note' },
-    { id: 'other', kind: 'questions', visitor: visitorTag('203.0.113.11', secret), text: 'other note' },
+    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'real note', at: '2020-01-01T00:00:00.000Z' },
+    { id: 'other', kind: 'questions', visitor: visitorTag('203.0.113.11', secret), text: 'other note', at: '2020-01-02T00:00:00.000Z' },
   ]
+  const before = JSON.stringify(rows)
   const client = memoryClient(rows)
   const saved = await addSubmission(client, 'questions', {
     id: 'new',
@@ -1119,29 +1112,37 @@ test('a full list drops its oldest note for a new visitor and keeps every other 
     text: 'push them off',
     at: '2026-11-28T00:00:00.000Z',
     visitor: '203.0.113.12',
-  }, { listMax: 2, visitorMax: 2, tagSecret: secret })
-  assert.deepEqual(saved, { full: false })
-  assert.deepEqual(rows.map((row) => row.text), ['other note', 'push them off'])
+  }, { listMax: 2, visitorMax: 2, tagSecret: secret, now: Date.parse('2020-01-03T00:00:00.000Z') })
+  assert.deepEqual(saved, { full: true })
+  assert.equal(JSON.stringify(rows), before)
   assert.equal(client.queries.some((query) => query.text === DELETE_OWN_SQL), false)
-  assert.equal(client.queries.some((query) => query.text === INSERT_SQL), true)
+  assert.equal(client.queries.some((query) => query.text === INSERT_SQL), false)
+  assert.equal(client.queries.some((query) => /^delete/i.test(query.text) && query.text !== DELETE_EXPIRED_SQL), false)
   assert.equal(JSON.stringify(client.queries).includes('203.0.113.12'), false)
-  const kept = [
-    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'real note', at: '2026-11-27T00:00:00.000Z' },
-    { id: 'other', kind: 'questions', visitor: visitorTag('203.0.113.11', secret), text: 'other note', at: '2026-11-27T00:00:01.000Z' },
-  ]
-  const again = memoryClient(kept)
-  const replaced = await addSubmission(again, 'questions', {
+  for (let i = 0; i < 25; i += 1) {
+    const again = await addSubmission(memoryClient(rows), 'questions', {
+      id: `flood${i}`,
+      name: '',
+      text: 'flood',
+      at: '2026-11-28T00:00:00.000Z',
+      visitor: `198.51.100.${i}`,
+    }, { listMax: 2, visitorMax: 2, tagSecret: secret, now: Date.parse('2020-01-03T00:00:00.000Z') })
+    assert.deepEqual(again, { full: true })
+  }
+  assert.equal(JSON.stringify(rows), before)
+  const own = memoryClient(rows)
+  const replaced = await addSubmission(own, 'questions', {
     id: 'later',
     name: 'Sam',
     text: 'later own note',
-    at: '2026-11-28T00:00:01.000Z',
+    at: '2020-01-03T00:00:01.000Z',
     visitor: '203.0.113.10',
-  }, { listMax: 2, visitorMax: 2, tagSecret: secret })
+  }, { listMax: 2, visitorMax: 2, tagSecret: secret, now: Date.parse('2020-01-03T00:00:00.000Z') })
   assert.deepEqual(replaced, { full: false })
-  assert.deepEqual(kept.map((row) => row.text), ['other note', 'later own note'])
-  const dropped = again.queries.find((query) => query.text === DELETE_OLDEST_SQL)
-  assert.deepEqual(dropped.params, ['questions', 1])
-  assert.equal(JSON.stringify(again.queries).includes('203.0.113.10'), false)
+  assert.deepEqual(rows.map((row) => row.text), ['other note', 'later own note'])
+  const dropped = own.queries.find((query) => query.text === DELETE_OWN_SQL)
+  assert.deepEqual(dropped.params, ['questions', visitorTag('203.0.113.10', secret), 1])
+  assert.equal(JSON.stringify(own.queries).includes('203.0.113.10'), false)
 })
 
 test('a later note replaces that visitor own oldest row', async () => {
@@ -1753,10 +1754,10 @@ test('an abandoned note ages out and a current note stays', async () => {
     at: '2020-06-02T01:00:00.000Z',
     visitor: '203.0.113.13',
   }, { listMax: 2, visitorMax: 2, noteMaxAgeMs: age, now: Date.parse('2020-06-02T01:00:00.000Z') })
-  assert.deepEqual(blocked, { full: false })
-  assert.deepEqual(held.map((row) => row.text), ['current two', 'no room'])
+  assert.deepEqual(blocked, { full: true })
+  assert.deepEqual(held.map((row) => row.text), ['current one', 'current two'])
   assert.equal(blockedClient.queries.some((query) => query.text === DELETE_OWN_SQL), false)
-  assert.equal(blockedClient.queries.some((query) => query.text === INSERT_SQL), true)
+  assert.equal(blockedClient.queries.some((query) => query.text === INSERT_SQL), false)
   assert.equal(JSON.stringify(blockedClient.queries).includes('203.0.113.13'), false)
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-age-'))
@@ -1794,8 +1795,8 @@ test('an abandoned note ages out and a current note stays', async () => {
       visitorMax: 2,
       noteMaxAgeMs: age,
       now: Date.parse('2020-06-02T01:00:00.000Z'),
-    }), { full: false })
-    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['from a new visitor', 'no room'])
+    }), { full: true })
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['current', 'from a new visitor'])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -1874,7 +1875,7 @@ test('a full list replaces that visitor oldest note and reviews stay off the pag
   }
 })
 
-test('a full list drops its oldest note for each new one and never grows past the cap', async () => {
+test('a public visitor cannot push another note off a full list', async () => {
   const previous = process.env.VERCEL
   process.env.VERCEL = '1'
   const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, mailMax: 20, tagSecret: 'public-list-key' })
@@ -1893,13 +1894,13 @@ test('a full list drops its oldest note for each new one and never grows past th
     assert.equal((await post('kept one', '203.0.113.10')).status, 200)
     assert.equal((await post('kept two', '203.0.113.11')).status, 200)
     const extra = await post('still saved', '203.0.113.12')
-    assert.equal(extra.status, 200)
-    assert.deepEqual(JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).questions.map((row) => row.text), ['kept two', 'still saved'])
+    assert.equal(extra.status, 409)
+    assert.equal((await extra.json()).error, 'That list is full right now.')
     const later = await post('later honest note', '203.0.113.10')
     assert.equal(later.status, 200)
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
     const saved = JSON.parse(raw)
-    assert.deepEqual(saved.questions.map((row) => row.text), ['still saved', 'later honest note'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['kept two', 'later honest note'])
     assert.doesNotMatch(raw, /203\.0\.113/)
     assert.equal('visitor' in saved.questions[0], false)
     assert.equal('tag' in saved.questions[0], false)
@@ -3575,16 +3576,19 @@ test('a ceiling hit never clears another visitor ten-minute limit row', async ()
   }
 })
 
-test('a full list keeps accepting new notes through the web and never grows past its cap', async () => {
+test('a full list refuses new visitors through the web and every stored note stays', async () => {
   const ctx = await start({ listMax: 3, visitorMax: 5, maxHits: 30, mailMax: 100, tagSecret: 'full-list-key' })
   const read = () => JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
   try {
-    for (let i = 1; i <= 12; i += 1) {
-      const res = await postFrom(ctx, '/feature.html', `note ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${i}` })
-      assert.equal(res.status, 200, `note ${i}`)
-      assert.equal(read().features.length, Math.min(i, 3), `after note ${i}`)
+    for (let i = 1; i <= 3; i += 1) {
+      assert.equal((await postFrom(ctx, '/feature.html', `note ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${i}` })).status, 200)
     }
-    assert.deepEqual(read().features.map((row) => row.text), ['note 10', 'note 11', 'note 12'])
+    for (let i = 4; i <= 15; i += 1) {
+      const res = await postFrom(ctx, '/feature.html', `note ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${i}` })
+      assert.equal(res.status, 409, `note ${i}`)
+      assert.equal((await res.json()).error, 'That list is full right now.')
+    }
+    assert.deepEqual(read().features.map((row) => row.text), ['note 1', 'note 2', 'note 3'])
     assert.deepEqual(read().questions, [])
   } finally {
     await stop(ctx)
@@ -3737,7 +3741,7 @@ test('a request with no readable address is still held to both limits', async ()
   }
 })
 
-test('a full list drops its oldest rows whatever their age and never grows past the cap', async () => {
+test('a full list refuses a new visitor, keeps every stored note whatever its age, and never grows past the cap', async () => {
   const secret = 'recover-key'
   const day = 24 * 60 * 60 * 1000
   const now = Date.parse('2026-11-30T12:00:00.000Z')
@@ -3746,19 +3750,14 @@ test('a full list drops its oldest rows whatever their age and never grows past 
   const next = (id, who) => ({ id, name: '', text: id, at: at(0), visitor: who })
   const opts = { listMax: 3, visitorMax: 5, tagSecret: secret, now }
 
-  const stale = [row('a', 20, '203.0.113.1'), row('b', 9, '203.0.113.2'), row('c', 1, '203.0.113.3')]
-  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n1', '203.0.113.9'), opts), { full: false })
-  assert.deepEqual(stale.map((item) => item.id), ['b', 'c', 'n1'])
-  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n2', '203.0.113.9'), opts), { full: false })
-  assert.deepEqual(stale.map((item) => item.id), ['c', 'n1', 'n2'])
-  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n3', '203.0.113.8'), opts), { full: false })
-  assert.deepEqual(stale.map((item) => item.id), ['n1', 'n2', 'n3'])
-
-  const fresh = [row('x', 6, '203.0.113.1'), row('y', 3, '203.0.113.2'), row('z', 1, '203.0.113.3')]
-  const taken = memoryClient(fresh)
-  assert.deepEqual(await addSubmission(taken, 'questions', next('late', '203.0.113.9'), opts), { full: false })
-  assert.deepEqual(fresh.map((item) => item.id), ['y', 'z', 'late'])
-  assert.equal(taken.queries.some((query) => query.text === INSERT_SQL), true)
+  const aged = [row('a', 20, '203.0.113.1'), row('b', 9, '203.0.113.2'), row('c', 1, '203.0.113.3')]
+  const before = JSON.stringify(aged)
+  for (let i = 0; i < 10; i += 1) {
+    const refused = memoryClient(aged)
+    assert.deepEqual(await addSubmission(refused, 'questions', next(`n${i}`, `203.0.113.${50 + i}`), opts), { full: true })
+    assert.equal(refused.queries.some((query) => query.text === INSERT_SQL), false)
+  }
+  assert.equal(JSON.stringify(aged), before)
 
   const own = [row('o1', 10, '203.0.113.1'), row('o2', 9, '203.0.113.1'), row('p', 8, '203.0.113.2')]
   assert.deepEqual(await addSubmission(memoryClient(own), 'questions', next('o3', '203.0.113.1'), { ...opts, visitorMax: 2 }), { full: false })
@@ -3772,28 +3771,22 @@ test('a full list drops its oldest rows whatever their age and never grows past 
 
   const flood = Array.from({ length: 500 }, (_, i) => row(`f${i}`, 0.5, `198.51.100.${i}`))
   const all = { listMax: 500, visitorMax: 5, tagSecret: secret, now }
-  assert.deepEqual(await addSubmission(memoryClient(flood), 'questions', next('one-more', '203.0.113.200'), all), { full: false })
-  assert.equal(flood.length, 500)
-  assert.equal(flood.some((item) => item.id === 'one-more'), true)
+  const flooded = JSON.stringify(flood)
   for (let i = 0; i < 20; i += 1) {
-    assert.deepEqual(await addSubmission(memoryClient(flood), 'questions', next(`more${i}`, `203.0.113.${100 + i}`), all), { full: false })
-    assert.equal(flood.length, 500)
+    assert.deepEqual(await addSubmission(memoryClient(flood), 'questions', next(`one-more${i}`, `203.0.113.${100 + i}`), all), { full: true })
   }
-  assert.equal(flood.some((item) => item.id === 'more19'), true)
-  const old = Array.from({ length: 500 }, (_, i) => row(`g${i}`, 8 + i / 1000, `198.51.100.${i}`))
+  assert.equal(flood.length, 500)
+  assert.equal(JSON.stringify(flood), flooded)
+  const old = Array.from({ length: 500 }, (_, i) => row(`g${i}`, 40 + i / 1000, `198.51.100.${i}`))
   assert.deepEqual(await addSubmission(memoryClient(old), 'questions', next('room', '203.0.113.200'), all), { full: false })
-  assert.equal(old.length, 500)
-  assert.equal(old.some((item) => item.id === 'room'), true)
-  assert.equal(old.some((item) => item.id === 'g499'), false)
-  assert.deepEqual(await addSubmission(memoryClient(old), 'questions', next('room2', '203.0.113.201'), all), { full: false })
-  assert.equal(old.length, 500)
+  assert.equal(old.length, 1, 'every note past thirty days is still removed')
 })
 
-test('the file store drops the oldest note from a full list and never grows past the cap', async () => {
+test('the file store refuses a new visitor on a full list and keeps every stored note', async () => {
   const day = 24 * 60 * 60 * 1000
   const now = Date.parse('2026-11-30T12:00:00.000Z')
   const at = (days) => new Date(now - days * day).toISOString()
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-recover-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-full-'))
   const dataPath = path.join(dir, 'submissions.json')
   const store = openStore({ storage: 'file', dataPath })
   const opts = { listMax: 3, visitorMax: 5, tagSecret: 'recover-key', now }
@@ -3803,17 +3796,13 @@ test('the file store drops the oldest note from a full list and never grows past
     assert.deepEqual(await store.add('questions', row('a', 12, '203.0.113.1'), opts), { full: false })
     assert.deepEqual(await store.add('questions', row('b', 8, '203.0.113.2'), opts), { full: false })
     assert.deepEqual(await store.add('questions', row('c', 1, '203.0.113.3'), opts), { full: false })
-    assert.deepEqual(await store.add('questions', row('d', 0, '203.0.113.4'), opts), { full: false })
-    assert.deepEqual(ids(), ['b', 'c', 'd'])
-    assert.deepEqual(await store.add('questions', row('e', 0, '203.0.113.5'), opts), { full: false })
-    assert.deepEqual(ids(), ['c', 'd', 'e'])
-    assert.deepEqual(await store.add('questions', row('f', 0, '203.0.113.6'), opts), { full: false })
-    assert.deepEqual(ids(), ['d', 'e', 'f'])
-    for (const id of ['g', 'h', 'i', 'j']) {
-      assert.deepEqual(await store.add('questions', row(id, 0, `203.0.113.${id.charCodeAt(0)}`), opts), { full: false })
-      assert.equal(ids().length, 3)
+    assert.deepEqual(ids(), ['a', 'b', 'c'])
+    for (let i = 0; i < 10; i += 1) {
+      assert.deepEqual(await store.add('questions', row(`d${i}`, 0, `203.0.113.${20 + i}`), opts), { full: true })
+      assert.deepEqual(ids(), ['a', 'b', 'c'])
     }
-    assert.deepEqual(ids(), ['h', 'i', 'j'])
+    assert.deepEqual(await store.add('questions', row('a2', 0, '203.0.113.1'), { ...opts, visitorMax: 1 }), { full: false })
+    assert.deepEqual(ids(), ['b', 'c', 'a2'])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

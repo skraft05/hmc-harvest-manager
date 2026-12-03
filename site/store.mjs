@@ -7,11 +7,10 @@
  * one that is not already known. A missing or known key never builds a tag, and the
  * Postgres store refuses to accept posts without one (the server checks this).
  * The raw address is not stored. Submission rows in the JSON file do not include the tag.
- * A note older than thirty days is abandoned and is removed. A list at its cap
- * makes room for a new note by dropping its oldest rows, whatever their age, so
- * a full list keeps taking new notes and never grows past the cap. A visitor who
- * is at their own limit replaces their own oldest row instead, and drops no one
- * else's.
+ * A note older than thirty days is abandoned and is removed. The list cap
+ * refuses a visitor who has no row of their own, so the list cannot grow past
+ * it, and a full list leaves every stored note in place. A new note never drops
+ * someone else's current note. A visitor replaces only their own oldest row.
  * The post limit, the per-kind quota, the question-mail limit, and each visitor's
  * last question alert are stored too, when the tag can be saved, so a restart
  * does not clear them.
@@ -57,7 +56,6 @@ export const INSERT_SQL = 'insert into submissions (id, kind, name, text, create
 export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where kind = $1'
 export const COUNT_OWN_SQL = 'select count(*)::int as n from submissions where kind = $1 and visitor = $2'
 export const DELETE_OWN_SQL = 'delete from submissions where id in (select id from submissions where kind = $1 and visitor = $2 order by created_at asc, id asc limit $3)'
-export const DELETE_OLDEST_SQL = 'delete from submissions where id in (select id from submissions where kind = $1 order by created_at asc, id asc limit $2)'
 export const DELETE_EXPIRED_SQL = 'delete from submissions where kind = $1 and created_at < $2'
 export const DELETE_STALE_HITS_SQL = 'delete from limit_hits where start_ms < $1'
 export const DELETE_STALE_QUOTAS_SQL = 'delete from limit_quotas where start_ms < $1'
@@ -111,12 +109,8 @@ export async function addSubmission(client, kind, row, listMax) {
   try {
     await client.query('select pg_advisory_xact_lock($1)', [LOCKS[kind]])
     await client.query(DELETE_EXPIRED_SQL, [kind, cutoff])
-    let total = await countRows(client, COUNT_KIND_SQL, [kind])
+    const total = await countRows(client, COUNT_KIND_SQL, [kind])
     const own = tag ? await countRows(client, COUNT_OWN_SQL, [kind, tag]) : 0
-    if (total >= cap && !(own > 0 && own >= personal)) {
-      await client.query(DELETE_OLDEST_SQL, [kind, total - cap + 1])
-      total = await countRows(client, COUNT_KIND_SQL, [kind])
-    }
     const decision = decideKeep(total, own, cap, personal)
     if (decision.full || (decision.drop > 0 && (!tag || own < decision.drop))) {
       await client.query('commit')
@@ -161,17 +155,8 @@ function createFileStore(dataPath) {
         const now = readNow(listMax)
         const maxAge = readMaxAge(listMax)
         const data = load()
-        let list = data[kind].filter((item) => !olderThan(item.at, now - maxAge))
+        const list = data[kind].filter((item) => !olderThan(item.at, now - maxAge))
         const own = tag ? list.filter((item) => item.tag === tag).length : 0
-        if (list.length >= cap && !(own > 0 && own >= personal)) {
-          const room = list.length - cap + 1
-          const oldest = list
-            .map((item, index) => ({ item, index }))
-            .sort((a, b) => (Date.parse(a.item.at) - Date.parse(b.item.at)) || (a.index - b.index))
-            .slice(0, room)
-          const oldestIds = new Set(oldest.map((entry) => entry.item.id))
-          list = list.filter((item) => !oldestIds.has(item.id))
-        }
         data[kind] = list
         const mine = tag ? list.filter((item) => item.tag === tag) : []
         const decision = decideKeep(list.length, mine.length, cap, personal)
