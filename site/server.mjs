@@ -26,8 +26,8 @@
  * The site does not show questions, feature requests, or reviews.
  * One visitor can send five posts in ten minutes, and can send five of each
  * kind (questions, features, reviews) in one hour. Those counts belong to
- * that visitor. A few posts do not lock the forms for everyone else. A full
- * list makes room for a new note by dropping its oldest note.
+ * that visitor. A few posts do not lock the forms for everyone else. A full list refuses a new visitor. It does
+ * not drop someone else's current note.
  * That visitor's kind count starts over one hour after their first counted post.
  * No request header picks the visitor. A header a visitor writes
  * (x-vercel-forwarded-for, x-forwarded-for, x-real-ip, and the rest) cannot
@@ -50,9 +50,9 @@
  * pass it in through the addressOf option, which then picks the visitor.
  * A web request is kept only up to 8000 bytes. Anything larger is refused
  * before the rest of that body is read.
- * A visitor can save a later note in place of their own oldest one. Notes older
- * than thirty days are left out, and a list at its cap drops its oldest note to
- * make room, so a full list keeps taking new notes and never grows past the cap.
+ * A new note does not drop someone else's current note, and a full list refuses a
+ * new visitor. A visitor can still save a later note in place of their own
+ * oldest one. Notes older than thirty days are left out.
  * The saved visitor tag is a one-way HMAC keyed by VISITOR_TAG_SECRET. The raw
  * address is not stored. A key that is unset, empty, or the known placeholder
  * is never used. With Postgres storage, a post is refused (503) until a usable
