@@ -109,7 +109,7 @@ test('home page states the product, seller, prices, and demo', async () => {
   const ctx = await start()
   try {
     const html = await (await fetch(`${ctx.base}/`)).text()
-    assert.match(html, /A desktop app for High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
+    assert.match(html, /A desktop app for High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, Alfalfa Haylage, and Dry Corn/)
     assert.match(html, /contracts, scale tickets, shrink and cost, RFV pricing, and CME quotes/)
     assert.match(html, /\$4,000 once, or \$500 a month for 12 months/)
     assert.match(html, /\$1,000 a year/)
@@ -202,6 +202,46 @@ test('the demo page plays a narrated walkthrough instead of a typed request', as
   } finally {
     await stop(ctx)
   }
+})
+
+test('every crop list on the public pages has the five crops and Dry Corn as the sixth', async () => {
+  const six = 'High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, Alfalfa Haylage, and Dry Corn'
+  const five = 'High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage'
+  const ctx = await start()
+  try {
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    const demo = await (await fetch(`${ctx.base}/question.html`)).text()
+    assert.match(home, new RegExp(`<meta name="description" content="[^"]*is for ${six}\\.">`))
+    assert.match(home, /<ul class="crops">\s*<li>High Moisture Corn<\/li>\s*<li>Corn Silage<\/li>\s*<li>Sorghum Silage<\/li>\s*<li>Small Grains Silage<\/li>\s*<li>Alfalfa Haylage<\/li>\s*<li>Dry Corn<\/li>\s*<\/ul>/)
+    assert.equal(home.split(six).length - 1, 3)
+    const left = home.split(five).length - 1
+    assert.equal(left, 1, 'only the RFV screenshot description keeps the five-crop wording')
+    assert.match(home, new RegExp(`alt="RFV pricing with the December CME corn price and rows for ${five}\\."`))
+    assert.match(demo, new RegExp(`<li>${six}</li>`))
+    assert.equal(demo.includes(five), false)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the home page has a Math Check line and a Harvest Day line', async () => {
+  const ctx = await start()
+  try {
+    const home = await (await fetch(`${ctx.base}/`)).text()
+    assert.match(home, /<p class="follow">Harvest Day holds the HMC and Dry Corn load entry\. A load can be saved before it has a grower\. It waits in a "Needs grower \/ field" list until someone assigns a grower and field\.<\/p>/)
+    assert.match(home, /<p class="follow">Math Check checks the figures before a season is closed\. It sits between Export and Season Archive\.<\/p>/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the demo video, its captions, and the demo script keep the five-crop wording', () => {
+  const vtt = fs.readFileSync(path.join(ROOT, 'media', 'simple-harvest-demo.vtt'), 'utf8')
+  const script = fs.readFileSync(path.join(ROOT, 'simple-harvest-demo-script.txt'), 'utf8')
+  assert.match(vtt, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
+  assert.match(script, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
+  assert.doesNotMatch(vtt, /Dry Corn/)
+  assert.doesNotMatch(script, /Dry Corn/)
 })
 
 test('icon is the jpeg shipped with the site', async () => {
