@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -34,11 +34,11 @@ function testVisitor(req) {
 const REPORT_TOKEN = 'test-report-token-0123456789abcdef-0123'
 
 function createHandler(options = {}) {
-  return createRealHandler({ addressOf: testVisitor, reportToken: () => REPORT_TOKEN, ...options })
+  return createRealHandler({ addressOf: testVisitor, reportToken: () => REPORT_TOKEN, ceilingMax: 100000, ...options })
 }
 
 function createServer(options = {}) {
-  return createRealServer({ addressOf: testVisitor, reportToken: () => REPORT_TOKEN, ...options })
+  return createRealServer({ addressOf: testVisitor, reportToken: () => REPORT_TOKEN, ceilingMax: 100000, ...options })
 }
 
 const TRIAL_DOWNLOADS = [
@@ -549,7 +549,7 @@ test('web requests with no readable address share one limited bucket and spoofed
     assert.deepEqual(separated.questions.map((row) => row.text), ['first', 'other question'])
     assert.deepEqual(separated.features.map((row) => row.text), ['other feature'])
     assert.deepEqual(separated.reviews.map((row) => row.text), ['other review'])
-    assert.deepEqual(Object.values(separated.hits).map((row) => row.count).sort(), [1, 3, 4])
+    assert.deepEqual(Object.values(separated.hits).map((row) => row.count).sort(), [1, 3])
     const quotas = Object.values(separated.visitors).filter((row) => row.questions + row.features + row.reviews < 4)
     assert.equal(quotas.filter((row) => row.questions === 1 && row.features === 0 && row.reviews === 0).length, 1)
     assert.equal(quotas.filter((row) => row.questions === 1 && row.features === 1 && row.reviews === 1).length, 1)
@@ -1000,13 +1000,12 @@ function memoryClient(rows) {
         }
         return { rows: [] }
       }
-      if (text === DELETE_STALE_OLDEST_SQL) {
-        const cutoff = params[1] instanceof Date ? params[1].getTime() : Date.parse(params[1])
-        const stale = rows
-          .filter((row) => row.kind === params[0] && Date.parse(row.at || '') < cutoff)
+      if (text === DELETE_OLDEST_SQL) {
+        const oldest = rows
+          .filter((row) => row.kind === params[0])
           .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-          .slice(0, params[2])
-        for (const row of stale) rows.splice(rows.indexOf(row), 1)
+          .slice(0, params[1])
+        for (const row of oldest) rows.splice(rows.indexOf(row), 1)
         return { rows: [] }
       }
       if (text === DELETE_OWN_SQL) {
@@ -1107,7 +1106,7 @@ function limitTables(hits, quotas) {
   }
 }
 
-test('a full list does not delete another visitor note', async () => {
+test('a full list drops its oldest note for a new visitor and keeps every other note', async () => {
   const secret = 'alpha-key'
   const rows = [
     { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'real note' },
@@ -1121,12 +1120,16 @@ test('a full list does not delete another visitor note', async () => {
     at: '2026-11-28T00:00:00.000Z',
     visitor: '203.0.113.12',
   }, { listMax: 2, visitorMax: 2, tagSecret: secret })
-  assert.deepEqual(saved, { full: true })
-  assert.deepEqual(rows.map((row) => row.text), ['real note', 'other note'])
+  assert.deepEqual(saved, { full: false })
+  assert.deepEqual(rows.map((row) => row.text), ['other note', 'push them off'])
   assert.equal(client.queries.some((query) => query.text === DELETE_OWN_SQL), false)
-  assert.equal(client.queries.some((query) => query.text === INSERT_SQL), false)
+  assert.equal(client.queries.some((query) => query.text === INSERT_SQL), true)
   assert.equal(JSON.stringify(client.queries).includes('203.0.113.12'), false)
-  const again = memoryClient(rows)
+  const kept = [
+    { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'real note', at: '2026-11-27T00:00:00.000Z' },
+    { id: 'other', kind: 'questions', visitor: visitorTag('203.0.113.11', secret), text: 'other note', at: '2026-11-27T00:00:01.000Z' },
+  ]
+  const again = memoryClient(kept)
   const replaced = await addSubmission(again, 'questions', {
     id: 'later',
     name: 'Sam',
@@ -1135,9 +1138,9 @@ test('a full list does not delete another visitor note', async () => {
     visitor: '203.0.113.10',
   }, { listMax: 2, visitorMax: 2, tagSecret: secret })
   assert.deepEqual(replaced, { full: false })
-  assert.deepEqual(rows.map((row) => row.text), ['other note', 'later own note'])
-  const dropped = again.queries.find((query) => query.text === DELETE_OWN_SQL)
-  assert.deepEqual(dropped.params, ['questions', visitorTag('203.0.113.10', secret), 1])
+  assert.deepEqual(kept.map((row) => row.text), ['other note', 'later own note'])
+  const dropped = again.queries.find((query) => query.text === DELETE_OLDEST_SQL)
+  assert.deepEqual(dropped.params, ['questions', 1])
   assert.equal(JSON.stringify(again.queries).includes('203.0.113.10'), false)
 })
 
@@ -1750,10 +1753,10 @@ test('an abandoned note ages out and a current note stays', async () => {
     at: '2020-06-02T01:00:00.000Z',
     visitor: '203.0.113.13',
   }, { listMax: 2, visitorMax: 2, noteMaxAgeMs: age, now: Date.parse('2020-06-02T01:00:00.000Z') })
-  assert.deepEqual(blocked, { full: true })
-  assert.deepEqual(held.map((row) => row.text), ['current one', 'current two'])
+  assert.deepEqual(blocked, { full: false })
+  assert.deepEqual(held.map((row) => row.text), ['current two', 'no room'])
   assert.equal(blockedClient.queries.some((query) => query.text === DELETE_OWN_SQL), false)
-  assert.equal(blockedClient.queries.some((query) => query.text === INSERT_SQL), false)
+  assert.equal(blockedClient.queries.some((query) => query.text === INSERT_SQL), true)
   assert.equal(JSON.stringify(blockedClient.queries).includes('203.0.113.13'), false)
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-age-'))
@@ -1791,8 +1794,8 @@ test('an abandoned note ages out and a current note stays', async () => {
       visitorMax: 2,
       noteMaxAgeMs: age,
       now: Date.parse('2020-06-02T01:00:00.000Z'),
-    }), { full: true })
-    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['current', 'from a new visitor'])
+    }), { full: false })
+    assert.deepEqual(JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.text), ['from a new visitor', 'no room'])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -1871,7 +1874,7 @@ test('a full list replaces that visitor oldest note and reviews stay off the pag
   }
 })
 
-test('a public visitor cannot push another note off a full list', async () => {
+test('a full list drops its oldest note for each new one and never grows past the cap', async () => {
   const previous = process.env.VERCEL
   process.env.VERCEL = '1'
   const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, mailMax: 20, tagSecret: 'public-list-key' })
@@ -1890,13 +1893,13 @@ test('a public visitor cannot push another note off a full list', async () => {
     assert.equal((await post('kept one', '203.0.113.10')).status, 200)
     assert.equal((await post('kept two', '203.0.113.11')).status, 200)
     const extra = await post('still saved', '203.0.113.12')
-    assert.equal(extra.status, 409)
-    assert.equal((await extra.json()).error, 'That list is full right now.')
+    assert.equal(extra.status, 200)
+    assert.deepEqual(JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).questions.map((row) => row.text), ['kept two', 'still saved'])
     const later = await post('later honest note', '203.0.113.10')
     assert.equal(later.status, 200)
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
     const saved = JSON.parse(raw)
-    assert.deepEqual(saved.questions.map((row) => row.text), ['kept two', 'later honest note'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['still saved', 'later honest note'])
     assert.doesNotMatch(raw, /203\.0\.113/)
     assert.equal('visitor' in saved.questions[0], false)
     assert.equal('tag' in saved.questions[0], false)
@@ -2882,7 +2885,7 @@ test('a header changed on every request runs into the socket limit and gets no f
   const previous = process.env.VERCEL
   delete process.env.VERCEL
   const sent = []
-  const ctx = await start({ visitorMax: 100, maxHits: 2, mailMax: 100, mail: async (m) => { sent.push(m.text); return { sent: true } } })
+  const ctx = await start({ visitorMax: 100, maxHits: 2, ceilingMax: 20, mailMax: 100, mail: async (m) => { sent.push(m.text); return { sent: true } } })
   try {
     const statuses = []
     for (let i = 0; i < 30; i += 1) {
@@ -2902,24 +2905,27 @@ test('a header changed on every request runs into the socket limit and gets no f
   }
 })
 
-test('a header changed on every request cannot beat the per-kind hour limit either', async () => {
-  const ctx = await start({ visitorMax: 1, maxHits: 100, mailMax: 100 })
+test('a header changed on every request is held to the ceiling, which clears one short window after the flood', async () => {
+  const ctx = await start({ visitorMax: 1, maxHits: 100, mailMax: 100, ceilingMax: 10, ceilingWindowMs: 150 })
   try {
     const statuses = []
     for (let i = 0; i < 14; i += 1) {
       const res = await postFrom(ctx, '/review.html', `forged ${i}`, { 'x-vercel-forwarded-for': `198.51.100.${i + 1}` })
       statuses.push(res.status)
-      if (res.status === 429) assert.equal((await res.json()).error, 'You have sent enough of these for now.')
+      if (res.status === 429) assert.equal((await res.json()).error, 'Please wait a little while before sending another one.')
     }
     assert.deepEqual(statuses, [...Array(10).fill(200), ...Array(4).fill(429)])
-    assert.equal((await postFrom(ctx, '/question.html', 'other kind', { 'x-vercel-forwarded-for': '198.51.100.99' })).status, 200)
+    assert.equal((await postFrom(ctx, '/question.html', 'other kind', { 'x-vercel-forwarded-for': '198.51.100.99' })).status, 429)
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    assert.equal((await postFrom(ctx, '/question.html', 'after the window', { 'x-vercel-forwarded-for': '198.51.100.100' })).status, 200)
+    assert.equal((await postFrom(ctx, '/review.html', 'after the window too', { 'x-vercel-forwarded-for': '198.51.100.101' })).status, 200)
   } finally {
     await stop(ctx)
   }
 })
 
 test('a real visitor with one address is limited on their own and a refusal does not use the socket slot', async () => {
-  const ctx = await start({ visitorMax: 1, maxHits: 100, mailMax: 100 })
+  const ctx = await start({ visitorMax: 1, maxHits: 100, ceilingMax: 10, mailMax: 100 })
   try {
     const mine = { 'x-vercel-forwarded-for': '203.0.113.10' }
     assert.equal((await postFrom(ctx, '/question.html', 'mine', mine)).status, 200)
@@ -2973,6 +2979,7 @@ test('with no socket at all, a header changed on every request still shares one 
     tagSecret: 'web-ceiling-key',
     visitorMax: 100,
     maxHits: 1,
+    ceilingMax: 10,
     mailMax: 100,
     mail: async () => ({ sent: true }),
   })
@@ -3007,7 +3014,7 @@ test('one address flooding the forms cannot use up the shared ceiling for everyo
   const secret = 'flood-ceiling-key'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-flood-'))
   const web = (dataPath, tagSecret) => {
-    const handler = createHandler({ dataPath, root: ROOT, storage: 'file', tagSecret, mail: async () => ({ sent: true }) })
+    const handler = createHandler({ dataPath, root: ROOT, storage: 'file', tagSecret, ceilingMax: 50, mail: async () => ({ sent: true }) })
     return async (address, text) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
       method: 'POST',
       headers: {
@@ -3020,7 +3027,7 @@ test('one address flooding the forms cannot use up the shared ceiling for everyo
     }), '/api/feature', handler)
   }
   const node = async (tagSecret) => {
-    const ctx = await start(tagSecret ? { tagSecret } : {})
+    const ctx = await start(tagSecret ? { tagSecret, ceilingMax: 50 } : { ceilingMax: 50 })
     const send = (address, text) => postFrom(ctx, '/feature.html', text, { 'x-vercel-forwarded-for': address })
     send.close = () => stop(ctx)
     return send
@@ -3484,7 +3491,7 @@ test('without a trusted address a signed cookie names the visitor, and forged he
 test('a flooder without a cookie uses up the ceiling for new visitors only, and cookie holders keep posting', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-ceiling-'))
   const dataPath = path.join(dir, 'submissions.json')
-  const handler = createRealHandler({ dataPath, root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, visitorMax: 5, maxHits: 2, mailMax: 100, listMax: 500, mail: async () => ({ sent: true }) })
+  const handler = createRealHandler({ dataPath, root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, visitorMax: 5, maxHits: 2, ceilingMax: 20, mailMax: 100, listMax: 500, mail: async () => ({ sent: true }) })
   const post = (text, extra = {}) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', ...extra },
@@ -3517,9 +3524,76 @@ test('a flooder without a cookie uses up the ceiling for new visitors only, and 
   }
 })
 
+test('the default ceiling is five new visitors in a minute, and it clears one window after a flood stops', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-window-'))
+  const handler = createRealHandler({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, mailMax: 100, mail: async () => ({ sent: true }) })
+  const post = (text) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot' },
+    body: JSON.stringify({ text }),
+  }), '/api/feature', handler)
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  try {
+    const first = []
+    for (let i = 0; i < 12; i += 1) first.push((await post(`flood ${i}`)).status)
+    assert.deepEqual(first, [...Array(5).fill(200), ...Array(7).fill(429)])
+    clock += 59 * 1000
+    assert.equal((await post('still inside the minute')).status, 429)
+    clock += 2 * 1000
+    const next = []
+    for (let i = 0; i < 6; i += 1) next.push((await post(`after ${i}`)).status)
+    assert.deepEqual(next, [...Array(5).fill(200), 429])
+  } finally {
+    Date.now = realNow
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a ceiling hit never clears another visitor ten-minute limit row', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-rows-'))
+  const handler = createHandler({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', tagSecret: '', maxHits: 2, visitorMax: 50, ceilingMax: 100, ceilingWindowMs: 60 * 1000, mailMax: 100, mail: async () => ({ sent: true }) })
+  const post = (text, address) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', 'x-vercel-forwarded-for': address },
+    body: JSON.stringify({ text }),
+  }), '/api/feature', handler)
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  try {
+    assert.equal((await post('one', '203.0.113.1')).status, 200)
+    assert.equal((await post('two', '203.0.113.1')).status, 200)
+    assert.equal((await post('three', '203.0.113.1')).status, 429)
+    clock += 5 * 60 * 1000
+    assert.equal((await post('another visitor five minutes later', '203.0.113.2')).status, 200)
+    assert.equal((await post('four', '203.0.113.1')).status, 429)
+  } finally {
+    Date.now = realNow
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a full list keeps accepting new notes through the web and never grows past its cap', async () => {
+  const ctx = await start({ listMax: 3, visitorMax: 5, maxHits: 30, mailMax: 100, tagSecret: 'full-list-key' })
+  const read = () => JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+  try {
+    for (let i = 1; i <= 12; i += 1) {
+      const res = await postFrom(ctx, '/feature.html', `note ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${i}` })
+      assert.equal(res.status, 200, `note ${i}`)
+      assert.equal(read().features.length, Math.min(i, 3), `after note ${i}`)
+    }
+    assert.deepEqual(read().features.map((row) => row.text), ['note 10', 'note 11', 'note 12'])
+    assert.deepEqual(read().questions, [])
+  } finally {
+    await stop(ctx)
+  }
+})
+
 test('a forged or tampered cookie gets no bypass and meets the ceiling like a new visitor', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-forged-'))
-  const handler = createRealHandler({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, visitorMax: 5, maxHits: 2, mailMax: 100, listMax: 500, mail: async () => ({ sent: true }) })
+  const handler = createRealHandler({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, visitorMax: 5, maxHits: 2, ceilingMax: 20, mailMax: 100, listMax: 500, mail: async () => ({ sent: true }) })
   const post = (text, extra = {}) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', ...extra },
@@ -3541,7 +3615,7 @@ test('a forged or tampered cookie gets no bypass and meets the ceiling like a ne
 })
 
 test('a note can be replaced only by the visitor whose cookie owns it', async () => {
-  const ctx = await start({ listMax: 2, visitorMax: 2, maxHits: 30, mailMax: 30, addressOf: undefined, tagSecret: COOKIE_KEY })
+  const ctx = await start({ listMax: 10, visitorMax: 2, maxHits: 30, mailMax: 30, addressOf: undefined, tagSecret: COOKIE_KEY })
   try {
     const a1 = await cookiePost(ctx.base, '/api/review', 'a1')
     assert.equal(a1.status, 200)
@@ -3551,16 +3625,14 @@ test('a note can be replaced only by the visitor whose cookie owns it', async ()
     const bob = cookieOf(b1)
     assert.notEqual(alice, bob)
     const texts = () => JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).reviews.map((row) => row.text).sort()
-    assert.deepEqual(texts(), ['a1', 'b1'])
-    const stranger = await cookiePost(ctx.base, '/api/review', 'stranger')
-    assert.equal(stranger.status, 409)
-    const tampered = `${alice.slice(0, -1)}${alice.endsWith('0') ? '1' : '0'}`
-    assert.equal((await cookiePost(ctx.base, '/api/review', 'tampered', { Cookie: tampered })).status, 409)
-    assert.deepEqual(texts(), ['a1', 'b1'])
     assert.equal((await cookiePost(ctx.base, '/api/review', 'a2', { Cookie: alice })).status, 200)
-    assert.deepEqual(texts(), ['a2', 'b1'])
+    assert.deepEqual(texts(), ['a1', 'a2', 'b1'])
+    assert.equal((await cookiePost(ctx.base, '/api/review', 'a3', { Cookie: alice })).status, 429)
+    const tampered = `${alice.slice(0, -1)}${alice.endsWith('0') ? '1' : '0'}`
+    assert.equal((await cookiePost(ctx.base, '/api/review', 'tampered', { Cookie: tampered })).status, 200)
+    assert.deepEqual(texts(), ['a1', 'a2', 'b1', 'tampered'])
     assert.equal((await cookiePost(ctx.base, '/api/review', 'b2', { Cookie: bob })).status, 200)
-    assert.deepEqual(texts(), ['a2', 'b2'])
+    assert.deepEqual(texts(), ['a1', 'a2', 'b1', 'b2', 'tampered'])
   } finally {
     await stop(ctx)
   }
@@ -3665,7 +3737,7 @@ test('a request with no readable address is still held to both limits', async ()
   }
 })
 
-test('a full list recovers as its oldest rows pass seven days and the 500 stop holds', async () => {
+test('a full list drops its oldest rows whatever their age and never grows past the cap', async () => {
   const secret = 'recover-key'
   const day = 24 * 60 * 60 * 1000
   const now = Date.parse('2026-11-30T12:00:00.000Z')
@@ -3679,14 +3751,14 @@ test('a full list recovers as its oldest rows pass seven days and the 500 stop h
   assert.deepEqual(stale.map((item) => item.id), ['b', 'c', 'n1'])
   assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n2', '203.0.113.9'), opts), { full: false })
   assert.deepEqual(stale.map((item) => item.id), ['c', 'n1', 'n2'])
-  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n3', '203.0.113.8'), opts), { full: true })
-  assert.deepEqual(stale.map((item) => item.id), ['c', 'n1', 'n2'])
+  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n3', '203.0.113.8'), opts), { full: false })
+  assert.deepEqual(stale.map((item) => item.id), ['n1', 'n2', 'n3'])
 
   const fresh = [row('x', 6, '203.0.113.1'), row('y', 3, '203.0.113.2'), row('z', 1, '203.0.113.3')]
-  const blocked = memoryClient(fresh)
-  assert.deepEqual(await addSubmission(blocked, 'questions', next('late', '203.0.113.9'), opts), { full: true })
-  assert.deepEqual(fresh.map((item) => item.id), ['x', 'y', 'z'])
-  assert.equal(blocked.queries.some((query) => query.text === INSERT_SQL), false)
+  const taken = memoryClient(fresh)
+  assert.deepEqual(await addSubmission(taken, 'questions', next('late', '203.0.113.9'), opts), { full: false })
+  assert.deepEqual(fresh.map((item) => item.id), ['y', 'z', 'late'])
+  assert.equal(taken.queries.some((query) => query.text === INSERT_SQL), true)
 
   const own = [row('o1', 10, '203.0.113.1'), row('o2', 9, '203.0.113.1'), row('p', 8, '203.0.113.2')]
   assert.deepEqual(await addSubmission(memoryClient(own), 'questions', next('o3', '203.0.113.1'), { ...opts, visitorMax: 2 }), { full: false })
@@ -3700,8 +3772,14 @@ test('a full list recovers as its oldest rows pass seven days and the 500 stop h
 
   const flood = Array.from({ length: 500 }, (_, i) => row(`f${i}`, 0.5, `198.51.100.${i}`))
   const all = { listMax: 500, visitorMax: 5, tagSecret: secret, now }
-  assert.deepEqual(await addSubmission(memoryClient(flood), 'questions', next('one-more', '203.0.113.200'), all), { full: true })
+  assert.deepEqual(await addSubmission(memoryClient(flood), 'questions', next('one-more', '203.0.113.200'), all), { full: false })
   assert.equal(flood.length, 500)
+  assert.equal(flood.some((item) => item.id === 'one-more'), true)
+  for (let i = 0; i < 20; i += 1) {
+    assert.deepEqual(await addSubmission(memoryClient(flood), 'questions', next(`more${i}`, `203.0.113.${100 + i}`), all), { full: false })
+    assert.equal(flood.length, 500)
+  }
+  assert.equal(flood.some((item) => item.id === 'more19'), true)
   const old = Array.from({ length: 500 }, (_, i) => row(`g${i}`, 8 + i / 1000, `198.51.100.${i}`))
   assert.deepEqual(await addSubmission(memoryClient(old), 'questions', next('room', '203.0.113.200'), all), { full: false })
   assert.equal(old.length, 500)
@@ -3711,7 +3789,7 @@ test('a full list recovers as its oldest rows pass seven days and the 500 stop h
   assert.equal(old.length, 500)
 })
 
-test('the file store lets a full list recover and still stops at the cap', async () => {
+test('the file store drops the oldest note from a full list and never grows past the cap', async () => {
   const day = 24 * 60 * 60 * 1000
   const now = Date.parse('2026-11-30T12:00:00.000Z')
   const at = (days) => new Date(now - days * day).toISOString()
@@ -3729,8 +3807,13 @@ test('the file store lets a full list recover and still stops at the cap', async
     assert.deepEqual(ids(), ['b', 'c', 'd'])
     assert.deepEqual(await store.add('questions', row('e', 0, '203.0.113.5'), opts), { full: false })
     assert.deepEqual(ids(), ['c', 'd', 'e'])
-    assert.deepEqual(await store.add('questions', row('f', 0, '203.0.113.6'), opts), { full: true })
-    assert.deepEqual(ids(), ['c', 'd', 'e'])
+    assert.deepEqual(await store.add('questions', row('f', 0, '203.0.113.6'), opts), { full: false })
+    assert.deepEqual(ids(), ['d', 'e', 'f'])
+    for (const id of ['g', 'h', 'i', 'j']) {
+      assert.deepEqual(await store.add('questions', row(id, 0, `203.0.113.${id.charCodeAt(0)}`), opts), { full: false })
+      assert.equal(ids().length, 3)
+    }
+    assert.deepEqual(ids(), ['h', 'i', 'j'])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

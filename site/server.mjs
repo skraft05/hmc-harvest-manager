@@ -26,8 +26,8 @@
  * The site does not show questions, feature requests, or reviews.
  * One visitor can send five posts in ten minutes, and can send five of each
  * kind (questions, features, reviews) in one hour. Those counts belong to
- * that visitor. A few posts do not lock the forms for everyone else. A full list refuses a new visitor. It does
- * not drop someone else's current note.
+ * that visitor. A few posts do not lock the forms for everyone else. A full
+ * list makes room for a new note by dropping its oldest note.
  * That visitor's kind count starts over one hour after their first counted post.
  * No request header picks the visitor. A header a visitor writes
  * (x-vercel-forwarded-for, x-forwarded-for, x-real-ip, and the rest) cannot
@@ -35,11 +35,13 @@
  * cannot write. So the visitor is a signed, unguessable cookie (sh_visitor):
  * 128 random bits and an HMAC of them keyed by VISITOR_TAG_SECRET. It owns that
  * visitor's notes and limits. A post without a valid cookie is a new visitor,
- * and the reply sets one, only once that post has passed the limits. Every post is also counted against one site-wide
- * ceiling (the socket address, or one shared bucket when there is no socket, as
- * on the host's web functions), with limits ten times a visitor's own. Only a
- * visitor without a valid cookie is checked against that ceiling, and it is
- * checked first, so clearing cookies cannot flood the forms or the limit rows.
+ * and the reply sets one, only once that post has passed the limits. A visitor
+ * without a valid cookie is also checked against one site-wide ceiling (the
+ * socket address, or one shared bucket when there is no socket, as on the
+ * host's web functions). The ceiling is five new visitors in one minute, not a
+ * ten-minute or one-hour window, so a flood blocks new visitors for at most the
+ * rest of that minute and the ceiling clears one minute after the flood stops.
+ * It is checked first, so clearing cookies cannot flood the forms or the limit rows.
  * A visitor with a valid signed cookie skips the ceiling and meets only their
  * own limits, so a flooder without a cookie cannot lock out a cookie holder.
  * A cookie cannot be forged, and a new one is handed out only to a post that
@@ -48,9 +50,9 @@
  * pass it in through the addressOf option, which then picks the visitor.
  * A web request is kept only up to 8000 bytes. Anything larger is refused
  * before the rest of that body is read.
- * A new note does not drop someone else's current note. A visitor can still save
- * a later note in place of their own oldest one. Notes older than thirty days are
- * left out, and a list at its cap also lets its oldest note past seven days go to make room.
+ * A visitor can save a later note in place of their own oldest one. Notes older
+ * than thirty days are left out, and a list at its cap drops its oldest note to
+ * make room, so a full list keeps taking new notes and never grows past the cap.
  * The saved visitor tag is a one-way HMAC keyed by VISITOR_TAG_SECRET. The raw
  * address is not stored. A key that is unset, empty, or the known placeholder
  * is never used. With Postgres storage, a post is refused (503) until a usable
@@ -131,6 +133,8 @@ const BODY_MAX = 8000
 const LIST_MAX = 500
 const VISITOR_MAX = 5
 const SOCKET_SCALE = 10
+const DEFAULT_CEILING_MAX = 5
+const DEFAULT_CEILING_WINDOW_MS = 60 * 1000
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
 const DEFAULT_WINDOW_MS = RATE_WINDOW_MS
@@ -175,7 +179,9 @@ export function createHandler(options = {}) {
   const mailVisitors = options.mailVisitors || new Map()
   const mailVisitorGapMs = options.mailVisitorGapMs ?? mailWindowMs
   const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
-  const fullNoteMaxAgeMs = options.fullNoteMaxAgeMs
+  const ceilingHits = options.ceilingHits || new Map()
+  const ceilingMax = options.ceilingMax ?? DEFAULT_CEILING_MAX
+  const ceilingWindowMs = options.ceilingWindowMs ?? DEFAULT_CEILING_WINDOW_MS
   const tagSecret = options.tagSecret
   const addressHits = options.addressHits || new Map()
   const addressMax = options.addressMax ?? DEFAULT_ADDRESS_HITS
@@ -192,7 +198,8 @@ export function createHandler(options = {}) {
   const ctx = {
     root, store, hits, visitors, mail, mailSends, mailVisitors,
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
-    mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
+    mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
+    ceilingHits, ceilingMax, ceilingWindowMs,
     addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
   }
   return (req, res) => {
@@ -467,21 +474,12 @@ async function postSubmission(req, res, ctx, pathname) {
   // A known visitor's own limits run first, so a post they refuse never reaches
   // the shared ceiling. A new visitor has no limits of its own yet, so the
   // ceiling runs first and a refused post writes no row for it.
-  if (outerFirst) {
-    const outer = await admit(ctx, outerId, key, now, SOCKET_SCALE)
-    if (outer.refused) return fail(res, wantsJson, pathname, 429, outer.refused)
-  }
+  if (outerFirst && ceilingRefused(ctx, outerId, now)) return fail(res, wantsJson, pathname, 429, 'rate')
   const admission = await admit(ctx, visitor, key, now)
-  if (admission.refused) {
-    if (outerFirst) await undoAdmit(ctx, outerId, key, {})
-    return fail(res, wantsJson, pathname, 429, admission.refused)
-  }
-  if (outerId && !outerFirst) {
-    const outer = await admit(ctx, outerId, key, now, SOCKET_SCALE)
-    if (outer.refused) {
-      await undoAdmit(ctx, visitor, key, admission)
-      return fail(res, wantsJson, pathname, 429, outer.refused)
-    }
+  if (admission.refused) return fail(res, wantsJson, pathname, 429, admission.refused)
+  if (outerId && !outerFirst && ceilingRefused(ctx, outerId, now)) {
+    await undoAdmit(ctx, visitor, key, admission)
+    return fail(res, wantsJson, pathname, 429, 'rate')
   }
   if (who.cookie) res.setHeader('Set-Cookie', who.cookie)
   let saved
@@ -496,7 +494,6 @@ async function postSubmission(req, res, ctx, pathname) {
       listMax: ctx.listMax,
       visitorMax: ctx.visitorMax,
       noteMaxAgeMs: ctx.noteMaxAgeMs,
-      fullNoteMaxAgeMs: ctx.fullNoteMaxAgeMs,
       now,
       tagSecret: ctx.tagSecret,
     })
@@ -1051,6 +1048,13 @@ function releaseVisitorMail(visitors, id, admission) {
 
 function tagFor(ctx, visitor) {
   return savedVisitorTag(visitor, ctx.tagSecret)
+}
+
+// The ceiling is a short window of its own, so a flood blocks new visitors for
+// at most one window after it stops. It keeps its own rows because rememberHit
+// clears every row older than the window it is given.
+function ceilingRefused(ctx, id, now) {
+  return rememberHit(ctx.ceilingHits, id, now, { windowMs: ctx.ceilingWindowMs, maxHits: ctx.ceilingMax, hitCap: ctx.hitCap })
 }
 
 function limited(ctx, ip, now, opts) {

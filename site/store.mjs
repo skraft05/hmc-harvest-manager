@@ -7,14 +7,11 @@
  * one that is not already known. A missing or known key never builds a tag, and the
  * Postgres store refuses to accept posts without one (the server checks this).
  * The raw address is not stored. Submission rows in the JSON file do not include the tag.
- * A note older than thirty days is abandoned and is removed. The list cap refuses
- * a visitor who has no row of their own, so the list cannot grow past it. A new
- * note never drops someone else's current note. A visitor replaces only their
- * own oldest row.
- * A list at its cap makes room for a new note by letting go of its oldest row
- * that is past seven days, one row per new note, so a flood cannot hold the list
- * shut for the full thirty days. The cap itself does not change, and a list of
- * notes all newer than seven days stays full.
+ * A note older than thirty days is abandoned and is removed. A list at its cap
+ * makes room for a new note by dropping its oldest rows, whatever their age, so
+ * a full list keeps taking new notes and never grows past the cap. A visitor who
+ * is at their own limit replaces their own oldest row instead, and drops no one
+ * else's.
  * The post limit, the per-kind quota, the question-mail limit, and each visitor's
  * last question alert are stored too, when the tag can be saved, so a restart
  * does not clear them.
@@ -50,7 +47,6 @@ export const NOTE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 export const QUOTA_WINDOW_MS = 60 * 60 * 1000
 export const RATE_WINDOW_MS = 10 * 60 * 1000
 export const MAIL_VISITOR_GAP_MS = 10 * 60 * 1000
-export const FULL_NOTE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 export const SWEEP_EVERY_MS = 10 * 60 * 1000
 // The sweep runs outside the limit lock, so it keeps every limit row until well
 // past its window. A post still in flight never has a row it counts on removed.
@@ -61,7 +57,7 @@ export const INSERT_SQL = 'insert into submissions (id, kind, name, text, create
 export const COUNT_KIND_SQL = 'select count(*)::int as n from submissions where kind = $1'
 export const COUNT_OWN_SQL = 'select count(*)::int as n from submissions where kind = $1 and visitor = $2'
 export const DELETE_OWN_SQL = 'delete from submissions where id in (select id from submissions where kind = $1 and visitor = $2 order by created_at asc, id asc limit $3)'
-export const DELETE_STALE_OLDEST_SQL = 'delete from submissions where id in (select id from submissions where kind = $1 and created_at < $2 order by created_at asc, id asc limit $3)'
+export const DELETE_OLDEST_SQL = 'delete from submissions where id in (select id from submissions where kind = $1 order by created_at asc, id asc limit $2)'
 export const DELETE_EXPIRED_SQL = 'delete from submissions where kind = $1 and created_at < $2'
 export const DELETE_STALE_HITS_SQL = 'delete from limit_hits where start_ms < $1'
 export const DELETE_STALE_QUOTAS_SQL = 'delete from limit_quotas where start_ms < $1'
@@ -111,7 +107,6 @@ export async function addSubmission(client, kind, row, listMax) {
   const now = readNow(listMax)
   const maxAge = readMaxAge(listMax)
   const cutoff = new Date(now - maxAge)
-  const fullCutoff = new Date(now - readFullAge(listMax, maxAge))
   await client.query('begin')
   try {
     await client.query('select pg_advisory_xact_lock($1)', [LOCKS[kind]])
@@ -119,7 +114,7 @@ export async function addSubmission(client, kind, row, listMax) {
     let total = await countRows(client, COUNT_KIND_SQL, [kind])
     const own = tag ? await countRows(client, COUNT_OWN_SQL, [kind, tag]) : 0
     if (total >= cap && !(own > 0 && own >= personal)) {
-      await client.query(DELETE_STALE_OLDEST_SQL, [kind, fullCutoff, total - cap + 1])
+      await client.query(DELETE_OLDEST_SQL, [kind, total - cap + 1])
       total = await countRows(client, COUNT_KIND_SQL, [kind])
     }
     const decision = decideKeep(total, own, cap, personal)
@@ -169,14 +164,13 @@ function createFileStore(dataPath) {
         let list = data[kind].filter((item) => !olderThan(item.at, now - maxAge))
         const own = tag ? list.filter((item) => item.tag === tag).length : 0
         if (list.length >= cap && !(own > 0 && own >= personal)) {
-          const fullCutoff = now - readFullAge(listMax, maxAge)
           const room = list.length - cap + 1
-          const stale = list
-            .filter((item) => olderThan(item.at, fullCutoff))
-            .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+          const oldest = list
+            .map((item, index) => ({ item, index }))
+            .sort((a, b) => (Date.parse(a.item.at) - Date.parse(b.item.at)) || (a.index - b.index))
             .slice(0, room)
-          const staleIds = new Set(stale.map((item) => item.id))
-          list = list.filter((item) => !staleIds.has(item.id))
+          const oldestIds = new Set(oldest.map((entry) => entry.item.id))
+          list = list.filter((item) => !oldestIds.has(item.id))
         }
         data[kind] = list
         const mine = tag ? list.filter((item) => item.tag === tag) : []
@@ -554,15 +548,6 @@ function readMaxAge(options) {
   const value = Math.floor(Number(options.noteMaxAgeMs))
   if (!Number.isFinite(value) || value < 1) return NOTE_MAX_AGE_MS
   return value
-}
-
-function readFullAge(options, maxAge) {
-  if (!options || typeof options !== 'object' || !Object.prototype.hasOwnProperty.call(options, 'fullNoteMaxAgeMs')) {
-    return Math.min(FULL_NOTE_MAX_AGE_MS, maxAge)
-  }
-  const value = Math.floor(Number(options.fullNoteMaxAgeMs))
-  if (!Number.isFinite(value) || value < 1) return Math.min(FULL_NOTE_MAX_AGE_MS, maxAge)
-  return Math.min(value, maxAge)
 }
 
 function readNow(options) {
