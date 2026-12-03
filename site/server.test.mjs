@@ -3441,7 +3441,7 @@ test('without a trusted address a signed cookie names the visitor, and forged he
   }
 })
 
-test('clearing cookies cannot flood the forms: new visitors all meet one site-wide ceiling', async () => {
+test('a flooder without a cookie uses up the ceiling for new visitors only, and cookie holders keep posting', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-ceiling-'))
   const dataPath = path.join(dir, 'submissions.json')
   const handler = createRealHandler({ dataPath, root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, visitorMax: 5, maxHits: 2, mailMax: 100, listMax: 500, mail: async () => ({ sent: true }) })
@@ -3459,12 +3459,42 @@ test('clearing cookies cannot flood the forms: new visitors all meet one site-wi
     for (let i = 0; i < 25; i += 1) {
       statuses.push((await post(`cookieless ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${i + 1}` })).status)
     }
-    assert.deepEqual(statuses.filter((code) => code === 200).length, 19)
+    assert.equal(statuses.filter((code) => code === 200).length, 19)
     assert.equal(statuses.slice(19).every((code) => code === 429), true)
-    assert.equal((await post('known visitor after the flood', { Cookie: keptCookie })).status, 429)
+    const brandNew = await post('a new visitor during the flood')
+    assert.equal(brandNew.status, 429)
+    assert.equal(brandNew.headers['set-cookie'] ?? brandNew.headers.get?.('set-cookie') ?? null, null)
+    const holder = await post('cookie holder during the flood', { Cookie: keptCookie })
+    assert.equal(holder.status, 200)
+    assert.equal(holder.headers.get('set-cookie'), null)
+    const again = await post('cookie holder over their own limit', { Cookie: keptCookie })
+    assert.equal(again.status, 429)
     const saved = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
-    assert.equal(saved.features.length, 20)
+    assert.equal(saved.features.length, 21)
     assert.ok(Object.keys(saved.hits || {}).length <= 21, 'a refused new visitor writes no limit row')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a forged or tampered cookie gets no bypass and meets the ceiling like a new visitor', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-forged-'))
+  const handler = createRealHandler({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, visitorMax: 5, maxHits: 2, mailMax: 100, listMax: 500, mail: async () => ({ sent: true }) })
+  const post = (text, extra = {}) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', ...extra },
+    body: JSON.stringify({ text }),
+  }), '/api/feature', handler)
+  try {
+    const mine = cookieOf(await post('mine'))
+    for (let i = 0; i < 25; i += 1) await post(`flood ${i}`)
+    const [name, value] = mine.split('=')
+    const [id, sig] = value.split('.')
+    const flipped = `${sig.slice(0, -1)}${sig.endsWith('0') ? '1' : '0'}`
+    for (const forged of [`${name}=${id}.${flipped}`, `${name}=${'1'.repeat(32)}.${'a'.repeat(64)}`, `${name}=${id}`]) {
+      assert.equal((await post('forged', { Cookie: forged })).status, 429, forged)
+    }
+    assert.equal((await post('the real holder', { Cookie: mine })).status, 200)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
