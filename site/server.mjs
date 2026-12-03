@@ -5,14 +5,19 @@
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
  * GET /api/report-address hands the desktop app the REPORT_TO_ADDRESS setting when
- * it is a valid email, and null otherwise. Only a request carrying the app's
- * X-Simple-Harvest-Client header, and not marked as coming from another site,
- * gets the address. Every other request gets null. A web page on another site
- * cannot add that header without a preflight, and the preflight is refused with
- * no CORS headers. Anyone who copies the header from the app can still read the
- * address, so this keeps it from crawlers and other sites, not from a person
- * who looks for it. Asks that carry the header are limited to five per visitor
- * in ten minutes.
+ * it is a valid email, and null otherwise. A request gets the address only when
+ * it carries the app's X-Simple-Harvest-Client header AND an
+ * X-Simple-Harvest-Token that matches the REPORT_ADDRESS_TOKEN setting, and is
+ * not marked as coming from another site. The header is a public constant and
+ * proves nothing alone. The token is a host secret that is not in this repo;
+ * it is built into the desktop app at pack time. With REPORT_ADDRESS_TOKEN
+ * unset or too short the endpoint answers null to everyone. Every other request
+ * gets null. A web page on another site cannot add those headers without a
+ * preflight, and the preflight is refused with no CORS headers. Anyone who
+ * extracts the token from an app build can still read the address, so this keeps
+ * it from crawlers and anyone who only has this source, not from a person who
+ * takes the app apart. Asks that pass both checks are limited per visitor in
+ * ten minutes.
  * The browser posts to /api/question, /api/feature, and /api/review. A static
  * copy of the page answers POST with an empty refusal, before this server runs.
  * That host calls this API with its own Host header, which is not the public
@@ -24,27 +29,26 @@
  * that visitor. A few posts do not lock the forms for everyone else. A full list refuses a new visitor. It does
  * not drop someone else's current note.
  * That visitor's kind count starts over one hour after their first counted post.
- * The visitor is x-vercel-forwarded-for when the whole value is one real
- * address, whether or not VERCEL is set. Otherwise it is the socket, when that
- * socket is one real address. With neither, the request goes in one shared
- * bucket that is still limited. No other header picks the visitor.
- * The host may not overwrite that header, so a visitor can write it. Every
- * request whose visitor is not the socket itself is also counted against that
- * socket, or against one shared bucket when there is no socket, with limits ten
- * times the visitor's own. A real visitor on a new address still starts fresh,
- * but a header changed on every request runs into that ceiling. Only a post the
- * visitor's own limits accept is counted there, so one address can use at most
- * a tenth of it and cannot lock the forms for others. Without a socket the
- * ceiling is still one site-wide bucket, so a header changed on every request
- * can still fill it for the rest of the window.
+ * The visitor is the connection address the server sees on the socket, when
+ * that is one real address. No request header picks the visitor, so a header
+ * a visitor writes (x-vercel-forwarded-for, x-forwarded-for, x-real-ip, and the
+ * rest) cannot start a fresh limit. A web request handled without a socket (the
+ * host's function signature) has no connection address, so every such request
+ * goes in one shared bucket that is still limited. A host that supplies a
+ * connection address a visitor cannot write can pass it in through the
+ * addressOf option. Every request whose visitor is not the socket itself is
+ * also counted against that socket, or against one shared bucket when there is
+ * no socket, with limits ten times the visitor's own.
  * A web request is kept only up to 8000 bytes. Anything larger is refused
  * before the rest of that body is read.
  * A new note does not drop someone else's current note. A visitor can still save
  * a later note in place of their own oldest one. Notes older than thirty days are
  * left out, and a list at its cap also lets its oldest note past seven days go to make room.
- * The saved visitor tag is a one-way HMAC when the host sets a key that is not
- * already known. The raw address is not stored. A missing or known key does not
- * write a tag. The post limit and the per-kind quota still apply for that request.
+ * The saved visitor tag is a one-way HMAC keyed by VISITOR_TAG_SECRET. The raw
+ * address is not stored. A key that is unset, empty, or the known placeholder
+ * is never used. With Postgres storage, a post is refused (503) until a usable
+ * key is set, so limits that must survive a restart are never dropped silently.
+ * The local JSON file store does not save tags, and keeps its limits in memory.
  * The post limit, the per-kind quota, and the question-mail limit are saved
  * when the tag can be saved, so a restart does not clear them.
  * A post that is empty, too large, or from another site is refused before the
@@ -111,6 +115,7 @@ const ERRORS = {
   bad: 'Could not read that message.',
   origin: 'Could not save that. Try again.',
   timeout: 'That took too long. Try again.',
+  unavailable: 'Saving is not available right now. Try again later.',
 }
 const NAME_MAX = 80
 const TEXT_MAX = 2000
@@ -126,6 +131,8 @@ const DEFAULT_MAIL_MAX = 5
 const DEFAULT_ADDRESS_HITS = 5
 export const REPORT_ADDRESS_HEADER = 'x-simple-harvest-client'
 export const REPORT_ADDRESS_CLIENT = 'hmc-desktop'
+export const REPORT_ADDRESS_TOKEN_HEADER = 'x-simple-harvest-token'
+export const REPORT_TOKEN_MIN = 32
 const DEFAULT_BODY_TIMEOUT_MS = 10000
 const DEFAULT_MAIL_WAIT_MS = 10000
 
@@ -163,6 +170,9 @@ export function createHandler(options = {}) {
   const addressHits = options.addressHits || new Map()
   const addressMax = options.addressMax ?? DEFAULT_ADDRESS_HITS
   const readReportAddress = options.reportAddress || (() => process.env.REPORT_TO_ADDRESS)
+  const readReportToken = options.reportToken || (() => process.env.REPORT_ADDRESS_TOKEN)
+  const addressOf = options.addressOf || socketVisitor
+  const requireTagKey = options.requireTagKey ?? store.mode === 'postgres'
   const persistLimits = options.persistLimits !== false
     && !options.hits
     && !options.visitors
@@ -173,7 +183,7 @@ export function createHandler(options = {}) {
     root, store, hits, visitors, mail, mailSends, mailVisitors,
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
     mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
-    addressHits, addressMax, readReportAddress,
+    addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
   }
   return (req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -333,10 +343,32 @@ const REPORT_ADDRESS_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 }
 
-function fromDesktopApp(req) {
+function sameSecret(given, expected) {
+  const a = Buffer.from(given)
+  const b = Buffer.from(expected)
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+
+function reportTokenOk(req, ctx) {
+  let expected
+  try {
+    expected = ctx.readReportToken()
+  } catch {
+    return false
+  }
+  if (typeof expected !== 'string') return false
+  expected = expected.trim()
+  if (expected.length < REPORT_TOKEN_MIN) return false
+  const given = headerToken(((req.headers) || {})[REPORT_ADDRESS_TOKEN_HEADER])
+  if (typeof given !== 'string' || !given) return false
+  return sameSecret(given, expected)
+}
+
+function fromDesktopApp(req, ctx) {
   const headers = req.headers || {}
   if (headerToken(headers[REPORT_ADDRESS_HEADER]) !== REPORT_ADDRESS_CLIENT) return false
-  return !foreignOrigin(req)
+  if (foreignOrigin(req)) return false
+  return reportTokenOk(req, ctx)
 }
 
 function refuseReportAddressPreflight(res) {
@@ -345,15 +377,16 @@ function refuseReportAddressPreflight(res) {
 }
 
 function reportAddress(req, res, ctx) {
-  if (!fromDesktopApp(req)) {
+  if (!fromDesktopApp(req, ctx)) {
     res.writeHead(200, REPORT_ADDRESS_HEADERS)
     res.end(JSON.stringify({ address: null }))
     return
   }
-  const visitor = clientAddress(req)
+  const visitor = ctx.addressOf(req)
   const peer = socketAddress(req)
   const now = Date.now()
-  const opts = { windowMs: ctx.windowMs, maxHits: ctx.addressMax, hitCap: ctx.hitCap }
+  const scale = visitor === NO_ADDRESS ? SOCKET_SCALE : 1
+  const opts = { windowMs: ctx.windowMs, maxHits: ctx.addressMax * scale, hitCap: ctx.hitCap }
   const refused = rememberHit(ctx.addressHits, visitor, now, opts)
     || (peer !== visitor && rememberHit(ctx.addressHits, `ceiling:${peer}`, now, { ...opts, maxHits: ctx.addressMax * SOCKET_SCALE }))
   if (refused) {
@@ -402,7 +435,7 @@ async function postSubmission(req, res, ctx, pathname) {
   if (text.error === 'long') return fail(res, wantsJson, pathname, 400, 'text')
   if (!text.value) return fail(res, wantsJson, pathname, 400, 'empty')
 
-  const visitor = clientAddress(req)
+  const visitor = ctx.addressOf(req)
   const key = KINDS[pathname]
   const now = Date.now()
   const peer = socketAddress(req)
@@ -410,6 +443,10 @@ async function postSubmission(req, res, ctx, pathname) {
   async function undoAll() {
     await undoAdmit(ctx, visitor, key, admission)
     if (outerId) await undoAdmit(ctx, outerId, key, {})
+  }
+  if (ctx.requireTagKey && !tagFor(ctx, visitor)) {
+    console.error('post refused: VISITOR_TAG_SECRET is not set to a usable value')
+    return fail(res, wantsJson, pathname, 503, 'unavailable')
   }
   // The visitor's own limits run first, so a post they refuse never reaches
   // the shared ceiling. One address can then use only its own five of it.
@@ -800,19 +837,12 @@ function socketAddress(req) {
   return singleAddress(req.socket && req.socket.remoteAddress) || NO_ADDRESS
 }
 
-function clientAddress(req) {
-  // The per-visitor caps use this value.
-  // The host sets x-vercel-forwarded-for to the one address it saw, replacing
-  // anything the visitor sent, so it comes first whenever it is exactly one
-  // real address. A list, a quoted string, or an address with a port is not
-  // that, and no other forwarded header is trusted. Next is the socket, when
-  // it is one real address. With neither, every such request shares one
+function socketVisitor(req) {
+  // The per-visitor caps use this value. Only the connection address counts.
+  // Every request header is chosen by the sender, so none of them picks the
+  // visitor. With no usable socket address every such request shares one
   // bucket, so the limits still apply and a missing address is never a free pass.
-  const forwarded = singleAddress(req.headers && req.headers['x-vercel-forwarded-for'])
-  if (forwarded) return forwarded
-  const socket = singleAddress(req.socket && req.socket.remoteAddress)
-  if (socket) return socket
-  return NO_ADDRESS
+  return socketAddress(req)
 }
 
 function singleAddress(value) {

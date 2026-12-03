@@ -4,8 +4,9 @@
  * That file is the local fallback. It stays empty in the repo and out of the host upload.
  * Postgres stores a one-way tag so a later note can replace that visitor's own oldest row.
  * The tag is an HMAC of the address. The key is VISITOR_TAG_SECRET when the host sets
- * one that is not already known. A missing or known key does not build a tag, and the
- * raw address is not stored. Submission rows in the JSON file do not include the tag.
+ * one that is not already known. A missing or known key never builds a tag, and the
+ * Postgres store refuses to accept posts without one (the server checks this).
+ * The raw address is not stored. Submission rows in the JSON file do not include the tag.
  * A note older than thirty days is abandoned and is removed. The list cap refuses
  * a visitor who has no row of their own, so the list cannot grow past it. A new
  * note never drops someone else's current note. A visitor replaces only their

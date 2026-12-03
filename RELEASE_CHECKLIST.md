@@ -46,6 +46,12 @@ Tip: run `bash "$f" --dry-run` first to preview the removals. (The one-paste lin
 - [ ] App runs and the bug/feature is verified on this Mac
 - [ ] Note the current version in the sidebar (e.g. `1.20.36`)
 
+## Report address token (every build that should suggest the report address)
+- [ ] The site hands out the "Send reports to" suggestion only to a request that carries the site's
+  `REPORT_ADDRESS_TOKEN` secret. Before building, create `app-work/electron/reportToken.cjs`
+  (git-ignored, never commit it) containing `module.exports = '<the same value as the site secret>'`.
+  A build without that file works as before, but the suggestion stays blank.
+
 ## 1. Bump the version
 - [ ] Raise `package.json` version (and Info.plist) by one step  
   Example: `1.20.36` → `1.20.37`

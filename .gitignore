@@ -12,3 +12,4 @@ site/facebook.txt
 *.app
 github-token.txt
 app-work/vendor/
+app-work/electron/reportToken.cjs
