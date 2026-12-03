@@ -35,12 +35,16 @@
  * cannot write. So the visitor is a signed, unguessable cookie (sh_visitor):
  * 128 random bits and an HMAC of them keyed by VISITOR_TAG_SECRET. It owns that
  * visitor's notes and limits. A post without a valid cookie is a new visitor,
- * and the reply sets one. Every post is also counted against one site-wide
+ * and the reply sets one, only once that post has passed the limits. Every post is also counted against one site-wide
  * ceiling (the socket address, or one shared bucket when there is no socket, as
- * on the host's web functions), with limits ten times a visitor's own. A new
- * visitor is checked against that ceiling first, so clearing cookies cannot
- * flood the forms or the limit rows. Without a usable key the visitor is the
- * socket address. A host that supplies an address a visitor cannot write can
+ * on the host's web functions), with limits ten times a visitor's own. Only a
+ * visitor without a valid cookie is checked against that ceiling, and it is
+ * checked first, so clearing cookies cannot flood the forms or the limit rows.
+ * A visitor with a valid signed cookie skips the ceiling and meets only their
+ * own limits, so a flooder without a cookie cannot lock out a cookie holder.
+ * A cookie cannot be forged, and a new one is handed out only to a post that
+ * passed the ceiling, so the holders stay bounded by the ceiling's rate.
+ * Without a usable key the visitor is the socket address. A host that supplies an address a visitor cannot write can
  * pass it in through the addressOf option, which then picks the visitor.
  * A web request is kept only up to 8000 bytes. Anything larger is refused
  * before the rest of that body is read.
@@ -450,7 +454,7 @@ async function postSubmission(req, res, ctx, pathname) {
   const key = KINDS[pathname]
   const now = Date.now()
   const peer = socketAddress(req)
-  const outerId = peer === visitor ? '' : `ceiling:${peer}`
+  const outerId = peer === visitor || who.holder ? '' : `ceiling:${peer}`
   const outerFirst = who.fresh && Boolean(outerId)
   async function undoAll() {
     await undoAdmit(ctx, visitor, key, admission)
@@ -460,7 +464,6 @@ async function postSubmission(req, res, ctx, pathname) {
     console.error('post refused: VISITOR_TAG_SECRET is not set to a usable value')
     return fail(res, wantsJson, pathname, 503, 'unavailable')
   }
-  if (who.cookie) res.setHeader('Set-Cookie', who.cookie)
   // A known visitor's own limits run first, so a post they refuse never reaches
   // the shared ceiling. A new visitor has no limits of its own yet, so the
   // ceiling runs first and a refused post writes no row for it.
@@ -480,6 +483,7 @@ async function postSubmission(req, res, ctx, pathname) {
       return fail(res, wantsJson, pathname, 429, outer.refused)
     }
   }
+  if (who.cookie) res.setHeader('Set-Cookie', who.cookie)
   let saved
   try {
     saved = await ctx.store.add(key, {
@@ -890,14 +894,14 @@ function readVisitorCookie(req, key) {
 }
 
 function visitorFor(req, ctx) {
-  if (ctx.addressOf) return { id: ctx.addressOf(req), fresh: false, cookie: '' }
+  if (ctx.addressOf) return { id: ctx.addressOf(req), fresh: false, holder: false, cookie: '' }
   const key = visitorKey(ctx.tagSecret)
-  if (!key) return { id: socketVisitor(req), fresh: false, cookie: '' }
+  if (!key) return { id: socketVisitor(req), fresh: false, holder: false, cookie: '' }
   const known = readVisitorCookie(req, key)
-  if (known) return { id: `visitor:${known}`, fresh: false, cookie: '' }
+  if (known) return { id: `visitor:${known}`, fresh: false, holder: true, cookie: '' }
   const id = crypto.randomBytes(16).toString('hex')
   const cookie = `${VISITOR_COOKIE}=${id}.${cookieSignature(id, key)}; Path=/; Max-Age=${VISITOR_COOKIE_MAX_AGE_S}; HttpOnly; Secure; SameSite=Lax`
-  return { id: `visitor:${id}`, fresh: true, cookie }
+  return { id: `visitor:${id}`, fresh: true, holder: false, cookie }
 }
 
 function singleAddress(value) {
