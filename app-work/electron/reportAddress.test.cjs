@@ -48,6 +48,35 @@ test('main process: the client header matches the one the site checks', () => {
   assert.equal(RA.CLIENT_NAME, value[1])
 })
 
+test('main process: the token header is sent only when a build carries a token', async () => {
+  const sent = []
+  const fetchImpl = async (url, options) => {
+    sent.push(options.headers)
+    return { ok: true, status: 200, text: async () => JSON.stringify({ address: FAKE }) }
+  }
+  await RA.fetchReportAddress({ fetchImpl, token: '  packed-token-value  ' })
+  assert.equal(sent[0][RA.TOKEN_HEADER], 'packed-token-value')
+  assert.equal(sent[0][RA.CLIENT_HEADER], RA.CLIENT_NAME)
+  await RA.fetchReportAddress({ fetchImpl, token: '' })
+  assert.equal(Object.prototype.hasOwnProperty.call(sent[1], RA.TOKEN_HEADER), false)
+  assert.equal(RA.TOKEN_HEADER, 'X-Simple-Harvest-Token')
+})
+
+test('main process: the token comes from the git-ignored reportToken.cjs and is never in the repo', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'reportAddress.cjs'), 'utf8')
+  assert.match(source, /require\('\.\/reportToken\.cjs'\)/)
+  assert.equal(fs.existsSync(path.join(__dirname, 'reportToken.cjs')), false)
+  const ignore = fs.readFileSync(path.join(__dirname, '../../.gitignore'), 'utf8')
+  assert.match(ignore, /^app-work\/electron\/reportToken\.cjs$/m)
+})
+
+test('main process: the token header matches the one the site checks', () => {
+  const server = fs.readFileSync(path.join(__dirname, '../../site/server.mjs'), 'utf8')
+  const name = /export const REPORT_ADDRESS_TOKEN_HEADER = '([^']+)'/.exec(server)
+  assert.ok(name)
+  assert.equal(RA.TOKEN_HEADER.toLowerCase(), name[1])
+})
+
 test('main process: a null answer, as the site gives without the header, offers no address', async () => {
   const result = await RA.fetchReportAddress({ fetchImpl: answer({ address: null }) })
   assert.deepEqual(result, { ok: false, reason: 'none' })

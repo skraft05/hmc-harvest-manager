@@ -9,11 +9,37 @@ import tls from 'node:tls'
 import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
-import { createServer, createHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT } from './server.mjs'
+import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
 import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
+
+// The server names a visitor by the socket alone. Most tests need several
+// visitors, so they stand in for a host that supplies an address by reading it
+// from this header. Pass addressOf: undefined to run the real default.
+function onlyAddress(value) {
+  const text = Array.isArray(value) ? (value.length === 1 ? value[0] : '') : value
+  if (typeof text !== 'string') return ''
+  const address = text.trim()
+  return net.isIP(address) ? address.toLowerCase() : ''
+}
+
+function testVisitor(req) {
+  return onlyAddress(req.headers && req.headers['x-vercel-forwarded-for'])
+    || onlyAddress(req.socket && req.socket.remoteAddress)
+    || 'no-address'
+}
+
+const REPORT_TOKEN = 'test-report-token-0123456789abcdef-0123'
+
+function createHandler(options = {}) {
+  return createRealHandler({ addressOf: testVisitor, reportToken: () => REPORT_TOKEN, ...options })
+}
+
+function createServer(options = {}) {
+  return createRealServer({ addressOf: testVisitor, reportToken: () => REPORT_TOKEN, ...options })
+}
 
 const TRIAL_DOWNLOADS = [
   {
@@ -1950,54 +1976,29 @@ test('a visitor cannot pick the address the cap keys on', async () => {
   }
 })
 
-test('the host forwarded address is the visitor when the host set it', async () => {
-  const previous = process.env.VERCEL
-  process.env.VERCEL = '1'
-  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
+test('a host-supplied address names the visitor and no request header does', async () => {
+  let hostAddress = '203.0.113.10'
+  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20, addressOf: () => hostAddress })
   async function post(text, extra) {
     return fetch(`${ctx.base}/question.html`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        ...extra,
-      },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...extra },
       body: JSON.stringify({ text }),
     })
   }
   try {
-    assert.equal((await post('from the host', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
-    const again = await post('same visitor', { 'x-vercel-forwarded-for': '203.0.113.10' })
+    assert.equal((await post('from the host')).status, 200)
+    const again = await post('same visitor', { 'x-vercel-forwarded-for': '203.0.113.99', 'x-forwarded-for': '198.51.100.9', 'x-real-ip': '198.51.100.8' })
     assert.equal(again.status, 429)
     assert.equal((await again.json()).error, 'You have sent enough of these for now.')
-    assert.equal((await post('other visitor', { 'x-vercel-forwarded-for': '203.0.113.11' })).status, 200)
-    const preferred = await post('still the first visitor', {
-      'x-forwarded-for': '198.51.100.9',
-      'x-real-ip': '198.51.100.8',
-      'x-vercel-forwarded-for': '203.0.113.10',
-    })
-    assert.equal(preferred.status, 429)
-    assert.equal((await post('not one address', { 'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.12' })).status, 200)
-    const otherChain = await post('another supplied chain', { 'x-vercel-forwarded-for': '203.0.113.50, 203.0.113.51' })
-    assert.equal(otherChain.status, 429)
-    const quoted = await post('quoted address', { 'x-vercel-forwarded-for': '"203.0.113.60"' })
-    assert.equal(quoted.status, 429)
-    const withPort = await post('address and port', { 'x-vercel-forwarded-for': '203.0.113.70:443' })
-    assert.equal(withPort.status, 429)
-    const spoofed = await post('client supplied', {
-      'x-forwarded-for': '198.51.100.20',
-      'x-real-ip': '198.51.100.21',
-    })
-    assert.equal(spoofed.status, 429)
+    hostAddress = '203.0.113.11'
+    assert.equal((await post('other visitor')).status, 200)
     const raw = fs.readFileSync(ctx.dataPath, 'utf8')
-    assert.doesNotMatch(raw, /203\.0\.113\.10/)
-    assert.doesNotMatch(raw, /203\.0\.113\.11/)
+    assert.doesNotMatch(raw, /203\.0\.113\.1[01]/)
     const saved = JSON.parse(raw)
-    assert.deepEqual(saved.questions.map((row) => row.text), ['from the host', 'other visitor', 'not one address'])
+    assert.deepEqual(saved.questions.map((row) => row.text), ['from the host', 'other visitor'])
     assert.equal('visitor' in saved.questions[0], false)
   } finally {
-    if (previous === undefined) delete process.env.VERCEL
-    else process.env.VERCEL = previous
     await stop(ctx)
   }
 })
@@ -2290,19 +2291,106 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.equal(RATE_WINDOW_MS, 10 * 60 * 1000)
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
     assert.match(source, /const VISITOR_MAX = 5/)
-    assert.match(source, /x-vercel-forwarded-for/)
     assert.doesNotMatch(source, /process\.env\.VERCEL/)
     assert.match(source, /net\.isIP\(address\)/)
     assert.match(source, /function limited\(ctx, ip/)
     assert.match(source, /rememberHit\(ctx\.hits, ip/)
     assert.doesNotMatch(source, /sharedMaxHits|sharedVisitorMax|rememberSharedHit|sharedHits/)
     assert.doesNotMatch(source, /split\(','\)/)
-    assert.doesNotMatch(source, /x-real-ip/)
-    assert.doesNotMatch(source, /(?<![\w-])x-forwarded-for/)
     assert.doesNotMatch(source, /Set-Cookie/)
     assert.doesNotMatch(source, /headers\.cookie/)
     assert.doesNotMatch(source, /createHash|sha256/)
   } finally {
+    await stop(ctx)
+  }
+})
+
+test('with Postgres storage a post is refused until VISITOR_TAG_SECRET is a usable value', async () => {
+  const added = []
+  const store = {
+    mode: 'postgres',
+    async listReviews() { return [] },
+    async add(kind, row) { added.push(row.text); return { full: false } },
+    async hitRefused() { return false },
+    async quotaRefused() { return false },
+    async withLimits(fn) {
+      return fn({ hits: new Map(), visitors: new Map(), mail: { start: null, count: 0 }, mailVisitors: new Map() })
+    },
+  }
+  const post = (ctx, text) => fetch(`${ctx.base}/api/question`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot' },
+    body: JSON.stringify({ text }),
+  })
+  const previous = process.env.VISITOR_TAG_SECRET
+  const logged = []
+  const originalError = console.error
+  console.error = (...args) => logged.push(args.join(' '))
+  try {
+    for (const secret of [undefined, '', '   ', 'local-visitor-tag', ' local-visitor-tag ']) {
+      const options = secret === undefined ? {} : { tagSecret: secret }
+      delete process.env.VISITOR_TAG_SECRET
+      const ctx = await start({ store, ...options })
+      try {
+        const res = await post(ctx, `refused ${JSON.stringify(secret)}`)
+        assert.equal(res.status, 503, JSON.stringify(secret))
+        assert.equal((await res.json()).error, 'Saving is not available right now. Try again later.')
+      } finally {
+        await stop(ctx)
+      }
+    }
+    process.env.VISITOR_TAG_SECRET = 'local-visitor-tag'
+    const known = await start({ store })
+    try {
+      assert.equal((await post(known, 'env placeholder')).status, 503)
+    } finally {
+      await stop(known)
+    }
+    assert.deepEqual(added, [])
+    const good = await start({ store, tagSecret: 'a-real-visitor-secret-value' })
+    try {
+      assert.equal((await post(good, 'saved')).status, 200)
+    } finally {
+      await stop(good)
+    }
+    process.env.VISITOR_TAG_SECRET = 'another-real-visitor-secret'
+    const fromEnv = await start({ store })
+    try {
+      assert.equal((await post(fromEnv, 'saved from env')).status, 200)
+    } finally {
+      await stop(fromEnv)
+    }
+    assert.deepEqual(added, ['saved', 'saved from env'])
+    const text = logged.join('\n')
+    assert.match(text, /VISITOR_TAG_SECRET is not set to a usable value/)
+    assert.equal(text.includes('another-real-visitor-secret'), false)
+    assert.equal(text.includes('a-real-visitor-secret-value'), false)
+  } finally {
+    console.error = originalError
+    if (previous === undefined) delete process.env.VISITOR_TAG_SECRET
+    else process.env.VISITOR_TAG_SECRET = previous
+  }
+})
+
+test('the local JSON store still works without a visitor secret, and the known value is never used as a key', async () => {
+  const ctx = await start({ tagSecret: undefined })
+  const previous = process.env.VISITOR_TAG_SECRET
+  delete process.env.VISITOR_TAG_SECRET
+  try {
+    const res = await fetch(`${ctx.base}/api/question`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ text: 'local note' }),
+    })
+    assert.equal(res.status, 200)
+    assert.equal(visitorTag('203.0.113.10', undefined), '')
+    assert.equal(visitorTag('203.0.113.10', 'local-visitor-tag'), '')
+    const source = fs.readFileSync(path.join(ROOT, 'store.mjs'), 'utf8')
+    assert.doesNotMatch(source, /createHmac\([^)]*local-visitor-tag/)
+    assert.doesNotMatch(source, /return ['"]local-visitor-tag['"]/)
+  } finally {
+    if (previous === undefined) delete process.env.VISITOR_TAG_SECRET
+    else process.env.VISITOR_TAG_SECRET = previous
     await stop(ctx)
   }
 })
@@ -3303,41 +3391,82 @@ test('pages do not invent an email address or phone number', () => {
   }
 })
 
-test('the host forwarded address is read without VERCEL and a visitor cannot choose another', async () => {
+test('forged address headers cannot start a fresh limit, with or without VERCEL', async () => {
   const previous = process.env.VERCEL
-  delete process.env.VERCEL
-  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20 })
-  async function post(text, extra) {
-    return fetch(`${ctx.base}/question.html`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...extra },
-      body: JSON.stringify({ text }),
-    })
-  }
   try {
-    assert.equal((await post('v4 one', { 'x-vercel-forwarded-for': '203.0.113.10' })).status, 200)
-    assert.equal((await post('v4 again', { 'x-vercel-forwarded-for': ' 203.0.113.10 ' })).status, 429)
-    assert.equal((await post('v4 other', { 'x-vercel-forwarded-for': '203.0.113.11' })).status, 200)
-    assert.equal((await post('v6 one', { 'x-vercel-forwarded-for': '2001:DB8::2' })).status, 200)
-    assert.equal((await post('v6 again', { 'x-vercel-forwarded-for': '2001:db8::2' })).status, 429)
-    const trusted = await post('trusted header wins', {
-      'x-forwarded-for': '198.51.100.9',
-      'x-real-ip': '198.51.100.8',
-      'x-vercel-forwarded-for': '203.0.113.10',
-    })
-    assert.equal(trusted.status, 429)
-
-    assert.equal((await post('several addresses', { 'x-vercel-forwarded-for': '198.51.100.9, 203.0.113.12' })).status, 200)
-    assert.equal((await post('other list', { 'x-vercel-forwarded-for': '198.51.100.50, 203.0.113.51' })).status, 429)
-    assert.equal((await post('invalid', { 'x-vercel-forwarded-for': 'not-an-address' })).status, 429)
-    assert.equal((await post('with port', { 'x-vercel-forwarded-for': '203.0.113.70:443' })).status, 429)
-    assert.equal((await post('missing')).status, 429)
-    assert.equal((await post('only untrusted headers', { 'x-forwarded-for': '198.51.100.77', 'x-real-ip': '198.51.100.78' })).status, 429)
+    for (const vercel of [undefined, '1']) {
+      if (vercel === undefined) delete process.env.VERCEL
+      else process.env.VERCEL = vercel
+      const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20, addressOf: undefined })
+      async function post(text, extra) {
+        return fetch(`${ctx.base}/question.html`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...extra },
+          body: JSON.stringify({ text }),
+        })
+      }
+      try {
+        assert.equal((await post('first')).status, 200)
+        const forged = [
+          { 'x-vercel-forwarded-for': '203.0.113.10' },
+          { 'x-vercel-forwarded-for': '2001:db8::2' },
+          { 'x-forwarded-for': '198.51.100.9' },
+          { 'x-real-ip': '198.51.100.8' },
+          { forwarded: 'for=198.51.100.7' },
+          { 'x-vercel-forwarded-for': '203.0.113.11', 'x-forwarded-for': '198.51.100.20', 'x-real-ip': '198.51.100.21' },
+        ]
+        for (const extra of forged) {
+          const res = await post('forged', extra)
+          assert.equal(res.status, 429, JSON.stringify(extra))
+          assert.equal((await res.json()).error, 'You have sent enough of these for now.')
+        }
+        const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+        assert.deepEqual(saved.questions.map((row) => row.text), ['first'])
+      } finally {
+        await stop(ctx)
+      }
+    }
   } finally {
     if (previous === undefined) delete process.env.VERCEL
     else process.env.VERCEL = previous
-    await stop(ctx)
   }
+})
+
+test('a web request has no connection address, and forged headers on it share one limited bucket', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-default-'))
+  const handler = createRealHandler({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', visitorMax: 1, maxHits: 20, mail: async () => ({ sent: true }) })
+  const post = (text, extra = {}) => acceptWeb(new Request('https://10.0.0.8/api/question', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', ...extra },
+    body: JSON.stringify({ text }),
+  }), '/api/question', handler)
+  try {
+    assert.equal((await post('first')).status, 200)
+    for (const [i, extra] of [
+      { 'x-vercel-forwarded-for': '203.0.113.10' },
+      { 'x-vercel-forwarded-for': '203.0.113.11' },
+      { 'x-forwarded-for': '198.51.100.9' },
+      { 'x-real-ip': '198.51.100.8' },
+    ].entries()) {
+      assert.equal((await post(`forged ${i}`, extra)).status, 429, JSON.stringify(extra))
+    }
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'submissions.json'), 'utf8'))
+    assert.deepEqual(saved.questions.map((row) => row.text), ['first'])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the server reads no request header to pick the visitor', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  assert.doesNotMatch(code, /x-vercel-forwarded-for/i)
+  assert.doesNotMatch(code, /(?<![\w-])x-forwarded-for/i)
+  assert.doesNotMatch(code, /x-real-ip/i)
+  assert.doesNotMatch(code, /['"]forwarded['"]/i)
+  assert.doesNotMatch(code, /process\.env\.VERCEL/)
+  assert.match(code, /function socketVisitor\(req\)/)
+  assert.match(code, /req\.socket && req\.socket\.remoteAddress/)
 })
 
 test('a request with no readable address is still held to both limits', async () => {
@@ -3482,7 +3611,7 @@ test('the file store lets a full list recover and still stops at the cap', async
 })
 
 const FAKE_REPORT_ADDRESS = 'reports@example.com'
-const APP_HEADERS = { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT }
+const APP_HEADERS = { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT, [REPORT_ADDRESS_TOKEN_HEADER]: REPORT_TOKEN }
 
 function askAddress(base, headers = {}) {
   return fetch(`${base}/api/report-address`, { headers: { ...APP_HEADERS, ...headers } })
@@ -3572,7 +3701,9 @@ test('the report address route is rate limited per visitor and never logs the ad
 
 test('the report address web route answers a GET and is part of the upload', async () => {
   const previous = process.env.REPORT_TO_ADDRESS
+  const previousToken = process.env.REPORT_ADDRESS_TOKEN
   process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
+  process.env.REPORT_ADDRESS_TOKEN = REPORT_TOKEN
   try {
     const route = await import('./api/report-address.mjs')
     assert.equal(typeof route.default, 'function')
@@ -3581,6 +3712,10 @@ test('the report address web route answers a GET and is part of the upload', asy
       headers: { 'x-vercel-forwarded-for': '203.0.113.49' },
     }))
     assert.deepEqual(await bare.json(), { address: null })
+    const headerOnly = await route.GET(new Request('https://10.0.0.8/api/report-address', {
+      headers: { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT },
+    }))
+    assert.deepEqual(await headerOnly.json(), { address: null })
     const res = await route.GET(new Request('https://10.0.0.8/api/report-address', {
       headers: { ...APP_HEADERS, 'x-vercel-forwarded-for': '203.0.113.50' },
     }))
@@ -3597,6 +3732,8 @@ test('the report address web route answers a GET and is part of the upload', asy
   } finally {
     if (previous === undefined) delete process.env.REPORT_TO_ADDRESS
     else process.env.REPORT_TO_ADDRESS = previous
+    if (previousToken === undefined) delete process.env.REPORT_ADDRESS_TOKEN
+    else process.env.REPORT_ADDRESS_TOKEN = previousToken
   }
 })
 
@@ -3668,6 +3805,102 @@ test('plain reads of the report address do not use up the app limit', async () =
   } finally {
     await stop(ctx)
   }
+})
+
+test('the desktop header alone does not get the report address', async () => {
+  const ctx = await start({ addressMax: 100, reportAddress: () => FAKE_REPORT_ADDRESS })
+  try {
+    const ask = (headers) => fetch(`${ctx.base}/api/report-address`, { headers })
+    const client = { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT }
+    const refused = [
+      client,
+      { ...client, [REPORT_ADDRESS_TOKEN_HEADER]: '' },
+      { ...client, [REPORT_ADDRESS_TOKEN_HEADER]: 'wrong' },
+      { ...client, [REPORT_ADDRESS_TOKEN_HEADER]: REPORT_TOKEN.slice(0, -1) },
+      { ...client, [REPORT_ADDRESS_TOKEN_HEADER]: `${REPORT_TOKEN}x` },
+      { ...client, [REPORT_ADDRESS_TOKEN_HEADER]: REPORT_TOKEN.toUpperCase() },
+      { ...client, [REPORT_ADDRESS_TOKEN_HEADER]: `${REPORT_TOKEN}, other` },
+      { [REPORT_ADDRESS_TOKEN_HEADER]: REPORT_TOKEN },
+      { [REPORT_ADDRESS_HEADER]: 'other-app', [REPORT_ADDRESS_TOKEN_HEADER]: REPORT_TOKEN },
+    ]
+    for (const headers of refused) {
+      const res = await ask(headers)
+      assert.equal(res.status, 200, JSON.stringify(headers))
+      assert.deepEqual(await res.json(), { address: null }, JSON.stringify(headers))
+    }
+    const ok = await ask({ ...client, [REPORT_ADDRESS_TOKEN_HEADER]: REPORT_TOKEN })
+    assert.deepEqual(await ok.json(), { address: FAKE_REPORT_ADDRESS })
+    const padded = await ask({ ...client, [REPORT_ADDRESS_TOKEN_HEADER]: `  ${REPORT_TOKEN}  ` })
+    assert.deepEqual(await padded.json(), { address: FAKE_REPORT_ADDRESS })
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('with no usable REPORT_ADDRESS_TOKEN the report address is never handed out', async () => {
+  const weak = ['', '   ', 'short', 'x'.repeat(31), undefined, null, 42]
+  for (const configured of weak) {
+    const ctx = await start({ addressMax: 100, reportAddress: () => FAKE_REPORT_ADDRESS, reportToken: () => configured })
+    try {
+      const given = typeof configured === 'string' ? configured.trim() : 'x'.repeat(40)
+      for (const headers of [APP_HEADERS, { ...APP_HEADERS, [REPORT_ADDRESS_TOKEN_HEADER]: given }, { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT }]) {
+        const res = await fetch(`${ctx.base}/api/report-address`, { headers })
+        assert.equal(res.status, 200)
+        assert.deepEqual(await res.json(), { address: null }, JSON.stringify(configured))
+      }
+    } finally {
+      await stop(ctx)
+    }
+  }
+  const throwing = await start({ reportAddress: () => FAKE_REPORT_ADDRESS, reportToken: () => { throw new Error('boom') } })
+  try {
+    const res = await fetch(`${throwing.base}/api/report-address`, { headers: APP_HEADERS })
+    assert.deepEqual(await res.json(), { address: null })
+  } finally {
+    await stop(throwing)
+  }
+})
+
+test('the report token comes from REPORT_ADDRESS_TOKEN and unset means closed', async () => {
+  const previous = { token: process.env.REPORT_ADDRESS_TOKEN, to: process.env.REPORT_TO_ADDRESS }
+  process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-report-token-'))
+  const server = createRealServer({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', addressMax: 100 })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  try {
+    delete process.env.REPORT_ADDRESS_TOKEN
+    assert.deepEqual(await (await askAddress(base)).json(), { address: null })
+    process.env.REPORT_ADDRESS_TOKEN = REPORT_TOKEN
+    assert.deepEqual(await (await askAddress(base)).json(), { address: FAKE_REPORT_ADDRESS })
+    assert.deepEqual(await (await askAddress(base, { [REPORT_ADDRESS_TOKEN_HEADER]: 'nope' })).json(), { address: null })
+    process.env.REPORT_ADDRESS_TOKEN = 'short'
+    assert.deepEqual(await (await askAddress(base, { [REPORT_ADDRESS_TOKEN_HEADER]: 'short' })).json(), { address: null })
+    const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+    assert.doesNotMatch(source, new RegExp(REPORT_TOKEN))
+    assert.doesNotMatch(source, /console\.(log|error|warn|info)\([^)]*(token|REPORT_ADDRESS_TOKEN)/i)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+    for (const [name, value] of [['REPORT_ADDRESS_TOKEN', previous.token], ['REPORT_TO_ADDRESS', previous.to]]) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
+
+test('report address asks on the web route share one wider bucket, and forged headers do not add more', async () => {
+  const handler = createRealHandler({ root: ROOT, storage: 'file', dataPath: path.join(os.tmpdir(), 'simple-harvest-unused.json'), addressMax: 1, reportAddress: () => FAKE_REPORT_ADDRESS, reportToken: () => REPORT_TOKEN })
+  const ask = (extra) => acceptWeb(new Request('https://10.0.0.8/api/report-address', { headers: { ...APP_HEADERS, ...extra } }), '/api/report-address', handler)
+  let served = 0
+  let refused = 0
+  for (let i = 0; i < 14; i += 1) {
+    const res = await ask({ 'x-vercel-forwarded-for': `203.0.113.${i + 1}`, 'x-forwarded-for': `198.51.100.${i + 1}` })
+    if (res.status === 200) served += 1
+    else if (res.status === 429) refused += 1
+  }
+  assert.equal(served, 10)
+  assert.equal(refused, 4)
 })
 
 test('one visitor gets one question alert in the gap, and their extra questions leave alerts for others', async () => {
