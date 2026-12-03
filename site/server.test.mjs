@@ -10,8 +10,8 @@ import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
-import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
+import { sendQuestionMail, sendReportMail, QUESTION_TO } from './mail.mjs'
+import { addSubmission, decideKeep, VISITOR_SHARE, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -897,7 +897,8 @@ test('facebook paste text names the page, about, and first post', () => {
   assert.match(text, /ABOUT\n/)
   assert.match(text, /FIRST POST\n/)
   assert.doesNotMatch(text, /Stratton/)
-  assert.match(text, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
+  assert.match(text, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, Alfalfa Haylage, and Dry Corn/)
+  assert.doesNotMatch(text, /Small Grains Silage, and Alfalfa Haylage/)
   assert.match(text, /Fort Morgan, Colorado/)
   assert.match(text, /\$4,000 once/)
   assert.match(text, /\$500 a month for 12 months/)
@@ -998,6 +999,15 @@ function memoryClient(rows) {
             rows.splice(i, 1)
           }
         }
+        return { rows: [] }
+      }
+      if (text === DELETE_STALE_OLDEST_SQL) {
+        const cutoff = params[1] instanceof Date ? params[1].getTime() : Date.parse(params[1])
+        const stale = rows
+          .filter((row) => row.kind === params[0] && Date.parse(row.at || '') < cutoff)
+          .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+          .slice(0, params[2])
+        for (const row of stale) rows.splice(rows.indexOf(row), 1)
         return { rows: [] }
       }
       if (text === DELETE_OWN_SQL) {
@@ -1117,7 +1127,7 @@ test('a full list refuses a new visitor and leaves every stored note in place', 
   assert.equal(JSON.stringify(rows), before)
   assert.equal(client.queries.some((query) => query.text === DELETE_OWN_SQL), false)
   assert.equal(client.queries.some((query) => query.text === INSERT_SQL), false)
-  assert.equal(client.queries.some((query) => /^delete/i.test(query.text) && query.text !== DELETE_EXPIRED_SQL), false)
+  assert.equal(client.queries.some((query) => /^delete/i.test(query.text) && query.text !== DELETE_EXPIRED_SQL && query.text !== DELETE_STALE_OLDEST_SQL), false)
   assert.equal(JSON.stringify(client.queries).includes('203.0.113.12'), false)
   for (let i = 0; i < 25; i += 1) {
     const again = await addSubmission(memoryClient(rows), 'questions', {
@@ -2335,7 +2345,7 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /const DEFAULT_WINDOW_MS = RATE_WINDOW_MS/)
     assert.equal(RATE_WINDOW_MS, 10 * 60 * 1000)
     assert.match(source, /const DEFAULT_MAIL_MAX = 5/)
-    assert.match(source, /const VISITOR_MAX = 5/)
+    assert.match(source, /const VISITOR_MAX = VISITOR_SHARE/)
     assert.doesNotMatch(source, /process\.env\.VERCEL/)
     assert.match(source, /net\.isIP\(address\)/)
     assert.match(source, /function limited\(ctx, ip/)
@@ -3167,6 +3177,7 @@ const UPLOAD_KEPT = [
   'api/feature.mjs',
   'api/question.mjs',
   'api/report-address.mjs',
+  'api/report.mjs',
   'api/review.mjs',
   'cursor-app.json',
   'feature.html',
@@ -3256,7 +3267,7 @@ test('the build writes a public directory and leaves private files out of it', (
   for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
     assert.equal(fs.existsSync(path.join(dest, name)), true, name)
   }
-  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs']) {
+  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs', 'api/report.mjs']) {
     assert.equal(fs.existsSync(path.join(dest, name)), false, name)
   }
   assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
@@ -3290,7 +3301,7 @@ test('the build writes a public directory and leaves private files out of it', (
   for (const name of ['server.test.mjs', 'facebook.txt', 'data/submissions.json']) {
     assert.equal(packed.includes(name), false, name)
   }
-  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'vercel.json', 'server.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'migrations/001_submissions.sql', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs']) {
+  for (const name of ['scripts/migrate.mjs', 'scripts/build-public.mjs', 'index.html', 'vercel.json', 'server.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'migrations/001_submissions.sql', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs', 'api/report.mjs']) {
     assert.equal(packed.includes(name), true, name)
   }
   for (const rel of packed) {
@@ -3422,6 +3433,15 @@ test('a page can be restored when the browser goes back', async () => {
   } finally {
     await stop(ctx)
   }
+})
+
+test('the Facebook paste text lists the same six crops as the site', () => {
+  const six = 'High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, Alfalfa Haylage, and Dry Corn'
+  const paste = fs.readFileSync(path.join(ROOT, '..', 'branding', 'facebook-paste.txt'), 'utf8')
+  const home = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+  assert.equal(paste.split(six).length - 1, 2)
+  assert.ok(home.includes(`A desktop app for ${six}.`))
+  assert.ok(paste.includes(`A desktop app for ${six}.`))
 })
 
 test('pages do not invent an email address or phone number', () => {
@@ -3741,7 +3761,7 @@ test('a request with no readable address is still held to both limits', async ()
   }
 })
 
-test('a full list refuses a new visitor, keeps every stored note whatever its age, and never grows past the cap', async () => {
+test('a full list recovers as its oldest rows pass seven days and the 500 stop holds', async () => {
   const secret = 'recover-key'
   const day = 24 * 60 * 60 * 1000
   const now = Date.parse('2026-11-30T12:00:00.000Z')
@@ -3750,14 +3770,19 @@ test('a full list refuses a new visitor, keeps every stored note whatever its ag
   const next = (id, who) => ({ id, name: '', text: id, at: at(0), visitor: who })
   const opts = { listMax: 3, visitorMax: 5, tagSecret: secret, now }
 
-  const aged = [row('a', 20, '203.0.113.1'), row('b', 9, '203.0.113.2'), row('c', 1, '203.0.113.3')]
-  const before = JSON.stringify(aged)
-  for (let i = 0; i < 10; i += 1) {
-    const refused = memoryClient(aged)
-    assert.deepEqual(await addSubmission(refused, 'questions', next(`n${i}`, `203.0.113.${50 + i}`), opts), { full: true })
-    assert.equal(refused.queries.some((query) => query.text === INSERT_SQL), false)
-  }
-  assert.equal(JSON.stringify(aged), before)
+  const stale = [row('a', 20, '203.0.113.1'), row('b', 9, '203.0.113.2'), row('c', 1, '203.0.113.3')]
+  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n1', '203.0.113.9'), opts), { full: false })
+  assert.deepEqual(stale.map((item) => item.id), ['b', 'c', 'n1'])
+  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n2', '203.0.113.9'), opts), { full: false })
+  assert.deepEqual(stale.map((item) => item.id), ['c', 'n1', 'n2'])
+  assert.deepEqual(await addSubmission(memoryClient(stale), 'questions', next('n3', '203.0.113.8'), opts), { full: true })
+  assert.deepEqual(stale.map((item) => item.id), ['c', 'n1', 'n2'])
+
+  const fresh = [row('x', 6, '203.0.113.1'), row('y', 3, '203.0.113.2'), row('z', 1, '203.0.113.3')]
+  const blocked = memoryClient(fresh)
+  assert.deepEqual(await addSubmission(blocked, 'questions', next('late', '203.0.113.9'), opts), { full: true })
+  assert.deepEqual(fresh.map((item) => item.id), ['x', 'y', 'z'])
+  assert.equal(blocked.queries.some((query) => query.text === INSERT_SQL), false)
 
   const own = [row('o1', 10, '203.0.113.1'), row('o2', 9, '203.0.113.1'), row('p', 8, '203.0.113.2')]
   assert.deepEqual(await addSubmission(memoryClient(own), 'questions', next('o3', '203.0.113.1'), { ...opts, visitorMax: 2 }), { full: false })
@@ -3771,22 +3796,22 @@ test('a full list refuses a new visitor, keeps every stored note whatever its ag
 
   const flood = Array.from({ length: 500 }, (_, i) => row(`f${i}`, 0.5, `198.51.100.${i}`))
   const all = { listMax: 500, visitorMax: 5, tagSecret: secret, now }
-  const flooded = JSON.stringify(flood)
-  for (let i = 0; i < 20; i += 1) {
-    assert.deepEqual(await addSubmission(memoryClient(flood), 'questions', next(`one-more${i}`, `203.0.113.${100 + i}`), all), { full: true })
-  }
+  assert.deepEqual(await addSubmission(memoryClient(flood), 'questions', next('one-more', '203.0.113.200'), all), { full: true })
   assert.equal(flood.length, 500)
-  assert.equal(JSON.stringify(flood), flooded)
-  const old = Array.from({ length: 500 }, (_, i) => row(`g${i}`, 40 + i / 1000, `198.51.100.${i}`))
+  const old = Array.from({ length: 500 }, (_, i) => row(`g${i}`, 8 + i / 1000, `198.51.100.${i}`))
   assert.deepEqual(await addSubmission(memoryClient(old), 'questions', next('room', '203.0.113.200'), all), { full: false })
-  assert.equal(old.length, 1, 'every note past thirty days is still removed')
+  assert.equal(old.length, 500)
+  assert.equal(old.some((item) => item.id === 'room'), true)
+  assert.equal(old.some((item) => item.id === 'g499'), false)
+  assert.deepEqual(await addSubmission(memoryClient(old), 'questions', next('room2', '203.0.113.201'), all), { full: false })
+  assert.equal(old.length, 500)
 })
 
-test('the file store refuses a new visitor on a full list and keeps every stored note', async () => {
+test('the file store lets a full list recover and still stops at the cap', async () => {
   const day = 24 * 60 * 60 * 1000
   const now = Date.parse('2026-11-30T12:00:00.000Z')
   const at = (days) => new Date(now - days * day).toISOString()
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-full-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-recover-'))
   const dataPath = path.join(dir, 'submissions.json')
   const store = openStore({ storage: 'file', dataPath })
   const opts = { listMax: 3, visitorMax: 5, tagSecret: 'recover-key', now }
@@ -3796,16 +3821,76 @@ test('the file store refuses a new visitor on a full list and keeps every stored
     assert.deepEqual(await store.add('questions', row('a', 12, '203.0.113.1'), opts), { full: false })
     assert.deepEqual(await store.add('questions', row('b', 8, '203.0.113.2'), opts), { full: false })
     assert.deepEqual(await store.add('questions', row('c', 1, '203.0.113.3'), opts), { full: false })
-    assert.deepEqual(ids(), ['a', 'b', 'c'])
-    for (let i = 0; i < 10; i += 1) {
-      assert.deepEqual(await store.add('questions', row(`d${i}`, 0, `203.0.113.${20 + i}`), opts), { full: true })
-      assert.deepEqual(ids(), ['a', 'b', 'c'])
-    }
-    assert.deepEqual(await store.add('questions', row('a2', 0, '203.0.113.1'), { ...opts, visitorMax: 1 }), { full: false })
-    assert.deepEqual(ids(), ['b', 'c', 'a2'])
+    assert.deepEqual(await store.add('questions', row('d', 0, '203.0.113.4'), opts), { full: false })
+    assert.deepEqual(ids(), ['b', 'c', 'd'])
+    assert.deepEqual(await store.add('questions', row('e', 0, '203.0.113.5'), opts), { full: false })
+    assert.deepEqual(ids(), ['c', 'd', 'e'])
+    assert.deepEqual(await store.add('questions', row('f', 0, '203.0.113.6'), opts), { full: true })
+    assert.deepEqual(ids(), ['c', 'd', 'e'])
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('each visitor holds at most the five-row share and never touches another visitor note', async () => {
+  const secret = 'share-key'
+  const now = Date.parse('2026-11-30T12:00:00.000Z')
+  const at = (minutes) => new Date(now - minutes * 60 * 1000).toISOString()
+  const others = ['203.0.113.1', '203.0.113.2', '203.0.113.3'].map((who, i) => ({ id: `other${i}`, kind: 'questions', visitor: visitorTag(who, secret), text: `other ${i}`, at: at(1000 + i) }))
+  const rows = [...others]
+  const opts = { listMax: 500, visitorMax: VISITOR_SHARE, tagSecret: secret, now }
+  assert.equal(VISITOR_SHARE, 5)
+  for (let i = 0; i < 12; i += 1) {
+    assert.deepEqual(await addSubmission(memoryClient(rows), 'questions', { id: `mine${i}`, name: '', text: `mine ${i}`, at: at(10 - i), visitor: '198.51.100.7' }, opts), { full: false })
+  }
+  assert.deepEqual(rows.filter((row) => row.id.startsWith('mine')).map((row) => row.id), ['mine7', 'mine8', 'mine9', 'mine10', 'mine11'])
+  assert.deepEqual(rows.filter((row) => row.id.startsWith('other')).map((row) => row.id), ['other0', 'other1', 'other2'])
+})
+
+test('a visitor at their share replaces their own oldest note even on a full list and reclaims nobody', async () => {
+  const secret = 'share-key'
+  const day = 24 * 60 * 60 * 1000
+  const now = Date.parse('2026-11-30T12:00:00.000Z')
+  const at = (days) => new Date(now - days * day).toISOString()
+  const mine = (id, days) => ({ id, kind: 'questions', visitor: visitorTag('198.51.100.7', secret), text: id, at: at(days) })
+  const rows = [
+    { id: 'stale1', kind: 'questions', visitor: visitorTag('203.0.113.1', secret), text: 'stale1', at: at(20) },
+    { id: 'stale2', kind: 'questions', visitor: visitorTag('203.0.113.2', secret), text: 'stale2', at: at(15) },
+    mine('m1', 6), mine('m2', 5), mine('m3', 4), mine('m4', 3), mine('m5', 2),
+  ]
+  const opts = { listMax: 7, visitorMax: 5, tagSecret: secret, now }
+  assert.deepEqual(await addSubmission(memoryClient(rows), 'questions', { id: 'm6', name: '', text: 'm6', at: at(0), visitor: '198.51.100.7' }, opts), { full: false })
+  assert.deepEqual(rows.map((row) => row.id), ['stale1', 'stale2', 'm2', 'm3', 'm4', 'm5', 'm6'])
+})
+
+test('a flood of visitors at their share cannot push out a note inside seven days, and old rows free up one per new note', async () => {
+  const secret = 'flood-share-key'
+  const day = 24 * 60 * 60 * 1000
+  const start = Date.parse('2026-11-30T12:00:00.000Z')
+  const rows = []
+  const opts = (now) => ({ listMax: 500, visitorMax: 5, tagSecret: secret, now })
+  for (let v = 0; v < 100; v += 1) {
+    for (let i = 0; i < 5; i += 1) {
+      const now = start + (v * 5 + i) * 1000
+      const who = `198.51.100.${v}`
+      assert.deepEqual(await addSubmission(memoryClient(rows), 'questions', { id: `v${v}n${i}`, name: '', text: `v${v}n${i}`, at: new Date(now).toISOString(), visitor: who }, opts(now)), { full: false })
+    }
+  }
+  assert.equal(rows.length, 500)
+  const held = JSON.stringify(rows)
+  const sixDays = start + 6 * day
+  for (let i = 0; i < 20; i += 1) {
+    const refused = memoryClient(rows)
+    assert.deepEqual(await addSubmission(refused, 'questions', { id: `late${i}`, name: '', text: 'late', at: new Date(sixDays).toISOString(), visitor: `203.0.113.${i}` }, opts(sixDays)), { full: true })
+    assert.equal(refused.queries.some((query) => query.text === INSERT_SQL), false)
+  }
+  assert.equal(JSON.stringify(rows), held)
+  const eightDays = start + 8 * day
+  assert.deepEqual(await addSubmission(memoryClient(rows), 'questions', { id: 'fresh1', name: '', text: 'fresh', at: new Date(eightDays).toISOString(), visitor: '203.0.113.200' }, opts(eightDays)), { full: false })
+  assert.equal(rows.length, 500)
+  assert.equal(rows.some((row) => row.id === 'v0n0'), false)
+  assert.equal(rows.some((row) => row.id === 'v0n1'), true)
+  assert.equal(rows.some((row) => row.id === 'fresh1'), true)
 })
 
 const FAKE_REPORT_ADDRESS = 'reports@example.com'
@@ -3815,202 +3900,131 @@ function askAddress(base, headers = {}) {
   return fetch(`${base}/api/report-address`, { headers: { ...APP_HEADERS, ...headers } })
 }
 
-test('the report address route hands out only a valid REPORT_TO_ADDRESS, with no caching or CORS', async () => {
+function sendReport(base, body, headers = APP_HEADERS) {
+  return fetch(`${base}/api/report`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+}
+
+function reportSink(extra = {}) {
+  const sent = []
+  return { sent, options: { reportAddress: () => FAKE_REPORT_ADDRESS, sendReport: async (message, to) => { sent.push({ message, to }); return { sent: true } }, ...extra } }
+}
+
+test('the old report address route always answers null and never returns the mailbox', async () => {
   const previous = process.env.REPORT_TO_ADDRESS
-  const ctx = await start({ addressMax: 50 })
+  const ctx = await start({ addressMax: 50, reportAddress: () => FAKE_REPORT_ADDRESS })
   try {
-    delete process.env.REPORT_TO_ADDRESS
-    const unset = await askAddress(ctx.base)
-    assert.equal(unset.status, 200)
-    assert.deepEqual(await unset.json(), { address: null })
-
-    process.env.REPORT_TO_ADDRESS = `  ${FAKE_REPORT_ADDRESS}  `
-    const set = await askAddress(ctx.base)
-    assert.equal(set.status, 200)
-    assert.match(set.headers.get('content-type'), /^application\/json/)
-    assert.equal(set.headers.get('cache-control'), 'no-store')
-    assert.equal(set.headers.get('access-control-allow-origin'), null)
-    assert.equal(set.headers.get('cross-origin-resource-policy'), 'same-origin')
-    assert.deepEqual(await set.json(), { address: FAKE_REPORT_ADDRESS })
-
-    for (const bad of ['', '   ', 'not an email', 'a@b', '@example.com', 'a@@example.com', 'a b@example.com', `a@example.com\nBcc: x@example.com`, '<a@example.com>', `${'a'.repeat(250)}@example.com`]) {
-      process.env.REPORT_TO_ADDRESS = bad
-      const res = await askAddress(ctx.base)
+    process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
+    const requests = [
+      {},
+      APP_HEADERS,
+      { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT },
+      { ...APP_HEADERS, 'Sec-Fetch-Site': 'same-origin', Origin: ctx.base },
+      { ...APP_HEADERS, 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' },
+    ]
+    for (const headers of requests) {
+      const res = await fetch(`${ctx.base}/api/report-address`, { headers })
       assert.equal(res.status, 200)
-      assert.deepEqual(await res.json(), { address: null }, JSON.stringify(bad))
+      assert.match(res.headers.get('content-type'), /^application\/json/)
+      assert.equal(res.headers.get('cache-control'), 'no-store')
+      assert.equal(res.headers.get('access-control-allow-origin'), null)
+      assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin')
+      const text = await res.text()
+      assert.deepEqual(JSON.parse(text), { address: null }, JSON.stringify(headers))
+      assert.equal(text.includes(FAKE_REPORT_ADDRESS), false)
     }
-
     const post = await fetch(`${ctx.base}/api/report-address`, { method: 'POST', body: '{}' })
     assert.equal(post.status, 405)
-  } finally {
-    if (previous === undefined) delete process.env.REPORT_TO_ADDRESS
-    else process.env.REPORT_TO_ADDRESS = previous
-    await stop(ctx)
-  }
-})
-
-test('the report address route never returns another setting', async () => {
-  const names = ['MAIL_PASSWORD', 'DATABASE_URL', 'TAG_SECRET']
-  const previous = Object.fromEntries(names.concat('REPORT_TO_ADDRESS').map((name) => [name, process.env[name]]))
-  const ctx = await start()
-  try {
-    process.env.MAIL_PASSWORD = 'fake-mail-secret-value'
-    process.env.DATABASE_URL = 'postgres://fake-user:fake-db-secret@example.com/db'
-    process.env.TAG_SECRET = 'fake-tag-secret-value'
-    for (const address of [undefined, FAKE_REPORT_ADDRESS, 'broken']) {
-      if (address === undefined) delete process.env.REPORT_TO_ADDRESS
-      else process.env.REPORT_TO_ADDRESS = address
-      const res = await askAddress(ctx.base)
-      const text = await res.text()
-      assert.deepEqual(Object.keys(JSON.parse(text)), ['address'])
-      for (const name of names) assert.equal(text.includes(process.env[name]), false, name)
-      for (const [key, value] of res.headers) {
-        for (const name of names) assert.equal(String(value).includes(process.env[name]), false, `${name} in ${key}`)
-      }
-    }
-  } finally {
-    for (const [name, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
-    await stop(ctx)
-  }
-})
-
-test('the report address route is rate limited per visitor and never logs the address', async () => {
-  const logged = []
-  const originals = { log: console.log, error: console.error, warn: console.warn, info: console.info }
-  for (const name of Object.keys(originals)) console[name] = (...args) => logged.push(args.join(' '))
-  const ctx = await start({ addressMax: 3, reportAddress: () => FAKE_REPORT_ADDRESS })
-  try {
-    const ask = (forwarded) => askAddress(ctx.base, { 'x-vercel-forwarded-for': forwarded })
-    for (let i = 0; i < 3; i += 1) assert.equal((await ask('203.0.113.7')).status, 200)
-    const refused = await ask('203.0.113.7')
-    assert.equal(refused.status, 429)
-    assert.equal(refused.headers.get('cache-control'), 'no-store')
-    assert.deepEqual(await refused.json(), { error: 'Please wait a little while before sending another one.' })
-    assert.equal((await ask('203.0.113.8')).status, 200)
-  } finally {
-    Object.assign(console, originals)
-    await stop(ctx)
-  }
-  assert.equal(logged.join('\n').includes(FAKE_REPORT_ADDRESS), false)
-})
-
-test('the report address web route answers a GET and is part of the upload', async () => {
-  const previous = process.env.REPORT_TO_ADDRESS
-  const previousToken = process.env.REPORT_ADDRESS_TOKEN
-  process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
-  process.env.REPORT_ADDRESS_TOKEN = REPORT_TOKEN
-  try {
-    const route = await import('./api/report-address.mjs')
-    assert.equal(typeof route.default, 'function')
-    assert.equal(typeof route.GET, 'function')
-    const bare = await route.GET(new Request('https://10.0.0.8/api/report-address', {
-      headers: { 'x-vercel-forwarded-for': '203.0.113.49' },
-    }))
-    assert.deepEqual(await bare.json(), { address: null })
-    const headerOnly = await route.GET(new Request('https://10.0.0.8/api/report-address', {
-      headers: { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT },
-    }))
-    assert.deepEqual(await headerOnly.json(), { address: null })
-    const res = await route.GET(new Request('https://10.0.0.8/api/report-address', {
-      headers: { ...APP_HEADERS, 'x-vercel-forwarded-for': '203.0.113.50' },
-    }))
-    assert.equal(res.status, 200)
-    assert.equal(res.headers.get('cache-control'), 'no-store')
-    assert.deepEqual(await res.json(), { address: FAKE_REPORT_ADDRESS })
-    const preflight = await route.OPTIONS(new Request('https://10.0.0.8/api/report-address', {
-      method: 'OPTIONS',
-      headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': REPORT_ADDRESS_HEADER },
-    }))
-    assert.equal(preflight.status, 403)
-    for (const [name] of preflight.headers) assert.equal(name.startsWith('access-control-'), false, name)
-    assert.equal(uploadedFiles().includes('api/report-address.mjs'), true)
-  } finally {
-    if (previous === undefined) delete process.env.REPORT_TO_ADDRESS
-    else process.env.REPORT_TO_ADDRESS = previous
-    if (previousToken === undefined) delete process.env.REPORT_ADDRESS_TOKEN
-    else process.env.REPORT_ADDRESS_TOKEN = previousToken
-  }
-})
-
-test('the report address goes only to a request with the app header, never to a plain or cross-site browser read', async () => {
-  const ctx = await start({ addressMax: 100, reportAddress: () => FAKE_REPORT_ADDRESS })
-  try {
-    const plain = await fetch(`${ctx.base}/api/report-address`)
-    assert.equal(plain.status, 200)
-    assert.equal(plain.headers.get('access-control-allow-origin'), null)
-    assert.deepEqual(await plain.json(), { address: null })
-    for (const value of ['', 'other-app', 'HMC-DESKTOP', 'hmc-desktop, other-app']) {
-      const res = await fetch(`${ctx.base}/api/report-address`, { headers: { [REPORT_ADDRESS_HEADER]: value } })
-      assert.deepEqual(await res.json(), { address: null }, JSON.stringify(value))
-    }
-    const crossSite = [
-      { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'cors', Origin: 'https://evil.example' },
-      { 'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Mode': 'cors', Origin: 'https://other.apps.grok.bot' },
-      { Origin: 'https://evil.example' },
-      { Origin: 'null' },
-    ]
-    for (const extra of crossSite) {
-      const res = await askAddress(ctx.base, extra)
-      assert.equal(res.status, 200)
-      assert.equal(res.headers.get('access-control-allow-origin'), null)
-      assert.deepEqual(await res.json(), { address: null }, JSON.stringify(extra))
-    }
-    const app = await askAddress(ctx.base, { 'Sec-Fetch-Mode': 'cors', 'User-Agent': 'node' })
-    assert.deepEqual(await app.json(), { address: FAKE_REPORT_ADDRESS })
-    const sameSite = await askAddress(ctx.base, { 'Sec-Fetch-Site': 'same-origin', Origin: ctx.base })
-    assert.deepEqual(await sameSite.json(), { address: FAKE_REPORT_ADDRESS })
-  } finally {
-    await stop(ctx)
-  }
-})
-
-test('a cross-origin preflight for the report address gets no CORS permission', async () => {
-  const ctx = await start({ reportAddress: () => FAKE_REPORT_ADDRESS })
-  try {
     const preflight = await fetch(`${ctx.base}/api/report-address`, {
       method: 'OPTIONS',
-      headers: {
-        Origin: 'https://evil.example',
-        'Access-Control-Request-Method': 'GET',
-        'Access-Control-Request-Headers': REPORT_ADDRESS_HEADER,
-      },
+      headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': REPORT_ADDRESS_HEADER },
     })
     assert.equal(preflight.status, 403)
     for (const [name] of preflight.headers) assert.equal(name.startsWith('access-control-'), false, name)
-    const text = await preflight.text()
-    assert.equal(text.includes(FAKE_REPORT_ADDRESS), false)
-  } finally {
-    await stop(ctx)
-  }
-})
-
-test('plain reads of the report address do not use up the app limit', async () => {
-  const ctx = await start({ addressMax: 2, reportAddress: () => FAKE_REPORT_ADDRESS })
-  try {
-    for (let i = 0; i < 20; i += 1) {
-      const res = await fetch(`${ctx.base}/api/report-address`, { headers: { 'x-vercel-forwarded-for': '203.0.113.60' } })
-      assert.equal(res.status, 200)
-    }
-    const ask = () => askAddress(ctx.base, { 'x-vercel-forwarded-for': '203.0.113.60' })
-    assert.deepEqual(await (await ask()).json(), { address: FAKE_REPORT_ADDRESS })
-    assert.deepEqual(await (await ask()).json(), { address: FAKE_REPORT_ADDRESS })
-    assert.equal((await ask()).status, 429)
     const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
-    assert.match(source, /const DEFAULT_ADDRESS_HITS = 5\n/)
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const handler = code.slice(code.indexOf('function reportAddress('), code.indexOf('function refuseReportPreflight'))
+    assert.doesNotMatch(handler, /readReportAddress|REPORT_TO_ADDRESS/)
+  } finally {
+    if (previous === undefined) delete process.env.REPORT_TO_ADDRESS
+    else process.env.REPORT_TO_ADDRESS = previous
+    await stop(ctx)
+  }
+})
+
+test('both report web routes are part of the upload and the old one answers null on the web path', async () => {
+  const previous = { to: process.env.REPORT_TO_ADDRESS, token: process.env.REPORT_ADDRESS_TOKEN }
+  process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
+  process.env.REPORT_ADDRESS_TOKEN = REPORT_TOKEN
+  try {
+    const old = await import('./api/report-address.mjs')
+    assert.equal(typeof old.default, 'function')
+    const res = await old.GET(new Request('https://10.0.0.8/api/report-address', { headers: APP_HEADERS }))
+    assert.deepEqual(await res.json(), { address: null })
+    const route = await import('./api/report.mjs')
+    assert.equal(typeof route.default, 'function')
+    assert.equal(typeof route.POST, 'function')
+    assert.equal(typeof route.OPTIONS, 'function')
+    const denied = await route.POST(new Request('https://10.0.0.8/api/report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT },
+      body: JSON.stringify({ text: 'hello' }),
+    }))
+    assert.equal(denied.status, 403)
+    const preflight = await route.OPTIONS(new Request('https://10.0.0.8/api/report', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': REPORT_ADDRESS_TOKEN_HEADER },
+    }))
+    assert.equal(preflight.status, 403)
+    for (const [name] of preflight.headers) assert.equal(name.startsWith('access-control-'), false, name)
+    for (const file of ['api/report-address.mjs', 'api/report.mjs']) {
+      assert.equal(uploadedFiles().includes(file), true, file)
+    }
+  } finally {
+    for (const [name, value] of [['REPORT_TO_ADDRESS', previous.to], ['REPORT_ADDRESS_TOKEN', previous.token]]) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
+
+test('POST /api/report emails the report to the REPORT_TO_ADDRESS secret and says only ok', async () => {
+  const sink = reportSink({ reportAddress: () => `  ${FAKE_REPORT_ADDRESS}  ` })
+  const ctx = await start({ ...sink.options, addressMax: 100 })
+  try {
+    const res = await sendReport(ctx.base, { subject: 'Math Check\nBcc: x@example.com', version: '1.20.81', text: '  Line one\n\nLine two  ' })
+    assert.equal(res.status, 200)
+    assert.match(res.headers.get('content-type'), /^application\/json/)
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    assert.equal(res.headers.get('access-control-allow-origin'), null)
+    assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin')
+    const text = await res.text()
+    assert.deepEqual(JSON.parse(text), { ok: true })
+    assert.equal(text.includes(FAKE_REPORT_ADDRESS), false)
+    assert.equal(sink.sent.length, 1)
+    assert.equal(sink.sent[0].to, FAKE_REPORT_ADDRESS)
+    assert.deepEqual(sink.sent[0].message, { subject: 'Math Check Bcc: x@example.com', version: '1.20.81', text: 'Line one\n\nLine two' })
+    const minimal = await sendReport(ctx.base, { text: 'only text' })
+    assert.equal(minimal.status, 200)
+    assert.deepEqual(sink.sent[1].message, { subject: '', version: '', text: 'only text' })
+    const long = await sendReport(ctx.base, { text: 'x'.repeat(30000) })
+    assert.equal(long.status, 200)
+    assert.equal(sink.sent[2].message.text.length, 30000)
   } finally {
     await stop(ctx)
   }
 })
 
-test('the desktop header alone does not get the report address', async () => {
-  const ctx = await start({ addressMax: 100, reportAddress: () => FAKE_REPORT_ADDRESS })
+test('a report needs the app client header and the token, and nothing else sends mail', async () => {
+  const sink = reportSink()
+  const ctx = await start({ ...sink.options, addressMax: 100, reportMax: 2 })
   try {
-    const ask = (headers) => fetch(`${ctx.base}/api/report-address`, { headers })
     const client = { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT }
     const refused = [
+      {},
       client,
       { ...client, [REPORT_ADDRESS_TOKEN_HEADER]: '' },
       { ...client, [REPORT_ADDRESS_TOKEN_HEADER]: 'wrong' },
@@ -4020,105 +4034,216 @@ test('the desktop header alone does not get the report address', async () => {
       { ...client, [REPORT_ADDRESS_TOKEN_HEADER]: `${REPORT_TOKEN}, other` },
       { [REPORT_ADDRESS_TOKEN_HEADER]: REPORT_TOKEN },
       { [REPORT_ADDRESS_HEADER]: 'other-app', [REPORT_ADDRESS_TOKEN_HEADER]: REPORT_TOKEN },
+      { ...APP_HEADERS, 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.example' },
+      { ...APP_HEADERS, 'Sec-Fetch-Site': 'same-site', Origin: 'https://other.apps.grok.bot' },
+      { ...APP_HEADERS, Origin: 'https://evil.example' },
+      { ...APP_HEADERS, Origin: 'null' },
     ]
     for (const headers of refused) {
-      const res = await ask(headers)
-      assert.equal(res.status, 200, JSON.stringify(headers))
-      assert.deepEqual(await res.json(), { address: null }, JSON.stringify(headers))
+      for (let i = 0; i < 3; i += 1) {
+        const res = await sendReport(ctx.base, { text: 'hello' }, headers)
+        assert.equal(res.status, 403, JSON.stringify(headers))
+        assert.deepEqual(await res.json(), { error: 'This request is not allowed.' })
+      }
     }
-    const ok = await ask({ ...client, [REPORT_ADDRESS_TOKEN_HEADER]: REPORT_TOKEN })
-    assert.deepEqual(await ok.json(), { address: FAKE_REPORT_ADDRESS })
-    const padded = await ask({ ...client, [REPORT_ADDRESS_TOKEN_HEADER]: `  ${REPORT_TOKEN}  ` })
-    assert.deepEqual(await padded.json(), { address: FAKE_REPORT_ADDRESS })
+    assert.equal(sink.sent.length, 0)
+    assert.equal((await sendReport(ctx.base, { text: 'real report' })).status, 200)
+    assert.equal((await sendReport(ctx.base, { text: 'padded token' }, { ...APP_HEADERS, [REPORT_ADDRESS_TOKEN_HEADER]: `  ${REPORT_TOKEN}  ` })).status, 200)
+    assert.equal((await sendReport(ctx.base, { text: 'third' })).status, 429)
+    assert.equal(sink.sent.length, 2)
+    const get = await fetch(`${ctx.base}/api/report`, { headers: APP_HEADERS })
+    assert.equal(get.status, 405)
+    assert.equal(get.headers.get('allow'), 'POST')
+    const preflight = await fetch(`${ctx.base}/api/report`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': REPORT_ADDRESS_TOKEN_HEADER },
+    })
+    assert.equal(preflight.status, 403)
+    for (const [name] of preflight.headers) assert.equal(name.startsWith('access-control-'), false, name)
   } finally {
     await stop(ctx)
   }
 })
 
-test('with no usable REPORT_ADDRESS_TOKEN the report address is never handed out', async () => {
+test('with no usable REPORT_ADDRESS_TOKEN every report is refused', async () => {
   const weak = ['', '   ', 'short', 'x'.repeat(31), undefined, null, 42]
   for (const configured of weak) {
-    const ctx = await start({ addressMax: 100, reportAddress: () => FAKE_REPORT_ADDRESS, reportToken: () => configured })
+    const sink = reportSink()
+    const ctx = await start({ ...sink.options, reportToken: () => configured })
     try {
       const given = typeof configured === 'string' ? configured.trim() : 'x'.repeat(40)
       for (const headers of [APP_HEADERS, { ...APP_HEADERS, [REPORT_ADDRESS_TOKEN_HEADER]: given }, { [REPORT_ADDRESS_HEADER]: REPORT_ADDRESS_CLIENT }]) {
-        const res = await fetch(`${ctx.base}/api/report-address`, { headers })
-        assert.equal(res.status, 200)
-        assert.deepEqual(await res.json(), { address: null }, JSON.stringify(configured))
+        assert.equal((await sendReport(ctx.base, { text: 'hello' }, headers)).status, 403)
       }
+      assert.equal(sink.sent.length, 0)
     } finally {
       await stop(ctx)
     }
   }
-  const throwing = await start({ reportAddress: () => FAKE_REPORT_ADDRESS, reportToken: () => { throw new Error('boom') } })
+  const throwing = reportSink({ reportToken: () => { throw new Error('boom') } })
+  const ctx = await start(throwing.options)
   try {
-    const res = await fetch(`${throwing.base}/api/report-address`, { headers: APP_HEADERS })
-    assert.deepEqual(await res.json(), { address: null })
+    assert.equal((await sendReport(ctx.base, { text: 'hello' })).status, 403)
+    assert.equal(throwing.sent.length, 0)
   } finally {
-    await stop(throwing)
+    await stop(ctx)
   }
 })
 
-test('the report token comes from REPORT_ADDRESS_TOKEN and unset means closed', async () => {
+test('a bad report body is refused before any mail goes out', async () => {
+  const sink = reportSink()
+  const ctx = await start({ ...sink.options, reportMax: 100, reportCeiling: 100 })
+  try {
+    const bad = [
+      ['not json', 400],
+      ['[]', 400],
+      ['null', 400],
+      ['"text"', 400],
+      [{}, 400],
+      [{ text: '' }, 400],
+      [{ text: '   \n  ' }, 400],
+      [{ text: 7 }, 400],
+      [{ text: ['a'] }, 400],
+      [{ text: 'ok', subject: 7 }, 400],
+      [{ text: 'ok', subject: 'x'.repeat(101) }, 400],
+      [{ text: 'ok', version: 'x'.repeat(41) }, 400],
+      [{ text: 'ok', version: { v: 1 } }, 400],
+      [{ text: 'x'.repeat(40001) }, 400],
+      [JSON.stringify({ text: 'x'.repeat(70000) }), 413],
+    ]
+    for (const [body, status] of bad) {
+      const res = await sendReport(ctx.base, body)
+      assert.equal(res.status, status, typeof body === 'string' ? body.slice(0, 40) : JSON.stringify(body).slice(0, 80))
+      assert.equal(typeof (await res.json()).error, 'string')
+    }
+    assert.equal(sink.sent.length, 0)
+    const edge = await sendReport(ctx.base, { text: 'x'.repeat(40000), subject: 'x'.repeat(100), version: 'x'.repeat(40) })
+    assert.equal(edge.status, 200)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('a report says unavailable, and logs no secret, when the address or the mail is not usable', async () => {
+  const logged = []
+  const originals = { log: console.log, error: console.error, warn: console.warn, info: console.info }
+  for (const name of Object.keys(originals)) console[name] = (...args) => logged.push(args.join(' '))
+  const secretText = 'private report text 12345'
+  try {
+    const cases = [
+      ['unset address', { reportAddress: () => undefined }],
+      ['broken address', { reportAddress: () => 'not an address' }],
+      ['throwing address', { reportAddress: () => { throw new Error('boom') } }],
+      ['mail not configured', { sendReport: async () => ({ sent: false }) }],
+      ['mail throws', { sendReport: async () => { throw Object.assign(new Error(`failed for ${FAKE_REPORT_ADDRESS}`), { code: 'ECONNREFUSED' }) } }],
+      ['mail times out', { sendReport: () => new Promise(() => {}), mailWaitMs: 50 }],
+    ]
+    for (const [label, extra] of cases) {
+      const sink = reportSink(extra)
+      const ctx = await start({ ...sink.options, reportMax: 100, reportCeiling: 100 })
+      try {
+        const res = await sendReport(ctx.base, { text: secretText })
+        assert.equal(res.status, 503, label)
+        const text = await res.text()
+        assert.deepEqual(JSON.parse(text), { error: 'Reports are not available right now. Try again later.' }, label)
+        assert.equal(text.includes(FAKE_REPORT_ADDRESS), false, label)
+      } finally {
+        await stop(ctx)
+      }
+    }
+  } finally {
+    Object.assign(console, originals)
+  }
+  const out = logged.join('\n')
+  assert.equal(out.includes(FAKE_REPORT_ADDRESS), false)
+  assert.equal(out.includes(secretText), false)
+  assert.equal(out.includes(REPORT_TOKEN), false)
+  assert.match(out, /report mail/)
+})
+
+test('reports are limited per source and by one site-wide ceiling', async () => {
+  const sink = reportSink()
+  const ctx = await start({ ...sink.options, reportMax: 2, reportCeiling: 5 })
+  try {
+    const from = (address) => sendReport(ctx.base, { text: 'hello' }, { ...APP_HEADERS, 'x-vercel-forwarded-for': address })
+    assert.equal((await from('203.0.113.1')).status, 200)
+    assert.equal((await from('203.0.113.1')).status, 200)
+    const refused = await from('203.0.113.1')
+    assert.equal(refused.status, 429)
+    assert.equal(refused.headers.get('retry-after'), '600')
+    assert.deepEqual(await refused.json(), { error: 'Please wait a little while before sending another one.' })
+    assert.equal((await from('203.0.113.2')).status, 200)
+    assert.equal((await from('203.0.113.3')).status, 200)
+    const ceilingReached = await from('203.0.113.4')
+    assert.equal(ceilingReached.status, 200)
+    assert.equal((await from('203.0.113.5')).status, 429)
+    assert.equal((await from('203.0.113.6')).status, 429)
+    assert.equal(sink.sent.length, 5)
+    const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
+    assert.match(source, /const DEFAULT_REPORT_MAX = 5\n/)
+    assert.match(source, /const DEFAULT_REPORT_CEILING = 30\n/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('reports on the web route share one ceiling, a forged header adds no source, and a 20000 character report fits', async () => {
+  const sink = reportSink()
+  const handler = createRealHandler({ root: ROOT, storage: 'file', dataPath: path.join(os.tmpdir(), 'simple-harvest-unused.json'), tagSecret: COOKIE_KEY, reportCeiling: 4, reportToken: () => REPORT_TOKEN, ...sink.options })
+  const send = (text, extra) => acceptWeb(new Request('https://10.0.0.8/api/report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...APP_HEADERS, ...extra },
+    body: JSON.stringify({ text }),
+  }), '/api/report', handler)
+  const statuses = []
+  for (let i = 0; i < 7; i += 1) {
+    const res = await send(i === 0 ? 'x'.repeat(20000) : `report ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${i + 1}`, 'x-forwarded-for': `198.51.100.${i + 1}` })
+    assert.equal(res.headers.get('set-cookie'), null)
+    statuses.push(res.status)
+  }
+  assert.deepEqual(statuses, [200, 200, 200, 200, 429, 429, 429])
+  assert.equal(sink.sent[0].message.text.length, 20000)
+  const big = await acceptWeb(new Request('https://10.0.0.8/api/report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...APP_HEADERS },
+    body: JSON.stringify({ text: 'y'.repeat(70000) }),
+  }), '/api/report', createRealHandler({ root: ROOT, storage: 'file', dataPath: path.join(os.tmpdir(), 'simple-harvest-unused.json'), tagSecret: COOKIE_KEY, reportToken: () => REPORT_TOKEN, ...reportSink().options }))
+  assert.equal(big.status, 413)
+})
+
+test('the report token comes from REPORT_ADDRESS_TOKEN, unset means closed, and rotation has no grace', async () => {
   const previous = { token: process.env.REPORT_ADDRESS_TOKEN, to: process.env.REPORT_TO_ADDRESS }
-  process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
+  const sent = []
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-report-token-'))
-  const server = createRealServer({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', addressMax: 100 })
+  const server = createRealServer({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    reportMax: 100,
+    reportCeiling: 100,
+    sendReport: async (message, to) => { sent.push(to); return { sent: true } },
+  })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
+  const oldToken = 'old-build-token-0123456789abcdef-0123456'
+  const newToken = 'new-build-token-fedcba9876543210-6543210'
+  const post = async (token) => (await sendReport(base, { text: 'hello' }, { ...APP_HEADERS, [REPORT_ADDRESS_TOKEN_HEADER]: token })).status
   try {
+    process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
     delete process.env.REPORT_ADDRESS_TOKEN
-    assert.deepEqual(await (await askAddress(base)).json(), { address: null })
-    process.env.REPORT_ADDRESS_TOKEN = REPORT_TOKEN
-    assert.deepEqual(await (await askAddress(base)).json(), { address: FAKE_REPORT_ADDRESS })
-    assert.deepEqual(await (await askAddress(base, { [REPORT_ADDRESS_TOKEN_HEADER]: 'nope' })).json(), { address: null })
+    assert.equal(await post(oldToken), 403)
+    process.env.REPORT_ADDRESS_TOKEN = oldToken
+    assert.equal(await post(oldToken), 200)
+    assert.equal(await post(newToken), 403)
+    process.env.REPORT_ADDRESS_TOKEN = newToken
+    assert.equal(await post(oldToken), 403)
+    assert.equal(await post(newToken), 200)
     process.env.REPORT_ADDRESS_TOKEN = 'short'
-    assert.deepEqual(await (await askAddress(base, { [REPORT_ADDRESS_TOKEN_HEADER]: 'short' })).json(), { address: null })
+    assert.equal(await post('short'), 403)
+    assert.deepEqual(sent, [FAKE_REPORT_ADDRESS, FAKE_REPORT_ADDRESS])
     const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
     assert.doesNotMatch(source, new RegExp(REPORT_TOKEN))
     assert.doesNotMatch(source, /console\.(log|error|warn|info)\([^)]*(token|REPORT_ADDRESS_TOKEN)/i)
-  } finally {
-    await new Promise((resolve) => server.close(resolve))
-    fs.rmSync(dir, { recursive: true, force: true })
-    for (const [name, value] of [['REPORT_ADDRESS_TOKEN', previous.token], ['REPORT_TO_ADDRESS', previous.to]]) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
-  }
-})
-
-test('report address asks on the web route share one wider bucket, and forged headers do not add more', async () => {
-  const handler = createRealHandler({ root: ROOT, storage: 'file', dataPath: path.join(os.tmpdir(), 'simple-harvest-unused.json'), addressMax: 1, tagSecret: COOKIE_KEY, reportAddress: () => FAKE_REPORT_ADDRESS, reportToken: () => REPORT_TOKEN })
-  const ask = (extra) => acceptWeb(new Request('https://10.0.0.8/api/report-address', { headers: { ...APP_HEADERS, ...extra } }), '/api/report-address', handler)
-  let served = 0
-  let refused = 0
-  for (let i = 0; i < 14; i += 1) {
-    const res = await ask({ 'x-vercel-forwarded-for': `203.0.113.${i + 1}`, 'x-forwarded-for': `198.51.100.${i + 1}`, Cookie: `${VISITOR_COOKIE}=${String(i % 10).repeat(32)}.${'a'.repeat(64)}` })
-    assert.equal(res.headers.get('set-cookie'), null)
-    if (res.status === 200) served += 1
-    else if (res.status === 429) refused += 1
-  }
-  assert.equal(served, 10)
-  assert.equal(refused, 4)
-})
-
-test('the report token rotates by changing REPORT_ADDRESS_TOKEN, with no restart and no grace for the old one', async () => {
-  const previous = { token: process.env.REPORT_ADDRESS_TOKEN, to: process.env.REPORT_TO_ADDRESS }
-  process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
-  const oldToken = 'old-build-token-0123456789abcdef-0123456'
-  const newToken = 'new-build-token-fedcba9876543210-6543210'
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-rotate-'))
-  const server = createRealServer({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', addressMax: 100 })
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const base = `http://127.0.0.1:${server.address().port}`
-  const ask = async (token) => (await askAddress(base, { [REPORT_ADDRESS_TOKEN_HEADER]: token })).json()
-  try {
-    process.env.REPORT_ADDRESS_TOKEN = oldToken
-    assert.deepEqual(await ask(oldToken), { address: FAKE_REPORT_ADDRESS })
-    assert.deepEqual(await ask(newToken), { address: null })
-    process.env.REPORT_ADDRESS_TOKEN = newToken
-    assert.deepEqual(await ask(oldToken), { address: null })
-    assert.deepEqual(await ask(newToken), { address: FAKE_REPORT_ADDRESS })
     const checklist = fs.readFileSync(path.join(ROOT, '..', 'RELEASE_CHECKLIST.md'), 'utf8')
     assert.match(checklist, /Rotate the report address token/)
   } finally {
@@ -4128,6 +4253,53 @@ test('the report token rotates by changing REPORT_ADDRESS_TOKEN, with no restart
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
     }
+  }
+})
+
+test('sendReportMail delivers to the address it is given over SMTP and comes from the caller, not from code', async () => {
+  const skipped = await sendReportMail({ text: 'hello' }, { env: {}, to: FAKE_REPORT_ADDRESS })
+  assert.deepEqual(skipped, { sent: false })
+  const env = { SMTP_HOST: '127.0.0.1', SMTP_PORT: '2525', SMTP_USER: 'site@example.com', SMTP_PASS: 'pass-value-1234', MAIL_FROM: 'site@example.com' }
+  assert.deepEqual(await sendReportMail({ text: 'hello' }, { env, to: 'not an address' }), { sent: false })
+  assert.deepEqual(await sendReportMail({ text: 'hello' }, { env }), { sent: false })
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-report-mail-'))
+  const keyPath = path.join(dir, 'key.pem')
+  const certPath = path.join(dir, 'cert.pem')
+  const made = spawnSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath,
+    '-days', '1', '-nodes', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost',
+  ], { encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const cert = fs.readFileSync(certPath)
+  const key = fs.readFileSync(keyPath)
+  const smtp = await startSmtp({ cert, key })
+  try {
+    const body = 'Math Check found 2 problems.\n.A line that starts with a dot\nCafé résumé'
+    const sent = await sendReportMail(
+      { subject: 'Season 2026\nBcc: x@example.com', version: '1.20.81', text: body },
+      { env: { ...env, SMTP_PORT: String(smtp.port) }, to: FAKE_REPORT_ADDRESS, tls: { ca: cert, servername: 'localhost' }, timeoutMs: 3000 },
+    )
+    assert.deepEqual(sent, { sent: true })
+    const transcript = smtp.lines.join('\n')
+    assert.match(transcript, new RegExp(`RCPT TO:<${FAKE_REPORT_ADDRESS}>`))
+    assert.match(transcript, new RegExp(`To: ${FAKE_REPORT_ADDRESS}`))
+    assert.match(transcript, /Subject: Simple Harvest report: Season 2026 Bcc: x@example.com/)
+    assert.doesNotMatch(transcript, /^Bcc:/m)
+    assert.match(transcript, /Content-Transfer-Encoding: base64/)
+    const start = smtp.lines.indexOf('') + 1
+    const encoded = smtp.lines.slice(start, smtp.lines.lastIndexOf('.')).join('')
+    const decoded = Buffer.from(encoded, 'base64').toString('utf8')
+    assert.match(decoded, /Sent by the HMC Harvest Manager desktop app 1\.20\.81\./)
+    assert.ok(decoded.includes(body))
+    const source = fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8')
+    const reportPath = source.slice(source.indexOf('export function sendReportMail'), source.indexOf('async function sendMail'))
+    assert.doesNotMatch(reportPath, /QUESTION_TO|@/)
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8'), /gmail\.com/i)
+  } finally {
+    await new Promise((resolve) => smtp.server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 

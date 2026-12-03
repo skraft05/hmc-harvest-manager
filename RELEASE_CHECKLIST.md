@@ -47,10 +47,12 @@ Tip: run `bash "$f" --dry-run` first to preview the removals. (The one-paste lin
 - [ ] Note the current version in the sidebar (e.g. `1.20.36`)
 
 ## Report address token (every build that should suggest the report address)
-- [ ] The site hands out the "Send reports to" suggestion only to a request that carries the site's
-  `REPORT_ADDRESS_TOKEN` secret. Before building, create `app-work/electron/reportToken.cjs`
-  (git-ignored, never commit it) containing `module.exports = '<the same value as the site secret>'`.
-  A build without that file works as before, but the suggestion stays blank.
+- [ ] The site emails a report from the app only when the request carries the site's
+  `REPORT_ADDRESS_TOKEN` secret (see the report contract in the site's `server.mjs`). Before building, create
+  `app-work/electron/reportToken.cjs` (git-ignored, never commit it) containing
+  `module.exports = '<the same value as the site secret>'`. A build without that file works as before,
+  but the site refuses its reports. The site's `REPORT_TO_ADDRESS` secret holds the mailbox the reports go to,
+  so the app never needs or sees that address.
 - [ ] Rotate the report address token whenever a build's token may have leaked (anyone who unpacks
   the app can read it; that is inherent to a desktop app):
   1. Make a new random value of at least 32 characters, for example `openssl rand -hex 32`.
@@ -58,7 +60,7 @@ Tip: run `bash "$f" --dry-run` first to preview the removals. (The one-paste lin
      request, so the old token stops working as soon as the site has the new value (republish the
      site if it does not pick it up on its own).
   3. Put the same value in `app-work/electron/reportToken.cjs`, raise the version, and ship a new build.
-     Builds with the old token get no suggested address until they update. Nothing else changes.
+     Builds with the old token have their reports refused until they update. Nothing else changes.
 
 ## 1. Bump the version
 - [ ] Raise `package.json` version (and Info.plist) by one step  

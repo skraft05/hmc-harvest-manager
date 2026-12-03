@@ -4,20 +4,20 @@
  * From the repo root: node site/server.mjs
  * Questions, feature requests, and reviews are saved in Postgres when the
  * host provides a database, and in site/data/submissions.json otherwise.
- * GET /api/report-address hands the desktop app the REPORT_TO_ADDRESS setting when
- * it is a valid email, and null otherwise. A request gets the address only when
- * it carries the app's X-Simple-Harvest-Client header AND an
- * X-Simple-Harvest-Token that matches the REPORT_ADDRESS_TOKEN setting, and is
- * not marked as coming from another site. The header is a public constant and
- * proves nothing alone. The token is a host secret that is not in this repo;
- * it is built into the desktop app at pack time. With REPORT_ADDRESS_TOKEN
- * unset or too short the endpoint answers null to everyone. Every other request
- * gets null. A web page on another site cannot add those headers without a
- * preflight, and the preflight is refused with no CORS headers. Anyone who
- * extracts the token from an app build can still read the address, so this keeps
- * it from crawlers and anyone who only has this source, not from a person who
- * takes the app apart. Asks that pass both checks are limited per visitor in
- * ten minutes.
+ * POST /api/report takes a report from the desktop app and emails it to the
+ * address in the REPORT_TO_ADDRESS secret, so the app never sees that address.
+ * A request is accepted only when it carries the app's X-Simple-Harvest-Client
+ * header AND an X-Simple-Harvest-Token that matches the REPORT_ADDRESS_TOKEN
+ * setting, and is not marked as coming from another site. The header is a public
+ * constant and proves nothing alone. The token is a host secret that is not in
+ * this repo; it is built into the desktop app at pack time. With
+ * REPORT_ADDRESS_TOKEN unset or too short every report is refused. Anyone who
+ * extracts the token from an app build can send reports, so the endpoint is
+ * limited per source and by one site-wide ceiling, and it can only email the
+ * owner. A web page on another site cannot add those headers without a
+ * preflight, and the preflight is refused with no CORS headers.
+ * GET /api/report-address is kept so older app builds still get an answer. It
+ * always answers null and never returns the REPORT_TO_ADDRESS setting.
  * The browser posts to /api/question, /api/feature, and /api/review. A static
  * copy of the page answers POST with an empty refusal, before this server runs.
  * That host calls this API with its own Host header, which is not the public
@@ -26,8 +26,10 @@
  * The site does not show questions, feature requests, or reviews.
  * One visitor can send five posts in ten minutes, and can send five of each
  * kind (questions, features, reviews) in one hour. Those counts belong to
- * that visitor. A few posts do not lock the forms for everyone else. A full list refuses a new visitor. It does
- * not drop someone else's current note.
+ * that visitor. A few posts do not lock the forms for everyone else. Each
+ * visitor also has a share of five rows in a list. A full list refuses a new
+ * visitor, unless a note is older than seven days and can make room. It never
+ * drops a note newer than seven days for someone else.
  * That visitor's kind count starts over one hour after their first counted post.
  * No request header picks the visitor. A header a visitor writes
  * (x-vercel-forwarded-for, x-forwarded-for, x-real-ip, and the rest) cannot
@@ -50,9 +52,10 @@
  * pass it in through the addressOf option, which then picks the visitor.
  * A web request is kept only up to 8000 bytes. Anything larger is refused
  * before the rest of that body is read.
- * A new note does not drop someone else's current note, and a full list refuses a
- * new visitor. A visitor can still save a later note in place of their own
- * oldest one. Notes older than thirty days are left out.
+ * A new note does not drop someone else's note newer than seven days, and a full
+ * list refuses a new visitor until a note passes seven days. A visitor can still
+ * save a later note in place of their own oldest one. Notes older than thirty
+ * days are left out.
  * The saved visitor tag is a one-way HMAC keyed by VISITOR_TAG_SECRET. The raw
  * address is not stored. A key that is unset, empty, or the known placeholder
  * is never used. With Postgres storage, a post is refused (503) until a usable
@@ -80,8 +83,8 @@ import net from 'node:net'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { openStore, savedVisitorTag, visitorKey, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS } from './store.mjs'
-import { sendQuestionMail } from './mail.mjs'
+import { openStore, VISITOR_SHARE, savedVisitorTag, visitorKey, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS } from './store.mjs'
+import { sendQuestionMail, sendReportMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp', '.mp4', '.vtt'])
@@ -126,12 +129,16 @@ const ERRORS = {
   origin: 'Could not save that. Try again.',
   timeout: 'That took too long. Try again.',
   unavailable: 'Saving is not available right now. Try again later.',
+  reportDenied: 'This request is not allowed.',
+  reportMethod: 'Send a report with POST.',
+  reportUnavailable: 'Reports are not available right now. Try again later.',
+  reportText: 'Keep the report under 40000 characters.',
 }
 const NAME_MAX = 80
 const TEXT_MAX = 2000
 const BODY_MAX = 8000
 const LIST_MAX = 500
-const VISITOR_MAX = 5
+const VISITOR_MAX = VISITOR_SHARE
 const SOCKET_SCALE = 10
 const DEFAULT_CEILING_MAX = 5
 const DEFAULT_CEILING_WINDOW_MS = 60 * 1000
@@ -141,6 +148,13 @@ const DEFAULT_WINDOW_MS = RATE_WINDOW_MS
 const DEFAULT_HIT_CAP = 1000
 const DEFAULT_MAIL_MAX = 5
 const DEFAULT_ADDRESS_HITS = 5
+const DEFAULT_REPORT_MAX = 5
+const DEFAULT_REPORT_CEILING = 30
+export const REPORT_PATH = '/api/report'
+export const REPORT_BODY_MAX = 64000
+export const REPORT_TEXT_MAX = 40000
+export const REPORT_SUBJECT_MAX = 100
+const REPORT_VERSION_MAX = 40
 export const REPORT_ADDRESS_HEADER = 'x-simple-harvest-client'
 export const REPORT_ADDRESS_CLIENT = 'hmc-desktop'
 export const REPORT_ADDRESS_TOKEN_HEADER = 'x-simple-harvest-token'
@@ -179,6 +193,7 @@ export function createHandler(options = {}) {
   const mailVisitors = options.mailVisitors || new Map()
   const mailVisitorGapMs = options.mailVisitorGapMs ?? mailWindowMs
   const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
+  const fullNoteMaxAgeMs = options.fullNoteMaxAgeMs
   const ceilingHits = options.ceilingHits || new Map()
   const ceilingMax = options.ceilingMax ?? DEFAULT_CEILING_MAX
   const ceilingWindowMs = options.ceilingWindowMs ?? DEFAULT_CEILING_WINDOW_MS
@@ -187,6 +202,10 @@ export function createHandler(options = {}) {
   const addressMax = options.addressMax ?? DEFAULT_ADDRESS_HITS
   const readReportAddress = options.reportAddress || (() => process.env.REPORT_TO_ADDRESS)
   const readReportToken = options.reportToken || (() => process.env.REPORT_ADDRESS_TOKEN)
+  const reportHits = options.reportHits || new Map()
+  const reportMax = options.reportMax ?? DEFAULT_REPORT_MAX
+  const reportCeiling = options.reportCeiling ?? DEFAULT_REPORT_CEILING
+  const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
   const addressOf = typeof options.addressOf === 'function' ? options.addressOf : null
   const requireTagKey = options.requireTagKey ?? store.mode === 'postgres'
   const persistLimits = options.persistLimits !== false
@@ -198,8 +217,9 @@ export function createHandler(options = {}) {
   const ctx = {
     root, store, hits, visitors, mail, mailSends, mailVisitors,
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
-    mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, persistLimits, tagSecret,
+    mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
     ceilingHits, ceilingMax, ceilingWindowMs,
+    reportHits, reportMax, reportCeiling, sendReport,
     addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
   }
   return (req, res) => {
@@ -251,9 +271,10 @@ export async function acceptWeb(request, pathname, handler) {
     headers[key] = value
   })
   if (!headers.host) headers.host = target.host
-  const body = await webBody(request, BODY_MAX)
+  const bodyLimit = pathname === REPORT_PATH ? REPORT_BODY_MAX : BODY_MAX
+  const body = await webBody(request, bodyLimit)
   let bytes = Buffer.alloc(0)
-  if (body.tooLarge) headers['content-length'] = String(BODY_MAX + 1)
+  if (body.tooLarge) headers['content-length'] = String(bodyLimit + 1)
   else if (!body.bad) {
     bytes = body.bytes
     headers['content-length'] = String(bytes.length)
@@ -337,6 +358,12 @@ async function handle(req, res, ctx) {
     if (req.method === 'GET') return reportAddress(req, res, ctx)
     if (req.method === 'OPTIONS') return refuseReportAddressPreflight(res)
   }
+  if (url.pathname === REPORT_PATH) {
+    if (req.method === 'POST') return postReport(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    res.writeHead(405, { ...REPORT_ADDRESS_HEADERS, Allow: 'POST' })
+    return res.end(JSON.stringify({ error: ERRORS.reportMethod }))
+  }
   if (req.method === 'POST' && KINDS[url.pathname]) {
     return postSubmission(req, res, ctx, url.pathname)
   }
@@ -397,32 +424,87 @@ function refuseReportAddressPreflight(res) {
   res.end(JSON.stringify({ address: null }))
 }
 
-function reportAddress(req, res, ctx) {
-  if (!fromDesktopApp(req, ctx)) {
-    res.writeHead(200, REPORT_ADDRESS_HEADERS)
-    res.end(JSON.stringify({ address: null }))
-    return
-  }
-  const visitor = (ctx.addressOf || socketVisitor)(req)
-  const peer = socketAddress(req)
-  const now = Date.now()
-  const scale = visitor === NO_ADDRESS ? SOCKET_SCALE : 1
-  const opts = { windowMs: ctx.windowMs, maxHits: ctx.addressMax * scale, hitCap: ctx.hitCap }
-  const refused = rememberHit(ctx.addressHits, visitor, now, opts)
-    || (peer !== visitor && rememberHit(ctx.addressHits, `ceiling:${peer}`, now, { ...opts, maxHits: ctx.addressMax * SOCKET_SCALE }))
-  if (refused) {
-    res.writeHead(429, { ...REPORT_ADDRESS_HEADERS, 'Retry-After': String(Math.ceil(ctx.windowMs / 1000)) })
-    res.end(JSON.stringify({ error: ERRORS.rate }))
-    return
-  }
-  let address = null
-  try {
-    address = validReportAddress(ctx.readReportAddress())
-  } catch {
-    address = null
-  }
+function reportAddress(req, res) {
   res.writeHead(200, REPORT_ADDRESS_HEADERS)
-  res.end(JSON.stringify({ address }))
+  res.end(JSON.stringify({ address: null }))
+}
+
+function refuseReportPreflight(res) {
+  res.writeHead(403, { ...REPORT_ADDRESS_HEADERS, Allow: 'POST' })
+  res.end(JSON.stringify({ error: ERRORS.reportDenied }))
+}
+
+function reportReply(res, status, body, extra) {
+  res.writeHead(status, { ...REPORT_ADDRESS_HEADERS, ...(extra || {}) })
+  res.end(JSON.stringify(body))
+}
+
+function reportRefused(ctx, req, now) {
+  const visitor = (ctx.addressOf || socketVisitor)(req)
+  const window = { windowMs: ctx.windowMs, hitCap: ctx.hitCap }
+  if (visitor !== NO_ADDRESS && rememberHit(ctx.reportHits, `report:${visitor}`, now, { ...window, maxHits: ctx.reportMax })) return true
+  return rememberHit(ctx.reportHits, 'report:ceiling', now, { ...window, maxHits: ctx.reportCeiling })
+}
+
+function reportField(value, max) {
+  if (value === undefined || value === null) return ''
+  if (typeof value !== 'string' || value.length > max) return null
+  return value.replace(/[\r\n\0]/g, ' ').trim()
+}
+
+async function postReport(req, res, ctx) {
+  if (foreignOrigin(req) || !fromDesktopApp(req, ctx)) {
+    req.resume()
+    return reportReply(res, 403, { error: ERRORS.reportDenied })
+  }
+  if (reportRefused(ctx, req, Date.now())) {
+    req.resume()
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(ctx.windowMs / 1000)) })
+  }
+  let raw
+  try {
+    raw = await readBody(req, REPORT_BODY_MAX, ctx.bodyTimeoutMs)
+  } catch (error) {
+    req.resume()
+    if (error.status === 413) return reportReply(res, 413, { error: ERRORS.large })
+    if (error.status === 408) return closeAfter(res, req, 408, ERRORS.timeout)
+    return reportReply(res, 400, { error: ERRORS.bad })
+  }
+  let fields
+  try {
+    fields = JSON.parse(raw)
+  } catch {
+    return reportReply(res, 400, { error: ERRORS.bad })
+  }
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return reportReply(res, 400, { error: ERRORS.bad })
+  const subject = reportField(fields.subject, REPORT_SUBJECT_MAX)
+  const version = reportField(fields.version, REPORT_VERSION_MAX)
+  if (subject === null || version === null || typeof fields.text !== 'string') return reportReply(res, 400, { error: ERRORS.bad })
+  if (fields.text.length > REPORT_TEXT_MAX) return reportReply(res, 400, { error: ERRORS.reportText })
+  const text = fields.text.trim()
+  if (!text) return reportReply(res, 400, { error: ERRORS.empty })
+  let to = null
+  try {
+    to = validReportAddress(ctx.readReportAddress())
+  } catch {
+    to = null
+  }
+  if (!to) {
+    console.error('report mail not sent: REPORT_TO_ADDRESS is not set to a valid address')
+    return reportReply(res, 503, { error: ERRORS.reportUnavailable })
+  }
+  let result
+  try {
+    result = await waitFor(ctx.mailWaitMs, ctx.sendReport({ subject, version, text }, to))
+  } catch (error) {
+    console.error(`report mail failed: ${mailReason(error)}`)
+    return reportReply(res, 503, { error: ERRORS.reportUnavailable })
+  }
+  if (result && result.sent === false) {
+    console.error('report mail not sent: the mail settings are missing or not usable')
+    return reportReply(res, 503, { error: ERRORS.reportUnavailable })
+  }
+  return reportReply(res, 200, { ok: true })
 }
 
 async function postSubmission(req, res, ctx, pathname) {
@@ -494,6 +576,7 @@ async function postSubmission(req, res, ctx, pathname) {
       listMax: ctx.listMax,
       visitorMax: ctx.visitorMax,
       noteMaxAgeMs: ctx.noteMaxAgeMs,
+      fullNoteMaxAgeMs: ctx.fullNoteMaxAgeMs,
       now,
       tagSecret: ctx.tagSecret,
     })

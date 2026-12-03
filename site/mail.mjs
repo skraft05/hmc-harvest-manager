@@ -1,13 +1,15 @@
 /**
- * Sends a saved question by SMTP. Settings come from the environment.
- * If those settings are missing, this does nothing. It never prints them.
+ * Sends a saved question, or a report from the desktop app, by SMTP. Settings
+ * come from the environment. A report goes to the address the caller passes in,
+ * which the site reads from its REPORT_TO_ADDRESS secret. If the settings are
+ * missing, this does nothing. It never prints them.
  */
 import net from 'node:net'
 import tls from 'node:tls'
 
 export const QUESTION_TO = 'simpleharvestmanager@gmail.com'
 
-export function mailSettings(env = process.env) {
+export function mailSettings(env = process.env, to = QUESTION_TO) {
   const host = oneLine(env.SMTP_HOST)
   const portText = oneLine(env.SMTP_PORT)
   const user = oneLine(env.SMTP_USER)
@@ -18,11 +20,19 @@ export function mailSettings(env = process.env) {
   const port = Number(portText)
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null
   if (!mailbox(from)) return null
-  return { host, port, user, pass, from, to: QUESTION_TO }
+  if (!mailbox(to)) return null
+  return { host, port, user, pass, from, to }
 }
 
-export async function sendQuestionMail(message, options = {}) {
-  const settings = mailSettings(options.env ?? process.env)
+export function sendQuestionMail(message, options = {}) {
+  return sendMail(mailSettings(options.env ?? process.env), message, options)
+}
+
+export function sendReportMail(message, options = {}) {
+  return sendMail(mailSettings(options.env ?? process.env, typeof options.to === 'string' ? options.to : ''), { ...message, report: true }, options)
+}
+
+async function sendMail(settings, message, options) {
   if (!settings) return { sent: false }
   const timeoutMs = options.timeoutMs ?? 8000
   let socket
@@ -67,6 +77,7 @@ async function deliver(opened, settings, message, options) {
 }
 
 function messageBytes(settings, message) {
+  if (message && message.report) return reportBytes(settings, message)
   const name = oneLine(message?.name) || 'No name given'
   const text = String(message?.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   const body = [`Name: ${name}`, '', text, ''].join('\n')
@@ -80,6 +91,27 @@ function messageBytes(settings, message) {
     `Date: ${new Date().toUTCString()}`,
     '',
     stuffed,
+    '.',
+    '',
+  ].join('\r\n')
+}
+
+function reportBytes(settings, message) {
+  const subject = oneLine(message.subject).replace(/[^\x20-\x7e]/g, '?').slice(0, 100) || 'Report'
+  const version = oneLine(message.version).replace(/[^\x20-\x7e]/g, '?').slice(0, 40)
+  const text = String(message.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const body = [`Sent by the HMC Harvest Manager desktop app${version ? ` ${version}` : ''}.`, '', text, ''].join('\n')
+  const encoded = (Buffer.from(body, 'utf8').toString('base64').match(/.{1,76}/g) || []).join('\r\n')
+  return [
+    `From: ${settings.from}`,
+    `To: ${settings.to}`,
+    `Subject: Simple Harvest report: ${subject}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: base64',
+    `Date: ${new Date().toUTCString()}`,
+    '',
+    encoded,
     '.',
     '',
   ].join('\r\n')
