@@ -29,16 +29,19 @@
  * that visitor. A few posts do not lock the forms for everyone else. A full list refuses a new visitor. It does
  * not drop someone else's current note.
  * That visitor's kind count starts over one hour after their first counted post.
- * The visitor is the connection address the server sees on the socket, when
- * that is one real address. No request header picks the visitor, so a header
- * a visitor writes (x-vercel-forwarded-for, x-forwarded-for, x-real-ip, and the
- * rest) cannot start a fresh limit. A web request handled without a socket (the
- * host's function signature) has no connection address, so every such request
- * goes in one shared bucket that is still limited. A host that supplies a
- * connection address a visitor cannot write can pass it in through the
- * addressOf option. Every request whose visitor is not the socket itself is
- * also counted against that socket, or against one shared bucket when there is
- * no socket, with limits ten times the visitor's own.
+ * No request header picks the visitor. A header a visitor writes
+ * (x-vercel-forwarded-for, x-forwarded-for, x-real-ip, and the rest) cannot
+ * start a fresh limit, and the host documents no client address a visitor
+ * cannot write. So the visitor is a signed, unguessable cookie (sh_visitor):
+ * 128 random bits and an HMAC of them keyed by VISITOR_TAG_SECRET. It owns that
+ * visitor's notes and limits. A post without a valid cookie is a new visitor,
+ * and the reply sets one. Every post is also counted against one site-wide
+ * ceiling (the socket address, or one shared bucket when there is no socket, as
+ * on the host's web functions), with limits ten times a visitor's own. A new
+ * visitor is checked against that ceiling first, so clearing cookies cannot
+ * flood the forms or the limit rows. Without a usable key the visitor is the
+ * socket address. A host that supplies an address a visitor cannot write can
+ * pass it in through the addressOf option, which then picks the visitor.
  * A web request is kept only up to 8000 bytes. Anything larger is refused
  * before the rest of that body is read.
  * A new note does not drop someone else's current note. A visitor can still save
@@ -48,7 +51,8 @@
  * address is not stored. A key that is unset, empty, or the known placeholder
  * is never used. With Postgres storage, a post is refused (503) until a usable
  * key is set, so limits that must survive a restart are never dropped silently.
- * The local JSON file store does not save tags, and keeps its limits in memory.
+ * The local JSON file store does not need a key. Without one it saves no tag and
+ * keeps its limits in memory.
  * The post limit, the per-kind quota, and the question-mail limit are saved
  * when the tag can be saved, so a restart does not clear them.
  * A post that is empty, too large, or from another site is refused before the
@@ -70,7 +74,7 @@ import net from 'node:net'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { openStore, savedVisitorTag, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS } from './store.mjs'
+import { openStore, savedVisitorTag, visitorKey, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS } from './store.mjs'
 import { sendQuestionMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
@@ -133,6 +137,8 @@ export const REPORT_ADDRESS_HEADER = 'x-simple-harvest-client'
 export const REPORT_ADDRESS_CLIENT = 'hmc-desktop'
 export const REPORT_ADDRESS_TOKEN_HEADER = 'x-simple-harvest-token'
 export const REPORT_TOKEN_MIN = 32
+export const VISITOR_COOKIE = 'sh_visitor'
+const VISITOR_COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60
 const DEFAULT_BODY_TIMEOUT_MS = 10000
 const DEFAULT_MAIL_WAIT_MS = 10000
 
@@ -171,7 +177,7 @@ export function createHandler(options = {}) {
   const addressMax = options.addressMax ?? DEFAULT_ADDRESS_HITS
   const readReportAddress = options.reportAddress || (() => process.env.REPORT_TO_ADDRESS)
   const readReportToken = options.reportToken || (() => process.env.REPORT_ADDRESS_TOKEN)
-  const addressOf = options.addressOf || socketVisitor
+  const addressOf = typeof options.addressOf === 'function' ? options.addressOf : null
   const requireTagKey = options.requireTagKey ?? store.mode === 'postgres'
   const persistLimits = options.persistLimits !== false
     && !options.hits
@@ -255,12 +261,16 @@ export async function acceptWeb(request, pathname, handler) {
     },
   }
   const sink = { status: 200, headers: {}, body: '' }
+  const pending = {}
   const res = {
     headersSent: false,
     writableEnded: false,
+    setHeader(name, value) {
+      pending[name] = value
+    },
     writeHead(status, extra) {
       sink.status = status
-      sink.headers = extra || {}
+      sink.headers = { ...pending, ...(extra || {}) }
       res.headersSent = true
     },
     end(payload) {
@@ -382,7 +392,7 @@ function reportAddress(req, res, ctx) {
     res.end(JSON.stringify({ address: null }))
     return
   }
-  const visitor = ctx.addressOf(req)
+  const visitor = (ctx.addressOf || socketVisitor)(req)
   const peer = socketAddress(req)
   const now = Date.now()
   const scale = visitor === NO_ADDRESS ? SOCKET_SCALE : 1
@@ -435,11 +445,13 @@ async function postSubmission(req, res, ctx, pathname) {
   if (text.error === 'long') return fail(res, wantsJson, pathname, 400, 'text')
   if (!text.value) return fail(res, wantsJson, pathname, 400, 'empty')
 
-  const visitor = ctx.addressOf(req)
+  const who = visitorFor(req, ctx)
+  const visitor = who.id
   const key = KINDS[pathname]
   const now = Date.now()
   const peer = socketAddress(req)
   const outerId = peer === visitor ? '' : `ceiling:${peer}`
+  const outerFirst = who.fresh && Boolean(outerId)
   async function undoAll() {
     await undoAdmit(ctx, visitor, key, admission)
     if (outerId) await undoAdmit(ctx, outerId, key, {})
@@ -448,11 +460,20 @@ async function postSubmission(req, res, ctx, pathname) {
     console.error('post refused: VISITOR_TAG_SECRET is not set to a usable value')
     return fail(res, wantsJson, pathname, 503, 'unavailable')
   }
-  // The visitor's own limits run first, so a post they refuse never reaches
-  // the shared ceiling. One address can then use only its own five of it.
+  if (who.cookie) res.setHeader('Set-Cookie', who.cookie)
+  // A known visitor's own limits run first, so a post they refuse never reaches
+  // the shared ceiling. A new visitor has no limits of its own yet, so the
+  // ceiling runs first and a refused post writes no row for it.
+  if (outerFirst) {
+    const outer = await admit(ctx, outerId, key, now, SOCKET_SCALE)
+    if (outer.refused) return fail(res, wantsJson, pathname, 429, outer.refused)
+  }
   const admission = await admit(ctx, visitor, key, now)
-  if (admission.refused) return fail(res, wantsJson, pathname, 429, admission.refused)
-  if (outerId) {
+  if (admission.refused) {
+    if (outerFirst) await undoAdmit(ctx, outerId, key, {})
+    return fail(res, wantsJson, pathname, 429, admission.refused)
+  }
+  if (outerId && !outerFirst) {
     const outer = await admit(ctx, outerId, key, now, SOCKET_SCALE)
     if (outer.refused) {
       await undoAdmit(ctx, visitor, key, admission)
@@ -843,6 +864,40 @@ function socketVisitor(req) {
   // visitor. With no usable socket address every such request shares one
   // bucket, so the limits still apply and a missing address is never a free pass.
   return socketAddress(req)
+}
+
+const COOKIE_ID = /^[0-9a-f]{32}$/
+const COOKIE_SIG = /^[0-9a-f]{64}$/
+
+function cookieSignature(id, key) {
+  return crypto.createHmac('sha256', key).update(`visitor-cookie\0${id}`).digest('hex')
+}
+
+function readVisitorCookie(req, key) {
+  const raw = req.headers && req.headers.cookie
+  const text = Array.isArray(raw) ? raw.join('; ') : raw
+  if (typeof text !== 'string' || text.length > 4096) return ''
+  for (const part of text.split(';')) {
+    const at = part.indexOf('=')
+    if (at < 0 || part.slice(0, at).trim() !== VISITOR_COOKIE) continue
+    const [id, sig, extra] = part.slice(at + 1).trim().split('.')
+    if (extra !== undefined || !COOKIE_ID.test(id || '') || !COOKIE_SIG.test(sig || '')) return ''
+    const expected = Buffer.from(cookieSignature(id, key))
+    const given = Buffer.from(sig)
+    return crypto.timingSafeEqual(expected, given) ? id : ''
+  }
+  return ''
+}
+
+function visitorFor(req, ctx) {
+  if (ctx.addressOf) return { id: ctx.addressOf(req), fresh: false, cookie: '' }
+  const key = visitorKey(ctx.tagSecret)
+  if (!key) return { id: socketVisitor(req), fresh: false, cookie: '' }
+  const known = readVisitorCookie(req, key)
+  if (known) return { id: `visitor:${known}`, fresh: false, cookie: '' }
+  const id = crypto.randomBytes(16).toString('hex')
+  const cookie = `${VISITOR_COOKIE}=${id}.${cookieSignature(id, key)}; Path=/; Max-Age=${VISITOR_COOKIE_MAX_AGE_S}; HttpOnly; Secure; SameSite=Lax`
+  return { id: `visitor:${id}`, fresh: true, cookie }
 }
 
 function singleAddress(value) {

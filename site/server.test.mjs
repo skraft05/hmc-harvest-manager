@@ -9,7 +9,7 @@ import tls from 'node:tls'
 import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
-import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER } from './server.mjs'
+import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
 import { sendQuestionMail, QUESTION_TO } from './mail.mjs'
 import { addSubmission, decideKeep, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
@@ -931,7 +931,8 @@ test('the json file is the fallback and the database queries stay parameterized'
   const serverSource = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
   assert.doesNotMatch(source, /\$\{/)
   assert.doesNotMatch(source, /postgres(ql)?:\/\//i)
-  assert.doesNotMatch(serverSource, /createHash|sha256/)
+  assert.doesNotMatch(serverSource, /createHash/)
+  assert.match(serverSource, /createHmac\('sha256', key\)/)
   const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'cursor-app.json'), 'utf8'))
   assert.deepEqual(config, { database: 'postgres' })
 })
@@ -2297,9 +2298,9 @@ test('one address can send only a few posts in ten minutes', async () => {
     assert.match(source, /rememberHit\(ctx\.hits, ip/)
     assert.doesNotMatch(source, /sharedMaxHits|sharedVisitorMax|rememberSharedHit|sharedHits/)
     assert.doesNotMatch(source, /split\(','\)/)
-    assert.doesNotMatch(source, /Set-Cookie/)
-    assert.doesNotMatch(source, /headers\.cookie/)
-    assert.doesNotMatch(source, /createHash|sha256/)
+    assert.doesNotMatch(source, /createHash/)
+    assert.match(source, /function readVisitorCookie\(req, key\)/)
+    assert.match(source, /crypto\.timingSafeEqual\(expected, given\)/)
   } finally {
     await stop(ctx)
   }
@@ -3391,69 +3392,124 @@ test('pages do not invent an email address or phone number', () => {
   }
 })
 
-test('forged address headers cannot start a fresh limit, with or without VERCEL', async () => {
-  const previous = process.env.VERCEL
+const COOKIE_KEY = 'cookie-visitor-test-key'
+const COOKIE_SHAPE = new RegExp(`^${VISITOR_COOKIE}=[0-9a-f]{32}\\.[0-9a-f]{64}$`)
+
+function cookieOf(res) {
+  const header = res.headers.get('set-cookie')
+  return header ? header.split(';')[0].trim() : ''
+}
+
+function cookiePost(base, path, text, extra = {}) {
+  return fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...extra },
+    body: JSON.stringify({ text }),
+  })
+}
+
+
+test('without a trusted address a signed cookie names the visitor, and forged headers or cookies do not', async () => {
+  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20, addressOf: undefined, tagSecret: COOKIE_KEY })
   try {
-    for (const vercel of [undefined, '1']) {
-      if (vercel === undefined) delete process.env.VERCEL
-      else process.env.VERCEL = vercel
-      const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20, addressOf: undefined })
-      async function post(text, extra) {
-        return fetch(`${ctx.base}/question.html`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...extra },
-          body: JSON.stringify({ text }),
-        })
-      }
-      try {
-        assert.equal((await post('first')).status, 200)
-        const forged = [
-          { 'x-vercel-forwarded-for': '203.0.113.10' },
-          { 'x-vercel-forwarded-for': '2001:db8::2' },
-          { 'x-forwarded-for': '198.51.100.9' },
-          { 'x-real-ip': '198.51.100.8' },
-          { forwarded: 'for=198.51.100.7' },
-          { 'x-vercel-forwarded-for': '203.0.113.11', 'x-forwarded-for': '198.51.100.20', 'x-real-ip': '198.51.100.21' },
-        ]
-        for (const extra of forged) {
-          const res = await post('forged', extra)
-          assert.equal(res.status, 429, JSON.stringify(extra))
-          assert.equal((await res.json()).error, 'You have sent enough of these for now.')
-        }
-        const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
-        assert.deepEqual(saved.questions.map((row) => row.text), ['first'])
-      } finally {
-        await stop(ctx)
-      }
+    const first = await cookiePost(ctx.base, '/api/question', 'first')
+    assert.equal(first.status, 200)
+    const header = first.headers.get('set-cookie')
+    assert.match(header, /; Path=\/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax$/)
+    const mine = cookieOf(first)
+    assert.match(mine, COOKIE_SHAPE)
+    const forgedHeaders = { 'x-vercel-forwarded-for': '203.0.113.10', 'x-forwarded-for': '198.51.100.9', 'x-real-ip': '198.51.100.8', forwarded: 'for=198.51.100.7' }
+    const again = await cookiePost(ctx.base, '/api/question', 'same visitor', { Cookie: mine, ...forgedHeaders })
+    assert.equal(again.status, 429)
+    assert.equal((await again.json()).error, 'You have sent enough of these for now.')
+    assert.equal(again.headers.get('set-cookie'), null)
+    const [name, value] = mine.split('=')
+    const [id, sig] = value.split('.')
+    const flipped = `${sig.slice(0, -1)}${sig.endsWith('0') ? '1' : '0'}`
+    const otherKey = crypto.createHmac('sha256', 'some-other-key').update(`visitor-cookie\0${id}`).digest('hex')
+    for (const forged of [`${name}=${id}.${flipped}`, `${name}=${id}.${otherKey}`, `${name}=${id}`, `${name}=${'0'.repeat(32)}.${sig}`, `${name}=${id}.${sig}.x`]) {
+      const res = await cookiePost(ctx.base, '/api/question', 'forged cookie', { Cookie: forged })
+      assert.equal(res.status, 200, forged)
+      const minted = cookieOf(res)
+      assert.match(minted, COOKIE_SHAPE)
+      assert.notEqual(minted.split('.')[0], `${name}=${id}`)
     }
+    const raw = fs.readFileSync(ctx.dataPath, 'utf8')
+    assert.equal(raw.includes(id), false)
   } finally {
-    if (previous === undefined) delete process.env.VERCEL
-    else process.env.VERCEL = previous
+    await stop(ctx)
   }
 })
 
-test('a web request has no connection address, and forged headers on it share one limited bucket', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-default-'))
-  const handler = createRealHandler({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', visitorMax: 1, maxHits: 20, mail: async () => ({ sent: true }) })
-  const post = (text, extra = {}) => acceptWeb(new Request('https://10.0.0.8/api/question', {
+test('clearing cookies cannot flood the forms: new visitors all meet one site-wide ceiling', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-ceiling-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const handler = createRealHandler({ dataPath, root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, visitorMax: 5, maxHits: 2, mailMax: 100, listMax: 500, mail: async () => ({ sent: true }) })
+  const post = (text, extra = {}) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', ...extra },
     body: JSON.stringify({ text }),
-  }), '/api/question', handler)
+  }), '/api/feature', handler)
   try {
-    assert.equal((await post('first')).status, 200)
-    for (const [i, extra] of [
-      { 'x-vercel-forwarded-for': '203.0.113.10' },
-      { 'x-vercel-forwarded-for': '203.0.113.11' },
-      { 'x-forwarded-for': '198.51.100.9' },
-      { 'x-real-ip': '198.51.100.8' },
-    ].entries()) {
-      assert.equal((await post(`forged ${i}`, extra)).status, 429, JSON.stringify(extra))
+    const kept = await post('kept visitor')
+    assert.equal(kept.status, 200)
+    const keptCookie = cookieOf(kept)
+    assert.match(keptCookie, COOKIE_SHAPE)
+    const statuses = []
+    for (let i = 0; i < 25; i += 1) {
+      statuses.push((await post(`cookieless ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${i + 1}` })).status)
     }
-    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'submissions.json'), 'utf8'))
-    assert.deepEqual(saved.questions.map((row) => row.text), ['first'])
+    assert.deepEqual(statuses.filter((code) => code === 200).length, 19)
+    assert.equal(statuses.slice(19).every((code) => code === 429), true)
+    assert.equal((await post('known visitor after the flood', { Cookie: keptCookie })).status, 429)
+    const saved = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
+    assert.equal(saved.features.length, 20)
+    assert.ok(Object.keys(saved.hits || {}).length <= 21, 'a refused new visitor writes no limit row')
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a note can be replaced only by the visitor whose cookie owns it', async () => {
+  const ctx = await start({ listMax: 2, visitorMax: 2, maxHits: 30, mailMax: 30, addressOf: undefined, tagSecret: COOKIE_KEY })
+  try {
+    const a1 = await cookiePost(ctx.base, '/api/review', 'a1')
+    assert.equal(a1.status, 200)
+    const alice = cookieOf(a1)
+    const b1 = await cookiePost(ctx.base, '/api/review', 'b1')
+    assert.equal(b1.status, 200)
+    const bob = cookieOf(b1)
+    assert.notEqual(alice, bob)
+    const texts = () => JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).reviews.map((row) => row.text).sort()
+    assert.deepEqual(texts(), ['a1', 'b1'])
+    const stranger = await cookiePost(ctx.base, '/api/review', 'stranger')
+    assert.equal(stranger.status, 409)
+    const tampered = `${alice.slice(0, -1)}${alice.endsWith('0') ? '1' : '0'}`
+    assert.equal((await cookiePost(ctx.base, '/api/review', 'tampered', { Cookie: tampered })).status, 409)
+    assert.deepEqual(texts(), ['a1', 'b1'])
+    assert.equal((await cookiePost(ctx.base, '/api/review', 'a2', { Cookie: alice })).status, 200)
+    assert.deepEqual(texts(), ['a2', 'b1'])
+    assert.equal((await cookiePost(ctx.base, '/api/review', 'b2', { Cookie: bob })).status, 200)
+    assert.deepEqual(texts(), ['a2', 'b2'])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('without a usable visitor key no cookie is set and the visitor is the socket', async () => {
+  const previous = process.env.VISITOR_TAG_SECRET
+  delete process.env.VISITOR_TAG_SECRET
+  const ctx = await start({ visitorMax: 1, maxHits: 20, mailMax: 20, addressOf: undefined, tagSecret: undefined })
+  try {
+    const first = await cookiePost(ctx.base, '/api/question', 'first')
+    assert.equal(first.status, 200)
+    assert.equal(first.headers.get('set-cookie'), null)
+    const forged = await cookiePost(ctx.base, '/api/question', 'forged', { 'x-vercel-forwarded-for': '203.0.113.10', 'x-forwarded-for': '198.51.100.9' })
+    assert.equal(forged.status, 429)
+  } finally {
+    if (previous === undefined) delete process.env.VISITOR_TAG_SECRET
+    else process.env.VISITOR_TAG_SECRET = previous
+    await stop(ctx)
   }
 })
 
@@ -3890,17 +3946,65 @@ test('the report token comes from REPORT_ADDRESS_TOKEN and unset means closed', 
 })
 
 test('report address asks on the web route share one wider bucket, and forged headers do not add more', async () => {
-  const handler = createRealHandler({ root: ROOT, storage: 'file', dataPath: path.join(os.tmpdir(), 'simple-harvest-unused.json'), addressMax: 1, reportAddress: () => FAKE_REPORT_ADDRESS, reportToken: () => REPORT_TOKEN })
+  const handler = createRealHandler({ root: ROOT, storage: 'file', dataPath: path.join(os.tmpdir(), 'simple-harvest-unused.json'), addressMax: 1, tagSecret: COOKIE_KEY, reportAddress: () => FAKE_REPORT_ADDRESS, reportToken: () => REPORT_TOKEN })
   const ask = (extra) => acceptWeb(new Request('https://10.0.0.8/api/report-address', { headers: { ...APP_HEADERS, ...extra } }), '/api/report-address', handler)
   let served = 0
   let refused = 0
   for (let i = 0; i < 14; i += 1) {
-    const res = await ask({ 'x-vercel-forwarded-for': `203.0.113.${i + 1}`, 'x-forwarded-for': `198.51.100.${i + 1}` })
+    const res = await ask({ 'x-vercel-forwarded-for': `203.0.113.${i + 1}`, 'x-forwarded-for': `198.51.100.${i + 1}`, Cookie: `${VISITOR_COOKIE}=${String(i % 10).repeat(32)}.${'a'.repeat(64)}` })
+    assert.equal(res.headers.get('set-cookie'), null)
     if (res.status === 200) served += 1
     else if (res.status === 429) refused += 1
   }
   assert.equal(served, 10)
   assert.equal(refused, 4)
+})
+
+test('the report token rotates by changing REPORT_ADDRESS_TOKEN, with no restart and no grace for the old one', async () => {
+  const previous = { token: process.env.REPORT_ADDRESS_TOKEN, to: process.env.REPORT_TO_ADDRESS }
+  process.env.REPORT_TO_ADDRESS = FAKE_REPORT_ADDRESS
+  const oldToken = 'old-build-token-0123456789abcdef-0123456'
+  const newToken = 'new-build-token-fedcba9876543210-6543210'
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-rotate-'))
+  const server = createRealServer({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', addressMax: 100 })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const ask = async (token) => (await askAddress(base, { [REPORT_ADDRESS_TOKEN_HEADER]: token })).json()
+  try {
+    process.env.REPORT_ADDRESS_TOKEN = oldToken
+    assert.deepEqual(await ask(oldToken), { address: FAKE_REPORT_ADDRESS })
+    assert.deepEqual(await ask(newToken), { address: null })
+    process.env.REPORT_ADDRESS_TOKEN = newToken
+    assert.deepEqual(await ask(oldToken), { address: null })
+    assert.deepEqual(await ask(newToken), { address: FAKE_REPORT_ADDRESS })
+    const checklist = fs.readFileSync(path.join(ROOT, '..', 'RELEASE_CHECKLIST.md'), 'utf8')
+    assert.match(checklist, /Rotate the report address token/)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+    for (const [name, value] of [['REPORT_ADDRESS_TOKEN', previous.token], ['REPORT_TO_ADDRESS', previous.to]]) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+})
+
+test('the demo video stays small, starts fast, and carries no script, markup, or links', () => {
+  const file = path.join(ROOT, 'media', 'simple-harvest-demo.mp4')
+  const bytes = fs.readFileSync(file)
+  assert.ok(bytes.length <= 6 * 1024 * 1024, `demo video is ${bytes.length} bytes`)
+  assert.equal(bytes.subarray(4, 8).toString('latin1'), 'ftyp')
+  const moov = bytes.indexOf('moov')
+  const mdat = bytes.indexOf('mdat')
+  assert.ok(moov > 0 && mdat > 0 && moov < mdat, 'moov comes before mdat')
+  const lower = Buffer.from(bytes.toString('latin1').toLowerCase(), 'latin1')
+  for (const marker of ['script', 'javascript', '<html', '<svg', 'http:', 'https:', 'data:', 'eval(']) {
+    assert.equal(lower.indexOf(marker), -1, marker)
+  }
+  for (const page of ['index.html', 'question.html']) {
+    const html = fs.readFileSync(path.join(ROOT, page), 'utf8')
+    assert.match(html, /<source src="media\/simple-harvest-demo\.mp4" type="video\/mp4">/, page)
+  }
 })
 
 test('one visitor gets one question alert in the gap, and their extra questions leave alerts for others', async () => {
