@@ -87,6 +87,10 @@ export function decideKeep(total, own, cap, personal) {
   return { full: false, drop: 0 }
 }
 
+export function visitorKey(secret) {
+  return resolveTagKey(secret)
+}
+
 export function visitorTag(value, secret) {
   const text = typeof value === 'string' ? value : ''
   const key = resolveTagKey(secret)
