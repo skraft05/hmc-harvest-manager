@@ -47,7 +47,10 @@
  * tag so a restart does not clear them. Old limit rows are swept at most once
  * every ten minutes.
  *
- * Question mail: a saved question is mailed when mail settings are present. A
+ * Question mail: a saved question is mailed to the address in the
+ * QUESTION_ALERT_ADDRESS secret when it is set to a valid address and the mail
+ * settings are present. With no address the alert is skipped, the question is
+ * still saved, and the log says the alert address is not set. A
  * few emails go out per ten minutes and one visitor gets at most one in that
  * time. A question past either limit is still saved. The visitor waits for the
  * send up to a short limit. If no email went out, the reply says so and the
@@ -174,7 +177,12 @@ export function createHandler(options = {}) {
   const quotaWindowMs = options.quotaWindowMs ?? QUOTA_WINDOW_MS
   const visitorCap = options.visitorCap ?? DEFAULT_VISITOR_CAP
   const visitors = options.visitors || new Map()
-  const mail = options.mail || ((message) => sendQuestionMail(message))
+  const readQuestionAddress = options.questionAddress || (() => process.env.QUESTION_ALERT_ADDRESS)
+  const mail = options.mail || (async (message) => {
+    const to = validReportAddress(readQuestionAddress())
+    if (!to) return { sent: false, reason: 'address' }
+    return sendQuestionMail(message, { to })
+  })
   const mailMax = options.mailMax ?? DEFAULT_MAIL_MAX
   const mailWindowMs = options.mailWindowMs ?? windowMs
   const mailWaitMs = options.mailWaitMs ?? DEFAULT_MAIL_WAIT_MS
@@ -599,7 +607,9 @@ async function mailQuestion(ctx, admission, message) {
     return false
   }
   if (result && result.sent === false) {
-    console.error('question mail not sent: the mail settings are missing or not usable')
+    console.error(result.reason === 'address'
+      ? 'question mail not sent: QUESTION_ALERT_ADDRESS is not set to a valid address'
+      : 'question mail not sent: the mail settings are missing or not usable')
     return false
   }
   return true
