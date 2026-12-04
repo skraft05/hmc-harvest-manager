@@ -2,7 +2,7 @@
  * Label fit checks. The two functions here run inside the page that holds the label
  * (the offscreen print window in the main process, and the preview frame in the app), so
  * each one is self-contained: it is sent to the page as text and may use only the page's
- * own document.
+ * own document, or the document it is handed (the preview passes its frame's document).
  *
  * The label is a `.st-label` box the size of the page. Its padding is the safe margin
  * (right and bottom) the printer needs. Every thing on it carries `data-field`. A field is
@@ -11,11 +11,12 @@
  */
 
 /* eslint-disable no-undef */
-function measureLabelFit() {
-  const label = document.querySelector('.st-label')
+function measureLabelFit(doc) {
+  const page = doc || document
+  const label = page.querySelector('.st-label')
   if (!label) return { checked: false, fits: true, cutOff: [], shortened: [], scale: 1 }
   const inner = label.querySelector('.st-inner') || label
-  const style = window.getComputedStyle(label)
+  const style = (page.defaultView || window).getComputedStyle(label)
   const box = label.getBoundingClientRect()
   const right = box.right - (parseFloat(style.paddingRight) || 0)
   const bottom = box.bottom - (parseFloat(style.paddingBottom) || 0)
@@ -50,9 +51,10 @@ function measureLabelFit() {
  * Shrinks the label content a little at a time until it fits, down to `minScale`. Returns
  * what measureLabelFit says afterwards. The page is not changed when it already fits.
  */
-function fitLabelToPage(minScale) {
-  const label = document.querySelector('.st-label')
-  const first = measureLabelFit()
+function fitLabelToPage(minScale, doc) {
+  const page = doc || document
+  const label = page.querySelector('.st-label')
+  const first = measureLabelFit(page)
   if (!first.checked || first.fits) return first
   const inner = label.querySelector('.st-inner') || label
   let scale = 1
@@ -62,7 +64,7 @@ function fitLabelToPage(minScale) {
     inner.style.transform = `scale(${scale})`
     inner.style.width = `${100 / scale}%`
     inner.style.height = `${100 / scale}%`
-    result = measureLabelFit()
+    result = measureLabelFit(page)
   }
   return { ...result, scale }
 }

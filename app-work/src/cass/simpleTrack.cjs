@@ -17,6 +17,7 @@
 'use strict'
 
 const qrcode = require('qrcode-generator')
+const Layout = require('./labelLayout.cjs')
 
 const TYPES = ['High Moisture Corn', 'Dry Corn', 'Corn Silage', 'Alfalfa Haylage', 'Sorghum Silage', 'Small Grains Silage', 'Grinder', 'Other']
 const OTHER = 'Other'
@@ -578,7 +579,7 @@ ${inner}
  * ID only) in the lower right. It carries its own style so it looks the same in the
  * label printer's page, the print preview and the HMC window.
  */
-function labelHtml(model) {
+function labelHtml(model, layout) {
   const shown = (value) => {
     if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
     const raw = String(value ?? '').trim()
@@ -593,15 +594,28 @@ function labelHtml(model) {
   const temp = typeof model.temperature === 'number' ? ' °F' : ''
   const id = shown(model.sampleId) || '—'
   const qr = text(model.sampleId) ? `<div class="st-qr" data-field="qr">${qrSvg(text(model.sampleId))}</div>` : ''
-  const readings = [row('Moisture', model.moisture, moisture, 'moisture'), row('BU test wt', model.testWeight, weight, 'testWeight'), row('Temp', model.temperature, temp, 'temp')].filter(Boolean).join('\n')
-  return labelShell(`<div class="st-head" data-field="company"${headSize(model.facilityName)}>${escapeHtml(model.facilityName)}</div>
-<div class="st-top">
-<div class="st-row" data-field="sampleId"><span class="st-k">Sample ID</span><span class="st-id">${escapeHtml(id)}</span></div>
-${row('Grower', model.growerName, '', 'grower')}
-${row('Commodity', model.commodity, '', 'commodity')}
+  const parts = {
+    company: () => `<div class="st-head" data-field="company"${headSize(model.facilityName)}>${escapeHtml(model.facilityName)}</div>`,
+    sampleId: () => `<div class="st-row" data-field="sampleId"><span class="st-k">Sample ID</span><span class="st-id">${escapeHtml(id)}</span></div>`,
+    grower: () => row('Grower', model.growerName, '', 'grower'),
+    commodity: () => row('Commodity', model.commodity, '', 'commodity'),
+    moisture: () => row('Moisture', model.moisture, moisture, 'moisture'),
+    testWeight: () => row('BU test wt', model.testWeight, weight, 'testWeight'),
+    temp: () => row('Temp', model.temperature, temp, 'temp'),
+    date: () => row('Date', model.sampleDate, '', 'date'),
+    time: () => row('Time', model.sampleTime, '', 'time'),
+  }
+  // The last three lines sit beside the QR code; the others, and the company name, run the full width.
+  const keys = Layout.visibleKeys('track', layout)
+  const lines = keys.filter((key) => key !== 'company')
+  const beside = new Set(lines.slice(-3))
+  const top = keys.filter((key) => !beside.has(key)).map((key) => parts[key]()).filter(Boolean).join('\n')
+  const low = keys.filter((key) => beside.has(key)).map((key) => parts[key]()).filter(Boolean).join('\n')
+  return labelShell(`<div class="st-top">
+${top}
 </div>
 <div class="st-low"><div class="st-fields">
-${readings}
+${low}
 </div>${qr}</div>
 ${model.note ? `<p class="label-note">${escapeHtml(model.note)}</p>` : ''}`)
 }
@@ -632,8 +646,8 @@ body { font-family: Arial, Helvetica, sans-serif; color: #000; -webkit-print-col
   }
 }
 
-function labelPage(model, labelSettings) {
-  return labelPageFor(labelHtml(model), `Sample label — ${model.sampleId}`, labelSettings)
+function labelPage(model, labelSettings, layout) {
+  return labelPageFor(labelHtml(model, layout), `Sample label — ${model.sampleId}`, labelSettings)
 }
 
 /** What the print step is sent for a label page. */

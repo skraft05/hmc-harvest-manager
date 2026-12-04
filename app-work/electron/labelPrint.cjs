@@ -60,6 +60,24 @@ function pageBoxCss(widthIn, heightIn) {
   return `@page { size: ${widthIn}in ${heightIn}in; margin: 0; } html, body { width: ${widthIn}in !important; height: ${heightIn}in !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; }`
 }
 
+/**
+ * The page the preview shows: the label page with the same page-box rule the print step inserts,
+ * at the page size the print will use (the Star media size on Mac and Linux, the label size on
+ * Windows). So what the preview measures is what the print step lays out.
+ */
+function previewPage(html, widthIn, heightIn, isWindows) {
+  let page = { widthIn, heightIn }
+  let media = null
+  if (!isWindows) {
+    media = starMedia(widthIn, heightIn)
+    page = mediaPageIn(media)
+  }
+  const style = `<style>${pageBoxCss(page.widthIn, page.heightIn)}</style>`
+  const at = String(html).lastIndexOf('</head>')
+  const withBox = at >= 0 ? `${html.slice(0, at)}${style}${html.slice(at)}` : `${style}${html}`
+  return { html: withBox, widthIn: page.widthIn, heightIn: page.heightIn, media: media ? media.media : null }
+}
+
 /** Options for webContents.printToPDF. pageSize is in INCHES here (print() is the one that takes microns). */
 function pdfOptions(widthIn, heightIn, { firstPageOnly = false } = {}) {
   return {
@@ -119,6 +137,7 @@ module.exports = {
   pdfPageCount,
   pdfPageBoxesIn,
   pageBoxCss,
+  previewPage,
   pdfOptions,
   renderOneLabelPdf,
   silentPrintOptions,

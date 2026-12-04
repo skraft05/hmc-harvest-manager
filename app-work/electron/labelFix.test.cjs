@@ -144,7 +144,7 @@ test('the main window loads saved label settings through the same migration, and
   assert.match(main, /labelSafeMarginIn:\.2,cutAfterLabel:!0/)
   assert.ok(main.includes('data-print-test-label'))
   assert.ok(main.includes('Print test label (longest names)'))
-  assert.ok(main.includes('window.HmcCass.trackPrintPayload(__pg,d.printerName)'))
+  assert.ok(main.includes('window.HmcCass.labelFlow.print({type:__dc?'), 'the label goes through the preview flow')
   assert.doesNotMatch(main, /\.sample-label \{ width: 100%; height: 100%; box-sizing: border-box; padding: 0\.06in 0\.10in/, 'the HMC label has no private copy of the page CSS')
   const cass = read('dist', 'assets', 'cass.js')
   for (const name of ['trackLabelPageFor', 'trackPrintPayload', 'trackTestLabelPrint', 'migrateLabelSettings']) assert.ok(cass.includes(name), name)
@@ -154,7 +154,7 @@ test('the test label button reports the page count it sent', () => {
   const device = read('src', 'cass', 'trackDevice.js')
   assert.match(device, /export async function printTestLabel\(settings, longest\)/)
   assert.match(device, /Pages sent: \$\{pages\}/)
-  assert.match(device, /pages: result && result\.pdfPages != null \? result\.pdfPages : null/)
+  assert.match(read('src', 'cass', 'labelSend.js'), /pages: result && result\.pdfPages != null \? result\.pdfPages : null/)
 })
 
 test('real Electron renders every label as one page with nothing cut off (set HMC_ELECTRON_TESTS=1)', { skip: process.env.HMC_ELECTRON_TESTS !== '1' }, () => {
@@ -176,6 +176,7 @@ test('real Electron renders every label as one page with nothing cut off (set HM
 /* ------------------------------ one automatic label per sample ------------------------------ */
 
 const { createLabelLedger, printedRecently } = require('../src/cass/labelOnce.cjs')
+const FlowCore = require('../src/cass/labelFlowCore.cjs')
 
 test('the ledger lets a sample have one automatic label, retries a failed print, and remembers a cancelled preview', () => {
   const ledger = createLabelLedger()
@@ -219,10 +220,18 @@ function harvestDayPrintFunction(printCalls, options = {}) {
       },
     },
     HmcCass: {
-      trackLabelPageFor: Track.labelPageFor,
-      trackPrintPayload: Track.printPayload,
       recordGacLabel: (entry) => recorded.push(entry),
       labelOnce: { claim: (s, id) => ledger.claim(s, id, null), done: ledger.done, release: ledger.release, decline: ledger.decline },
+      labelFlow: {
+        print: (req) =>
+          FlowCore.runLabelPrint(req, {
+            ledger,
+            pageFor: (type, model, settings, layout) => ({ page: Track.labelPage(model, settings, layout), bodyHtml: Track.labelHtml(model, layout) }),
+            preview: options.preview || (async () => ({ action: 'print', layout: null })),
+            saveLayout: () => {},
+            send: async (page) => win.hmcDesktop.printHtmlSilent(Track.printPayload(page, 'Star')),
+          }),
+      },
     },
   }
   const build = new Function('bt', 'y', 'xt', 'F', 'St', 'e', 'z', 'k', 'd', 'vt', '__dc', 'B', 'O', 'oe', 'window', `${source}; return de`)
@@ -235,7 +244,7 @@ function harvestDayPrintFunction(printCalls, options = {}) {
     [],
     'g1',
     'High Moisture Corn',
-    { facilityName: 'Facility', defaultCommodity: 'High Moisture Corn', printerName: 'Star', labelWidthIn: 3.15, labelHeightIn: 2 },
+    { facilityName: 'Facility', defaultCommodity: 'High Moisture Corn', printerName: 'Star', labelWidthIn: 3.15, labelHeightIn: 2, printModes: options.modes || { hmc: 'automatic', dryCorn: 'automatic' } },
     Track.labelHtml,
     options.dryCorn || null,
     { id: 'f1' },

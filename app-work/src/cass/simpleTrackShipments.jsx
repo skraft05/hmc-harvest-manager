@@ -2,7 +2,8 @@ import { h, R } from './react.js'
 import { D } from './deps.js'
 import { updateCass, Track, Ship } from './store.js'
 import { Empty, Text, useDocument } from './ui.jsx'
-import { printLabelPage, readLabelSettings, exportCsv } from './trackDevice.js'
+import { readLabelSettings, exportCsv } from './trackDevice.js'
+import { printLabel } from './labelFlow.js'
 
 /** A short tone so a person scanning does not have to look at the screen: one high beep when added, two low ones for a warning. */
 function beep(ok) {
@@ -310,9 +311,8 @@ function ShipmentView({ cass, shipment, boxId, companyName, onBack, onOpenBox, s
   async function printBoxLabel(box) {
     const settingsNow = readLabelSettings()
     const model = Ship.boxLabelModel(shipment, box, companyName || settingsNow.facilityName)
-    const page = Ship.boxLabelPage(model, settingsNow)
-    const result = await printLabelPage(page, Ship.boxLabelHtml(model), ` for ${model.boxText}`)
-    setNote(result.message, !result.ok)
+    const result = await printLabel({ type: 'box', model, settings: settingsNow, title: `Box label — ${model.boxText}`, doneText: ` for ${model.boxText}` })
+    setNote(result.message, !result.ok && !result.cancelled)
     return result
   }
 

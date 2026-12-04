@@ -21,6 +21,7 @@
 'use strict'
 
 const Track = require('./simpleTrack.cjs')
+const Layout = require('./labelLayout.cjs')
 
 const SHIPMENT_PREFIX = 'SH'
 const BOX_PREFIX = 'BX'
@@ -414,18 +415,22 @@ const BOX_LABEL_CSS = `
 `
 
 /** The box label: company name, date packed, Box N of M, and the box QR (the box ID only) at the lower right. */
-function boxLabelHtml(model) {
+function boxLabelHtml(model, layout) {
   const qr = text(model.boxId) ? `<div class="st-qr" data-field="qr">${Track.qrSvg(text(model.boxId))}</div>` : ''
-  return Track.labelShell(`<style>${BOX_LABEL_CSS}</style><div class="st-head" data-field="company"${Track.headSize(model.companyName)}>${escapeHtml(model.companyName)}</div>
-<div class="st-top">
-<div class="st-boxno" data-field="boxNumber">${escapeHtml(model.boxText)}</div>
-<div class="st-row" data-field="datePacked"><span class="st-k">Date packed</span><span class="st-v">${escapeHtml(model.datePacked)}</span></div>
+  const parts = {
+    company: () => `<div class="st-head" data-field="company"${Track.headSize(model.companyName)}>${escapeHtml(model.companyName)}</div>`,
+    boxNumber: () => `<div class="st-boxno" data-field="boxNumber">${escapeHtml(model.boxText)}</div>`,
+    datePacked: () => `<div class="st-row" data-field="datePacked"><span class="st-k">Date packed</span><span class="st-v">${escapeHtml(model.datePacked)}</span></div>`,
+  }
+  const top = Layout.visibleKeys('box', layout).map((key) => parts[key]()).join('\n')
+  return Track.labelShell(`<style>${BOX_LABEL_CSS}</style><div class="st-top">
+${top}
 </div>
 <div class="st-low"><div class="st-fields"></div>${qr}</div>`)
 }
 
-function boxLabelPage(model, labelSettings) {
-  return Track.labelPageFor(boxLabelHtml(model), `Box label — ${model.boxText} — ${model.boxId}`, labelSettings)
+function boxLabelPage(model, labelSettings, layout) {
+  return Track.labelPageFor(boxLabelHtml(model, layout), `Box label — ${model.boxText} — ${model.boxId}`, labelSettings)
 }
 
 /* ------------------------------------- the manifest ------------------------------------- */
