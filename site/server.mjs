@@ -148,8 +148,9 @@ const DEFAULT_WINDOW_MS = RATE_WINDOW_MS
 const DEFAULT_HIT_CAP = 1000
 const DEFAULT_MAIL_MAX = 5
 const DEFAULT_ADDRESS_HITS = 5
-const DEFAULT_REPORT_MAX = 5
-const DEFAULT_REPORT_CEILING = 30
+const DEFAULT_REPORT_MAX = 2
+const DEFAULT_REPORT_CEILING = 6
+const DEFAULT_REPORT_WINDOW_MS = 60 * 60 * 1000
 export const REPORT_PATH = '/api/report'
 export const REPORT_BODY_MAX = 64000
 export const REPORT_TEXT_MAX = 40000
@@ -205,6 +206,7 @@ export function createHandler(options = {}) {
   const reportHits = options.reportHits || new Map()
   const reportMax = options.reportMax ?? DEFAULT_REPORT_MAX
   const reportCeiling = options.reportCeiling ?? DEFAULT_REPORT_CEILING
+  const reportWindowMs = options.reportWindowMs ?? DEFAULT_REPORT_WINDOW_MS
   const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
   const addressOf = typeof options.addressOf === 'function' ? options.addressOf : null
   const requireTagKey = options.requireTagKey ?? store.mode === 'postgres'
@@ -219,7 +221,7 @@ export function createHandler(options = {}) {
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
     mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
     ceilingHits, ceilingMax, ceilingWindowMs,
-    reportHits, reportMax, reportCeiling, sendReport,
+    reportHits, reportMax, reportCeiling, reportWindowMs, sendReport,
     addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
   }
   return (req, res) => {
@@ -441,7 +443,7 @@ function reportReply(res, status, body, extra) {
 
 function reportRefused(ctx, req, now) {
   const visitor = (ctx.addressOf || socketVisitor)(req)
-  const window = { windowMs: ctx.windowMs, hitCap: ctx.hitCap }
+  const window = { windowMs: ctx.reportWindowMs, hitCap: ctx.hitCap }
   if (visitor !== NO_ADDRESS && rememberHit(ctx.reportHits, `report:${visitor}`, now, { ...window, maxHits: ctx.reportMax })) return true
   return rememberHit(ctx.reportHits, 'report:ceiling', now, { ...window, maxHits: ctx.reportCeiling })
 }
@@ -459,7 +461,7 @@ async function postReport(req, res, ctx) {
   }
   if (reportRefused(ctx, req, Date.now())) {
     req.resume()
-    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(ctx.windowMs / 1000)) })
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(ctx.reportWindowMs / 1000)) })
   }
   let raw
   try {
