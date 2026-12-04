@@ -209,11 +209,12 @@ function normalizeTrack(src) {
   for (const [key, value] of Object.entries(raw.seq && typeof raw.seq === 'object' ? raw.seq : {})) {
     if (/^\d{6}$/.test(key) && Number.isFinite(Number(value)) && Number(value) > 0) seq[key] = Math.floor(Number(value))
   }
-  return { samples: samples.slice(-MAX_SAMPLES), seq }
+  const kept = { samples: samples.slice(-MAX_SAMPLES), seq }
+  return require('./simpleTrackShipments.cjs').normalizeShipments(raw, kept)
 }
 
 function blankTrack() {
-  return { samples: [], seq: {} }
+  return { samples: [], seq: {}, shipments: [], shipSeq: {}, manifestContact: { contactName: '', contactPhone: '', emails: [] } }
 }
 
 /** Adds a new sample and moves the day's running number past it. Returns the track. */
@@ -268,7 +269,8 @@ function recordGacLabel(track, entry, now = new Date()) {
   if (weight != null) row.testWeightLbsBu = weight
   if (temp != null) row.temperatureF = temp
   if (!existing) base.samples.push(row)
-  return { samples: base.samples.slice(-MAX_SAMPLES), seq: base.seq }
+  base.samples = base.samples.slice(-MAX_SAMPLES)
+  return base
 }
 
 /** A label's date (10/5/2026 or 2026-10-05) and time (2:05 PM or 14:05) as an ISO moment, or ''. */
@@ -595,9 +597,8 @@ function labelSize(labelSettings) {
 }
 
 /** The page the label printer gets. The size rules are the HMC label's. */
-function labelPage(model, labelSettings) {
+function labelPageFor(inner, title, labelSettings) {
   const { widthIn: w, heightIn: h } = labelSize(labelSettings)
-  const title = `Sample label — ${model.sampleId}`
   return {
     title,
     widthIn: w,
@@ -606,8 +607,12 @@ function labelPage(model, labelSettings) {
 @page { size: ${w}in ${h}in; margin: 0; }
 html, body { width: ${w}in; height: ${h}in; margin: 0; padding: 0; overflow: hidden; }
 body { font-family: Arial, Helvetica, sans-serif; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-</style></head><body>${labelHtml(model)}</body></html>`,
+</style></head><body>${inner}</body></html>`,
   }
+}
+
+function labelPage(model, labelSettings) {
+  return labelPageFor(labelHtml(model), `Sample label — ${model.sampleId}`, labelSettings)
 }
 
 module.exports = {
@@ -643,4 +648,13 @@ module.exports = {
   labelHtml,
   labelSize,
   labelPage,
+  labelPageFor,
+  LABEL_CSS,
+  headSize,
+  escapeHtml,
+  csvCell,
+  numberText,
+  pad,
+  dayKey,
+  text,
 }
