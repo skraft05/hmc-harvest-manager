@@ -318,10 +318,16 @@ function saveLoad(draft, load, ctx = {}) {
         ...(load.truckingCompanyId ? { truckingCompanyId: load.truckingCompanyId } : {}),
       }
       if (!pick.split) delete hv.assign[ticket].split
+      if (placed) {
+        if (placed.provisional) hv.assign[ticket].provisional = true
+        else delete hv.assign[ticket].provisional
+      }
     }
     hv.held = (hv.held || []).filter((item) => DS.ticketKey(item.ticketNumber) !== DS.ticketKey(number))
+    const moved = grower && contract ? settleProvisional(draft, { growers: ctx.growers }) : null
     const base = `Saved the moisture on ticket ${ticket}, already on the Dry Corn load list from the scale file`
-    return { ok: true, message: '', saved: placed && placed.note ? `${base}. ${placed.note}` : base }
+    const notes = [placed && placed.note, moved && moved.note].filter(Boolean)
+    return { ok: true, message: '', saved: notes.length ? `${base}. ${notes.join(' ')}` : base }
   }
 
   const when = arrivedNow(ctx.now || new Date())
@@ -360,11 +366,14 @@ function saveLoad(draft, load, ctx = {}) {
     contractId: placed ? placed.contractId : contract.id,
     ...(placed && placed.split ? { split: placed.split } : {}),
     ...(placed ? { auto: true } : {}),
+    ...(placed && placed.provisional ? { provisional: true } : {}),
     fieldId,
     truckingCompanyId: load.truckingCompanyId || '',
   }
   hv.held = (hv.held || []).filter((item) => DS.ticketKey(item.ticketNumber) !== DS.ticketKey(number))
-  return placed && placed.note ? { ok: true, message: '', saved: `Saved ticket ${number}. ${placed.note}` } : { ok: true, message: '' }
+  const moved = several ? settleProvisional(draft, { growers: ctx.growers }) : null
+  const notes = [placed && placed.note, moved && moved.note].filter(Boolean)
+  return notes.length ? { ok: true, message: '', saved: `Saved ticket ${number}. ${notes.join(' ')}` } : { ok: true, message: '' }
 }
 
 function presentLines(draft, growers) {
@@ -394,44 +403,141 @@ function placement(draft, grower, row, filled) {
   const plan = Alloc.planLoad(ranked, filled, bushels)
   const nameOf = (id) => ranked.find((contract) => contract.id === id)?.name || 'Contract'
   const bu = (value) => Math.round(value * 100) / 100
+  const provisional = !(bushels > 0)
   let note = ''
-  if (plan.split) {
+  if (provisional) {
+    note = plan.overfilled
+      ? `No tons yet. Every contract is at its amount, so this load is held provisionally on ${nameOf(plan.contractId)}, past its amount, until tons are entered.`
+      : `No tons yet, so this load is placed provisionally on ${nameOf(plan.contractId)}. It is placed again by contract date when tons are entered.`
+  } else if (plan.split) {
     note = `Split by contract amount: ${plan.parts.map((part, index) => `${bu(part.bushels)} bu to ${nameOf(part.contractId)}${index < plan.parts.length - 1 ? ' (now at its amount)' : ''}`).join(', ')}.`
   } else if (plan.overfilled) {
     note = `Every contract is at its amount; this load went on ${nameOf(plan.contractId)}, past its amount.`
   }
-  return { contractId: plan.contractId, split: plan.split, note, overfilled: plan.overfilled }
+  return { contractId: plan.contractId, split: plan.split, note, overfilled: plan.overfilled, provisional }
+}
+
+/** A settled load is never moved. Nothing in the app sets this yet; the guard honours the flag when it is set. */
+function isSettled(assigned) {
+  return Boolean(assigned && (assigned.settled || assigned.settledAt))
+}
+
+function byArrival(a, b) {
+  return String(a.arrivedAt).localeCompare(String(b.arrivedAt)) || String(a.ticketNumber).localeCompare(String(b.ticketNumber), undefined, { numeric: true })
+}
+
+/**
+ * Recalculate the loads that are only provisionally on a contract.
+ *
+ * A load is provisional when the rule placed it (assign.auto) while it had no
+ * tons yet (assign.provisional, or it still has no tons). With the grower's
+ * priority contract it goes whole to the first contract with room. When tons
+ * arrive, the provisional loads are placed again in load date order, against the
+ * room left after every fixed load: the priority contract fills first, the load
+ * that crosses its amount is split, and the rest roll to the next contract. A
+ * load that got its tons becomes fixed. Loads still without tons stay
+ * provisional, on whichever contract is open after that. This can move many
+ * provisional loads at once.
+ *
+ * Never touched: settled loads, loads placed by hand or pinned (an assignment
+ * with no `auto`), loads with tons that were already placed by the split rule,
+ * and growers with fewer than two live contracts. With includeUnplaced, loads
+ * that have a grower and moisture but no contract yet are placed too.
+ *
+ * Returns { placed, moved, split, overfilled, note }: `placed` counts loads whose
+ * placement changed, `moved` the loads still without tons that went to another
+ * contract.
+ */
+function settleProvisional(draft, { growers, includeUnplaced = false } = {}) {
+  const out = { placed: 0, moved: 0, split: 0, overfilled: 0, note: '' }
+  const hv = draft.harvests[DRY]
+  if (!hv.assign) hv.assign = {}
+  const lines = presentLines(draft, growers)
+  const settings = dryCornSettings(draft)
+  const hasTons = (line) => num(line.wetTons) > 0
+  const candidates = lines.filter((line) => {
+    const assigned = hv.assign[line.ticketNumber] || {}
+    if (isSettled(assigned) || !line.growerId) return false
+    if (Alloc.rankContracts(draft.contracts, line.growerId).length < 2) return false
+    if (Object.prototype.hasOwnProperty.call(assigned, 'contractId')) return Boolean(assigned.auto) && (Boolean(assigned.provisional) || !hasTons(line))
+    return includeUnplaced && line.matched && !line.contractPinned && !line.contractId
+  })
+  if (!candidates.length) return out
+  const skip = new Set(candidates.map((line) => line.ticketNumber))
+  const filled = Alloc.filledByContract(lines.filter((line) => !skip.has(line.ticketNumber)))
+  const ready = candidates.filter((line) => hasTons(line) && positive(line.moisturePct) != null).sort(byArrival)
+  const waiting = candidates.filter((line) => !hasTons(line)).sort(byArrival)
+  const nameOf = new Map((draft.contracts || []).map((contract) => [contract.id, contract.name || 'Contract']))
+  const unnamed = new Set()
+
+  const write = (line, contractId, split, provisional, countMove) => {
+    const before = hv.assign[line.ticketNumber]
+    const had = before && Object.prototype.hasOwnProperty.call(before, 'contractId')
+    const next = { ...(before || {}), contractId, auto: true }
+    delete next.split
+    delete next.provisional
+    if (split) next.split = split
+    if (provisional) next.provisional = true
+    const same = had && before.contractId === contractId && JSON.stringify(before.split || null) === JSON.stringify(split || null)
+    hv.assign[line.ticketNumber] = next
+    if (!same) {
+      out.placed += 1
+      if (had && countMove) out.moved += 1
+    }
+  }
+
+  for (const line of ready) {
+    const ranked = Alloc.rankContracts(draft.contracts, line.growerId)
+    const plan = Alloc.planLoad(ranked, filled, bushelsOf(line.wetTons, line.moisturePct, settings))
+    write(line, plan.contractId, plan.split, false, false)
+    for (const part of plan.parts) filled.set(part.contractId, (filled.get(part.contractId) || 0) + part.bushels)
+    if (plan.split) out.split += 1
+    if (plan.overfilled) out.overfilled += 1
+  }
+  for (const line of waiting) {
+    const ranked = Alloc.rankContracts(draft.contracts, line.growerId)
+    const target = Alloc.openContract(ranked, filled)
+    write(line, target.id, null, true, true)
+    if (!ranked.some((contract) => Alloc.roomOf(contract, filled) > 0)) {
+      out.overfilled += 1
+      unnamed.add(nameOf.get(target.id))
+    }
+  }
+  const notes = []
+  if (out.moved) notes.push(`${out.moved} load${out.moved === 1 ? '' : 's'} placed by contract date moved to another contract.`)
+  if (waiting.length && unnamed.size) notes.push(`Every contract is at its amount: loads with no tons yet stay provisionally on ${[...unnamed].join(', ')}, past its amount.`)
+  out.note = notes.join(' ')
+  return out
 }
 
 /**
  * Place loads that no one has put on a contract (no contract chosen and no
- * scale-name match) by contract date: grower known, moisture and tons known.
+ * scale-name match) by contract date, and recalculate the provisional ones.
  * Oldest first, so the contract amounts fill in the order the corn arrived.
- * A load already pinned to a contract, including one chosen by hand, is never
+ * A load pinned to a contract, including one chosen by hand, is never
  * touched, and neither is a load that already has a split.
- * Returns { placed, split, overfilled }.
+ * Returns { placed, moved, split, overfilled }.
  */
 function placeByPriority(draft, { growers } = {}) {
-  const hv = draft.harvests[DRY]
+  const { placed, moved, split, overfilled } = settleProvisional(draft, { growers, includeUnplaced: true })
+  return { placed, moved, split, overfilled }
+}
+
+/**
+ * Growers whose every live Dry Corn contract is at its amount, so a new load
+ * goes past the last one. Contracts with no amount never fill, so a grower
+ * with one of those is never listed.
+ */
+function fullGrowers(draft, growers) {
   const lines = presentLines(draft, growers)
   const filled = Alloc.filledByContract(lines)
-  const settings = dryCornSettings(draft)
-  const waiting = lines
-    .filter((line) => line.matched && !line.contractPinned && !line.contractId && line.growerId && num(line.wetTons) > 0)
-    .sort((a, b) => String(a.arrivedAt).localeCompare(String(b.arrivedAt)) || String(a.ticketNumber).localeCompare(String(b.ticketNumber), undefined, { numeric: true }))
-  const out = { placed: 0, split: 0, overfilled: 0 }
-  if (!hv.assign) hv.assign = {}
-  for (const line of waiting) {
-    const ranked = Alloc.rankContracts(draft.contracts, line.growerId)
-    if (!ranked.length) continue
-    const plan = Alloc.planLoad(ranked, filled, bushelsOf(line.wetTons, line.moisturePct, settings))
-    const current = { ...(hv.assign[line.ticketNumber] || {}) }
-    delete current.split
-    hv.assign[line.ticketNumber] = { ...current, contractId: plan.contractId, ...(plan.split ? { split: plan.split } : {}), auto: true }
-    for (const part of plan.parts) filled.set(part.contractId, (filled.get(part.contractId) || 0) + part.bushels)
-    out.placed += 1
-    if (plan.split) out.split += 1
-    if (plan.overfilled) out.overfilled += 1
+  const ids = [...new Set((draft.contracts || []).filter((contract) => contract.commodity === DRY).map((contract) => contract.growerId).filter(Boolean))]
+  const out = []
+  for (const growerId of ids) {
+    const ranked = Alloc.rankContracts(draft.contracts, growerId)
+    if (!ranked.length || ranked.some((contract) => Alloc.roomOf(contract, filled) > 0)) continue
+    const name = (growers || []).find((item) => item.id === growerId)?.name || 'This grower'
+    out.push({ growerId, growerName: name, message: `Every Dry Corn contract for ${name} is at its amount. New loads go on ${ranked[ranked.length - 1].name || 'the last contract'}, past its amount.` })
   }
   return out
 }
@@ -502,6 +608,9 @@ module.exports = {
   planFor,
   bushelsOf,
   placeByPriority,
+  settleProvisional,
+  fullGrowers,
+  isSettled,
   entryLoads,
   findLoad,
   readingFor,

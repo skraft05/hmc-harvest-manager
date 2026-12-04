@@ -735,7 +735,7 @@ function presentHarvestLines(ctx) {
       growerId: contract ? contract.growerId : bestGrower(line.customer, ctx.growers)?.id || '',
       growerPrice: price,
       dryCorn: dryCalc ? DC.lineFigures(dryCalc) : null,
-      ...(dry ? { portions: dryPay.portions, payouts: dryPay.payouts, splitContracts: dryParts && dryParts.split ? dryParts.parts.length : 0, contractAuto: Boolean(assigned.auto) } : {}),
+      ...(dry ? { portions: dryPay.portions, payouts: dryPay.payouts, splitContracts: dryParts && dryParts.split ? dryParts.parts.length : 0, contractAuto: Boolean(assigned.auto), contractProvisional: Boolean(assigned.auto && !assigned.settled && (assigned.provisional || !(num(line.wetTons) > 0))) } : {}),
       growerGross,
       mileageDeduct: deduct,
       homeMiles: home.miles,
