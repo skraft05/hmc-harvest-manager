@@ -25,7 +25,7 @@ const mainPath = path.join(dist, 'assets', mainName)
 let main = fs.readFileSync(mainPath, 'utf8')
 
 function once(label, text, done, from, to, file) {
-  if (text.includes(done)) {
+  if ((Array.isArray(done) ? done : [done]).some((marker) => text.includes(marker))) {
     console.log(`${label}: already patched`)
     return text
   }
@@ -64,7 +64,7 @@ const newMarginField =
   numberBox('labelOffsetYIn', '0', '-0.5', '0.5', 'Shift down (+) / up (-)') +
   ']}),(0,X.jsx)(`p`,{className:`muted`,style:{marginTop:6,marginBottom:0},children:`The printer cannot print right at the edge, and some printers print the label a little low. The QR code sits just above the bottom margin. If the QR code or a line is clipped, raise the bottom margin or shift the label up (a negative number). The label preview shows the same numbers with + and - buttons.`})]}),'
 
-main = once('label settings: margins and shift', main, 'data-label-position-settings', oldMarginField, newMarginField, mainName)
+main = once('label settings: margins and shift', main, ['data-label-position-settings', 'window.HmcCass.LabelCommoditySetup'], oldMarginField, newMarginField, mainName)
 
 const calibrationButton =
   '(0,X.jsx)(`button`,{type:`button`,className:`btn btn-secondary btn-sm`,"data-print-calibration-label":`1`,onClick:async()=>{let e=window.HmcCass;if(!e||!e.trackCalibrationLabelPrint||!window.hmcDesktop){alert(`Printing the calibration label needs the desktop app.`);return}let t=await e.trackCalibrationLabelPrint(r);alert(t.message)},children:`Print calibration label`})'

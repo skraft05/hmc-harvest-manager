@@ -181,6 +181,21 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('[data-label-cancel]').click(); 0`)
   await js(`window.__a.then((r) => r)`)
 
+  // 11. A commodity with its own setup: the preview names it and starts from its numbers and fields.
+  const perCommodity = { ...base, printModes: { hmc: 'confirm' }, labelCommoditySetups: { 'Corn Silage': { labelBottomMarginIn: 0.5, layout: { order: ['company', 'sampleId', 'grower', 'commodity', 'moisture', 'testWeight', 'temp', 'date', 'time'], hidden: ['temp'] } } } }
+  await js(`window.__p = HmcCass.labelFlow.print({ type: 'hmc', model: ${JSON.stringify({ ...model, commodity: 'Corn Silage' })}, settings: ${JSON.stringify(perCommodity)}, doneText: '' }); 0`)
+  await until(`!!document.querySelector('[data-label-preview]') && document.querySelector('[data-label-fit]').getAttribute('data-label-fit') !== 'checking'`, 'the commodity preview')
+  const named = await js(`document.querySelector('[data-label-commodity]').textContent`)
+  check('the preview names the commodity and says changes stay with it', /Commodity: Corn Silage\. This commodity has its own label setup\..*Corn Silage labels only/.test(named), named)
+  check('the preview starts from the commodity margins', (await pos('labelBottomMarginIn')) === '0.50 in', await pos('labelBottomMarginIn'))
+  o = await order()
+  check('the preview uses the commodity fields', o.includes('date') && o.includes('time') && !o.includes('temp'), o)
+  await shot('commodity-preview')
+  await js(`document.querySelector('[data-label-print]').click(); 0`)
+  const silage = await js(`window.__p.then((r) => r)`)
+  const silageSent = await js('window.__prints[window.__prints.length - 1].html')
+  check('the commodity label is sent with its setup', silage.ok === true && /--st-safe-b: 0\.5in;/.test(silageSent) && silageSent.includes('data-field="date"'), silage)
+
   check('no script or style errors under the app CSP', errors.filter((text) => /Content Security Policy|Refused to/i.test(text)).length === 0, errors.slice(0, 3))
 
   const failed = checks.filter((item) => !item.ok)

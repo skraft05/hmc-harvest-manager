@@ -157,11 +157,14 @@ test('a preview that did not change the position saves nothing about it', async 
 
 test('the label settings screen has the four position numbers and the calibration button', () => {
   const main = mainBundle()
-  for (const key of ['labelBottomMarginIn', 'labelSafeMarginIn', 'labelOffsetXIn', 'labelOffsetYIn']) assert.ok(main.includes(`"data-label-position":\`${key}\``), key)
+  const panel = read('src', 'cass', 'labelCommoditySetup.jsx')
+  for (const key of ['labelBottomMarginIn', 'labelSafeMarginIn', 'labelOffsetXIn', 'labelOffsetYIn']) assert.ok(panel.includes(`key: '${key}'`), key)
+  assert.match(panel, /data-label-position=\{field\.key\}/)
+  assert.ok(main.includes('(0,X.jsx)(window.HmcCass.LabelCommoditySetup,{})'), 'the settings show the per-commodity panel with the four numbers')
   assert.ok(main.includes('data-print-calibration-label'))
   assert.ok(main.includes('Print calibration label'))
   assert.ok(main.includes('window.HmcCass.trackCalibrationLabelPrint') || main.includes('e.trackCalibrationLabelPrint'))
-  assert.ok(main.includes('labelSafeMarginIn:.2,cutAfterLabel:!0,labelBottomMarginIn:.3,labelOffsetXIn:0,labelOffsetYIn:0,printModes:'), 'the defaults')
+  assert.ok(main.includes('labelSafeMarginIn:.2,cutAfterLabel:!0,labelBottomMarginIn:.3,labelOffsetXIn:0,labelOffsetYIn:0,'), 'the defaults')
   assert.ok(!main.includes('Safe margin at the right and bottom edge'), 'the old single margin field is replaced')
   const cass = read('dist', 'assets', 'cass.js')
   assert.ok(cass.includes('trackCalibrationLabelPrint'))
@@ -171,7 +174,7 @@ test('the label settings screen has the four position numbers and the calibratio
 
 test('the calibration button reports the page count it sent', () => {
   const device = read('src', 'cass', 'trackDevice.js')
-  assert.match(device, /export async function printCalibrationLabel\(settings\)/)
+  assert.match(device, /export async function printCalibrationLabel\((settings|saved)\)/)
   assert.match(device, /Pages sent: \$\{pages\}/)
   assert.match(device, /Set the printer name first, then print the calibration label/)
 })

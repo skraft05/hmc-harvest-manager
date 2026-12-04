@@ -132,6 +132,10 @@ export function showLabelPreview(req) {
 
     const heading = el('h2', { text: req.title || 'Label preview' })
     const sub = el('p', { class: 'hmc-lp-sub', 'data-label-size': '1' })
+    const commodityText = req.commodity
+      ? `Commodity: ${req.commodity}. ${req.ownSetup ? 'This commodity has its own label setup.' : 'Uses the shared default until you save a change here.'} Changes here apply to ${req.commodity} labels only.`
+      : type === 'box' ? '' : 'Shared default: used by every commodity that has no label setup of its own.'
+    const commodityLine = el('p', { class: 'hmc-lp-sub', 'data-label-commodity': req.commodity || '', text: commodityText })
     const paper = el('div', { class: 'hmc-lp-paper', 'data-label-paper': '1' })
     const frame = el('iframe', { title: 'Label preview', sandbox: 'allow-same-origin', scrolling: 'no', 'data-label-frame': '1' })
     const guide = el('div', { class: 'hmc-lp-guide' })
@@ -162,7 +166,7 @@ export function showLabelPreview(req) {
       el('p', { class: 'hmc-lp-fixed', text: 'The QR code keeps its size and stays at the lower right, inside the margin. The last three lines sit beside it. Drag a field, or use the arrows, to move it. Untick a field to leave it off.' }),
       placePanel,
     ])
-    dialog.appendChild(el('div', { class: 'hmc-lp-head' }, [heading, sub]))
+    dialog.appendChild(el('div', { class: 'hmc-lp-head' }, commodityText ? [heading, commodityLine, sub] : [heading, sub]))
     dialog.appendChild(el('div', { class: 'hmc-lp-body' }, [stage, fieldsPanel]))
     dialog.appendChild(el('div', { class: 'hmc-lp-foot' }, arrange ? [saveNote, resetButton, saveButton, cancelButton] : [saveNote, resetButton, saveButton, cancelButton, printButton]))
 
@@ -188,7 +192,7 @@ export function showLabelPreview(req) {
       savedPlace = { ...place }
       savedLayout = layout
       refreshButtons()
-      saveNote.textContent = 'Arrangement saved. It is used for every label of this type.'
+      saveNote.textContent = req.commodity ? `Saved for ${req.commodity} labels only.` : 'Arrangement saved. It is used for every label of this type.'
     }
     function reset() {
       layout = Layout.defaultLayout(type)

@@ -13,6 +13,8 @@ import { DashboardScreen } from './dashboard.jsx'
 import { PgcilScreen, PricingScreen } from './pgcil.jsx'
 import { GrowersScreen } from './growers.jsx'
 import { FieldGround } from './fieldGround.jsx'
+import { LabelCommoditySetup } from './labelCommoditySetup.jsx'
+import LabelCommodity from './labelCommodity.cjs'
 import { DairyScreen } from './dairy.jsx'
 import { ResellScreen } from './resell.jsx'
 import { SettlementsScreen } from './settlements.jsx'
@@ -77,6 +79,9 @@ window.HmcCass = {
   cme: cmeApi,
   pdfToText,
   FieldGround,
+  /** Label settings: the label setup per commodity (fields, order, margins, shift). */
+  LabelCommoditySetup,
+  labelCommodity: LabelCommodity,
   /** The sample label the HMC Harvest Day label function prints, and the catalog hook for it. */
   trackLabelHtml: Track.labelHtml,
   trackLabelPageFor: Track.labelPageFor,
