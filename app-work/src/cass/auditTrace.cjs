@@ -376,7 +376,10 @@ function dryCornSteps(add, line, steps, pricing) {
     add({ id: 'moisture', group: 'Moisture', title: 'Moisture', formula: 'A moisture is needed to figure corrected bushels', plugged: 'No moisture on this load', result: null, shown: 'Not figured', note: 'Type the moisture on the load (CASS, Dry Corn) and the load is figured.' })
     return
   }
-  const calc = M.DC.calculateDryCornLoad({ wetTons: line.wetTons, moisturePct: line.moisturePct, pricePerBu: line.growerPrice, settings: pricing.dryCorn })
+  const calc = M.dryCornCalcForLine(line, pricing)
+  if ((line.portions || []).length > 1) {
+    add({ id: 'split', group: 'Contract', title: 'Split across contracts', formula: 'A load that crosses a contract amount is figured once per contract on its share of the tons, at that contract’s price', plugged: line.portions.map((part) => `${pct(part.share * 100, 2)} at ${usd(part.pricePerBu, 4)} / bu`).join(' + '), result: null, shown: `${line.portions.length} contracts`, note: 'The load line is the sum of the parts. The full step list is not repeated per part.' })
+  }
   for (const step of calc.steps) add(step)
   const figures = line.dryCorn
   if (figures) {
@@ -617,6 +620,7 @@ function cassResults(line) {
       ['Corrected bushels', fixed(line.dryCorn.correctedBushels, 2)],
       ['Moisture range', `${line.dryCorn.bandRange || 'none'} (${M.DC.perBuLabel(line.dryCorn.moisturePerBu)})`],
       ['Moisture premium / discount', usd(line.dryCorn.premium)],
+      ...(line.dryCorn.fmDock ? [['Foreign material dock', usd(line.dryCorn.fmDock)]] : []),
       ['Colorado Corn Assessment', usd(line.dryCorn.assessment)],
       ['Grower amount', line.growerAmount == null ? '—' : `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ''}`],
     ]

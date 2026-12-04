@@ -12,6 +12,8 @@ function toDraft(settings) {
     maxMoisturePct: String(settings.maxMoisturePct),
     defaultPricePerBu: String(settings.defaultPricePerBu),
     assessment: { enabled: settings.assessment.enabled !== false, perBu: String(settings.assessment.perBu) },
+    foreignMaterial: { freePct: String(settings.foreignMaterial.freePct), dockPerBuPerPoint: String(settings.foreignMaterial.dockPerBuPerPoint) },
+    overnight: { pointsOff: String(settings.overnight.pointsOff) },
     bands: settings.bands.map((band) => ({ id: band.id, label: band.label, minPct: String(band.minPct), maxPct: String(band.maxPct), perBu: String(band.perBu) })),
   }
 }
@@ -114,6 +116,19 @@ export function DryCornSettings() {
           </label>
           <Field label="Assessment $ / corrected bu">
             <NumberBox label="Assessment dollars per bushel" step="0.001" value={draft.assessment.perBu} onChange={(v) => set('assessment', { ...draft.assessment, perBu: v })} />
+          </Field>
+        </div>
+        <h2 className="section-title" style={{ marginTop: 18 }}>Foreign material and overnight loads</h2>
+        <p className="muted">Both start at 0, which means no dock: pay is the same whether or not a load is marked overnight or has foreign material. High Moisture Corn has no foreign material dock; its overnight rule is fixed at 2 points. Set the numbers here only if your Dry Corn contracts dock these.</p>
+        <div className="field-grid cols-4" data-dry-corn-docks="1">
+          <Field label="Foreign material allowed %" hint="Foreign material up to this percent is not docked. 2 matches the HMC pass limit.">
+            <NumberBox label="Foreign material allowed percent" step="0.1" value={draft.foreignMaterial.freePct} onChange={(v) => set('foreignMaterial', { ...draft.foreignMaterial, freePct: v })} />
+          </Field>
+          <Field label="FM dock $ / bu per point over" hint="Each point of foreign material over the allowed percent takes this many dollars off every corrected bushel. 0 = no dock.">
+            <NumberBox label="Foreign material dock dollars per bushel per point" step="0.001" value={draft.foreignMaterial.dockPerBuPerPoint} onChange={(v) => set('foreignMaterial', { ...draft.foreignMaterial, dockPerBuPerPoint: v })} />
+          </Field>
+          <Field label="Overnight (night-before) moisture points" hint="A load marked night-before is read in the premium range this many points drier. 0 = no change. HMC uses 2.">
+            <NumberBox label="Overnight moisture points" step="0.5" value={draft.overnight.pointsOff} onChange={(v) => set('overnight', { ...draft.overnight, pointsOff: v })} />
           </Field>
         </div>
       </section>

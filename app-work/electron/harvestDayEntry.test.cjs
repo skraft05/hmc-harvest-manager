@@ -259,7 +259,7 @@ test('the shipped Harvest Day screen asks for the Dry Corn adapter and falls bac
   const screen = shippedScreen()
   assert.ok(screen.startsWith('function as(__p){let __dc=window.HmcCass?.useHarvestDayEntry?.(__p?.commodity)||null,e=Y(e=>e.growers),'))
   for (const part of [
-    't=__dc?__dc.contracts:__t0,n=__dc?__dc.loads:__n0,__L=__dc?__dc.calculate:L,',
+    't=__dc?__dc.contracts:__t0,n=__dc?__dc.loads:__n0,__L=__dc?__dc.calculateNew:L,',
     'r=__dc?__dc.selectedGrowerId:__r0,i=__dc?__dc.setSelectedGrowerId:__i0,',
     '(0,J.useState)(__dc?__dc.labelCommodity:d.defaultCommodity)',
     'ee=__dc?__dc.contractPrice(B):B?.tranches[0]?ae(B.tranches[0]):0',
@@ -283,7 +283,7 @@ test('the adapter header, texts, and label source are what the shared screen sho
   assert.equal(E.HEADER.title, 'Dry Corn Harvest')
   assert.equal(E.HEADER.kicker, 'Pit entry')
   assert.equal(E.LABEL_SOURCE, 'gac-dry-corn')
-  assert.match(E.TEXT.nightBefore, /Dry Corn pay does not take 2% off/)
+  assert.match(E.TEXT.nightBefore, /pay is unchanged/)
   const hook = fs.readFileSync(path.join(__dirname, '../src/cass/harvestDayEntry.jsx'), 'utf8')
   assert.match(hook, /if \(!dry\) return null/, 'HMC gets no adapter')
   for (const key of ['contracts', 'loads', 'selectedGrowerId', 'setSelectedGrowerId', 'contractPrice', 'calculate', 'findLoad', 'save', 'labelCommodity', 'labelCommodities', 'labelSource', 'labelExtra', 'header', 'text']) {

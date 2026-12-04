@@ -16,6 +16,7 @@ const forms = require('./contractForms.cjs')
 const R = require('./hmcRules.cjs')
 const DC = require('./dryCorn.cjs')
 const DS = require('./dryCornSamples.cjs')
+const Alloc = require('./dryCornAlloc.cjs')
 const Fx = require('./mathFormulas.cjs')
 const Moist = require('./inhouseMoisture.cjs')
 const Held = require('./heldLoads.cjs')
@@ -495,6 +496,64 @@ function typedMoistureSources(pairs) {
   }
 }
 
+/**
+ * The Dry Corn pay of one load, whole or split across contracts. A split load
+ * (see dryCornAlloc.cjs) is figured once per contract on that contract's share
+ * of the tons, at that contract's own price; the load's figures are the sums.
+ */
+function dryCornParts(line, assigned, contract, contracts, pricing) {
+  const split = Alloc.validSplit(assigned, contracts)
+  const base = { moisturePct: line.moisturePct, foreignMaterialPct: line.foreignMaterial, overnight: line.nightBefore, settings: pricing.dryCorn }
+  if (!split) {
+    const rated = dryCornRate(contract, pricing)
+    const calc = DC.calculateDryCornLoad({ ...base, wetTons: line.wetTons, pricePerBu: rated.rate })
+    return { split: false, rated, calc, parts: [{ contractId: contract ? contract.id : '', share: 1, calc, rated }] }
+  }
+  const priced = split.map((part) => {
+    const owner = (contracts || []).find((item) => item.id === part.contractId) || null
+    return { contractId: part.contractId, share: part.share, rated: dryCornRate(owner, pricing) }
+  })
+  const out = DC.calculateSplitLoad({ ...base, wetTons: line.wetTons }, priced.map((part) => ({ share: part.share, pricePerBu: part.rated.rate })))
+  const parts = priced.map((part, index) => ({ ...part, calc: out.parts[index].calc }))
+  return { split: true, rated: { rate: out.calc.pricePerBu, source: 'split' }, calc: out.calc, parts }
+}
+
+/** The calculator result for a presented Dry Corn line, split across contracts when the line is. For the audit and math-check walkthroughs. */
+function dryCornCalcForLine(line, pricing) {
+  const base = { moisturePct: line.moisturePct, foreignMaterialPct: line.foreignMaterial, overnight: line.nightBefore, settings: pricing.dryCorn, wetTons: line.wetTons }
+  if ((line.portions || []).length > 1) return DC.calculateSplitLoad(base, line.portions.map((part) => ({ share: part.share, pricePerBu: part.pricePerBu }))).calc
+  return DC.calculateDryCornLoad({ ...base, pricePerBu: line.growerPrice })
+}
+
+/**
+ * What each contract is owed for one load and when. The mileage deduction is
+ * shared by share; the last contract takes the cents left, and each contract's
+ * amount is divided over its payout months to the cent the same way.
+ */
+function dryCornPayouts(parts, growerAmount, deduct, held, contracts) {
+  const count = parts.length
+  let running = 0
+  const portions = parts.map((part, index) => {
+    let amount = null
+    if (growerAmount != null) {
+      const net = part.rated.rate > 0 ? num(part.calc.netPay) : 0
+      amount = index === count - 1 ? money(growerAmount - running) : money(net - num(deduct) * part.share)
+      running = money(running + amount)
+    }
+    return { contractId: part.contractId, share: part.share, pricePerBu: part.rated.rate, correctedBushels: num(part.calc.correctedBushels), amount }
+  })
+  const payouts = held || growerAmount == null ? [] : portions.flatMap((portion) => dryCornSchedule(portion, contracts))
+  return { portions: portions.filter((portion) => portion.contractId), payouts }
+}
+
+function dryCornSchedule(portion, contracts) {
+  const contract = (contracts || []).find((item) => item.id === portion.contractId)
+  if (!portion.contractId || !contract) return []
+  const rows = Alloc.payoutSchedule(contract)
+  const amounts = Alloc.splitCents(portion.amount, rows.map((row) => row.percent))
+  return rows.map((row, index) => ({ contractId: portion.contractId, date: row.date, percent: row.percent, amount: amounts[index] }))
+}
+
 function presentHarvestLines(ctx) {
   const commodity = ctx.commodity
   const pricing = normalizePricing(commodity, ctx.pricing)
@@ -558,6 +617,8 @@ function presentHarvestLines(ctx) {
       ...(dry
         ? {
             testWeightLbsBu: load.testWeightLbsBu ?? null,
+            foreignMaterial: num(load.foreignMaterial),
+            nightBefore: Boolean(load.nightBefore),
             temperatureF: load.temperatureF ?? null,
             gacUnit: load.gacUnit || '',
             gacSampleId: load.gacSampleId || '',
@@ -587,8 +648,9 @@ function presentHarvestLines(ctx) {
     const cutting = commodity === 'alfalfa_silage' ? alfalfaCutting(assigned, contract) : ''
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
     const terms = contractTerms(pricing, contract)
-    const rated = dry ? dryCornRate(contract, pricing) : growerRate(contract, terms, cutting)
-    const dryCalc = dry && line.matched ? DC.calculateDryCornLoad({ wetTons: line.wetTons, moisturePct: line.moisturePct, pricePerBu: rated.rate, settings: pricing.dryCorn }) : null
+    const dryParts = dry && line.matched ? dryCornParts(line, assigned, contract, ctx.contracts, pricing) : null
+    const rated = dry ? (dryParts ? dryParts.rated : dryCornRate(contract, pricing)) : growerRate(contract, terms, cutting)
+    const dryCalc = dryParts ? dryParts.calc : null
     const payTonsNow = dryCalc ? dryCalc.correctedTons : dry ? null : line.matched ? payTons(line.wetTons, line.dryMatterPct, commodity, terms) : line.payTons
     const statusNow = line.matched ? moistureStatus(line.moisturePct, terms) : line.contractStatus
     line = { ...line, payTons: payTonsNow, contractStatus: statusNow, overCap: statusNow === 'refused' }
@@ -601,6 +663,7 @@ function presentHarvestLines(ctx) {
     const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles, commodity) : 0
     const growerAmount = growerGross == null ? null : money(Fx.apply(commodity, 'growerAmount', { growerGross, mileageDeduct: deduct }, () => growerGross - deduct))
     const holdGrower = Boolean(holds[line.ticketNumber])
+    const dryPay = dryParts ? dryCornPayouts(dryParts.parts, growerAmount, deduct, holdGrower, ctx.contracts) : { portions: [], payouts: [] }
     const chopperId = chopperFor(full, field, assigned)
     const chopper = (ctx.choppers || []).find((item) => item.id === chopperId)
     const inhouse = chopper?.operatorType === 'inhouse'
@@ -672,6 +735,7 @@ function presentHarvestLines(ctx) {
       growerId: contract ? contract.growerId : bestGrower(line.customer, ctx.growers)?.id || '',
       growerPrice: price,
       dryCorn: dryCalc ? DC.lineFigures(dryCalc) : null,
+      ...(dry ? { portions: dryPay.portions, payouts: dryPay.payouts, splitContracts: dryParts && dryParts.split ? dryParts.parts.length : 0, contractAuto: Boolean(assigned.auto) } : {}),
       growerGross,
       mileageDeduct: deduct,
       homeMiles: home.miles,
@@ -919,6 +983,7 @@ function summarize(lines) {
     correctedBushels: sum(list, (l) => l.dryCorn?.correctedBushels),
     cornValue: sum(list, (l) => l.dryCorn?.cornValue),
     moistureAdjust: sum(list, (l) => l.dryCorn?.premium),
+    fmDock: sum(list, (l) => l.dryCorn?.fmDock),
     assessment: sum(list, (l) => l.dryCorn?.assessment),
   }
   totals.growerTotal = totals.growerOnCheck + totals.growerHeld
@@ -1688,12 +1753,15 @@ function payoutCalendar(input = {}) {
       const payments = []
       const used = new Set()
       for (const contract of mine) {
-        const priced = growerLines.filter((line) => line.contractId === contract.id)
+        const priced = growerLines.filter((line) => line.contractId === contract.id || (line.portions || []).some((part) => part.contractId === contract.id))
         priced.forEach((line) => used.add(line))
         const net = priced.reduce((sum, line) => sum + num(line.growerOnCheck), 0)
         if (isDryCorn(commodity)) {
-          const date = /^\d{4}-\d{2}-\d{2}$/.test(String(contract.payoutDueDate || '')) ? contract.payoutDueDate : ''
-          payments.push({ date, label: date ? forms.formatLong(date) : 'Payout', amount: net, contract })
+          // Each load already carries what this contract is owed and when (line.payouts), split by payout month.
+          const owed = priced.flatMap((line) => (line.payouts || []).filter((row) => row.contractId === contract.id))
+          const dates = new Map(Alloc.payoutSchedule(contract).map((row) => [row.date, 0]))
+          for (const row of owed) dates.set(row.date, money(num(dates.get(row.date)) + num(row.amount)))
+          for (const [date, amount] of dates) payments.push({ date, label: date ? forms.formatLong(date) : 'Payout', amount, contract })
           continue
         }
         const tranches = contract.tranches && contract.tranches.length ? contract.tranches : [forms.blankTranche(commodity)]
@@ -2452,6 +2520,8 @@ module.exports = {
   DC,
   DS,
   Held,
+  Alloc,
+  dryCornCalcForLine,
   defaultPricing,
   normalizePricing,
   payTons,

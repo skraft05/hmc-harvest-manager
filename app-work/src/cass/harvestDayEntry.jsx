@@ -16,9 +16,12 @@ export function useHarvestDayEntry(commodity) {
   const cass = useCass()
   const { lines } = useHarvestLines(dry ? Entry.DRY : 'hmc')
   const [growerId, setGrowerId] = useView('harvestDayDryCornGrower', null)
+  const growers = D.useStore((state) => state.growers) || []
   const settings = M.normalizePricing(Entry.DRY, cass.pricing[Entry.DRY]).dryCorn
   const harvest = cass.harvests[Entry.DRY]
-  const contracts = R.useMemo(() => (dry ? Entry.entryContracts(cass) : []), [dry, cass.contracts, cass.fields])
+  const contracts = R.useMemo(() => (dry ? Entry.entryContracts(cass, lines) : []), [dry, cass.contracts, cass.fields, lines])
+  const filled = R.useMemo(() => M.Alloc.filledByContract(dry ? lines : []), [dry, lines])
+  const shownGrower = growerId ?? growers.find((grower) => grower.active !== false)?.id ?? growers[0]?.id ?? null
   const loads = R.useMemo(() => (dry ? Entry.entryLoads(lines, harvest) : []), [dry, lines, harvest])
   if (!dry) return null
   return {
@@ -29,6 +32,7 @@ export function useHarvestDayEntry(commodity) {
     setSelectedGrowerId: setGrowerId,
     contractPrice: (contract) => Entry.contractPrice(contract, settings),
     calculate: (input) => Entry.calculate(input, settings),
+    calculateNew: (input) => Entry.calculateFor(cass, shownGrower, filled, input, settings),
     findLoad: (ticket) => Entry.findLoad(harvest, ticket),
     save(load) {
       const store = typeof D.useStore.getState === 'function' ? D.useStore.getState() : {}
@@ -43,6 +47,6 @@ export function useHarvestDayEntry(commodity) {
     labelSource: Entry.LABEL_SOURCE,
     labelExtra: (fieldId, contract) => Entry.labelExtra(cass, fieldId, contract),
     header: Entry.HEADER,
-    text: Entry.TEXT,
+    text: Entry.textFor(settings),
   }
 }

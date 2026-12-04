@@ -46,7 +46,7 @@ let screen = main.slice(at, end)
 
 const edits = [
   ['commodity prop and the Dry Corn adapter', 'function as(){let e=', `${DONE}e=`],
-  ['contracts and loads', 't=Y(e=>e.contracts),n=Y(e=>e.loads),', '__t0=Y(e=>e.contracts),__n0=Y(e=>e.loads),t=__dc?__dc.contracts:__t0,n=__dc?__dc.loads:__n0,__L=__dc?__dc.calculate:L,'],
+  ['contracts and loads', 't=Y(e=>e.contracts),n=Y(e=>e.loads),', '__t0=Y(e=>e.contracts),__n0=Y(e=>e.loads),t=__dc?__dc.contracts:__t0,n=__dc?__dc.loads:__n0,__L=__dc?__dc.calculateNew:L,'],
   ['selected grower', 'r=Y(e=>e.selectedGrowerId),i=Y(e=>e.setSelectedGrowerId),', '__r0=Y(e=>e.selectedGrowerId),__i0=Y(e=>e.setSelectedGrowerId),r=__dc?__dc.selectedGrowerId:__r0,i=__dc?__dc.setSelectedGrowerId:__i0,'],
   ['label commodity', '[k,A]=(0,J.useState)(d.defaultCommodity)', '[k,A]=(0,J.useState)(__dc?__dc.labelCommodity:d.defaultCommodity)'],
   ['contract price', 'ee=B?.tranches[0]?ae(B.tranches[0]):0', 'ee=__dc?__dc.contractPrice(B):B?.tranches[0]?ae(B.tranches[0]):0'],

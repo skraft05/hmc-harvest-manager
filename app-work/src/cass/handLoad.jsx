@@ -160,13 +160,19 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
       const loads = hv.loads || []
       const index = loads.findIndex((load) => String(load.ticketNumber).trim() === number)
       hv.loads = index >= 0 ? loads.map((load, at) => (at === index ? { ...load, ...row } : load)) : [...loads, row]
-      hv.assign[number] = {
-        ...(hv.assign[number] || {}),
+      const before = hv.assign[number] || {}
+      const placed = {
+        ...before,
         contractId: contract?.id || '',
         fieldId: bookId,
         truckingCompanyId: haulerId,
         chopperId,
       }
+      if (before.contractId !== placed.contractId) {
+        delete placed.split
+        delete placed.auto
+      }
+      hv.assign[number] = placed
     })
     const replaced = Boolean(existing)
     setTicket('')
