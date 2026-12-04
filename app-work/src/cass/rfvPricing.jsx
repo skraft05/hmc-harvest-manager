@@ -3,6 +3,7 @@ import { updateCass, useCass } from './store.js'
 import { D } from './deps.js'
 import M from './cassMath.cjs'
 import rfvMath from './rfvMath.cjs'
+import rfvCpht from './rfvCpht.cjs'
 import CmeSync from './cmeSync.cjs'
 import { rfvScheduleCsv, rfvScheduleHtml } from './rfvExport.js'
 import { useDocument } from './ui.jsx'
@@ -57,6 +58,34 @@ function NumCell({ value, onChange, step = '0.1', min = 0, max, disabled = false
   )
 }
 
+function LoadedPriceCell({ row, loaded }) {
+  const known = loaded && loaded.value != null
+  const title = known
+    ? [
+        `Median ${fmtMoneyVal(loaded.median)} + PGCIL ${fmtMoneyVal(loaded.pgcil)} + CPHT ${fmtMoneyVal(loaded.cpht)} per ton.`,
+        ...(loaded.pgcilParts || []).filter((part) => part.perTon > 0).map((part) => `PGCIL ${part.label}: ${fmtMoneyVal(part.perTon)}`),
+        ...(loaded.cphtParts || []).map((part) => `CPHT ${part.label}: ${fmtMoneyVal(part.perTon)}`),
+        loaded.skipped.length ? `Not in the per-ton figure: ${loaded.skipped.join('; ')}.` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : 'No PGCIL or CPHT rate per ton is saved for this commodity, or it has no median price.'
+  return (
+    <td className="num" data-rfv-loaded={row.id} title={title}>
+      {known ? (
+        <div>
+          <strong>{fmtMoneyVal(loaded.value)}</strong>
+          <div className="muted" style={{ fontSize: 11 }} data-rfv-loaded-split={row.id}>
+            + {fmtMoneyVal(loaded.pgcil)} PGCIL + {fmtMoneyVal(loaded.cpht)} CPHT
+          </div>
+        </div>
+      ) : (
+        '—'
+      )}
+    </td>
+  )
+}
+
 export function RfvPricingScreen() {
   const cass = useCass()
   const company = D.useStore((st) => st.companyProfile) || {}
@@ -64,6 +93,10 @@ export function RfvPricingScreen() {
   const market = CmeSync.normalizeCmeMarket(cass.cmeMarket)
   const evaluated = R.useMemo(() => rfvMath.evaluateRfv(rfv, market), [rfv, market])
   const issues = R.useMemo(() => rfvMath.validateRfvState(evaluated), [evaluated])
+  const loadedByRow = R.useMemo(
+    () => Object.fromEntries(evaluated.rows.map((row) => [row.id, rfvCpht.loadedPriceForRow(row, cass)])),
+    [evaluated, cass.programs, cass.pricing, cass.choppers, cass.packers],
+  )
   const eff = evaluated.effective
   const contract = eff.contract
 
@@ -202,8 +235,8 @@ export function RfvPricingScreen() {
   )
 
   const docHtml = R.useMemo(
-    () => rfvScheduleHtml({ evaluated, company }),
-    [evaluated, company],
+    () => rfvScheduleHtml({ evaluated, company, cass }),
+    [evaluated, company, cass.programs, cass.pricing, cass.choppers, cass.packers],
   )
 
   const pricingErrors = issues.filter((i) => i.severity === 'error')
@@ -229,7 +262,7 @@ export function RfvPricingScreen() {
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => downloadFile(`RFV_Forage_Pricing_${contract.symbol}.csv`, 'text/csv;charset=utf-8', rfvScheduleCsv({ evaluated, company }))}
+            onClick={() => downloadFile(`RFV_Forage_Pricing_${contract.symbol}.csv`, 'text/csv;charset=utf-8', rfvScheduleCsv({ evaluated, company, cass }))}
             data-rfv-csv-btn="1"
           >
             Download CSV
@@ -558,6 +591,13 @@ export function RfvPricingScreen() {
                 <th className="num">Price Low $/ton</th>
                 <th className="num">Price High $/ton</th>
                 <th className="num">Median Price $/ton</th>
+                <th
+                  className="num"
+                  data-rfv-loaded-head="1"
+                  title="Median Price $/ton plus the commodity's PGCIL per ton and CPHT per ton, from the saved PGCIL program, pricing rules and CPHT companies."
+                >
+                  Median + PGCIL + CPHT $/ton
+                </th>
                 <th className="num">$/lb CP AF</th>
                 <th>Notes</th>
               </tr>
@@ -685,6 +725,7 @@ export function RfvPricingScreen() {
                         : '—'
                       : fmtMoneyVal(row.medianPrice, row.priced)}
                   </td>
+                  <LoadedPriceCell row={row} loaded={loadedByRow[row.id]} />
                   <td className="num" data-rfv-cp-af={row.id}>
                     {row.priced && row.pricePerLbCpAf != null ? `$${row.pricePerLbCpAf.toFixed(3)}` : '—'}
                   </td>

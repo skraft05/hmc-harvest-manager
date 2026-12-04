@@ -281,8 +281,8 @@ function RfvScheduleExport() {
   const [error, setError] = R.useState('')
   const desktop = typeof window !== 'undefined' && window.hmcDesktop?.isDesktop && typeof window.hmcDesktop.exportToFolder === 'function'
   const files = R.useMemo(
-    () => buildRfvExportFiles({ rfv: cass.rfv, cmeMarket: cass.cmeMarket, company: company || {} }),
-    [cass.rfv, cass.cmeMarket, company],
+    () => buildRfvExportFiles({ rfv: cass.rfv, cmeMarket: cass.cmeMarket, company: company || {}, cass }),
+    [cass.rfv, cass.cmeMarket, cass.programs, cass.pricing, cass.choppers, cass.packers, company],
   )
 
   async function run(mode) {
