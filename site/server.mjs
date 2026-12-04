@@ -1,81 +1,69 @@
 /**
- * Simple Harvest marketing site.
+ * Simple Harvest marketing site server.
  *
- * From the repo root: node site/server.mjs
- * Questions, feature requests, and reviews are saved in Postgres when the
- * host provides a database, and in site/data/submissions.json otherwise.
- * POST /api/report takes a report from the desktop app and emails it to the
- * address in the REPORT_TO_ADDRESS secret, so the app never sees that address.
- * A request is accepted only when it carries the app's X-Simple-Harvest-Client
- * header AND an X-Simple-Harvest-Token that matches the REPORT_ADDRESS_TOKEN
- * setting, and is not marked as coming from another site. The header is a public
- * constant and proves nothing alone. The token is a host secret that is not in
- * this repo; it is built into the desktop app at pack time. With
- * REPORT_ADDRESS_TOKEN unset or too short every report is refused. Anyone who
- * extracts the token from an app build can send reports, so the endpoint is
- * limited per source and by one site-wide ceiling, and it can only email the
- * owner. A web page on another site cannot add those headers without a
- * preflight, and the preflight is refused with no CORS headers.
- * GET /api/report-address is kept so older app builds still get an answer. It
- * always answers null and never returns the REPORT_TO_ADDRESS setting.
- * The browser posts to /api/question, /api/feature, and /api/review. A static
- * copy of the page answers POST with an empty refusal, before this server runs.
- * That host calls this API with its own Host header, which is not the public
- * site name. A note from https://simple-harvest.apps.grok.bot still belongs
- * here. A browser on another site is refused.
- * The site does not show questions, feature requests, or reviews.
- * One visitor can send five posts in ten minutes, and can send five of each
- * kind (questions, features, reviews) in one hour. Those counts belong to
- * that visitor. A few posts do not lock the forms for everyone else. Each
- * visitor also has a share of five rows in a list. A full list refuses a new
- * visitor, unless a note is older than seven days and can make room. It never
- * drops a note newer than seven days for someone else.
- * That visitor's kind count starts over one hour after their first counted post.
- * No request header picks the visitor. A header a visitor writes
- * (x-vercel-forwarded-for, x-forwarded-for, x-real-ip, and the rest) cannot
- * start a fresh limit, and the host documents no client address a visitor
- * cannot write. So the visitor is a signed, unguessable cookie (sh_visitor):
- * 128 random bits and an HMAC of them keyed by VISITOR_TAG_SECRET. It owns that
- * visitor's notes and limits. A post without a valid cookie is a new visitor,
- * and the reply sets one, only once that post has passed the limits. A visitor
- * without a valid cookie is also checked against one site-wide ceiling (the
- * socket address, or one shared bucket when there is no socket, as on the
- * host's web functions). The ceiling is five new visitors in one minute, not a
- * ten-minute or one-hour window, so a flood blocks new visitors for at most the
- * rest of that minute and the ceiling clears one minute after the flood stops.
- * It is checked first, so clearing cookies cannot flood the forms or the limit rows.
- * A visitor with a valid signed cookie skips the ceiling and meets only their
- * own limits, so a flooder without a cookie cannot lock out a cookie holder.
- * A cookie cannot be forged, and a new one is handed out only to a post that
- * passed the ceiling, so the holders stay bounded by the ceiling's rate.
- * Without a usable key the visitor is the socket address. A host that supplies an address a visitor cannot write can
- * pass it in through the addressOf option, which then picks the visitor.
- * A web request is kept only up to 8000 bytes. Anything larger is refused
- * before the rest of that body is read.
- * A new note does not drop someone else's note newer than seven days, and a full
- * list refuses a new visitor until a note passes seven days. A visitor can still
- * save a later note in place of their own oldest one. Notes older than thirty
- * days are left out.
- * The saved visitor tag is a one-way HMAC keyed by VISITOR_TAG_SECRET. The raw
- * address is not stored. A key that is unset, empty, or the known placeholder
- * is never used. With Postgres storage, a post is refused (503) until a usable
- * key is set, so limits that must survive a restart are never dropped silently.
- * The local JSON file store does not need a key. Without one it saves no tag and
- * keeps its limits in memory.
- * The post limit, the per-kind quota, and the question-mail limit are saved
- * when the tag can be saved, so a restart does not clear them.
- * A post that is empty, too large, or from another site is refused before the
- * limit lock. A visitor already over a limit is refused before that lock too.
- * An accepted post records the post limit, the kind quota, and the question
- * mail limit in that one lock, and writes only that visitor's rows. Old limit
- * rows are swept outside the lock, at most once every ten minutes.
- * A saved question is mailed when mail settings are present.
- * Only a few of those emails go out in ten minutes, and one visitor gets at most
- * one of them in ten minutes, so one visitor cannot use them all. A question
- * past either limit is still saved. The visitor waits for the
- * send, up to a short limit, so the host cannot stop it after the reply. When
- * the question is saved but no email went out, the reply says so, and the
+ * Run from the repo root with: node site/server.mjs
+ *
+ * Storage: questions, feature requests, and reviews go to Postgres when the
+ * host provides DATABASE_URL, and to site/data/submissions.json otherwise. The
+ * site does not show them back to visitors.
+ *
+ * Routes: the browser posts to /api/question, /api/feature, and /api/review.
+ * A post from another site is refused. The host may call this API with its own
+ * Host header, so a post from the public site name is accepted. A request body
+ * is limited to 8000 bytes (64000 for /api/report) and a larger one is
+ * refused before the rest is read.
+ *
+ * Visitors: a visitor is identified by a signed cookie (sh_visitor): 128 random
+ * bits plus an HMAC of them keyed by VISITOR_TAG_SECRET. Request headers such as
+ * x-forwarded-for are not used to pick a visitor. A post without a valid cookie
+ * is a new visitor, and the reply sets a cookie once the post passes the
+ * limits. Without a usable key the visitor is the socket address. A host that
+ * supplies a trusted address can pass it in with the addressOf option.
+ *
+ * Limits per visitor: five posts in ten minutes, and five of each kind in one
+ * hour. Each visitor also holds at most five rows per list (VISITOR_SHARE), and
+ * a later note replaces that visitor's own oldest one.
+ *
+ * Limits for new visitors: a request without a valid cookie also counts against
+ * one site-wide ceiling of five new visitors per minute (keyed by socket
+ * address, or one shared bucket when there is no socket). A visitor with a
+ * valid cookie skips the ceiling.
+ *
+ * Lists: each list holds at most 500 rows, and notes older than thirty days are
+ * left out. When a list is full, a new visitor's note replaces the oldest note
+ * that is older than seven days. If no note is that old, the new visitor is
+ * refused. A note newer than seven days is never dropped for someone else.
+ *
+ * Known limits: a client that clears its cookies on every request is treated as
+ * a new visitor each time, so a flood can fill a list at the ceiling rate. New
+ * visitors are then refused until notes pass seven days. A fixed per-hour
+ * allotment of rows would change this and has not been chosen.
+ *
+ * Visitor tag: the saved tag is a one-way HMAC keyed by VISITOR_TAG_SECRET and
+ * the raw address is not stored. A key that is unset, empty, shorter than 32
+ * characters, or the known placeholder is not used. With Postgres storage a
+ * post is refused (503) until a usable key is set. The local JSON store needs no
+ * key. The post limit, kind quota, and question-mail limit are saved with the
+ * tag so a restart does not clear them. Old limit rows are swept at most once
+ * every ten minutes.
+ *
+ * Question mail: a saved question is mailed when mail settings are present. A
+ * few emails go out per ten minutes and one visitor gets at most one in that
+ * time. A question past either limit is still saved. The visitor waits for the
+ * send up to a short limit. If no email went out, the reply says so and the
  * reason is logged without any setting value.
+ *
+ * Reports: POST /api/report takes a report from the desktop app and emails it
+ * to the address in the REPORT_TO_ADDRESS secret, so the app never sees that
+ * address. The request needs the X-Simple-Harvest-Client header (a public
+ * constant) and an X-Simple-Harvest-Token that matches REPORT_ADDRESS_TOKEN,
+ * and must not come from another site. With the token unset or shorter than 32
+ * characters every report is refused. The preflight is refused with no CORS
+ * headers. The token is built into the desktop app, so anyone who extracts it
+ * can send reports. The limits are two per source and six site-wide per hour,
+ * and a report can only be emailed to the owner.
+ * GET /api/report-address is kept for older app builds and always answers
+ * null.
  */
 import http from 'node:http'
 import fs from 'node:fs'
