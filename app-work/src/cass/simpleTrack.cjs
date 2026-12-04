@@ -610,8 +610,10 @@ function labelHtml(model, layout) {
     const raw = String(value ?? '').trim()
     return raw === '—' || raw === '-' ? '' : raw
   }
-  const row = (label, value, suffix = '', field = '') => {
-    const cell = shown(value)
+  // Date and time are off unless turned on in the arranger, so once on they always print (— when unknown).
+  const row = (label, value, suffix = '', field = '', keep = false) => {
+    const cell = shown(value) || (keep ? '—' : '')
+    if (keep && !shown(value)) suffix = ''
     return cell ? `<div class="st-row" data-field="${field}"><span class="st-k">${label}</span><span class="st-v">${escapeHtml(cell)}${suffix}</span></div>` : ''
   }
   const moisture = typeof model.moisture === 'number' ? '%' : ''
@@ -627,8 +629,8 @@ function labelHtml(model, layout) {
     moisture: () => row('Moisture', model.moisture, moisture, 'moisture'),
     testWeight: () => row('BU test wt', model.testWeight, weight, 'testWeight'),
     temp: () => row('Temp', model.temperature, temp, 'temp'),
-    date: () => row('Date', model.sampleDate, '', 'date'),
-    time: () => row('Time', model.sampleTime, '', 'time'),
+    date: () => row('Date', model.sampleDate, '', 'date', true),
+    time: () => row('Time', model.sampleTime, '', 'time', true),
   }
   // The last three lines sit beside the QR code; the others, and the company name, run the full width.
   const keys = Layout.visibleKeys('track', layout)
@@ -682,9 +684,13 @@ function printPayload(page, deviceName) {
 }
 
 /** Sample content for the "Print test label" buttons: a normal label, or the longest realistic one. */
-function testLabelModel(labelSettings, longest = false) {
+function testLabelModel(labelSettings, longest = false, now = new Date()) {
   const settings = labelSettings || {}
   const facility = settings.facilityName || 'Facility'
+  const when = {
+    sampleDate: now.toLocaleDateString('en-US'),
+    sampleTime: now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }),
+  }
   if (longest) {
     return {
       facilityName: 'Hartman Brothers Family Farms and Custom Harvesting LLC',
@@ -694,6 +700,7 @@ function testLabelModel(labelSettings, longest = false) {
       moisture: 18.4,
       testWeight: 56.2,
       temperature: 68,
+      ...when,
     }
   }
   return {
@@ -704,6 +711,7 @@ function testLabelModel(labelSettings, longest = false) {
     moisture: 18.4,
     testWeight: 56.2,
     temperature: 68,
+    ...when,
   }
 }
 
