@@ -610,7 +610,8 @@ test('the HMC label in the shipped bundle asks the CASS bundle for the same labe
   const main = fs.readFileSync(path.join(dist, 'assets', html.match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
   assert.match(main, /function vt\(e\)\{if\(window\.HmcCass&&window\.HmcCass\.trackLabelHtml\)return window\.HmcCass\.trackLabelHtml\(e\);/)
   const lines = (html) => [...html.matchAll(/<span class="st-k">([^<]+)<\/span>/g)].map((match) => match[1])
-  assert.deepEqual(lines(DS.labelHtml(DS.labelModel(load('D1', 1, 18), {}))), ['Sample ID', 'Date', 'Time', 'Grower', 'Commodity', 'Moisture', 'BU test wt', 'Temp'])
+  assert.deepEqual(lines(DS.labelHtml(DS.labelModel(load('D1', 1, 18), {}))), ['Sample ID', 'Grower', 'Commodity', 'Moisture'], 'a reading that was not taken has no row')
+  assert.deepEqual(lines(DS.labelHtml({ sampleId: 'D1', growerName: 'g', commodity: 'Dry Corn', moisture: 1, testWeight: 2, temperature: 3 })), ['Sample ID', 'Grower', 'Commodity', 'Moisture', 'BU test wt', 'Temp'])
 })
 
 test('the Dry Corn screen reuses the HMC device calls and leaves the HMC bundle alone', () => {

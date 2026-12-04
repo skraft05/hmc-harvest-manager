@@ -15,31 +15,28 @@
 <h1>${Vt(r)}</h1>
 <p>${Vt(n?`${n} \xB7 `:"")}${(e||[]).length} sample${(e||[]).length===1?"":"s"} (${Vt(o)}) \xB7 printed ${Vt(un(a))}</p>
 <table><thead><tr>${i.map(l=>`<th>${Vt(l)}</th>`).join("")}</tr></thead><tbody>${s||`<tr><td colspan="${i.length}">No samples.</td></tr>`}</tbody></table>
-</div>`}function Yl(e){let r=tf(0,"M");r.addData(String(e)),r.make();let n=r.getModuleCount(),o=[];for(let a=0;a<n;a+=1){let s=[];for(let i=0;i<n;i+=1)s.push(r.isDark(a,i));o.push(s)}return o}var Za=2;function Kl(e,r=.8){let n=Yl(e),o=n.length,a=o+Za*2,s="";for(let i=0;i<o;i+=1){let l=0;for(;l<o;){if(!n[i][l]){l+=1;continue}let c=1;for(;l+c<o&&n[i][l+c];)c+=1;s+=`M${l+Za} ${i+Za}h${c}v1h-${c}z`,l+=c}}return`<svg xmlns="http://www.w3.org/2000/svg" class="st-qr-svg" viewBox="0 0 ${a} ${a}" width="${r}in" height="${r}in" shape-rendering="crispEdges" role="img" aria-label="QR code for the sample ID"><rect width="${a}" height="${a}" fill="#fff"/><path d="${s}" fill="#000"/></svg>`}function vf(e){return Number.isFinite(e)?Math.round(e*10)/10:0}function wf(e){let r=we(e);if(!r)return"";if(/[ap]\s*m/i.test(r))return r.replace(/\s*([ap])\s*m/i,(o,a)=>` ${a.toUpperCase()}M`).replace(/\s+/g," ").trim();let n=r.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);if(n){let o=Number(n[1]);return`${o%12||12}:${n[2]} ${o>=12?"PM":"AM"}`}return r}function kf(e,r){let n=r||{},o=new Date(e.at),a=!Number.isNaN(o.getTime()),s=Ur(e.moisturePct),i=Ur(e.testWeightLbsBu),l=e.temperatureF===""||e.temperatureF==null||!Number.isFinite(Number(e.temperatureF))?null:Number(e.temperatureF);return{facilityName:n.facilityName||"Facility",sampleId:we(e.sampleId),sampleDate:a?o.toLocaleDateString("en-US"):"\u2014",sampleTime:a?o.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",hour12:!0}):"\u2014",growerName:e.growerName||"",commodity:In(e),moisture:s==null?"\u2014":vf(s),testWeight:i??"\u2014",temperature:l??"\u2014"}}var Nf=`
+</div>`}function Yl(e){let r=tf(0,"M");r.addData(String(e)),r.make();let n=r.getModuleCount(),o=[];for(let a=0;a<n;a+=1){let s=[];for(let i=0;i<n;i+=1)s.push(r.isDark(a,i));o.push(s)}return o}var Za=2;function Kl(e,r=.62){let n=Yl(e),o=n.length,a=o+Za*2,s="";for(let i=0;i<o;i+=1){let l=0;for(;l<o;){if(!n[i][l]){l+=1;continue}let c=1;for(;l+c<o&&n[i][l+c];)c+=1;s+=`M${l+Za} ${i+Za}h${c}v1h-${c}z`,l+=c}}return`<svg xmlns="http://www.w3.org/2000/svg" class="st-qr-svg" viewBox="0 0 ${a} ${a}" width="${r}in" height="${r}in" shape-rendering="crispEdges" role="img" aria-label="QR code for the sample ID"><rect width="${a}" height="${a}" fill="#fff"/><path d="${s}" fill="#000"/></svg>`}function vf(e){return Number.isFinite(e)?Math.round(e*10)/10:0}function wf(e){let r=we(e);if(!r)return"";if(/[ap]\s*m/i.test(r))return r.replace(/\s*([ap])\s*m/i,(o,a)=>` ${a.toUpperCase()}M`).replace(/\s+/g," ").trim();let n=r.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);if(n){let o=Number(n[1]);return`${o%12||12}:${n[2]} ${o>=12?"PM":"AM"}`}return r}function kf(e,r){let n=r||{},o=new Date(e.at),a=!Number.isNaN(o.getTime()),s=Ur(e.moisturePct),i=Ur(e.testWeightLbsBu),l=e.temperatureF===""||e.temperatureF==null||!Number.isFinite(Number(e.temperatureF))?null:Number(e.temperatureF);return{facilityName:n.facilityName||"Facility",sampleId:we(e.sampleId),sampleDate:a?o.toLocaleDateString("en-US"):"\u2014",sampleTime:a?o.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",hour12:!0}):"\u2014",growerName:e.growerName||"",commodity:In(e),moisture:s==null?"\u2014":vf(s),testWeight:i??"\u2014",temperature:l??"\u2014"}}var Nf=`
 .sample-label.st-label{width:100%;height:100%;box-sizing:border-box;padding:0.06in 0.10in 0.02in 0.18in;margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10pt;line-height:1;color:#000;overflow:hidden;display:flex;flex-direction:column;page-break-after:avoid;page-break-inside:avoid}
 .st-label .st-head{font-size:12pt;font-weight:700;text-align:center;margin:0 0 1px;border-bottom:1.5px solid #000;padding-bottom:1px;line-height:1.1}
-.st-label .st-row{display:flex;align-items:baseline;min-height:0.14in}
+.st-label .st-row{display:flex;align-items:baseline;min-height:0.16in}
 .st-label .st-k{flex:0 0 0.78in;font-size:8.5pt;font-weight:700}
-.st-label .st-v{flex:1 1 auto;min-width:0;font-size:10pt;overflow:hidden;max-height:0.28in}
+.st-label .st-v{flex:1 1 auto;min-width:0;font-size:10pt;line-height:1.12;overflow:hidden;max-height:0.36in}
 .st-label .st-id{flex:1 1 auto;font-size:14pt;font-weight:800;letter-spacing:0.02em}
-.st-label .st-low{display:flex;align-items:flex-end;justify-content:space-between;margin-top:0.03in}
+.st-label .st-low{flex:1 1 auto;display:flex;align-items:stretch;justify-content:space-between;min-height:0}
 .st-label .st-fields{flex:1 1 auto;min-width:0;padding-right:0.06in}
-.st-label .st-qr{flex:0 0 auto;line-height:0}
+.st-label .st-qr{flex:0 0 auto;align-self:flex-end;line-height:0;margin-bottom:0.08in}
 .st-label .st-qr svg{display:block}
 .st-label .label-note{margin:1px 0 0;font-size:8pt}
-`;function Cf(e){let r=String(e??"").trim().length;return r<=24?"":r<=34?' style="font-size:10pt"':' style="font-size:9pt"'}function Zl(e){let r=c=>typeof c=="number"?Number.isFinite(c)?String(c):"\u2014":String(c??"").trim()||"\u2014",n=(c,u,m="")=>`<div class="st-row"><span class="st-k">${c}</span><span class="st-v">${Vt(r(u))}${m}</span></div>`,o=typeof e.moisture=="number"?"%":"",a=typeof e.testWeight=="number"?" lb/bu":"",s=typeof e.temperature=="number"&&e.temperature?" \xB0F":"",i=r(e.sampleId),l=we(e.sampleId)?`<div class="st-qr">${Kl(we(e.sampleId))}</div>`:"";return`<div class="sheet sample-label st-label"><style>${Nf}</style>
+`;function Cf(e){let r=String(e??"").trim().length;return r<=24?"":r<=34?' style="font-size:10pt"':' style="font-size:9pt"'}function Zl(e){let r=u=>{if(typeof u=="number")return Number.isFinite(u)?String(u):"";let m=String(u??"").trim();return m==="\u2014"||m==="-"?"":m},n=(u,m,f="")=>{let d=r(m);return d?`<div class="st-row"><span class="st-k">${u}</span><span class="st-v">${Vt(d)}${f}</span></div>`:""},o=typeof e.moisture=="number"?"%":"",a=typeof e.testWeight=="number"?" lb/bu":"",s=typeof e.temperature=="number"?" \xB0F":"",i=r(e.sampleId)||"\u2014",l=we(e.sampleId)?`<div class="st-qr">${Kl(we(e.sampleId))}</div>`:"",c=[n("Moisture",e.moisture,o),n("BU test wt",e.testWeight,a),n("Temp",e.temperature,s)].filter(Boolean).join(`
+`);return`<div class="sheet sample-label st-label"><style>${Nf}</style>
 <div class="st-head"${Cf(e.facilityName)}>${Vt(e.facilityName)}</div>
 <div class="st-top">
 <div class="st-row"><span class="st-k">Sample ID</span><span class="st-id">${Vt(i)}</span></div>
-${n("Date",e.sampleDate)}
-${n("Time",e.sampleTime)}
 ${n("Grower",e.growerName)}
+${n("Commodity",e.commodity)}
 </div>
 <div class="st-low"><div class="st-fields">
-${n("Commodity",e.commodity)}
-${n("Moisture",e.moisture,o)}
-${n("BU test wt",e.testWeight,a)}
-${n("Temp",e.temperature,s)}
+${c}
 </div>${l}</div>
 ${e.note?`<p class="label-note">${Vt(e.note)}</p>`:""}
 </div>`}function Ql(e){let r=e||{};return{widthIn:Math.max(1,Number(r.labelWidthIn)||3.15),heightIn:Math.max(1,Number(r.labelHeightIn)||2)}}function Sf(e,r){let{widthIn:n,heightIn:o}=Ql(r),a=`Sample label \u2014 ${e.sampleId}`;return{title:a,widthIn:n,heightIn:o,html:`<!doctype html><html><head><meta charset="utf-8"/><title>${Vt(a)}</title><style>

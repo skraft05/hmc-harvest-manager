@@ -472,7 +472,7 @@ function qrMatrix(value) {
 const QUIET = 2
 
 /** The QR as an inline SVG sized in inches, black on white, with a two-module quiet zone. */
-function qrSvg(value, sizeIn = 0.8) {
+function qrSvg(value, sizeIn = 0.62) {
   const grid = qrMatrix(value)
   const n = grid.length
   const span = n + QUIET * 2
@@ -533,13 +533,13 @@ function labelModel(sample, labelSettings) {
 const LABEL_CSS = `
 .sample-label.st-label{width:100%;height:100%;box-sizing:border-box;padding:0.06in 0.10in 0.02in 0.18in;margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10pt;line-height:1;color:#000;overflow:hidden;display:flex;flex-direction:column;page-break-after:avoid;page-break-inside:avoid}
 .st-label .st-head{font-size:12pt;font-weight:700;text-align:center;margin:0 0 1px;border-bottom:1.5px solid #000;padding-bottom:1px;line-height:1.1}
-.st-label .st-row{display:flex;align-items:baseline;min-height:0.14in}
+.st-label .st-row{display:flex;align-items:baseline;min-height:0.16in}
 .st-label .st-k{flex:0 0 0.78in;font-size:8.5pt;font-weight:700}
-.st-label .st-v{flex:1 1 auto;min-width:0;font-size:10pt;overflow:hidden;max-height:0.28in}
+.st-label .st-v{flex:1 1 auto;min-width:0;font-size:10pt;line-height:1.12;overflow:hidden;max-height:0.36in}
 .st-label .st-id{flex:1 1 auto;font-size:14pt;font-weight:800;letter-spacing:0.02em}
-.st-label .st-low{display:flex;align-items:flex-end;justify-content:space-between;margin-top:0.03in}
+.st-label .st-low{flex:1 1 auto;display:flex;align-items:stretch;justify-content:space-between;min-height:0}
 .st-label .st-fields{flex:1 1 auto;min-width:0;padding-right:0.06in}
-.st-label .st-qr{flex:0 0 auto;line-height:0}
+.st-label .st-qr{flex:0 0 auto;align-self:flex-end;line-height:0;margin-bottom:0.08in}
 .st-label .st-qr svg{display:block}
 .st-label .label-note{margin:1px 0 0;font-size:8pt}
 `
@@ -557,26 +557,30 @@ function headSize(name) {
  * label printer's page, the print preview and the HMC window.
  */
 function labelHtml(model) {
-  const cell = (value) => (typeof value === 'number' ? (Number.isFinite(value) ? String(value) : '—') : String(value ?? '').trim() || '—')
-  const row = (label, value, suffix = '') => `<div class="st-row"><span class="st-k">${label}</span><span class="st-v">${escapeHtml(cell(value))}${suffix}</span></div>`
+  const shown = (value) => {
+    if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
+    const raw = String(value ?? '').trim()
+    return raw === '—' || raw === '-' ? '' : raw
+  }
+  const row = (label, value, suffix = '') => {
+    const cell = shown(value)
+    return cell ? `<div class="st-row"><span class="st-k">${label}</span><span class="st-v">${escapeHtml(cell)}${suffix}</span></div>` : ''
+  }
   const moisture = typeof model.moisture === 'number' ? '%' : ''
   const weight = typeof model.testWeight === 'number' ? ' lb/bu' : ''
-  const temp = typeof model.temperature === 'number' && model.temperature ? ' °F' : ''
-  const id = cell(model.sampleId)
+  const temp = typeof model.temperature === 'number' ? ' °F' : ''
+  const id = shown(model.sampleId) || '—'
   const qr = text(model.sampleId) ? `<div class="st-qr">${qrSvg(text(model.sampleId))}</div>` : ''
+  const readings = [row('Moisture', model.moisture, moisture), row('BU test wt', model.testWeight, weight), row('Temp', model.temperature, temp)].filter(Boolean).join('\n')
   return `<div class="sheet sample-label st-label"><style>${LABEL_CSS}</style>
 <div class="st-head"${headSize(model.facilityName)}>${escapeHtml(model.facilityName)}</div>
 <div class="st-top">
 <div class="st-row"><span class="st-k">Sample ID</span><span class="st-id">${escapeHtml(id)}</span></div>
-${row('Date', model.sampleDate)}
-${row('Time', model.sampleTime)}
 ${row('Grower', model.growerName)}
+${row('Commodity', model.commodity)}
 </div>
 <div class="st-low"><div class="st-fields">
-${row('Commodity', model.commodity)}
-${row('Moisture', model.moisture, moisture)}
-${row('BU test wt', model.testWeight, weight)}
-${row('Temp', model.temperature, temp)}
+${readings}
 </div>${qr}</div>
 ${model.note ? `<p class="label-note">${escapeHtml(model.note)}</p>` : ''}
 </div>`
