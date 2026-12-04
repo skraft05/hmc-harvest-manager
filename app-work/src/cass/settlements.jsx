@@ -1,6 +1,7 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { useCass, programFor, M, F } from './store.js'
+import { useCass, updateCass, programFor, M, F } from './store.js'
+import Entry from './harvestDayEntry.cjs'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
@@ -25,6 +26,7 @@ export function CommoditySettlements({ commodity }) {
   const [selected, setSelected] = R.useState('')
   const [docView, openDoc] = useDocument()
   const program = F.normalizeProgram(programFor(s, commodity))
+  const [settleNote, setSettleNote] = R.useState('')
 
   const partyOf = (id, settlement) => {
     if (kind === 'grower') return growers.find((g) => g.id === id) || null
@@ -54,6 +56,27 @@ export function CommoditySettlements({ commodity }) {
   const unassignedLabel =
     kind === 'grower' ? 'No contract / grower' : kind === 'chopper' ? 'No chopper set' : kind === 'truck' ? 'No truck number' : 'No hauler set'
   const kindLabel = KINDS.find((item) => item[0] === kind)[1].toLowerCase()
+
+  function settleSelected(as) {
+    const mine = lines.filter((line) => (line.growerId || '') === (current?.id || ''))
+    let result = { settled: 0, skipped: [] }
+    updateCass((d) => {
+      result = Entry.settleLoads(d, mine.map((line) => line.ticketNumber), { as, now: new Date(), growers })
+    })
+    const skipped = result.skipped.length ? ` ${result.skipped.length} not settled: ${result.skipped.slice(0, 6).map((row) => `${row.ticketNumber} (${row.reason})`).join(', ')}${result.skipped.length > 6 ? ', …' : ''}.` : ''
+    setSettleNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? 'paid' : 'finalized'}. Settled loads do not move.${skipped}`)
+  }
+
+  function unsettle(tickets) {
+    if (!tickets.length) return
+    const text = tickets.length === 1 ? `ticket ${tickets[0]}` : `${tickets.length} loads`
+    if (typeof window.confirm === 'function' && !window.confirm(`Unsettle ${text}? After this the load can move: it can be placed on another contract when tons are entered or contract amounts and dates change, and its pay can change. Settle it again when the settlement is final.`)) return
+    let count = 0
+    updateCass((d) => {
+      count = Entry.unsettleLoads(d, tickets)
+    })
+    setSettleNote(`${count} load${count === 1 ? '' : 's'} unsettled. ${count === 1 ? 'It' : 'They'} can move again.`)
+  }
 
   function partyName(p) {
     return p?.party?.name || unassignedLabel
@@ -206,6 +229,38 @@ export function CommoditySettlements({ commodity }) {
                     Load sheet
                   </button>
                 </div>
+                {dry && kind === 'grower' && current.id ? (() => {
+                  const mine = lines.filter((line) => (line.growerId || '') === current.id)
+                  const done = mine.filter((line) => line.settled)
+                  return (
+                    <div style={{ marginTop: 16 }} data-dry-settle="1">
+                      <h3 className="section-title">Settled loads</h3>
+                      <p className="muted">Finalize or mark paid when this settlement is final. Every load it includes becomes settled and never moves: not when tons are entered on other loads, not when a contract date or amount changes. A load with no tons, no moisture, or held off this check is left open.</p>
+                      <p data-settled-count="1">{done.length} of {mine.length} load{mine.length === 1 ? '' : 's'} settled.</p>
+                      <div className="btn-row">
+                        <button type="button" className="btn btn-primary" data-finalize-settlement="1" onClick={() => settleSelected('finalized')}>Finalize settlement</button>
+                        <button type="button" className="btn btn-secondary" data-mark-paid="1" onClick={() => settleSelected('paid')}>Mark paid</button>
+                        {done.length ? <button type="button" className="btn btn-secondary" data-unsettle-all="1" onClick={() => unsettle(done.map((line) => line.ticketNumber))}>Unsettle all</button> : null}
+                      </div>
+                      {settleNote ? <p className="banner ok" data-settle-note="1">{settleNote}</p> : null}
+                      {done.length ? (
+                        <table className="data-table">
+                          <thead><tr><th>Ticket</th><th>Contract</th><th>Settled</th><th></th></tr></thead>
+                          <tbody>
+                            {done.map((line) => (
+                              <tr key={line.ticketNumber} data-settled-row={line.ticketNumber}>
+                                <td>{line.ticketNumber}</td>
+                                <td>{(s.contracts || []).find((contract) => contract.id === line.contractId)?.name || '—'}</td>
+                                <td><span className="flag">Settled</span> {line.settledAs === 'paid' ? 'Paid' : 'Finalized'} {String(line.settledAt || '').slice(0, 10)}</td>
+                                <td><button type="button" className="btn btn-secondary btn-sm" data-unsettle={line.ticketNumber} onClick={() => unsettle([line.ticketNumber])}>Unsettle</button></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : null}
+                    </div>
+                  )
+                })() : null}
                 {kind === 'trucking' && current.s.trucks?.length ? (
                   <div style={{ marginTop: 16 }}>
                     <h3 className="section-title">Trucks</h3>

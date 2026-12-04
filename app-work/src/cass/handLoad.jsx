@@ -76,6 +76,10 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
       setNote('Enter the ticket number.')
       return
     }
+    if (existing && (harvest.assign || {})[number] && ((harvest.assign || {})[number].settled || (harvest.assign || {})[number].settledAt)) {
+      setNote(`Ticket ${number} is settled, so its weights cannot be replaced. Unsettle it in Settlements first.`)
+      return
+    }
     if (grower && growerContracts.length > 1 && !contract) {
       setNote('Choose which contract this load belongs to.')
       return
@@ -199,6 +203,10 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
   function removeTicket() {
     const number = ticket.trim()
     if (!existing) return
+    if ((harvest.assign || {})[number] && ((harvest.assign || {})[number].settled || (harvest.assign || {})[number].settledAt)) {
+      setNote(`Ticket ${number} is settled, so it cannot be removed. Unsettle it in Settlements first.`)
+      return
+    }
     updateCass((draft) => {
       const hv = draft.harvests[commodity]
       hv.loads = (hv.loads || []).filter((load) => String(load.ticketNumber).trim() !== number)
