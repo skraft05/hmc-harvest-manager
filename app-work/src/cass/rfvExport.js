@@ -48,7 +48,7 @@ function fmtPricePerBu(value) {
   return decimals < 2 ? fmtUsd(n, 2) : `$${trimmed}`
 }
 
-export function rfvScheduleHtml({ evaluated, rfv, cmeMarket, company, cass }) {
+export function rfvScheduleHtml({ evaluated, rfv, cmeMarket, company, cass, actuals }) {
   const e = evaluated || rfvMath.evaluateRfv(rfv, cmeMarket)
   const eff = e.effective
   const comp = company || {}
@@ -71,7 +71,7 @@ export function rfvScheduleHtml({ evaluated, rfv, cmeMarket, company, cass }) {
         : row.priced
           ? fmtUsd(row.medianPrice, 2)
           : '—'
-      const loaded = rfvCpht.loadedPriceForRow(row, cass)
+      const loaded = rfvCpht.loadedPriceForRow(row, cass, actuals)
       return `<tr${row.kind === 'anchor' ? ' class="anchor-row"' : ''}>
         <td><strong>${esc(row.name)}</strong></td>
         <td class="n">${fmtNum(row.moisturePct, 1)}</td>
@@ -85,7 +85,7 @@ export function rfvScheduleHtml({ evaluated, rfv, cmeMarket, company, cass }) {
         <td class="n">${dry || !row.priced ? '—' : fmtUsd(row.priceLow, 2)}</td>
         <td class="n">${dry || !row.priced ? '—' : fmtUsd(row.priceHigh, 2)}</td>
         <td class="n"><strong>${medianText}</strong></td>
-        <td class="n">${loaded.value == null ? '—' : fmtUsd(loaded.value, 2)}</td>
+        <td class="n">${loaded.value == null ? `— <div style="font-size:7pt;font-weight:400">${esc(loaded.caption)}</div>` : `${fmtUsd(loaded.value, 2)}<div style="font-size:7pt;font-weight:400">${esc(loaded.sourceLabel)}</div>`}</td>
         <td class="n">${row.pricePerLbCpAf == null ? '—' : fmtUsd(row.pricePerLbCpAf, 3)}</td>
         <td>${esc(row.notes)}</td>
       </tr>`
@@ -172,7 +172,7 @@ function csvCell(value) {
   return s
 }
 
-export function rfvScheduleCsv({ evaluated, rfv, cmeMarket, company, cass }) {
+export function rfvScheduleCsv({ evaluated, rfv, cmeMarket, company, cass, actuals }) {
   const e = evaluated || rfvMath.evaluateRfv(rfv, cmeMarket)
   const eff = e.effective
   const comp = company || {}
@@ -210,11 +210,12 @@ export function rfvScheduleCsv({ evaluated, rfv, cmeMarket, company, cass }) {
       'Median + PGCIL + CPHT $/ton',
       'PGCIL $/ton',
       'CPHT $/ton',
+      'PGCIL/CPHT source or reason for no figure',
     ],
   ]
 
   for (const row of e.rows) {
-    const loaded = rfvCpht.loadedPriceForRow(row, cass)
+    const loaded = rfvCpht.loadedPriceForRow(row, cass, actuals)
     lines.push([
       row.name,
       row.moisturePct,
@@ -234,15 +235,16 @@ export function rfvScheduleCsv({ evaluated, rfv, cmeMarket, company, cass }) {
       loaded.value ?? '',
       loaded.pgcil ?? '',
       loaded.cpht ?? '',
+      loaded.value == null ? loaded.reason : loaded.sourceLabel,
     ])
   }
 
   return lines.map((cols) => cols.map(csvCell).join(',')).join('\r\n') + '\r\n'
 }
 
-export function buildRfvExportFiles({ rfv, cmeMarket, company, cass }) {
+export function buildRfvExportFiles({ rfv, cmeMarket, company, cass, actuals }) {
   const evaluated = rfvMath.evaluateRfv(rfv, cmeMarket)
-  const htmlBody = rfvScheduleHtml({ evaluated, company, cass })
+  const htmlBody = rfvScheduleHtml({ evaluated, company, cass, actuals })
   const title = `RFV Forage Pricing Schedule (${evaluated.effective.contract.year})`
   const fullHtml = `<!doctype html>
 <html>
@@ -255,6 +257,6 @@ export function buildRfvExportFiles({ rfv, cmeMarket, company, cass }) {
 </html>`
   return [
     { relativePath: 'RFV Forage Pricing/RFV Forage Pricing Schedule.html', content: fullHtml },
-    { relativePath: 'RFV Forage Pricing/RFV Forage Pricing Schedule.csv', content: rfvScheduleCsv({ evaluated, company, cass }) },
+    { relativePath: 'RFV Forage Pricing/RFV Forage Pricing Schedule.csv', content: rfvScheduleCsv({ evaluated, company, cass, actuals }) },
   ]
 }
