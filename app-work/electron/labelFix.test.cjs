@@ -172,3 +172,141 @@ test('real Electron renders every label as one page with nothing cut off (set HM
     assert.ok(result.boxes[0].widthIn < 3.2 && result.boxes[0].heightIn < 2.05, `${name} page box ${JSON.stringify(result.boxes)}`)
   }
 })
+
+/* ------------------------------ one automatic label per sample ------------------------------ */
+
+const { createLabelLedger, printedRecently } = require('../src/cass/labelOnce.cjs')
+
+test('the ledger lets a sample have one automatic label, retries a failed print, and remembers a cancelled preview', () => {
+  const ledger = createLabelLedger()
+  assert.equal(ledger.claim('gac-hmc', '33066', null), true)
+  assert.equal(ledger.claim('gac-hmc', '33066', null), false, 'a second automatic print while the first is under way is refused')
+  ledger.done('gac-hmc', '33066')
+  assert.equal(ledger.claim('gac-hmc', '33066', null), false, 'and after it printed')
+  assert.equal(ledger.claim('gac-dry-corn', '33066', null), true, 'another source is another sample')
+  assert.equal(ledger.claim('gac-hmc', '33067', null), true)
+  ledger.release('gac-hmc', '33067')
+  assert.equal(ledger.claim('gac-hmc', '33067', null), true, 'a failed print is released so it can be tried again')
+  ledger.decline('gac-hmc', '33068')
+  assert.equal(ledger.claim('gac-hmc', '33068', null), false, 'a cancelled preview is not asked again at Save')
+  assert.equal(ledger.claim('gac-hmc', '', null), true, 'no Sample ID: nothing to guard')
+})
+
+test('a label the catalog shows as printed in the last 12 hours is not printed again after a restart', () => {
+  const now = Date.parse('2026-12-04T18:00:00Z')
+  const track = { samples: [{ source: 'gac-hmc', sampleId: '900', printCount: 1, printedAt: '2026-12-04T16:00:00Z' }, { source: 'gac-hmc', sampleId: '901', printCount: 1, printedAt: '2026-12-01T16:00:00Z' }] }
+  assert.equal(printedRecently(track, 'gac-hmc', '900', now), true)
+  assert.equal(printedRecently(track, 'gac-hmc', '901', now), false, 'an old row: the same ticket number can come round again next season')
+  assert.equal(printedRecently(track, 'gac-dry-corn', '900', now), false)
+  assert.equal(createLabelLedger().claim('gac-hmc', '900', track, now), false)
+  assert.equal(createLabelLedger().claim('gac-hmc', '901', track, now), true)
+})
+
+function harvestDayPrintFunction(printCalls, options = {}) {
+  const main = mainBundle()
+  const start = main.indexOf('async function de(t){')
+  const source = main.slice(start, main.indexOf('function fe(t){', start))
+  const ledger = createLabelLedger()
+  const recorded = []
+  const banner = []
+  const win = {
+    hmcDesktop: {
+      printHtmlSilent: async (payload) => {
+        printCalls.push(payload)
+        if (options.fail && printCalls.length <= options.fail) return { ok: false, message: 'printer offline' }
+        if (options.throws && printCalls.length <= options.throws) throw new Error('lp crashed')
+        return { ok: true, message: 'Printed 1 label', pdfPages: 1 }
+      },
+    },
+    HmcCass: {
+      trackLabelPageFor: Track.labelPageFor,
+      trackPrintPayload: Track.printPayload,
+      recordGacLabel: (entry) => recorded.push(entry),
+      labelOnce: { claim: (s, id) => ledger.claim(s, id, null), done: ledger.done, release: ledger.release, decline: ledger.decline },
+    },
+  }
+  const build = new Function('bt', 'y', 'xt', 'F', 'St', 'e', 'z', 'k', 'd', 'vt', '__dc', 'B', 'O', 'oe', 'window', `${source}; return de`)
+  const de = build(
+    (o) => String(o.gacSampleId || o.ticketNumber || '').trim(),
+    { ticketNumber: '', testedMoisture: '18.4', testedBushelWeight: '56.2' },
+    (n) => n,
+    '',
+    () => 'Kraft Farms',
+    [],
+    'g1',
+    'High Moisture Corn',
+    { facilityName: 'Facility', defaultCommodity: 'High Moisture Corn', printerName: 'Star', labelWidthIn: 3.15, labelHeightIn: 2 },
+    Track.labelHtml,
+    options.dryCorn || null,
+    { id: 'f1' },
+    (text) => banner.push(text),
+    () => {},
+    win,
+  )
+  return { de, recorded, banner, ledger }
+}
+
+test('Apply then Save on the same sample sends exactly one label; the Print sample label button still reprints', async () => {
+  const calls = []
+  const { de, recorded, banner } = harvestDayPrintFunction(calls)
+  const reading = { sampleId: '33066', moisture: 18.4, testWeight: 56.2, temperature: 68, date: '12/4/2026', time: '9:30 AM', silent: true }
+  await de(reading)
+  assert.equal(calls.length, 1, 'Apply prints the label')
+  await de({ ...reading, receivedAt: undefined })
+  assert.equal(calls.length, 1, 'Save does not print it again')
+  assert.match(banner[banner.length - 1], /already printed.*Print sample label/)
+  assert.equal(recorded.length, 1, 'and the catalog counts one print')
+  await de({ sampleId: '33066' })
+  assert.equal(calls.length, 2, 'the explicit Print sample label button always prints')
+  await de({ ...reading, sampleId: '33067' })
+  assert.equal(calls.length, 3, 'a different sample prints')
+})
+
+test('a load saved without an Apply prints once at Save; two Saves in a row still print once', async () => {
+  const calls = []
+  const { de } = harvestDayPrintFunction(calls)
+  await de({ sampleId: '7001', silent: true })
+  await de({ sampleId: '7001', silent: true })
+  assert.equal(calls.length, 1)
+})
+
+test('Apply and Save at the same moment send one label (the first one is still printing)', async () => {
+  const calls = []
+  const { de } = harvestDayPrintFunction(calls)
+  await Promise.all([de({ sampleId: '7002', silent: true }), de({ sampleId: '7002', silent: true })])
+  assert.equal(calls.length, 1)
+})
+
+test('a failed print is tried again by the next automatic print, so no sample is left without a label', async () => {
+  const calls = []
+  const { de, recorded } = harvestDayPrintFunction(calls, { fail: 1 })
+  await de({ sampleId: '7003', silent: true })
+  assert.equal(recorded.length, 0, 'a failed print is not noted as printed')
+  await de({ sampleId: '7003', silent: true })
+  assert.equal(calls.length, 2)
+  assert.equal(recorded.length, 1)
+  const thrown = []
+  const second = harvestDayPrintFunction(thrown, { throws: 1 })
+  await assert.rejects(second.de({ sampleId: '7004', silent: true }), /lp crashed/)
+  await second.de({ sampleId: '7004', silent: true })
+  assert.equal(thrown.length, 2, 'an error in the print call also releases the sample')
+})
+
+test('Dry Corn Harvest Day samples are guarded under their own source', async () => {
+  const calls = []
+  const dry = { labelSource: 'gac-dry-corn', labelExtra: () => ({}) }
+  const { de, recorded } = harvestDayPrintFunction(calls, { dryCorn: dry })
+  await de({ sampleId: '55', silent: true })
+  await de({ sampleId: '55', silent: true })
+  assert.equal(calls.length, 1)
+  assert.equal(recorded[0].source, 'gac-dry-corn')
+})
+
+test('the shipped bundle uses the ledger for Apply and Save, and the bridge exposes it', () => {
+  const main = mainBundle()
+  assert.ok(main.includes('__cl=!!t?.silent;if(__cl&&!window.HmcCass.labelOnce.claim(__lk,n))'))
+  assert.ok(main.includes('d.autoPrintOnSample&&de({sampleId:o?.sampleId||c'), 'Save still asks de, which now decides')
+  assert.ok(main.includes('onClick:()=>void de()'), 'the button is an explicit print')
+  assert.ok(read('dist', 'assets', 'cass.js').includes('labelOnce'))
+  assert.match(read('scripts', 'patch-main-label-once.mjs'), /silent:true/)
+})
