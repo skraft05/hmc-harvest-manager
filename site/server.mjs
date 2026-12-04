@@ -25,18 +25,27 @@
  * a later note replaces that visitor's own oldest one.
  *
  * Limits for new visitors: a request without a valid cookie also counts against
- * one site-wide ceiling of five new visitors per minute (keyed by socket
- * address, or one shared bucket when there is no socket). A visitor with a
- * valid cookie skips the ceiling.
+ * a ceiling of five new visitors per minute for its source. The source is the
+ * socket address. A host's web functions have no socket address, so there the
+ * source is the forwarded address the host adds (x-vercel-forwarded-for, then
+ * the last entry of x-forwarded-for, then x-real-ip; an IPv6 sender is one
+ * source per /64). Each source has its own row, so one source cannot use up the
+ * ceiling of another. A request with no usable address shares one row. A source
+ * taken from a forwarding header also counts against one backstop of twenty new
+ * visitors per minute, counted only after the source passed its own row. A
+ * visitor with a valid cookie skips both.
  *
  * Lists: each list holds at most 500 rows, and notes older than thirty days are
  * left out. When a list is full, a new visitor's note replaces the oldest note
  * that is older than seven days. If no note is that old, the new visitor is
  * refused. A note newer than seven days is never dropped for someone else.
  *
- * Known limits: a client that clears its cookies on every request is treated as
- * a new visitor each time, so a flood can fill a list at the ceiling rate. New
- * visitors are then refused until notes pass seven days. A fixed per-hour
+ * Known limits: a client that clears its cookies on every request is a new
+ * visitor each time, so one source can add five new visitors a minute. A host
+ * that passes the forwarding headers through unchanged lets a sender choose
+ * its source, so a sender rotating them can use up the backstop and refuse other
+ * first-time visitors until the minute ends. Many real sources can fill a list.
+ * New visitors are then refused until notes pass seven days. A fixed per-hour
  * allotment of rows would change this and has not been chosen.
  *
  * Visitor tag: the saved tag is a one-way HMAC keyed by VISITOR_TAG_SECRET and
@@ -132,6 +141,7 @@ const LIST_MAX = 500
 const VISITOR_MAX = VISITOR_SHARE
 const SOCKET_SCALE = 10
 const DEFAULT_CEILING_MAX = 5
+const DEFAULT_HINTED_MAX = 20
 const DEFAULT_CEILING_WINDOW_MS = 60 * 1000
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
@@ -192,6 +202,8 @@ export function createHandler(options = {}) {
   const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
   const fullNoteMaxAgeMs = options.fullNoteMaxAgeMs
   const ceilingHits = options.ceilingHits || new Map()
+  const hintedHits = options.hintedHits || new Map()
+  const hintedMax = options.hintedMax ?? DEFAULT_HINTED_MAX
   const ceilingMax = options.ceilingMax ?? DEFAULT_CEILING_MAX
   const ceilingWindowMs = options.ceilingWindowMs ?? DEFAULT_CEILING_WINDOW_MS
   const tagSecret = options.tagSecret
@@ -216,7 +228,7 @@ export function createHandler(options = {}) {
     root, store, hits, visitors, mail, mailSends, mailVisitors,
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
     mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
-    ceilingHits, ceilingMax, ceilingWindowMs,
+    ceilingHits, ceilingMax, ceilingWindowMs, hintedHits, hintedMax,
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport,
     addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
   }
@@ -540,12 +552,12 @@ async function postSubmission(req, res, ctx, pathname) {
   const visitor = who.id
   const key = KINDS[pathname]
   const now = Date.now()
-  const peer = socketAddress(req)
-  const outerId = peer === visitor || who.holder ? '' : `ceiling:${peer}`
-  const outerFirst = who.fresh && Boolean(outerId)
+  const source = ceilingSource(req)
+  const outer = source.peer === visitor || who.holder ? null : source
+  const outerFirst = who.fresh && Boolean(outer)
   async function undoAll() {
     await undoAdmit(ctx, visitor, key, admission)
-    if (outerId) await undoAdmit(ctx, outerId, key, {})
+    if (outer) await undoAdmit(ctx, outer.id, key, {})
   }
   if (ctx.requireTagKey && !tagFor(ctx, visitor)) {
     console.error('post refused: VISITOR_TAG_SECRET is not set to a usable value')
@@ -554,10 +566,10 @@ async function postSubmission(req, res, ctx, pathname) {
   // A known visitor's own limits run first, so a post they refuse never reaches
   // the shared ceiling. A new visitor has no limits of its own yet, so the
   // ceiling runs first and a refused post writes no row for it.
-  if (outerFirst && ceilingRefused(ctx, outerId, now)) return fail(res, wantsJson, pathname, 429, 'rate')
+  if (outerFirst && ceilingRefused(ctx, outer, now)) return fail(res, wantsJson, pathname, 429, 'rate')
   const admission = await admit(ctx, visitor, key, now)
   if (admission.refused) return fail(res, wantsJson, pathname, 429, admission.refused)
-  if (outerId && !outerFirst && ceilingRefused(ctx, outerId, now)) {
+  if (outer && !outerFirst && ceilingRefused(ctx, outer, now)) {
     await undoAdmit(ctx, visitor, key, admission)
     return fail(res, wantsJson, pathname, 429, 'rate')
   }
@@ -942,6 +954,49 @@ function socketAddress(req) {
   return singleAddress(req.socket && req.socket.remoteAddress) || NO_ADDRESS
 }
 
+const FORWARD_HEADERS = ['x-vercel-forwarded-for', 'x-forwarded-for', 'x-real-ip']
+
+// A host's web functions give no socket address. The forwarding headers are the
+// only hint of where a request came from. A host that overwrites them makes
+// them reliable. A host that passes them through lets a sender choose them, so
+// a hinted source is also held to a shared backstop (see ceilingRefused).
+function forwardedSource(req) {
+  const headers = (req && req.headers) || {}
+  for (const name of FORWARD_HEADERS) {
+    const raw = headers[name]
+    const text = Array.isArray(raw) ? raw.join(',') : raw
+    if (typeof text !== 'string') continue
+    const last = text.slice(text.lastIndexOf(',') + 1).trim()
+    const bucket = bucketAddress(last)
+    if (bucket) return bucket
+  }
+  return ''
+}
+
+// An IPv6 sender owns a whole /64, so the bucket is the /64 and not the address.
+function bucketAddress(value) {
+  const ip = singleAddress(value).split('%')[0]
+  if (!ip) return ''
+  if (net.isIPv4(ip)) return ip
+  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+  if (mapped && net.isIPv4(mapped[1])) return mapped[1]
+  const [head, tail] = ip.split('::')
+  const left = head ? head.split(':') : []
+  const right = tail ? tail.split(':') : []
+  const fill = ip.includes('::') ? 8 - left.length - right.length : 0
+  const groups = [...left, ...Array(Math.max(fill, 0)).fill('0'), ...right]
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return ip
+  return `${groups.slice(0, 4).map((g) => g.padStart(4, '0')).join(':')}::/64`
+}
+
+function ceilingSource(req) {
+  const peer = socketAddress(req)
+  if (peer !== NO_ADDRESS) return { id: `ceiling:${peer}`, peer, hinted: false }
+  const hint = forwardedSource(req)
+  if (hint) return { id: `ceiling:hint:${hint}`, peer, hinted: true }
+  return { id: `ceiling:${peer}`, peer, hinted: false }
+}
+
 function socketVisitor(req) {
   // The per-visitor caps use this value. Only the connection address counts.
   // Every request header is chosen by the sender, so none of them picks the
@@ -1136,8 +1191,15 @@ function tagFor(ctx, visitor) {
 // The ceiling is a short window of its own, so a flood blocks new visitors for
 // at most one window after it stops. It keeps its own rows because rememberHit
 // clears every row older than the window it is given.
-function ceilingRefused(ctx, id, now) {
-  return rememberHit(ctx.ceilingHits, id, now, { windowMs: ctx.ceilingWindowMs, maxHits: ctx.ceilingMax, hitCap: ctx.hitCap })
+// Each source gets its own ceiling row, so one source cannot use up the
+// ceiling of another. A hinted source (no socket address, address taken from a
+// forwarding header) also counts against one shared backstop, but only when it
+// passed its own row, so one source adds at most its own ceiling to the backstop.
+function ceilingRefused(ctx, source, now) {
+  const own = { windowMs: ctx.ceilingWindowMs, maxHits: ctx.ceilingMax, hitCap: ctx.hitCap }
+  if (rememberHit(ctx.ceilingHits, source.id, now, own)) return true
+  if (!source.hinted) return false
+  return rememberHit(ctx.hintedHits, 'ceiling:hinted', now, { windowMs: ctx.ceilingWindowMs, maxHits: ctx.hintedMax, hitCap: ctx.hitCap })
 }
 
 function limited(ctx, ip, now, opts) {
