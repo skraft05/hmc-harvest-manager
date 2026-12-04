@@ -135,6 +135,10 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     const source = lines.find((line) => line.ticketNumber === ticket)
     const truck = key === 'truckingCompanyId' ? source?.truckNumber || '' : ''
     const sameTruck = truck ? M.truckKey(truck) : ''
+    if (key === 'contractId' && source?.settled) {
+      setPlaceNote(`Ticket ${ticket} is settled, so its contract cannot be changed here. Unsettle it in Settlements first.`)
+      return
+    }
     updateCass((d) => {
       const hv = d.harvests[commodity]
       const tickets = sameTruck
@@ -228,7 +232,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
   }
 
   function assignContracts(tickets, contractId) {
-    const ids = [...new Set(tickets.map((ticket) => String(ticket)).filter(Boolean))]
+    let ids = [...new Set(tickets.map((ticket) => String(ticket)).filter(Boolean))]
     if (!ids.length) {
       setPlaceNote('Select at least one load.')
       return
@@ -237,6 +241,8 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       setPlaceNote('Choose a grower contract first.')
       return
     }
+    const settledIds = ids.filter((ticket) => lines.find((line) => line.ticketNumber === ticket)?.settled)
+    if (settledIds.length) ids = ids.filter((ticket) => !settledIds.includes(ticket))
     updateCass((d) => {
       const hv = d.harvests[commodity]
       if (!hv.assign) hv.assign = {}
@@ -249,7 +255,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       }
     })
     const label = growerOptions.find(([id]) => id === contractId)?.[1] || 'that contract'
-    setPlaceNote(`Assigned ${label} to ${ids.length} load${ids.length === 1 ? '' : 's'}.`)
+    setPlaceNote(`Assigned ${label} to ${ids.length} load${ids.length === 1 ? '' : 's'}.${settledIds.length ? ` ${settledIds.length} settled load${settledIds.length === 1 ? ' was' : 's were'} not changed.` : ''}`)
   }
 
   function assignByPriority() {
@@ -627,7 +633,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                     {line.haulerName ? <div className="muted">{line.haulerName}</div> : null}
                   </td>
                   <td>
-                    <select value={line.contractId || (line.contractPinned ? '' : '__auto__')} onChange={(e) => setAssign(line.ticketNumber, 'contractId', e.target.value)}>
+                    <select value={line.contractId || (line.contractPinned ? '' : '__auto__')} disabled={Boolean(dry && line.settled)} onChange={(e) => setAssign(line.ticketNumber, 'contractId', e.target.value)}>
                       <option value="__auto__">Match grower name</option>
                       <option value="">No contract</option>
                       {growerOptions.map(([id, text]) => (
@@ -637,6 +643,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                       ))}
                     </select>
                     {!line.contractPinned && line.contractId ? <div className="muted">Matched from the scale name</div> : null}
+                    {dry && line.settled ? <div className="muted" data-settled-load={line.ticketNumber}><span className="flag">Settled</span> {line.settledAs === 'paid' ? 'Paid' : 'Finalized'}{line.settledAt ? ` ${String(line.settledAt).slice(0, 10)}` : ''}. It does not move. Unsettle it in Settlements to change it.</div> : null}
                     {dry && line.contractProvisional ? <div className="muted" data-provisional-load={line.ticketNumber}>Provisional: no tons yet. Placed again by contract date when tons are entered.</div> : null}
                     {dry && line.contractAuto && !line.contractProvisional && (line.portions || []).length <= 1 ? <div className="muted">By contract date</div> : null}
                     {dry && (line.portions || []).length > 1 ? (
