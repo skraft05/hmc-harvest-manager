@@ -4,7 +4,9 @@ import { settleExamples, getCass, updateCass, flushCass, blankState, newId, reco
 import { pdfToText } from './contractImport.cjs'
 import { printTestLabel } from './trackDevice.js'
 import LabelSettings from './labelSettings.cjs'
-import LabelOnce from './labelOnce.cjs'
+import { labelLedger } from './labelLedger.js'
+import { labelFlow } from './labelFlow.js'
+import LabelLayout from './labelLayout.cjs'
 import { CassScreen, Facilities } from './cass.jsx'
 import { HaulersScreen, ScaleImportScreen } from './haulers.jsx'
 import { DashboardScreen } from './dashboard.jsx'
@@ -62,8 +64,6 @@ function install(deps) {
   return installed
 }
 
-const labelLedger = LabelOnce.createLabelLedger()
-
 window.HmcCass = {
   install,
   getCass,
@@ -91,6 +91,9 @@ window.HmcCass = {
     release: labelLedger.release,
     state: labelLedger.state,
   },
+  /** Every label goes through this: the preview in confirm mode, straight away in automatic mode. */
+  labelFlow,
+  labelLayout: LabelLayout,
   recordGacLabel,
   /** The Harvest Day load form (the HMC screen) reads Dry Corn through this hook; null for HMC. */
   useHarvestDayEntry,

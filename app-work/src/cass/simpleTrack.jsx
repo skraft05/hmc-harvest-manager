@@ -114,8 +114,8 @@ function SamplesPanel({ cass }) {
     try {
       const result = await printSampleLabel(built.sample)
       if (result.ok) noteReprint(built.sample.id)
-      setProblem(!result.ok)
-      setNote(result.ok ? `Saved sample ${built.sample.sampleId}. ${result.message}` : `Saved sample ${built.sample.sampleId}, but the label did not print: ${result.message}`)
+      setProblem(!result.ok && !result.cancelled)
+      setNote(result.ok || result.cancelled ? `Saved sample ${built.sample.sampleId}. ${result.message}` : `Saved sample ${built.sample.sampleId}, but the label did not print: ${result.message}`)
     } catch (error) {
       setProblem(true)
       setNote(`Saved sample ${built.sample.sampleId}, but the label did not print: ${error instanceof Error ? error.message : 'print failed'}`)
@@ -127,7 +127,7 @@ function SamplesPanel({ cass }) {
   async function reprint(sample) {
     const result = await printSampleLabel(sample)
     if (result.ok) noteReprint(sample.id)
-    setProblem(!result.ok)
+    setProblem(!result.ok && !result.cancelled)
     setNote(result.message)
   }
 
@@ -235,7 +235,7 @@ function CatalogPanel({ cass }) {
   async function reprint(sample) {
     const result = await printSampleLabel(sample)
     if (result.ok) noteReprint(sample.id)
-    setProblem(!result.ok)
+    setProblem(!result.ok && !result.cancelled)
     setNote(result.message)
   }
 

@@ -1,4 +1,5 @@
 import { D } from './deps.js'
+import { printLabel } from './labelFlow.js'
 import { getCass, recordGacLabel, M, Track } from './store.js'
 
 const DS = M.DS
@@ -17,8 +18,6 @@ export async function printDryCornLabel(line, growerName) {
   const settings = readLabelSettings()
   const model = DS.labelModel({ ...line, growerName }, settings)
   if (!model.sampleId) return 'Enter a ticket number before printing a label.'
-  const page = DS.labelPage(model, settings)
-  const desk = window.hmcDesktop
   const field = (getCass().fields || []).find((item) => item.id === line.fieldId)
   const note = () =>
     recordGacLabel({
@@ -35,15 +34,14 @@ export async function printDryCornLabel(line, growerName) {
       testWeight: model.testWeight,
       temperature: model.temperature,
     })
-  if (settings.printerName && desk && desk.printHtmlSilent) {
-    const result = await desk.printHtmlSilent(Track.printPayload(page, settings.printerName))
-    if (!result || result.ok !== false) note()
-    return (result && result.message) || `Label sent for Sample ID ${model.sampleId}.`
-  }
-  if (typeof D.printHtml === 'function') {
-    D.printHtml(page.title, DS.labelHtml(model), { kind: 'label', labelWidthIn: page.widthIn, labelHeightIn: page.heightIn })
-    note()
-    return `Label ready for Sample ID ${model.sampleId}.`
-  }
-  return 'Printing is available in the desktop app.'
+  const result = await printLabel({
+    type: 'dryCorn',
+    model,
+    settings,
+    title: `Sample label — ${model.sampleId}`,
+    doneText: ` for Sample ID ${model.sampleId}`,
+    source: 'gac-dry-corn',
+    onPrinted: note,
+  })
+  return result.message
 }

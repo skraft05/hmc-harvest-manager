@@ -34,7 +34,7 @@ const mainPath = path.join(dist, 'assets', mainName)
 let main = fs.readFileSync(mainPath, 'utf8')
 
 function once(label, text, done, from, to, file) {
-  if (text.includes(done)) {
+  if ([].concat(done).some((marker) => text.includes(marker))) {
     console.log(`${label}: already patched`)
     return text
   }
@@ -72,13 +72,13 @@ main = once(
 )
 
 const oldHmcPage = main.slice(main.indexOf('e=`<!doctype html><html><head><meta charset="utf-8"/><title>${s}</title><style>'), main.indexOf('</style></head><body>${o}</body></html>`') + '</style></head><body>${o}</body></html>`'.length)
-if (!main.includes('__pg=window.HmcCass.trackLabelPageFor')) {
+if (!main.includes('__pg=window.HmcCass.trackLabelPageFor') && !main.includes('window.HmcCass.labelFlow.print({type:__dc?')) {
   if (!oldHmcPage.startsWith('e=`<!doctype html>') || oldHmcPage.length > 3000) throw new Error('Harvest Day label page: the old page template was not found')
 }
 main = once(
   'Harvest Day label page from the shared builder',
   main,
-  '__pg=window.HmcCass.trackLabelPageFor',
+  ['__pg=window.HmcCass.trackLabelPageFor', 'window.HmcCass.labelFlow.print({type:__dc?'],
   oldHmcPage,
   '__pg=window.HmcCass.trackLabelPageFor(o,s,d),e=__pg.html',
   mainName,
@@ -86,7 +86,7 @@ main = once(
 main = once(
   'Harvest Day label print payload',
   main,
-  'printHtmlSilent(window.HmcCass.trackPrintPayload(__pg,d.printerName))',
+  ['printHtmlSilent(window.HmcCass.trackPrintPayload(__pg,d.printerName))', 'window.HmcCass.labelFlow.print({type:__dc?'],
   'window.hmcDesktop.printHtmlSilent({html:e,deviceName:d.printerName,pageWidthIn:w,pageHeightIn:h})',
   'window.hmcDesktop.printHtmlSilent(window.HmcCass.trackPrintPayload(__pg,d.printerName))',
   mainName,

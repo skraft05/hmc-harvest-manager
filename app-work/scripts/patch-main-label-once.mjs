@@ -26,7 +26,7 @@ const mainPath = path.join(dist, 'assets', mainName)
 let main = fs.readFileSync(mainPath, 'utf8')
 
 function once(label, text, done, from, to, file) {
-  if (text.includes(done)) {
+  if ([].concat(done).some((marker) => text.includes(marker))) {
     console.log(`${label}: already patched`)
     return text
   }
@@ -48,7 +48,7 @@ main = once(
 main = once(
   'label printed, failed or reprinted is noted in the ledger',
   main,
-  'labelOnce.done(__lk,n)',
+  ['labelOnce.done(__lk,n)', 'window.HmcCass.labelFlow.print({type:__dc?'],
   't=await window.hmcDesktop.printHtmlSilent(window.HmcCass.trackPrintPayload(__pg,d.printerName));t.ok!==!1&&window.HmcCass?.recordGacLabel?.(__tk),O(t.message)}else window.HmcCass?.recordGacLabel?.(__tk),oe(',
   't=await window.hmcDesktop.printHtmlSilent(window.HmcCass.trackPrintPayload(__pg,d.printerName)).catch(e=>{throw __cl&&window.HmcCass.labelOnce.release(__lk,n),e});t.ok!==!1?(window.HmcCass?.recordGacLabel?.(__tk),window.HmcCass.labelOnce.done(__lk,n)):__cl&&window.HmcCass.labelOnce.release(__lk,n),O(t.message)}else window.HmcCass?.recordGacLabel?.(__tk),window.HmcCass.labelOnce.done(__lk,n),oe(',
   mainName,

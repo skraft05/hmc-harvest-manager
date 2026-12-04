@@ -352,10 +352,11 @@ test('a commodity the catalog has no type for is kept as Other with its own name
 test('both existing GAC label paths note the label, and only once it went to the printer', () => {
   const dry = read('src', 'cass', 'dryCornSamples.jsx')
   assert.match(dry, /recordGacLabel\(\{\s+source: 'gac-dry-corn'/)
-  assert.match(dry, /if \(!result \|\| result\.ok !== false\) note\(\)/)
+  assert.match(dry, /onPrinted: note/)
+  assert.match(read('src', 'cass', 'labelFlowCore.cjs'), /if \(result && result\.ok !== false\) \{[\s\S]*req\.onPrinted\(result\)/, 'the label is noted only after the send worked')
   const bundle = main()
   assert.ok(bundle.includes('__tk={source:`gac-hmc`,sampleId:n,growerId:z,growerName:St(e,z),commodity:k||d.defaultCommodity,date:c,time:l,moisture:r,testWeight:i,temperature:a}'))
-  assert.ok(bundle.includes(';t.ok!==!1?(window.HmcCass?.recordGacLabel?.(__tk),window.HmcCass.labelOnce.done(__lk,n)):__cl&&window.HmcCass.labelOnce.release(__lk,n),O(t.message)}else window.HmcCass?.recordGacLabel?.(__tk),window.HmcCass.labelOnce.done(__lk,n),oe(s,o,'))
+  assert.ok(bundle.includes('onPrinted:()=>window.HmcCass?.recordGacLabel?.(__tk)'))
   const entry = DS.labelModel({ ticketNumber: 'D7', moisturePct: 18, growerName: 'Test Farm' }, {})
   assert.equal(entry.sampleId, 'D7')
 })
@@ -392,7 +393,8 @@ test('the screen has the form, the catalog, and the print and CSV buttons', () =
   }
   const device = read('src', 'cass', 'trackDevice.js')
   assert.match(device, /exportToFolder/)
-  assert.match(device, /printHtmlSilent/)
+  assert.match(read('src', 'cass', 'labelSend.js'), /printHtmlSilent/)
+  assert.match(device, /printLabel\(\{ type: 'track'/)
   assert.doesNotMatch(jsx + device, /fetch\(/)
   const built = read('dist', 'assets', 'cass.js')
   for (const text of ['Simple Track', 'Save and print label', 'Export CSV (this view)', 'SimpleTrack:']) assert.ok(built.includes(text), text)
