@@ -14,11 +14,13 @@ const fs = require('node:fs')
 const path = require('node:path')
 const Track = require('../src/cass/simpleTrack.cjs')
 const LabelPrint = require('../electron/labelPrint.cjs')
+const Layout = require('../src/cass/labelLayout.cjs')
 const { calibrationPage } = require('../src/cass/calibrationLabel.cjs')
 
 const settings = process.env.SETTINGS ? JSON.parse(process.env.SETTINGS) : {}
 
 const CASES = {
+  withDateTime: { facilityName: 'Kraft Farms', sampleId: '33066', growerName: 'John Smith', commodity: 'High Moisture Corn', moisture: 18.4, testWeight: 56.2, temperature: 72, sampleDate: '12/4/2026', sampleTime: '9:30 AM' },
   normal: { facilityName: 'Kraft Farms', sampleId: '33066', growerName: 'John Smith', commodity: 'High Moisture Corn', moisture: 18.4, testWeight: 56.2, temperature: 72 },
   longest: Track.testLabelModel(settings, true),
   sparse: { facilityName: 'Kraft Farms', sampleId: '7', growerName: '', commodity: '', moisture: '—', testWeight: '—', temperature: '—' },
@@ -32,7 +34,7 @@ app.whenReady().then(async () => {
   const name = process.env.CASE || 'normal'
   const out = process.env.OUT || path.join(require('node:os').tmpdir(), 'hmc-label-pages')
   fs.mkdirSync(out, { recursive: true })
-  const page = name === 'calibration' ? calibrationPage(settings) : Track.labelPage(CASES[name], settings)
+  const page = name === 'calibration' ? calibrationPage(settings) : Track.labelPage(CASES[name], settings, Layout.layoutFor(settings, process.env.TYPE || 'hmc'))
   const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } })
   await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page.html)}`)
   const media = LabelPrint.starMedia(page.widthIn, page.heightIn)
@@ -50,6 +52,7 @@ app.whenReady().then(async () => {
       page: { widthIn: document.documentElement.clientWidth / px, heightIn: document.documentElement.clientHeight / px },
       label: label ? rect(label) : null,
       qr: qr ? rect(qr) : null,
+      fields: [...document.querySelectorAll('[data-field]')].map((n) => n.getAttribute('data-field')),
       calibration: svg ? { lines: svg.querySelectorAll('line').length, texts: [...svg.querySelectorAll('text')].map((t) => t.textContent), rects: svg.querySelectorAll('rect').length, box: rect(svg) } : null,
     }
   })()`)
