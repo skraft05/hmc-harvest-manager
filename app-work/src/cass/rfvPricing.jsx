@@ -62,7 +62,7 @@ const SOURCE_OPTIONS = [
   ['auto', 'Automatic'],
   ['saved', 'Saved rates'],
   ['archive', 'Last archived season'],
-  ['custom', 'Custom $/ton'],
+  ['custom', 'Est. all-in'],
 ]
 
 /**
@@ -109,7 +109,7 @@ function LoadedPriceCell({ row, loaded, onChoose }) {
           <strong>{fmtMoneyVal(loaded.value)}</strong>
           <div className="muted" style={{ fontSize: 11 }} data-rfv-loaded-split={row.id}>
             {loaded.source === 'custom'
-              ? `+ ${fmtMoneyVal(loaded.customTotal)} PGCIL + CPHT`
+              ? `+ ${fmtMoneyVal(loaded.customTotal)} est. all-in PGCIL + CPHT`
               : `+ ${fmtMoneyVal(loaded.pgcil)} PGCIL + ${fmtMoneyVal(loaded.cpht)} CPHT`}
           </div>
           <div style={{ fontSize: 11, fontWeight: 600 }} data-rfv-loaded-source={row.id}>
@@ -144,7 +144,7 @@ function LoadedPriceCell({ row, loaded, onChoose }) {
               type="number"
               min={0}
               step="0.25"
-              aria-label={`${row.name} custom PGCIL + CPHT $/ton`}
+              aria-label={`${row.name} est. all-in PGCIL + CPHT $/ton`}
               data-rfv-custom={row.id}
               placeholder="$/ton"
               className="rfv-cell-input"
@@ -673,7 +673,7 @@ export function RfvPricingScreen() {
                 <th
                   className="num"
                   data-rfv-loaded-head="1"
-                  title="Ballpark: Median Price $/ton plus PGCIL and CPHT per ton. Each row names its source: saved rates, last archived season, or custom $/ton. Automatic uses saved rates until a season is archived, then the last archived season."
+                  title="Ballpark: Median Price $/ton plus PGCIL and CPHT per ton. Each row names its source: saved rates, last archived season, or est. all-in. Automatic uses saved rates until a season is archived, then the last archived season."
                 >
                   Median + PGCIL + CPHT $/ton
                 </th>
@@ -821,6 +821,9 @@ export function RfvPricingScreen() {
             </tbody>
           </table>
         </div>
+        <p className="muted cass-hint" style={{ marginTop: 8 }} data-rfv-loaded-note="1">
+          Median + PGCIL + CPHT is a ballpark: Median $/ton is the baseline for grower contract prices. Per-acre, per-loaded-mile and flat-per-load charges are converted to $/ton with tons per acre, miles per load and tons per load. Set them per commodity on Pricing Rules under Per-ton conversion inputs; an unset input uses a labeled assumption.
+        </p>
 
         <div className="rfv-notes-box">
           <strong>Notes</strong>

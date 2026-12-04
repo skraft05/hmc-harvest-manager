@@ -1,6 +1,7 @@
 import { h, Fragment, R } from './react.js'
 import { updateCass, useCass, newId, M, F, programFor } from './store.js'
 import { Text, Num, Select } from './ui.jsx'
+import { PerTonField } from './perTonUi.jsx'
 
 const FUEL_KEYS = ['redGallons', 'redPricePerGallon', 'clearGallons', 'clearPricePerGallon', 'defGallons', 'defPricePerGallon', 'mobilizationFee']
 
@@ -127,7 +128,7 @@ function patchChopperRates(chopper, commodity, recipe) {
   })
 }
 
-function BasisRate({ title, service, onChange }) {
+function BasisRate({ title, service, onChange, commodity }) {
   const basis = service?.basis || 'adjusted_ton'
   return (
     <div className="cass-role" style={{ marginTop: 12 }}>
@@ -135,6 +136,7 @@ function BasisRate({ title, service, onChange }) {
       <div className="field-grid cols-4">
         <Select label="Basis" value={basis} onChange={(value) => onChange({ basis: value, rate: service?.rate || 0 })} options={SERVICE_BASES} />
         <Num label={serviceRateLabel(basis)} value={service?.rate || 0} onChange={(value) => onChange({ basis, rate: value })} />
+        {basis === 'acre' ? <PerTonField commodity={commodity} kind="acre" rate={service?.rate} /> : null}
       </div>
     </div>
   )
@@ -224,12 +226,12 @@ export function ChopperCompanies() {
               {inhouse ? (
                 <OwnedRate title="Chopping" service={rates.chopping} onChange={(next) => patchRates((current) => { current.chopping = next })} />
               ) : (
-                <BasisRate title="Chopping" service={rates.chopping} onChange={(next) => patchRates((current) => { current.chopping = next })} />
+                <BasisRate commodity={commodity} title="Chopping" service={rates.chopping} onChange={(next) => patchRates((current) => { current.chopping = next })} />
               )}
               {alfalfa ? (
                 <div data-alfalfa-rates="1">
-                  <BasisRate title="Swathing" service={rates.swathing} onChange={(next) => patchRates((current) => { current.swathing = next })} />
-                  <BasisRate title="Merging" service={rates.merging} onChange={(next) => patchRates((current) => { current.merging = next })} />
+                  <BasisRate commodity={commodity} title="Swathing" service={rates.swathing} onChange={(next) => patchRates((current) => { current.swathing = next })} />
+                  <BasisRate commodity={commodity} title="Merging" service={rates.merging} onChange={(next) => patchRates((current) => { current.merging = next })} />
                 </div>
               ) : null}
               {inhouse ? (
@@ -237,6 +239,7 @@ export function ChopperCompanies() {
               ) : (
                 <div className="field-grid cols-4" style={{ marginTop: 12 }}>
                   <Num label="Support equipment $ / load" value={rates.support?.rate || 0} onChange={(value) => patchRates((current) => { current.support = { rate: value } })} />
+                  <PerTonField commodity={commodity} kind="load" rate={rates.support?.rate} />
                 </div>
               )}
             </div>

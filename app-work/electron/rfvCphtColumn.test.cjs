@@ -46,12 +46,14 @@ test('new column is Median $/ton + PGCIL + CPHT per ton, and each commodity uses
     pricing: {},
     choppers: [],
     packers: [],
+    perTonInputs: { corn_silage: { milesPerLoad: 10, tonsPerLoad: 20 } },
   }
   const corn = rfvCpht.loadedPriceForRow(rows.corn_silage, cass)
   near(corn.pgcil, 6.5)
-  near(corn.cpht, 4)
-  near(corn.value, rows.corn_silage.medianPrice + 10.5)
-  assert.ok(corn.skipped.some((item) => /Trucking \(per mile\)/.test(item)))
+  // $4 a pay ton plus $1 a loaded mile: 10 miles on a 20-ton load adds $0.50 a ton
+  near(corn.cpht, 4.5)
+  near(corn.value, rows.corn_silage.medianPrice + 11)
+  assert.deepEqual(corn.skipped, [])
 
   const alfalfa = rfvCpht.loadedPriceForRow(rows.alfalfa_2, cass)
   near(alfalfa.pgcil, 10)
@@ -96,14 +98,17 @@ test('chopper company rates, packers and trucking only count when they are price
   }
   const result = rfvCpht.loadedPriceForRow(rows.alfalfa_1, cass)
   near(result.pgcil, 1)
-  near(result.cpht, 7 + 1.5 + 5 + 0.5 + 0.25 + 2)
-  for (const part of ['Rocky Chop swathing (per acre)', 'Rocky Chop support vehicles (flat per load)', 'Gate fee (flat per load)', 'Hourly Pack packer (per hour)']) {
-    assert.ok(result.skipped.includes(part), `${part} listed as skipped: ${result.skipped.join(' | ')}`)
-  }
-  near(result.value, rows.alfalfa_1.medianPrice + 17.25)
+  // Defaults: 1.5 pay tons per acre (alfalfa, per cutting) and 25 tons per load.
+  // chopping 7 + merging 1.5 + swathing $20/acre ÷ 1.5 + support $30/load ÷ 25 + trucking 5
+  // + fuel 10% of trucking + tarp 0.25 + gate fee $40/load ÷ 25 + packer 2
+  const expected = 7 + 1.5 + 20 / 1.5 + 30 / 25 + 5 + 0.5 + 0.25 + 40 / 25 + 2
+  near(result.cpht, expected)
+  assert.deepEqual(result.skipped, ['Hourly Pack packer (per hour)'], 'only hourly pay is still left out')
+  near(result.value, rows.alfalfa_1.medianPrice + 1 + expected)
+  assert.ok(result.cphtParts.some((part) => /swathing/.test(part.label) && /\$20\.00\/acre ÷ 1\.5 tons\/acre \(assumption\)/.test(part.via)))
 
   cass.pricing.alfalfa_silage.privatePacker = false
-  near(rfvCpht.loadedPriceForRow(rows.alfalfa_1, cass).cpht, 7 + 1.5 + 5 + 0.5 + 0.25)
+  near(rfvCpht.loadedPriceForRow(rows.alfalfa_1, cass).cpht, expected - 2)
 })
 
 test('a commodity with no PGCIL or CPHT rate, dry corn, custom rows and unpriced rows show a dash', () => {
@@ -252,7 +257,7 @@ test('the latest full season archive for a commodity wins; archives with no cost
   assert.deepEqual(rfvCpht.latestArchivedActuals([noTons]), {})
 })
 
-test('manual choices: saved rates, last archived season and custom $/ton override Automatic', () => {
+test('manual choices: saved rates, last archived season and Est. all-in override Automatic', () => {
   const rows = rowsAt460()
   const row = rows.corn_silage
   const actuals = rfvCpht.latestArchivedActuals([seasonArchive()])
@@ -268,13 +273,14 @@ test('manual choices: saved rates, last archived season and custom $/ton overrid
 
   const custom = pick({ corn_silage: { mode: 'custom', customPerTon: 12.5 } })
   assert.equal(custom.source, 'custom')
-  assert.equal(custom.sourceLabel, 'Custom $/ton')
+  assert.equal(custom.sourceLabel, 'Est. all-in')
   near(custom.value, row.medianPrice + 12.5)
-  assert.match(custom.hover, /Source: Custom \$\/ton/)
+  assert.match(custom.hover, /Source: Est\. all-in/)
+  assert.doesNotMatch(custom.hover, /Custom \$\/ton/)
 
   const noCustom = pick({ corn_silage: { mode: 'custom' } })
   assert.equal(noCustom.value, null)
-  assert.equal(noCustom.caption, 'No custom $/ton entered')
+  assert.equal(noCustom.caption, 'No est. all-in $/ton entered')
 
   assert.equal(pick({ corn_silage: { mode: 'nonsense' } }).source, 'archive', 'an unknown mode falls back to Automatic')
   assert.equal(pick({}).mode, 'auto')
@@ -356,7 +362,7 @@ test('choosing a source or reading archives changes neither the Median price nor
 
 test('the table names the source on every row and offers the three choices; the export names it too', async () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/cass/rfvPricing.jsx'), 'utf8')
-  for (const text of ['data-rfv-source={row.id}', 'data-rfv-loaded-source={row.id}', 'data-rfv-loaded-why={row.id}', 'data-rfv-custom={row.id}', "['saved', 'Saved rates']", "['archive', 'Last archived season']", "['custom', 'Custom $/ton']", "['auto', 'Automatic']"]) {
+  for (const text of ['data-rfv-source={row.id}', 'data-rfv-loaded-source={row.id}', 'data-rfv-loaded-why={row.id}', 'data-rfv-custom={row.id}', "['saved', 'Saved rates']", "['archive', 'Last archived season']", "['custom', 'Est. all-in']", "['auto', 'Automatic']"]) {
     assert.ok(src.includes(text), text)
   }
   const { rfvScheduleCsv, rfvScheduleHtml } = await import('../src/cass/rfvExport.js')

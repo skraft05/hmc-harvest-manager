@@ -11,7 +11,7 @@
  *   auto     saved rates until a full season is archived for the commodity, then that season
  *   saved    the saved PGCIL program and CPHT rates
  *   archive  PGCIL and CPHT cost per pay ton from the latest archived season's loads
- *   custom   one PGCIL + CPHT $/ton figure typed on the row
+ *   custom   one combined all-in $/ton figure typed on the row (labeled "Est. all-in")
  *
  * A full archived season for a commodity is a Season Archive (kind "season", made by Archive and
  * start new season, so not an auto-backup) that includes CASS and holds at least one load of that
@@ -21,85 +21,96 @@
  *                   Mathematics screen computes and CASS charges per pay ton on silage loads.
  *   CPHT per ton  = the chopper company's chopping, swathing (alfalfa), merging (alfalfa) and
  *                   support rates, trucking and fuel rates, other charges, and private packer
- *                   rates, each only when it is already priced per ton.
+ *                   rates. Per-acre, per-loaded-mile and flat-per-load charges are converted with
+ *                   perTon.cjs (tons per acre, miles per load, tons per load), so the saved-rates
+ *                   figure is comparable to the archived-season actuals.
  *
- * Rates charged per acre, per mile, per hour, per load or from owned-equipment depreciation need
- * loads, acres or hours to turn into a per-ton figure, so they are listed as skipped, never guessed.
+ * Still skipped, and listed: hourly packer pay and owned-equipment (depreciation per hour) costs,
+ * which need campaign hours and tons, and any charge whose conversion input is missing.
  */
 'use strict'
 
 const M = require('./cassMath.cjs')
+const PerTon = require('./perTon.cjs')
 
 const F = M.F
 const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0)
 
-function perTonService(label, service, skipped, parts) {
+/** Add one charge to the per-ton parts, converting per-acre, per-mile and flat-load rates; a missing input skips it with the reason. */
+function addCharge(label, kind, rate, inputs, skipped, parts) {
+  if (!(num(rate) > 0)) return 0
+  if (kind === 'ton') {
+    parts.push({ label, perTon: num(rate), via: 'priced per ton' })
+    return num(rate)
+  }
+  const out = PerTon.toPerTon(kind, rate, inputs)
+  if (out.perTon == null) {
+    skipped.push(`${label} (per ${kind === 'acre' ? 'acre' : kind === 'mile' ? 'loaded mile' : 'load'}: ${out.reason})`)
+    return 0
+  }
+  parts.push({ label, perTon: out.perTon, via: out.formula })
+  return out.perTon
+}
+
+function perTonService(label, service, inputs, skipped, parts) {
   const row = service || {}
   if (row.costMode === 'owned') {
     skipped.push(`${label} (owned equipment cost, per hour)`)
     return
   }
-  const basis = row.basis || 'adjusted_ton'
-  if (basis === 'acre') {
-    if (num(row.rate) > 0) skipped.push(`${label} (per acre)`)
-    return
-  }
-  if (num(row.rate) > 0) parts.push({ label, perTon: num(row.rate) })
+  addCharge(label, (row.basis || 'adjusted_ton') === 'acre' ? 'acre' : 'ton', row.rate, inputs, skipped, parts)
 }
 
-function chopperRates(program, chopper, commodity, skipped, parts) {
+function chopperRates(program, chopper, commodity, inputs, skipped, parts) {
   const card = M.rateCardFor(program, chopper, commodity)
   const inhouse = chopper?.operatorType === 'inhouse'
   const who = chopper?.name ? `${chopper.name} ` : ''
-  perTonService(`${who}chopping`, card.chopping, skipped, parts)
+  perTonService(`${who}chopping`, card.chopping, inputs, skipped, parts)
   if (commodity === 'alfalfa_silage') {
-    perTonService(`${who}swathing`, card.swathing, skipped, parts)
-    perTonService(`${who}merging`, card.merging, skipped, parts)
+    perTonService(`${who}swathing`, card.swathing, inputs, skipped, parts)
+    perTonService(`${who}merging`, card.merging, inputs, skipped, parts)
   }
   const support = card.own ? card.support : inhouse ? program.supportVehiclesInhouse : null
   if (inhouse && support) {
-    perTonService(`${who}support vehicles`, support, skipped, parts)
+    perTonService(`${who}support vehicles`, support, inputs, skipped, parts)
   } else {
-    const flat = card.own ? num(card.support?.rate) : num(program.supportVehicles?.rate)
-    if (flat > 0) skipped.push(`${who}support vehicles (flat per load)`)
+    const flat = card.own ? card.support?.rate : program.supportVehicles?.rate
+    addCharge(`${who}support vehicles`, 'load', flat, inputs, skipped, parts)
   }
 }
 
-function truckingPerTon(program) {
+function truckingRates(program, inputs, skipped, parts) {
   const trucking = program.trucking || {}
-  if (trucking.mode === 'adjusted_ton_miles') return num(trucking.adjustedTonRate)
-  if (trucking.mode === 'straight_ton_miles') return num(trucking.straightTonRate)
-  return 0
-}
-
-function truckingRates(program, skipped, parts) {
-  const trucking = program.trucking || {}
-  const perTon = truckingPerTon(program)
-  if (perTon > 0) parts.push({ label: 'Trucking', perTon })
-  if (trucking.mode === 'flat_load' && num(trucking.flatPerLoad) > 0) skipped.push('Trucking (flat per load)')
-  if ((trucking.mode === 'adjusted_ton_miles' || trucking.mode === 'straight_ton_miles') && num(trucking.perMile) > 0) {
-    skipped.push('Trucking (per mile)')
+  let truckingPerTon = 0
+  if (trucking.mode === 'flat_load') {
+    truckingPerTon += addCharge('Trucking', 'load', trucking.flatPerLoad, inputs, skipped, parts)
+  } else {
+    const perTon = trucking.mode === 'straight_ton_miles' ? trucking.straightTonRate : trucking.adjustedTonRate
+    truckingPerTon += addCharge('Trucking', 'ton', perTon, inputs, skipped, parts)
+    truckingPerTon += addCharge('Trucking miles', 'mile', trucking.perMile, inputs, skipped, parts)
   }
   const fuel = program.fuelSurcharge || {}
   const rate = num(fuel.rate)
   if (rate > 0) {
-    if (fuel.basis === 'adjusted_ton' || fuel.basis === 'straight_ton') parts.push({ label: 'Fuel surcharge', perTon: rate })
-    else if (fuel.basis === 'percent_trucking') {
-      if (perTon > 0) parts.push({ label: 'Fuel surcharge', perTon: (perTon * rate) / 100 })
-    } else if (fuel.basis === 'mile' || fuel.basis === 'flat') skipped.push(`Fuel surcharge (${fuel.basis === 'mile' ? 'per mile' : 'flat'})`)
+    if (fuel.basis === 'adjusted_ton' || fuel.basis === 'straight_ton') addCharge('Fuel surcharge', 'ton', rate, inputs, skipped, parts)
+    else if (fuel.basis === 'mile') addCharge('Fuel surcharge', 'mile', rate, inputs, skipped, parts)
+    else if (fuel.basis === 'flat') addCharge('Fuel surcharge', 'load', rate, inputs, skipped, parts)
+    else if (fuel.basis === 'percent_trucking' && truckingPerTon > 0) {
+      parts.push({ label: 'Fuel surcharge', perTon: (truckingPerTon * rate) / 100, via: `${rate}% of trucking` })
+    }
   }
   for (const extra of program.extras || []) {
     const name = extra.name || 'Other charge'
-    const rateValue = num(extra.rate)
-    if (extra.method === 'adjusted_ton' || extra.method === 'straight_ton') {
-      if (rateValue > 0) parts.push({ label: name, perTon: rateValue })
-    } else if (extra.method === 'adjusted_ton_miles' || extra.method === 'straight_ton_miles') {
-      if (rateValue > 0) parts.push({ label: name, perTon: rateValue })
-      if (num(extra.perMile) > 0) skipped.push(`${name} (per mile)`)
-    } else if (extra.method === 'percent_trucking') {
-      if (rateValue > 0 && perTon > 0) parts.push({ label: name, perTon: (perTon * rateValue) / 100 })
-    } else if (rateValue > 0) {
-      skipped.push(`${name} (${extra.method === 'acre' ? 'per acre' : extra.method === 'mile' ? 'per mile' : 'flat per load'})`)
+    const method = extra.method
+    if (method === 'adjusted_ton' || method === 'straight_ton') addCharge(name, 'ton', extra.rate, inputs, skipped, parts)
+    else if (method === 'adjusted_ton_miles' || method === 'straight_ton_miles') {
+      addCharge(name, 'ton', extra.rate, inputs, skipped, parts)
+      addCharge(`${name} miles`, 'mile', extra.perMile, inputs, skipped, parts)
+    } else if (method === 'acre') addCharge(name, 'acre', extra.rate, inputs, skipped, parts)
+    else if (method === 'flat_load') addCharge(name, 'load', extra.rate, inputs, skipped, parts)
+    else if (method === 'mile') addCharge(name, 'mile', extra.rate, inputs, skipped, parts)
+    else if (method === 'percent_trucking' && num(extra.rate) > 0 && truckingPerTon > 0) {
+      parts.push({ label: name, perTon: (truckingPerTon * num(extra.rate)) / 100, via: `${num(extra.rate)}% of trucking` })
     }
   }
 }
@@ -112,7 +123,7 @@ function packerRates(packers, commodity, skipped, parts) {
     if (service.payBasis === 'hour') {
       if (num(service.rate) > 0) skipped.push(`${label} (per hour)`)
     } else if (num(service.rate) > 0) {
-      parts.push({ label, perTon: num(service.rate) })
+      parts.push({ label, perTon: num(service.rate), via: 'priced per ton' })
     }
   }
 }
@@ -139,17 +150,18 @@ function perTonRatesFor(commodity, cass) {
   const skipped = []
   const cphtParts = []
   const chopper = (state.choppers || []).find((item) => item.id === pricing.defaultChopperId) || null
-  chopperRates(program, chopper, commodity, skipped, cphtParts)
-  truckingRates(program, skipped, cphtParts)
+  const inputs = PerTon.resolveInputs(commodity, state)
+  chopperRates(program, chopper, commodity, inputs, skipped, cphtParts)
+  truckingRates(program, inputs, skipped, cphtParts)
   if (pricing.privatePacker) packerRates(state.packers, commodity, skipped, cphtParts)
   const cpht = cphtParts.reduce((sum, part) => sum + part.perTon, 0)
 
-  return { commodity, pgcil, cpht, total: pgcil + cpht, pgcilParts, cphtParts, skipped }
+  return { commodity, pgcil, cpht, total: pgcil + cpht, pgcilParts, cphtParts, skipped, inputs }
 }
 
 const PGCIL_KEYS = ['packing', 'cover', 'inoculant', 'labour']
 const CPHT_KEYS = ['chopping', 'swathing', 'merging', 'supportVehicles', 'trucking', 'fuelSurcharge', 'other']
-const SOURCE_LABELS = { saved: 'Saved rates', archive: 'Last archived season', custom: 'Custom $/ton' }
+const SOURCE_LABELS = { saved: 'Saved rates', archive: 'Last archived season', custom: 'Est. all-in' }
 const MODES = ['auto', 'saved', 'archive', 'custom']
 
 function usd(value) {
@@ -277,7 +289,7 @@ function loadedPriceForRow(row, cass, actuals) {
   const base = { mode: choice.mode, custom: choice.custom }
   if (!row) return dash('No row.', 'No row', base)
   if (row.priceUnit !== 'ton') return dash('Priced per bushel. PGCIL and CPHT are per ton, so Dry Corn has no figure here.', 'Priced per bushel', base)
-  if (!row.cassCommodity) return dash('This custom row is not linked to a CASS commodity, so it has no PGCIL program or CPHT rates. Choose Custom $/ton to type one.', 'Not linked to a CASS commodity', base)
+  if (!row.cassCommodity) return dash('This custom row is not linked to a CASS commodity, so it has no PGCIL program or CPHT rates. Choose Est. all-in to type one.', 'Not linked to a CASS commodity', base)
   const median = row.priced && Number.isFinite(Number(row.medianPrice)) ? Number(row.medianPrice) : null
   if (median == null) return dash('No Median price yet. Enter or fetch a CME corn price.', 'No Median price yet', base)
   const commodity = row.cassCommodity
@@ -310,14 +322,14 @@ function loadedPriceForRow(row, cass, actuals) {
   let caption = ''
   if (choice.mode === 'custom') {
     if (choice.custom == null) {
-      reason = `No custom PGCIL + CPHT $/ton entered for ${row.name}.`
-      caption = 'No custom $/ton entered'
+      reason = `No est. all-in $/ton entered for ${row.name}.`
+      caption = 'No est. all-in $/ton entered'
     }
-    else picked = { source: 'custom', sourceLabel: SOURCE_LABELS.custom, detail: 'Typed on this row', pgcil: null, cpht: null, customTotal: choice.custom, skipped: [] }
+    else picked = { source: 'custom', sourceLabel: SOURCE_LABELS.custom, detail: 'Combined PGCIL + CPHT $/ton typed on this row', pgcil: null, cpht: null, customTotal: choice.custom, skipped: [] }
   } else if (choice.mode === 'archive') {
     if (archived) picked = fromArchive()
     else {
-      reason = `No archived season has ${label} loads with pay tons and PGCIL or CPHT cost. Archive a season, or choose Saved rates or Custom.`
+      reason = `No archived season has ${label} loads with pay tons and PGCIL or CPHT cost. Archive a season, or choose Saved rates or Est. all-in.`
       caption = `No archived season with ${label} loads`
     }
   } else if (choice.mode === 'saved') {
@@ -351,10 +363,10 @@ function loadedPriceForRow(row, cass, actuals) {
 
 function loadedHover(picked, median, addOn) {
   const lines = [`Source: ${picked.sourceLabel}. ${picked.detail}.`]
-  if (picked.source === 'custom') lines.push(`Median ${usd(median)} + custom PGCIL and CPHT ${usd(addOn)} per ton.`)
+  if (picked.source === 'custom') lines.push(`Median ${usd(median)} + est. all-in PGCIL and CPHT ${usd(addOn)} per ton.`)
   else lines.push(`Median ${usd(median)} + PGCIL ${usd(picked.pgcil)} + CPHT ${usd(picked.cpht)} per ton.`)
   for (const part of picked.pgcilParts || []) if (part.perTon > 0) lines.push(`PGCIL ${part.label}: ${usd(part.perTon)}`)
-  for (const part of picked.cphtParts || []) lines.push(`CPHT ${part.label}: ${usd(part.perTon)}`)
+  for (const part of picked.cphtParts || []) lines.push(`CPHT ${part.label}: ${usd(part.perTon)}${part.via && part.via !== 'priced per ton' ? ` = ${part.via}` : ''}`)
   if (picked.skipped && picked.skipped.length) lines.push(`Not in the per-ton figure: ${picked.skipped.join('; ')}.`)
   lines.push('Ballpark only: Median $/ton is the baseline for grower contract prices.')
   return lines.join('\n')
