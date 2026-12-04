@@ -46,11 +46,11 @@ const FAKE_ALERT_ADDRESS = 'alerts@example.com'
 const TRIAL_DOWNLOADS = [
   {
     label: 'Mac download',
-    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.81/HMC-Harvest-Manager-1.20.81-mac.zip',
+    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.82/HMC-Harvest-Manager-1.20.82-mac.zip',
   },
   {
     label: 'Windows download',
-    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.81/HMC-Harvest-Manager-1.20.81-windows.zip',
+    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.82/HMC-Harvest-Manager-1.20.82-windows.zip',
   },
 ]
 
@@ -142,6 +142,35 @@ test('home page states the product, seller, prices, and demo', async () => {
       assert.equal(bytes[0], 0x89)
       assert.equal(bytes[1], 0x50)
     }
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('home page describes Simple Track with what the app does and nothing more', async () => {
+  const ctx = await start()
+  try {
+    const html = await (await fetch(`${ctx.base}/`)).text()
+    const start = html.indexOf('<section class="ticket" id="simple-track">')
+    assert.notEqual(start, -1)
+    const section = html.slice(start, html.indexOf('</section>', start))
+    assert.match(section, /<h2>Tag the sample, pack the box, send the sheet to the lab<\/h2>/)
+    for (const phrase of [
+      /Simple Track is its own tab in the app/,
+      /its own Sample ID/,
+      /QR code that holds only the Sample ID/,
+      /thermal label printer/,
+      /Search any text, or narrow it by date and time, type, grower, and field/,
+      /Print the catalog, or save it as a CSV/,
+      /Scan each sample's QR code into the box/,
+      /print a label for every box/,
+      /printed manifest/,
+      /every sample its own QR code/,
+      /saves as one CSV for the lab/,
+    ]) assert.match(section, phrase)
+    assert.doesNotMatch(section, /<img|<video/)
+    assert.match(html, /Simple Track makes a sample, prints its QR label, and packs the boxes for a lab shipment\./)
+    assert.equal((html.match(/<section class="ticket"/g) || []).length, 7)
   } finally {
     await stop(ctx)
   }
