@@ -16,6 +16,7 @@ import { AuditAllScreen } from './auditAll.jsx'
 import { MathCheckScreen } from './mathCheck.jsx'
 import { SimpleTrackScreen } from './simpleTrack.jsx'
 import { HarvestDayScreen } from './dryCornDay.jsx'
+import { useHarvestDayEntry } from './harvestDayEntry.jsx'
 import Formulas from './mathFormulas.cjs'
 import { RfvPricingScreen } from './rfvPricing.jsx'
 import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
@@ -74,6 +75,8 @@ window.HmcCass = {
   /** The sample label the HMC Harvest Day label function prints, and the catalog hook for it. */
   trackLabelHtml: Track.labelHtml,
   recordGacLabel,
+  /** The Harvest Day load form (the HMC screen) reads Dry Corn through this hook; null for HMC. */
+  useHarvestDayEntry,
   /** The HMC entry form parks a load that has no grower or contract yet. */
   holdHmcLoad(load) {
     let result = { ok: false, message: 'Could not save the load.' }

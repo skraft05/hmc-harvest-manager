@@ -28,6 +28,9 @@ const LIMITS = {
   assessmentPerBu: { min: 0, max: 0.25 },
   defaultPricePerBu: { min: 0, max: 50 },
   maxMoisturePct: { min: 10, max: 60 },
+  fmFreePct: { min: 0, max: 20 },
+  fmDockPerBuPerPoint: { min: 0, max: 0.5 },
+  overnightPoints: { min: 0, max: 10 },
   bands: 20,
 }
 
@@ -73,6 +76,8 @@ function defaultSettings() {
     maxMoisturePct: 25,
     defaultPricePerBu: 0,
     assessment: { enabled: true, perBu: 0.01 },
+    foreignMaterial: { freePct: 2, dockPerBuPerPoint: 0 },
+    overnight: { pointsOff: 0 },
     bands: defaultBands(),
   }
 }
@@ -112,6 +117,8 @@ function normalizeSettings(input) {
     .sort((a, b) => a.minPct - b.minPct || a.maxPct - b.maxPct)
     .slice(0, LIMITS.bands)
   const assessment = src.assessment && typeof src.assessment === 'object' ? src.assessment : {}
+  const fm = src.foreignMaterial && typeof src.foreignMaterial === 'object' ? src.foreignMaterial : {}
+  const overnight = src.overnight && typeof src.overnight === 'object' ? src.overnight : {}
   return {
     baseMoisturePct: clampNumber(src.baseMoisturePct, base.baseMoisturePct, LIMITS.baseMoisturePct),
     shrinkPctPerPoint: clampNumber(src.shrinkPctPerPoint, base.shrinkPctPerPoint, LIMITS.shrinkPctPerPoint),
@@ -121,6 +128,13 @@ function normalizeSettings(input) {
     assessment: {
       enabled: assessment.enabled === undefined ? base.assessment.enabled : assessment.enabled !== false,
       perBu: clampNumber(assessment.perBu, base.assessment.perBu, LIMITS.assessmentPerBu),
+    },
+    foreignMaterial: {
+      freePct: clampNumber(fm.freePct, base.foreignMaterial.freePct, LIMITS.fmFreePct),
+      dockPerBuPerPoint: clampNumber(fm.dockPerBuPerPoint, base.foreignMaterial.dockPerBuPerPoint, LIMITS.fmDockPerBuPerPoint),
+    },
+    overnight: {
+      pointsOff: clampNumber(overnight.pointsOff, base.overnight.pointsOff, LIMITS.overnightPoints),
     },
     bands,
   }
@@ -148,6 +162,9 @@ function validateSettings(draft) {
   check('Moisture limit', src.maxMoisturePct, LIMITS.maxMoisturePct, '%')
   check('Default price per bushel', src.defaultPricePerBu ?? 0, LIMITS.defaultPricePerBu)
   check('Colorado corn assessment per bushel', src.assessment?.perBu ?? 0, LIMITS.assessmentPerBu)
+  check('Foreign material allowed', src.foreignMaterial?.freePct ?? 2, LIMITS.fmFreePct, '%')
+  check('Foreign material dock per bushel per point', src.foreignMaterial?.dockPerBuPerPoint ?? 0, LIMITS.fmDockPerBuPerPoint)
+  check('Overnight moisture points', src.overnight?.pointsOff ?? 0, LIMITS.overnightPoints, ' points')
 
   const rows = Array.isArray(src.bands) ? src.bands : []
   if (rows.length > LIMITS.bands) errors.push(`Use ${LIMITS.bands} ranges or fewer.`)
@@ -262,7 +279,13 @@ function stepList() {
  * @param {number} input.wetTons        delivered (scale) tons
  * @param {number|null} input.moisturePct  percent as typed (15 = 15%); null or 0 when not known
  * @param {number} [input.pricePerBu]   contract or default price
+ * @param {number} [input.foreignMaterialPct] foreign material, percent as typed (0.4 is 0.4%)
+ * @param {boolean} [input.overnight]   a night-before load
  * @param {object} [input.settings]     dry corn settings (any saved shape)
+ *
+ * Foreign material docks pay, and an overnight load is read in a drier moisture
+ * range, only when the company set those in Pricing rules. With nothing set the
+ * result is the same as before they existed.
  */
 function calculateDryCornLoad(input = {}) {
   const settings = normalizeSettings(input.settings)
@@ -277,7 +300,7 @@ function calculateDryCornLoad(input = {}) {
     pricePerBu: price,
     steps: [],
   }
-  if (moisturePct == null) return { ...result, shrinkPoints: 0, factor: 1, correctedTons: 0, correctedBushels: 0, band: null, moisturePerBu: 0, cornValue: 0, premium: 0, grossPay: 0, assessment: 0, netPay: 0 }
+  if (moisturePct == null) return { ...result, shrinkPoints: 0, factor: 1, correctedTons: 0, correctedBushels: 0, band: null, moisturePerBu: 0, cornValue: 0, premium: 0, fmDock: 0, fmOverPct: 0, premiumMoisturePct: null, overnightApplied: false, grossPay: 0, assessment: 0, netPay: 0 }
 
   const rawPoints = moisturePct - settings.baseMoisturePct
   const shrinkPoints = settings.creditBelowBase ? rawPoints : Math.max(0, rawPoints)
@@ -285,14 +308,20 @@ function calculateDryCornLoad(input = {}) {
   const factor = Fx.apply('dry_corn', 'dryShrinkFactor', { shrinkPctPerPoint, shrinkPoints }, () => 1 - (shrinkPctPerPoint / 100) * shrinkPoints)
   const correctedTons = Fx.apply('dry_corn', 'dryCorrectedTons', { wetTons, shrinkFactor: factor }, () => wetTons * factor)
   const correctedBushels = Fx.apply('dry_corn', 'dryCorrectedBushels', { correctedTons }, () => correctedTons * BUSHELS_PER_TON)
-  const band = bandFor(moisturePct, settings.bands)
+  const overnightApplied = Boolean(input.overnight) && settings.overnight.pointsOff > 0
+  const premiumMoisturePct = overnightApplied ? Math.max(0, moisturePct - settings.overnight.pointsOff) : moisturePct
+  const band = bandFor(premiumMoisturePct, settings.bands)
   const moisturePerBu = band ? band.perBu : 0
   const cornValue = Fx.apply('dry_corn', 'dryCornValue', { pricePerBu: price, correctedBushels }, () => price * correctedBushels)
   const premium = Fx.apply('dry_corn', 'dryMoisturePremium', { correctedBushels, moisturePerBu }, () => correctedBushels * moisturePerBu) || 0
-  const grossPay = cornValue + premium
+  const fmPct = Math.max(0, num(input.foreignMaterialPct))
+  const fmOverPct = Math.max(0, fmPct - settings.foreignMaterial.freePct)
+  const fmRate = settings.foreignMaterial.dockPerBuPerPoint
+  const fmDock = fmRate > 0 && fmOverPct > 0 ? -correctedBushels * fmOverPct * fmRate : 0
+  const grossPay = cornValue + premium + fmDock
   const assessmentPerBu = settings.assessment.enabled ? settings.assessment.perBu : 0
   const assessment = Fx.apply('dry_corn', 'dryAssessment', { correctedBushels, assessmentPerBu }, () => -correctedBushels * assessmentPerBu) || 0
-  const netPay = money(Fx.apply('dry_corn', 'dryNetPay', { cornValue, premium, assessment }, () => grossPay + assessment))
+  const netPay = money(Fx.apply('dry_corn', 'dryNetPay', { cornValue, premium, fmDock, assessment }, () => grossPay + assessment))
 
   const { steps, add } = stepList()
   const base = settings.baseMoisturePct
@@ -346,8 +375,8 @@ function calculateDryCornLoad(input = {}) {
     id: 'band',
     group: 'Grower pay',
     title: 'Moisture premium / discount range',
-    formula: 'Find the range holding the moisture (From included, Up to not included)',
-    plugged: `${fixed(moisturePct, 2)}% → ${band ? `${band.label ? `${band.label}, ` : ''}${bandText(band)}` : 'no range covers this moisture'}`,
+    formula: overnightApplied ? 'Find the range holding the moisture less the overnight points (From included, Up to not included)' : 'Find the range holding the moisture (From included, Up to not included)',
+    plugged: `${overnightApplied ? `${fixed(moisturePct, 2)}% − ${fixed(settings.overnight.pointsOff, 2)} overnight = ${fixed(premiumMoisturePct, 2)}%` : `${fixed(moisturePct, 2)}%`} → ${band ? `${band.label ? `${band.label}, ` : ''}${bandText(band)}` : 'no range covers this moisture'}`,
     result: moisturePerBu,
     shown: perBuLabel(moisturePerBu),
     expected: band ? band.perBu : 0,
@@ -386,15 +415,28 @@ function calculateDryCornLoad(input = {}) {
     expected: correctedBushels * moisturePerBu,
     tolerance: 0.0001,
   })
+  if (fmRate > 0) {
+    add({
+      id: 'fmDock',
+      group: 'Grower pay',
+      title: 'Foreign material dock',
+      formula: 'Dock = Corrected bushels × max(0, FM % − Allowed FM %) × −Dock $ / bu per point',
+      plugged: `${fixed(correctedBushels, 2)} × max(0, ${fixed(fmPct, 2)} − ${fixed(settings.foreignMaterial.freePct, 2)}) × −${dollars(fmRate, 4)}`,
+      result: fmDock,
+      shown: dollars(fmDock),
+      expected: fmOverPct > 0 ? -correctedBushels * fmOverPct * fmRate : 0,
+      tolerance: 0.0001,
+    })
+  }
   add({
     id: 'gross',
     group: 'Grower pay',
     title: 'Gross payout',
-    formula: 'Gross = Corn value + Premium / discount',
-    plugged: `${dollars(cornValue)} + ${dollars(premium)}`,
+    formula: fmRate > 0 ? 'Gross = Corn value + Premium / discount + Foreign material dock' : 'Gross = Corn value + Premium / discount',
+    plugged: fmRate > 0 ? `${dollars(cornValue)} + ${dollars(premium)} + ${dollars(fmDock)}` : `${dollars(cornValue)} + ${dollars(premium)}`,
     result: grossPay,
     shown: dollars(grossPay),
-    expected: cornValue + premium,
+    expected: cornValue + premium + fmDock,
     tolerance: 0.0001,
   })
   add({
@@ -430,11 +472,48 @@ function calculateDryCornLoad(input = {}) {
     moisturePerBu,
     cornValue,
     premium,
+    fmDock,
+    fmOverPct,
+    premiumMoisturePct,
+    overnightApplied,
     grossPay,
     assessment,
     netPay,
     steps,
   }
+}
+
+/**
+ * One load shared between contracts. Each part is figured on its share of the
+ * tons at its own price per bushel; the load's figures are the sums, and the
+ * net is the sum of the parts' nets (each to the cent).
+ * @param {object} input   as calculateDryCornLoad, without pricePerBu
+ * @param {{share:number, pricePerBu:number}[]} parts  shares add to 1
+ */
+function calculateSplitLoad(input, parts) {
+  const list = (parts || []).map((part) => ({
+    ...part,
+    calc: calculateDryCornLoad({ ...input, wetTons: Math.max(0, num(input.wetTons)) * part.share, pricePerBu: part.pricePerBu }),
+  }))
+  if (list.length <= 1) return { calc: list.length ? list[0].calc : calculateDryCornLoad(input), parts: list }
+  const sum = (key) => list.reduce((total, part) => total + num(part.calc[key]), 0)
+  const correctedBushels = sum('correctedBushels')
+  const cornValue = sum('cornValue')
+  const calc = {
+    ...list[0].calc,
+    wetTons: Math.max(0, num(input.wetTons)),
+    pricePerBu: correctedBushels > 0 ? cornValue / correctedBushels : list[0].pricePerBu,
+    correctedTons: sum('correctedTons'),
+    correctedBushels,
+    cornValue,
+    premium: sum('premium'),
+    fmDock: sum('fmDock'),
+    grossPay: sum('grossPay'),
+    assessment: sum('assessment'),
+    netPay: money(sum('netPay')),
+    steps: [],
+  }
+  return { calc, parts: list }
 }
 
 /** The pay figures a CASS line carries for one load, rounded to the cent. */
@@ -451,6 +530,8 @@ function lineFigures(calc) {
     moisturePerBu: calc.moisturePerBu,
     cornValue: money(calc.cornValue),
     premium: money(calc.premium),
+    fmDock: money(calc.fmDock),
+    overnightApplied: Boolean(calc.overnightApplied),
     grossPay: money(calc.grossPay),
     assessment: money(calc.assessment),
     netPay: calc.netPay,
@@ -492,6 +573,7 @@ module.exports = {
   bandFor,
   bandText,
   calculateDryCornLoad,
+  calculateSplitLoad,
   lineFigures,
   perBuLabel,
 }

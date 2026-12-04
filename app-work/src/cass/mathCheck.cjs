@@ -230,7 +230,7 @@ function stepVars(commodity, formula, raw) {
   }
   const { line, pricing, terms } = raw
   if (commodity === 'dry_corn') {
-    const calc = M.DC.calculateDryCornLoad({ wetTons: line.wetTons, moisturePct: line.moisturePct, pricePerBu: line.growerPrice, settings: pricing.dryCorn })
+    const calc = M.dryCornCalcForLine(line, pricing)
     switch (formula.id) {
       case 'dryShrinkFactor':
         return { shrinkPctPerPoint: calc.settings.shrinkPctPerPoint, shrinkPoints: calc.shrinkPoints }
@@ -245,7 +245,7 @@ function stepVars(commodity, formula, raw) {
       case 'dryAssessment':
         return { correctedBushels: calc.correctedBushels, assessmentPerBu: calc.settings.assessment.enabled ? calc.settings.assessment.perBu : 0 }
       case 'dryNetPay':
-        return { cornValue: calc.cornValue, premium: calc.premium, assessment: calc.assessment }
+        return { cornValue: calc.cornValue, premium: calc.premium, fmDock: calc.fmDock, assessment: calc.assessment }
       default:
         return null
     }

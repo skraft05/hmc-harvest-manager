@@ -397,10 +397,11 @@ const FORMULAS = [
     trace: 'netPay',
     commodities: ['dry_corn'],
     label: 'Dry corn net payout',
-    stock: 'cornValue + premium + assessment',
+    stock: 'cornValue + premium + fmDock + assessment',
     vars: {
       cornValue: 'corn value from the steps above',
       premium: 'moisture premium (+) or discount (-) in dollars',
+      fmDock: 'foreign material dock in dollars (a negative number; 0 unless Pricing rules sets one)',
       assessment: 'Colorado Corn Assessment in dollars (a negative number)',
     },
     cents: true,

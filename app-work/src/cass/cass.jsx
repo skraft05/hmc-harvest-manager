@@ -4,7 +4,8 @@ import { useCass, updateCass, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
 import { ProfileFlags } from './haulers.jsx'
 import { HandLoad } from './handLoad.jsx'
-import { SampleStation, printDryCornLabel } from './dryCornSamples.jsx'
+import Entry from './harvestDayEntry.cjs'
+import { printDryCornLabel } from './dryCornSamples.jsx'
 import { HeldLoads, useHeldCount } from './heldLoads.jsx'
 import { InhouseMoisture } from './inhouseMoisture.jsx'
 import { takeCassFocus } from './auditFocus.js'
@@ -76,7 +77,12 @@ function ruleNote(commodity, pricing) {
   return `${M.commodityLabel(commodity)} pays on ${basis}. Harvest stop over ${pricing.maxMoisturePct}% moisture; the load is still paid. ${price}.`
 }
 
-export function CassScreen({ fixedCommodity, openSection }) {
+/**
+ * `harvestDay`: the Dry Corn load list under the Harvest Day load form. That
+ * form (shared with HMC) already has the new load entry, the GAC equipment and
+ * the Needs grower / field list, so they are not repeated here.
+ */
+export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) {
   const s = useCass()
   const commodity = fixedCommodity || (M.CASS_SCREEN_IDS.includes(s.commodity) ? s.commodity : 'corn_silage')
   const harvest = s.harvests[commodity]
@@ -135,6 +141,10 @@ export function CassScreen({ fixedCommodity, openSection }) {
         : [ticket]
       for (const id of tickets.length ? tickets : [ticket]) {
         const next = { ...(hv.assign[id] || {}) }
+        if (key === 'contractId') {
+          delete next.split
+          delete next.auto
+        }
         if (key === 'contractId' && value === '__auto__') delete next.contractId
         else if (key === 'contractId') next.contractId = value || 'none'
         else if ((key === 'truckingCompanyId' || key === 'cutting') && !value) delete next[key]
@@ -228,10 +238,24 @@ export function CassScreen({ fixedCommodity, openSection }) {
     updateCass((d) => {
       const hv = d.harvests[commodity]
       if (!hv.assign) hv.assign = {}
-      for (const ticket of ids) hv.assign[ticket] = { ...(hv.assign[ticket] || {}), contractId }
+      for (const ticket of ids) {
+        const next = { ...(hv.assign[ticket] || {}), contractId }
+        delete next.split
+        delete next.auto
+        hv.assign[ticket] = next
+      }
     })
     const label = growerOptions.find(([id]) => id === contractId)?.[1] || 'that contract'
     setPlaceNote(`Assigned ${label} to ${ids.length} load${ids.length === 1 ? '' : 's'}.`)
+  }
+
+  function assignByPriority() {
+    let result = { placed: 0, split: 0, overfilled: 0 }
+    updateCass((d) => {
+      result = Entry.placeByPriority(d, { growers })
+    })
+    if (!result.placed) setPlaceNote('No loads were waiting. Loads with a grower, moisture and tons, and no contract chosen, are placed by contract date.')
+    else setPlaceNote(`Placed ${result.placed} load${result.placed === 1 ? '' : 's'} by contract date${result.split ? `, ${result.split} split across two contracts at the contract amount` : ''}${result.overfilled ? `. ${result.overfilled} went past the last contract's amount` : ''}. Loads you set by hand were not touched.`)
   }
 
   async function routeAssigned(tickets) {
@@ -400,15 +424,15 @@ export function CassScreen({ fixedCommodity, openSection }) {
     <div className="page cass-page">
       <Header
         kicker={fixedCommodity ? 'Harvest Day' : 'Corn · Alfalfa · Sorghum · Small grains'}
-        title={fixedCommodity ? M.commodityLabel(fixedCommodity) : 'CASS'}
+        title={harvestDay ? `${M.commodityLabel(fixedCommodity)} load list` : fixedCommodity ? M.commodityLabel(fixedCommodity) : 'CASS'}
         lead={dry ? 'Dry corn harvest. Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount shown on each load. The base moisture, shrink, and premium table are under Pricing rules on this screen.' : 'Silage harvest by commodity. Every load with a moisture, from the lab file or an in-house reading for its own field, is paid from its adjusted tons. A moisture reading over the cap is a harvest stop, not a hold on the check.'}
       />
       <CommodityBar note={ruleNote(commodity, pricing)}>
         {fixedCommodity ? null : <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_SCREEN_IDS} label="Working commodity" />}
       </CommodityBar>
       <ProfileFlags />
-      <HandLoad commodity={commodity} />
-      <HeldLoads commodity={commodity} />
+      {harvestDay ? null : <HandLoad commodity={commodity} />}
+      {harvestDay ? null : <HeldLoads commodity={commodity} />}
 
       <section className="panel panel-pad">
         <div className="btn-row" style={{ marginTop: 0 }}>
@@ -464,7 +488,7 @@ export function CassScreen({ fixedCommodity, openSection }) {
         )}
       </section>
 
-      {dry ? <SampleStation commodity={commodity} lines={lines} growerName={growerName} note={sampleNote} setNote={setSampleNote} /> : <LabSamples commodity={commodity} />}
+      {dry ? null : <LabSamples commodity={commodity} />}
 
       {dry ? null : <InhouseMoisture commodity={commodity} lines={lines} moisture={moisture} />}
 
@@ -475,7 +499,7 @@ export function CassScreen({ fixedCommodity, openSection }) {
           ['Moisture needed', String(totals.moistureNeeded), totals.moistureNeeded ? 'is-warn' : ''],
           ...(heldCount ? [['Needs grower / field', String(heldCount), 'is-warn']] : []),
           ...(dry ? [['Corrected bushels', fmtTons(totals.correctedBushels, 0)]] : [['Pay tons', fmtTons(totals.payTons)]]),
-          ...(dry ? [['Corn value', fmtMoney(totals.cornValue)], ['Moisture premium / discount', fmtMoney(totals.moistureAdjust)], ['Colorado Corn Assessment', fmtMoney(totals.assessment)]] : []),
+          ...(dry ? [['Corn value', fmtMoney(totals.cornValue)], ['Moisture premium / discount', fmtMoney(totals.moistureAdjust)], ...(totals.fmDock ? [['Foreign material dock', fmtMoney(totals.fmDock)]] : []), ['Colorado Corn Assessment', fmtMoney(totals.assessment)]] : []),
           ['Grower on check', fmtMoney(totals.growerOnCheck), 'is-good'],
           ['Held off check', fmtMoney(totals.growerHeld), totals.held ? 'is-warn' : ''],
           ...(dry ? [] : [['Chopping', fmtMoney(totals.chopping)]]),
@@ -532,6 +556,7 @@ export function CassScreen({ fixedCommodity, openSection }) {
           <div className="btn-row" style={{ marginTop: 0 }}>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => assignContracts([...picked], contractPick)}>Assign contract</button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => assignContracts(visible.filter((line) => !line.contractId).map((line) => line.ticketNumber), contractPick)}>Assign unsure contracts</button>
+            {dry ? <button type="button" className="btn btn-secondary btn-sm" data-assign-priority="1" onClick={assignByPriority}>Place waiting loads by contract date</button> : null}
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces([...picked], placeId) }}>Assign selected</button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces(visible.map((line) => line.ticketNumber), placeId) }}>Assign all shown</button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (!placeId) { setPlaceNote('Choose a scale or pit first.'); return } void assignPlaces(visible.filter((line) => !line.destinationId).map((line) => line.ticketNumber), placeId) }}>Assign unsure shown</button>
@@ -539,6 +564,7 @@ export function CassScreen({ fixedCommodity, openSection }) {
           </div>
         </div>
         {placeNote ? <p className="muted" style={{ margin: '8px 0 0' }}>{placeNote}</p> : null}
+        {sampleNote ? <div className="banner ok" style={{ marginTop: 8 }} data-label-note="1">{sampleNote}</div> : null}
         <div className="dairy-table-scroll cass-scroll">
           <table className="data-table cass-loads">
             <thead>
@@ -606,6 +632,12 @@ export function CassScreen({ fixedCommodity, openSection }) {
                       ))}
                     </select>
                     {!line.contractPinned && line.contractId ? <div className="muted">Matched from the scale name</div> : null}
+                    {dry && line.contractAuto && (line.portions || []).length <= 1 ? <div className="muted">By contract date</div> : null}
+                    {dry && (line.portions || []).length > 1 ? (
+                      <div className="muted" data-split-load={line.ticketNumber}>
+                        Split by contract amount: {line.portions.map((part) => `${growerOptions.find(([id]) => id === part.contractId)?.[1]?.split(' — ')[1] || 'Contract'} ${fmtTons(part.correctedBushels, 1)} bu`).join(' + ')}
+                      </div>
+                    ) : null}
                   </td>
                   {alfalfa ? (
                     <td>
@@ -700,7 +732,7 @@ export function CassScreen({ fixedCommodity, openSection }) {
                     <td>{fmtTons(line.payTons)}</td>
                   )}
                   {dry ? <td>{line.dryCorn ? `${line.dryCorn.bandRange || 'No range'}` : '—'}</td> : null}
-                  {dry ? <td>{line.dryCorn ? <div>{fmtMoney(line.dryCorn.premium)}<div className="muted">{M.DC.perBuLabel(line.dryCorn.moisturePerBu)}</div></div> : '—'}</td> : null}
+                  {dry ? <td>{line.dryCorn ? <div>{fmtMoney(line.dryCorn.premium)}<div className="muted">{M.DC.perBuLabel(line.dryCorn.moisturePerBu)}{line.dryCorn.overnightApplied ? ' · overnight' : ''}</div>{line.dryCorn.fmDock ? <div className="muted">FM dock {fmtMoney(line.dryCorn.fmDock)}</div> : null}</div> : '—'}</td> : null}
                   {dry ? <td>{line.dryCorn ? fmtMoney(line.dryCorn.assessment) : '—'}</td> : null}
                   {dry ? null : <td>{line.miles == null ? '—' : fmtTons(line.miles)}</td>}
                   {dry ? null : (
@@ -740,6 +772,14 @@ export function CassScreen({ fixedCommodity, openSection }) {
           {alfalfa ? ' On alfalfa, the cutting picks that cutting’s price and acres. If the contract has only one cutting selected, loads use it until you choose another.' : ''}
         </p>
       </section>
+
+      {harvestDay ? (
+        <HandLoad
+          commodity={commodity}
+          title="Change or remove a load by weight"
+          intro="For a ticket already on this list: type its ticket and grower to replace the gross, tare, net, date and time, or to remove the ticket. Enter new loads with the New load form at the top of Harvest Day."
+        />
+      ) : null}
 
       <FieldsPanel />
     </div>

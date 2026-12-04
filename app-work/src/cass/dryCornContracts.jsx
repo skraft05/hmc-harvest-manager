@@ -5,7 +5,8 @@ import { Header, Empty, Text, Num } from './ui.jsx'
 
 /**
  * Dry Corn contracts: the price per bushel, contracted bushels, scale names,
- * and payout date. The full contract writer and Word form stay with silage and
+ * payout date or payout months, and where it sits in the grower's priority
+ * order. The full contract writer and Word form stay with silage and
  * HMC; Dry Corn pay only reads these few numbers.
  */
 export function DryCornContracts({ lines }) {
@@ -51,6 +52,15 @@ export function DryCornContracts({ lines }) {
     })
     setSelectedContract('')
   }
+  const rows = contract?.tranches || []
+  const filled = M.Alloc.filledByContract(lines || [])
+  const ranked = M.Alloc.rankContracts(contracts, growerId)
+  const rank = contract ? ranked.findIndex((item) => item.id === contract.id) + 1 : 0
+  const delivered = contract ? filled.get(contract.id) || 0 : 0
+  const amount = contract ? Number(contract.contractedBushels) || 0 : 0
+  const problem = contract ? M.Alloc.scheduleProblem(contract) : ''
+  const setRows = (next) => patch({ tranches: next })
+  const newMonth = () => ({ id: newId('pm'), label: '', percentOfTons: rows.length ? 0 : 1, payoutDueDate: '' })
   const unmatched = [...new Set((lines || []).filter((line) => !line.contractId).map((line) => line.customer))]
 
   return (
@@ -109,6 +119,23 @@ export function DryCornContracts({ lines }) {
                   <Num label="Contracted bushels" step="1" value={contract.contractedBushels} onChange={(value) => patch({ contractedBushels: value })} />
                   <Num label="Acres" step="0.1" value={contract.acres} onChange={(value) => patch({ acres: value })} />
                   <Text label="Scale names (comma separated)" value={contract.scaleNames} onChange={(value) => patch({ scaleNames: value })} placeholder="Names the scale prints for this grower" />
+                </div>
+                <p className="muted" data-contract-priority="1" style={{ marginTop: 8 }}>
+                  {rank ? `Priority ${rank} of ${ranked.length} for ${grower.name} (earlier contract date first). ` : 'Not in the priority order (inactive, or live is off). '}
+                  {amount > 0 ? `${delivered.toLocaleString('en-US', { maximumFractionDigits: 1 })} of ${amount.toLocaleString('en-US')} corrected bushels delivered; ${Math.max(0, amount - delivered).toLocaleString('en-US', { maximumFractionDigits: 1 })} to go before new loads roll to the next contract.` : 'No contracted bushels, so this contract never fills: set an amount to let later loads roll to the next contract.'}
+                </p>
+                <h3 className="section-title" style={{ fontSize: '1.05rem', marginTop: 16 }}>Payout months</h3>
+                <p className="muted">Leave empty to pay everything on the Payout due date above. With months listed, every load is divided across them in these percentages, to the cent.</p>
+                {rows.map((row, index) => (
+                  <div key={row.id || index} className="field-grid cols-4" data-payout-month={index} style={{ alignItems: 'end' }}>
+                    <Text label={`Payout month ${index + 1} date`} type="date" value={row.payoutDueDate || ''} onChange={(value) => setRows(rows.map((item, at) => (at === index ? { ...item, payoutDueDate: value } : item)))} />
+                    <Num label="Percent of each load" step="1" value={Math.round((Number(row.percentOfTons) || 0) * 10000) / 100} onChange={(value) => setRows(rows.map((item, at) => (at === index ? { ...item, percentOfTons: (Number(value) || 0) / 100 } : item)))} />
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRows(rows.filter((_, at) => at !== index))}>Remove month</button>
+                  </div>
+                ))}
+                {problem ? <p className="banner warn" data-payout-problem="1">{problem}</p> : null}
+                <div className="btn-row">
+                  <button type="button" className="btn btn-secondary btn-sm" data-add-payout-month="1" onClick={() => setRows([...rows, newMonth()])}>+ Add payout month</button>
                 </div>
                 <div className="field" style={{ marginTop: 12 }}>
                   <label>Notes</label>

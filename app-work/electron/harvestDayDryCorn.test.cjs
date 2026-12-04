@@ -41,15 +41,29 @@ test('a stored Dry Corn working commodity falls back to a silage page on CASS', 
   assert.match(src('cass.jsx'), /fixedCommodity \|\| \(M\.CASS_SCREEN_IDS\.includes\(s\.commodity\)/)
 })
 
-test('the Harvest Day screen carries the whole Dry Corn workflow', () => {
+test('the Harvest Day screen shows one load form for both crops and keeps the whole Dry Corn workflow', () => {
   const day = src('dryCornDay.jsx')
-  for (const part of ['CassScreen fixedCommodity', 'CommoditySettlements', 'DryCornContracts', 'CassExportPanel', 'DryCornSettings']) {
+  for (const part of ['CassScreen fixedCommodity={DRY} harvestDay', 'CommoditySettlements', 'DryCornContracts', 'CassExportPanel', 'DryCornSettings']) {
     assert.ok(day.includes(part), part)
   }
   assert.match(day, /useView\('harvestDay', 'hmc'\)/, 'High Moisture Corn is the default view')
-  assert.match(day, /dry \? <DryCornDay \/> : <HeldLoads commodity="hmc" \/>/, 'parked HMC loads sit above the HMC form')
-  assert.match(day, /dry \? null : Hmc \? <Hmc \/> : null/, 'the HMC screen renders as it did')
+  assert.match(day, /<HeldLoads key=\{`held-\$\{active\}`\} commodity=\{active\} \/>/, 'each crop has its parked loads above the form')
+  assert.match(day, /\{Hmc \? <Hmc key=\{active\} commodity=\{active\} \/> : null\}/, 'the HMC screen is the form for both crops, remounted per crop')
+  assert.match(day, /\{active === DRY \? <DryCornMore \/> : null\}/, 'Dry Corn records follow the form')
+  assert.match(day, /useView\('dryCornMore', ''\)/, 'More for Dry Corn starts closed')
+  assert.doesNotMatch(day, /DryCornDay/, 'the old Dry Corn page is gone')
   assert.match(src('index.jsx'), /HarvestDay: HarvestDayScreen/)
+  assert.match(src('index.jsx'), /useHarvestDayEntry,/)
+})
+
+test('inside Harvest Day the Dry Corn load list leaves new entry, GAC, and parked loads to the shared form', () => {
+  const cass = src('cass.jsx')
+  assert.match(cass, /\{harvestDay \? null : <HandLoad commodity=\{commodity\} \/>\}/)
+  assert.match(cass, /\{harvestDay \? null : <HeldLoads commodity=\{commodity\} \/>\}/)
+  assert.ok(!cass.includes('SampleStation'), 'the Dry Corn-only sample station is gone')
+  assert.match(cass, /title="Change or remove a load by weight"/, 'gross / tare / net, date and time, and Remove this ticket stay under the list')
+  assert.match(cass, /printDryCornLabel\(line/, 'each load keeps its Print label button')
+  assert.ok(!src('dryCornSamples.jsx').includes('export function SampleStation'))
 })
 
 test('the shipped Harvest Day route hands the HMC screen to HarvestDay', () => {
@@ -68,7 +82,7 @@ test('the shipped HMC harvest form stays on screen and saves with no growers', (
   assert.ok(!main.includes('Add a grower or import harvest data first — then log loads here.'))
   assert.ok(main.includes('disabled:!ne||!!W,onClick:me'), 'Save needs only a ticket, moisture, and bushel weight')
   assert.ok(main.includes('function me(){if(!ne)return;'))
-  assert.ok(main.includes('(z&&B?a:window.HmcCass.holdHmcLoad)'), 'a load with no grower or contract is parked, not refused')
+  assert.ok(main.includes('(__dc?__dc.save:z&&B?a:window.HmcCass.holdHmcLoad)'), 'a load with no grower or contract is parked, not refused; Dry Corn saves through its adapter')
   assert.ok(main.includes('under Needs grower / field'))
   assert.ok(main.includes('data-hmc-held-hint'))
 })
