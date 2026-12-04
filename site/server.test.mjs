@@ -3068,7 +3068,7 @@ test('a list, a bad value, or no header all land in the socket bucket and stay l
   }
 })
 
-test('with no socket at all, a header changed on every request still shares one limited bucket', async () => {
+test('with no socket at all, each forwarded source has its own ceiling row and one backstop holds the total', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-ceiling-'))
   const handler = createHandler({
     dataPath: path.join(dir, 'submissions.json'),
@@ -3078,6 +3078,7 @@ test('with no socket at all, a header changed on every request still shares one 
     visitorMax: 100,
     maxHits: 1,
     ceilingMax: 10,
+    hintedMax: 12,
     mailMax: 100,
     mail: async () => ({ sent: true }),
   })
@@ -3098,7 +3099,7 @@ test('with no socket at all, a header changed on every request still shares one 
     for (let i = 0; i < 14; i += 1) {
       statuses.push((await post({ 'x-vercel-forwarded-for': `203.0.113.${i + 1}` })).status)
     }
-    assert.deepEqual(statuses, [...Array(10).fill(200), ...Array(4).fill(429)])
+    assert.deepEqual(statuses, [...Array(12).fill(200), ...Array(2).fill(429)])
     const raw = fs.readFileSync(path.join(dir, 'submissions.json'), 'utf8')
     assert.equal(raw.includes('203.0.113'), false)
     assert.equal((await post({})).status, 200)
@@ -3108,11 +3109,11 @@ test('with no socket at all, a header changed on every request still shares one 
   }
 })
 
-test('one address flooding the forms cannot use up the shared ceiling for everyone', async () => {
+test('one address flooding the forms cannot lock out other addresses', async () => {
   const secret = 'flood-ceiling-key-0123456789abcdef0123456789abcdef'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-flood-'))
   const web = (dataPath, tagSecret) => {
-    const handler = createHandler({ dataPath, root: ROOT, storage: 'file', tagSecret, ceilingMax: 50, mail: async () => ({ sent: true }) })
+    const handler = createHandler({ dataPath, root: ROOT, storage: 'file', tagSecret, ceilingMax: 50, hintedMax: 1000, mail: async () => ({ sent: true }) })
     return async (address, text) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
       method: 'POST',
       headers: {
@@ -3125,7 +3126,7 @@ test('one address flooding the forms cannot use up the shared ceiling for everyo
     }), '/api/feature', handler)
   }
   const node = async (tagSecret) => {
-    const ctx = await start(tagSecret ? { tagSecret, ceilingMax: 50 } : { ceilingMax: 50 })
+    const ctx = await start(tagSecret ? { tagSecret, ceilingMax: 50, hintedMax: 1000 } : { ceilingMax: 50, hintedMax: 1000 })
     const send = (address, text) => postFrom(ctx, '/feature.html', text, { 'x-vercel-forwarded-for': address })
     send.close = () => stop(ctx)
     return send
@@ -3145,14 +3146,16 @@ test('one address flooding the forms cannot use up the shared ceiling for everyo
           assert.equal((await send(`198.51.100.${v + 1}`, `other ${v} ${i}`)).status, 200, `${label} ${v} ${i}`)
         }
       }
-      const capped = await send('198.51.100.50', 'past the ceiling')
-      assert.equal(capped.status, 429, label)
-      assert.equal((await capped.json()).error, 'Please wait a little while before sending another one.')
+      const later = await send('198.51.100.50', 'a new address after the flood')
       if (dataPath) {
+        assert.equal(later.status, 200, label)
         const saved = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
-        assert.equal(saved.features.length, 50, label)
-        assert.equal(saved.visitors[visitorTag('198.51.100.50', secret)].features, 0, label)
+        assert.equal(saved.features.length, 51, label)
+        assert.equal(saved.visitors[visitorTag('198.51.100.50', secret)].features, 1, label)
         assert.equal(saved.visitors[visitorTag('203.0.113.10', secret)].features, 5, label)
+      } else {
+        assert.equal(later.status, 429, label)
+        assert.equal((await later.json()).error, 'Please wait a little while before sending another one.')
       }
     }
   } finally {
@@ -3593,7 +3596,7 @@ test('without a trusted address a signed cookie names the visitor, and forged he
   }
 })
 
-test('a flooder without a cookie uses up the ceiling for new visitors only, and cookie holders keep posting', async () => {
+test('a flooder rotating forwarded addresses uses up the backstop for new visitors only, and cookie holders keep posting', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-ceiling-'))
   const dataPath = path.join(dir, 'submissions.json')
   const handler = createRealHandler({ dataPath, root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, visitorMax: 5, maxHits: 2, ceilingMax: 20, mailMax: 100, listMax: 500, mail: async () => ({ sent: true }) })
@@ -3611,9 +3614,9 @@ test('a flooder without a cookie uses up the ceiling for new visitors only, and 
     for (let i = 0; i < 25; i += 1) {
       statuses.push((await post(`cookieless ${i}`, { 'x-vercel-forwarded-for': `203.0.113.${i + 1}` })).status)
     }
-    assert.equal(statuses.filter((code) => code === 200).length, 19)
-    assert.equal(statuses.slice(19).every((code) => code === 429), true)
-    const brandNew = await post('a new visitor during the flood')
+    assert.equal(statuses.filter((code) => code === 200).length, 20)
+    assert.equal(statuses.slice(20).every((code) => code === 429), true)
+    const brandNew = await post('a new visitor during the flood', { 'x-vercel-forwarded-for': '198.51.100.200' })
     assert.equal(brandNew.status, 429)
     assert.equal(brandNew.headers['set-cookie'] ?? brandNew.headers.get?.('set-cookie') ?? null, null)
     const holder = await post('cookie holder during the flood', { Cookie: keptCookie })
@@ -3622,10 +3625,78 @@ test('a flooder without a cookie uses up the ceiling for new visitors only, and 
     const again = await post('cookie holder over their own limit', { Cookie: keptCookie })
     assert.equal(again.status, 429)
     const saved = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
-    assert.equal(saved.features.length, 21)
-    assert.ok(Object.keys(saved.hits || {}).length <= 21, 'a refused new visitor writes no limit row')
+    assert.equal(saved.features.length, 22)
+    assert.ok(Object.keys(saved.hits || {}).length <= 22, 'a refused new visitor writes no limit row')
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function webCeiling(options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-source-ceiling-'))
+  const handler = createRealHandler({ dataPath: path.join(dir, 'submissions.json'), root: ROOT, storage: 'file', tagSecret: COOKIE_KEY, mailMax: 1000, listMax: 500, mail: async () => ({ sent: true }), ...options })
+  const post = async (extra = {}) => (await acceptWeb(new Request('https://10.0.0.8/api/feature', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', ...extra },
+    body: JSON.stringify({ text: 'hello' }),
+  }), '/api/feature', handler)).status
+  return { post, done: () => fs.rmSync(dir, { recursive: true, force: true }) }
+}
+
+test('a cookieless flood from one source cannot lock out first-time visitors from other sources', async () => {
+  const web = webCeiling()
+  try {
+    const from = (n) => web.post({ 'x-vercel-forwarded-for': `203.0.113.${n}` })
+    const flood = []
+    for (let i = 0; i < 40; i += 1) flood.push(await from(1))
+    assert.deepEqual(flood, [...Array(5).fill(200), ...Array(35).fill(429)])
+    for (let n = 2; n <= 16; n += 1) assert.equal(await from(n), 200, `source ${n}`)
+    assert.equal(await web.post(), 200)
+    assert.equal(await from(17), 429)
+  } finally {
+    web.done()
+  }
+})
+
+test('a source is the forwarded address the host adds, and sender-chosen leftmost entries do not pick a new row', async () => {
+  const web = webCeiling({ hintedMax: 1000 })
+  try {
+    const spoofed = []
+    for (let i = 0; i < 8; i += 1) spoofed.push(await web.post({ 'x-forwarded-for': `${i + 10}.1.1.1, 198.51.100.7` }))
+    assert.deepEqual(spoofed, [...Array(5).fill(200), ...Array(3).fill(429)])
+    assert.equal(await web.post({ 'x-forwarded-for': '198.51.100.8' }), 200)
+    const preferred = []
+    for (let i = 0; i < 6; i += 1) preferred.push(await web.post({ 'x-vercel-forwarded-for': '198.51.100.20', 'x-forwarded-for': `10.9.${i}.1` }))
+    assert.deepEqual(preferred, [...Array(5).fill(200), 429])
+    const real = []
+    for (let i = 0; i < 6; i += 1) real.push(await web.post({ 'x-real-ip': '198.51.100.30' }))
+    assert.deepEqual(real, [...Array(5).fill(200), 429])
+    for (const junk of ['not-an-address', '203.0.113.3:8080', '999.1.1.1', '']) {
+      const row = []
+      for (let i = 0; i < 6; i += 1) row.push(await web.post({ 'x-vercel-forwarded-for': junk }))
+      assert.equal(row.filter((code) => code === 200).length <= 5, true, junk)
+    }
+  } finally {
+    web.done()
+  }
+})
+
+test('an IPv6 sender gets one ceiling row for its whole /64, and another /64 gets its own', async () => {
+  const web = webCeiling({ hintedMax: 1000 })
+  try {
+    const codes = []
+    for (let i = 0; i < 8; i += 1) codes.push(await web.post({ 'x-vercel-forwarded-for': `2001:db8:1:2::${i + 1}` }))
+    assert.deepEqual(codes.slice(0, 5), Array(5).fill(200))
+    assert.deepEqual(codes.slice(5), Array(3).fill(429))
+    const spread = []
+    for (let i = 0; i < 6; i += 1) spread.push(await web.post({ 'x-vercel-forwarded-for': `2001:db8:1:2:${(i + 1).toString(16)}:aaaa:bbbb:cccc` }))
+    assert.deepEqual(spread, Array(6).fill(429))
+    assert.equal(await web.post({ 'x-vercel-forwarded-for': '2001:db8:1:3::1' }), 200)
+    assert.equal(await web.post({ 'x-vercel-forwarded-for': '::ffff:203.0.113.77' }), 200)
+    for (let i = 0; i < 4; i += 1) assert.equal(await web.post({ 'x-vercel-forwarded-for': '203.0.113.77' }), 200)
+    assert.equal(await web.post({ 'x-vercel-forwarded-for': '203.0.113.77' }), 429)
+  } finally {
+    web.done()
   }
 })
 
@@ -3763,13 +3834,15 @@ test('without a usable visitor key no cookie is set and the visitor is the socke
   }
 })
 
-test('the server reads no request header to pick the visitor', () => {
+test('the per-visitor limits read no request header, and only the new-visitor ceiling reads a forwarding hint', () => {
   const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
   const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
-  assert.doesNotMatch(code, /x-vercel-forwarded-for/i)
-  assert.doesNotMatch(code, /(?<![\w-])x-forwarded-for/i)
-  assert.doesNotMatch(code, /x-real-ip/i)
-  assert.doesNotMatch(code, /['"]forwarded['"]/i)
+  const visitorBody = code.slice(code.indexOf('function socketVisitor(req)'), code.indexOf('const COOKIE_ID'))
+  assert.doesNotMatch(visitorBody, /headers|forwarded|x-real-ip/i)
+  const visitorFn = code.slice(code.indexOf('function visitorFor(req, ctx)'), code.indexOf('function singleAddress'))
+  assert.doesNotMatch(visitorFn, /forwardedSource|FORWARD_HEADERS|headers\.(?!cookie)/)
+  assert.deepEqual([...code.matchAll(/forwardedSource\(/g)].length, 2)
+  assert.match(code, /const FORWARD_HEADERS = \['x-vercel-forwarded-for', 'x-forwarded-for', 'x-real-ip'\]/)
   assert.doesNotMatch(code, /process\.env\.VERCEL/)
   assert.match(code, /function socketVisitor\(req\)/)
   assert.match(code, /req\.socket && req\.socket\.remoteAddress/)
