@@ -111,6 +111,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
   const showOther = (program.extras || []).some((row) => row.name || row.rate || row.perMile)
   const contracts = s.contracts.filter((c) => c.commodity === commodity)
   const growerName = (id) => growers.find((g) => g.id === id)?.name || '—'
+  const fullList = dry ? Entry.fullGrowers(s, growers) : []
 
   const visible = lines.filter((line) => {
     const q = search.trim().toLowerCase()
@@ -144,6 +145,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
         if (key === 'contractId') {
           delete next.split
           delete next.auto
+          delete next.provisional
         }
         if (key === 'contractId' && value === '__auto__') delete next.contractId
         else if (key === 'contractId') next.contractId = value || 'none'
@@ -242,6 +244,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
         const next = { ...(hv.assign[ticket] || {}), contractId }
         delete next.split
         delete next.auto
+        delete next.provisional
         hv.assign[ticket] = next
       }
     })
@@ -254,8 +257,8 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     updateCass((d) => {
       result = Entry.placeByPriority(d, { growers })
     })
-    if (!result.placed) setPlaceNote('No loads were waiting. Loads with a grower, moisture and tons, and no contract chosen, are placed by contract date.')
-    else setPlaceNote(`Placed ${result.placed} load${result.placed === 1 ? '' : 's'} by contract date${result.split ? `, ${result.split} split across two contracts at the contract amount` : ''}${result.overfilled ? `. ${result.overfilled} went past the last contract's amount` : ''}. Loads you set by hand were not touched.`)
+    if (!result.placed) setPlaceNote('No loads were waiting. Loads with a grower and moisture, and no contract chosen, are placed by contract date; loads with no tons yet stay provisional until tons are entered.')
+    else setPlaceNote(`Placed ${result.placed} load${result.placed === 1 ? '' : 's'} by contract date${result.moved ? ` (${result.moved} moved from another contract)` : ''}${result.split ? `, ${result.split} split across two contracts at the contract amount` : ''}${result.overfilled ? `. ${result.overfilled} went past the last contract's amount` : ''}. Loads you set by hand, settled loads and loads already placed with tons were not touched.`)
   }
 
   async function routeAssigned(tickets) {
@@ -404,6 +407,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
         } else {
           allLoads.push(...applyImportedHarvest(d, commodity, built, paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out.` : ''))
         }
+        if (d.harvests.dry_corn) Entry.settleProvisional(d, { growers })
       })
       linkScaleHaulers(allLoads)
       setPlaceNote(warnings.length ? warnings.join(' ') : '')
@@ -563,6 +567,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeAssigned([...picked].length ? [...picked] : visible.map((line) => line.ticketNumber))}>Road miles</button>
           </div>
         </div>
+        {fullList.map((item) => <div key={item.growerId} className="banner warn" style={{ marginTop: 8 }} data-contracts-full={item.growerId}>{item.message}</div>)}
         {placeNote ? <p className="muted" style={{ margin: '8px 0 0' }}>{placeNote}</p> : null}
         {sampleNote ? <div className="banner ok" style={{ marginTop: 8 }} data-label-note="1">{sampleNote}</div> : null}
         <div className="dairy-table-scroll cass-scroll">
@@ -632,7 +637,8 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                       ))}
                     </select>
                     {!line.contractPinned && line.contractId ? <div className="muted">Matched from the scale name</div> : null}
-                    {dry && line.contractAuto && (line.portions || []).length <= 1 ? <div className="muted">By contract date</div> : null}
+                    {dry && line.contractProvisional ? <div className="muted" data-provisional-load={line.ticketNumber}>Provisional: no tons yet. Placed again by contract date when tons are entered.</div> : null}
+                    {dry && line.contractAuto && !line.contractProvisional && (line.portions || []).length <= 1 ? <div className="muted">By contract date</div> : null}
                     {dry && (line.portions || []).length > 1 ? (
                       <div className="muted" data-split-load={line.ticketNumber}>
                         Split by contract amount: {line.portions.map((part) => `${growerOptions.find(([id]) => id === part.contractId)?.[1]?.split(' — ')[1] || 'Contract'} ${fmtTons(part.correctedBushels, 1)} bu`).join(' + ')}

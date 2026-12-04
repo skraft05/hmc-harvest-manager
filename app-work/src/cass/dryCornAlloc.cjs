@@ -105,14 +105,16 @@ function openContract(ranked, filled) {
  *  - parts: [{ contractId, bushels, share }] in contract order, shares adding to exactly 1.
  *  - split: null for one contract, else [{ contractId, share }] to store on the assignment.
  *  - overfilled: every contract is already at its amount, so the load went on the last one past its amount.
- * With no known bushels (tons not entered yet) the load goes whole to the open contract.
+ * With no known bushels (tons not entered yet) the load goes whole to the open contract,
+ * provisionally: settleProvisional (harvestDayEntry.cjs) recalculates it when tons arrive.
  */
 function planLoad(ranked, filled, bushels) {
   if (!ranked.length) return { contractId: '', split: null, parts: [], overfilled: false }
   const total = num(bushels)
   if (!(total > 0)) {
     const target = openContract(ranked, filled)
-    return { contractId: target.id, split: null, parts: [{ contractId: target.id, bushels: 0, share: 1 }], overfilled: false }
+    const full = !ranked.some((contract) => roomOf(contract, filled) > 0)
+    return { contractId: target.id, split: null, parts: [{ contractId: target.id, bushels: 0, share: 1 }], overfilled: full }
   }
   const parts = []
   let left = total

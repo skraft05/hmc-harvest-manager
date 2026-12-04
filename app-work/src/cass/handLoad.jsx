@@ -29,9 +29,12 @@ function arrivedFrom(date, time) {
   }
 }
 
+const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0)
+
 export function HandLoad({ commodity, title = 'New load', intro = '' }) {
   const cass = useCass()
   const growers = (D.useStore((state) => state.growers) || []).filter((grower) => grower.active !== false)
+  const allGrowers = D.useStore((state) => state.growers) || []
   const companies = (D.useStore((state) => state.truckingCompanies) || []).filter((company) => company.active !== false)
   const harvest = cass.harvests[commodity]
   const contracts = (cass.contracts || []).filter((contract) => contract.commodity === commodity && contract.active !== false)
@@ -133,6 +136,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
       return
     }
     const customer = [grower.name, field?.name].filter(Boolean).join(' ')
+    let moved = null
     updateCass((draft) => {
       const hv = draft.harvests[commodity]
       if (!hv.assign) hv.assign = {}
@@ -168,11 +172,18 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
         truckingCompanyId: haulerId,
         chopperId,
       }
-      if (before.contractId !== placed.contractId) {
+      const provisional = dry && Boolean(before.auto) && !before.settled && Boolean(before.provisional || !(num(existing && existing.wetTons) > 0))
+      if (provisional) {
+        placed.contractId = before.contractId
+        delete placed.split
+        placed.provisional = true
+      } else if (before.contractId !== placed.contractId) {
         delete placed.split
         delete placed.auto
+        delete placed.provisional
       }
       hv.assign[number] = placed
+      if (dry) moved = Entry.settleProvisional(draft, { growers: allGrowers })
     })
     const replaced = Boolean(existing)
     setTicket('')
@@ -181,7 +192,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
     setNet('')
     setMoisture('')
     setNote(
-      `${replaced ? 'Updated' : 'Saved'} ticket ${number}: ${weights.wetTons} tons from ${Number(weights.netLb).toLocaleString()} lb net.${weights.netMismatch ? ' The typed net did not match gross minus tare, so the calculated net was used.' : ''}${contract ? '' : ' No contract is on this commodity for that grower yet.'}`,
+      `${replaced ? 'Updated' : 'Saved'} ticket ${number}: ${weights.wetTons} tons from ${Number(weights.netLb).toLocaleString()} lb net.${weights.netMismatch ? ' The typed net did not match gross minus tare, so the calculated net was used.' : ''}${contract ? '' : ' No contract is on this commodity for that grower yet.'}${moved && moved.note ? ` ${moved.note}` : ''}`,
     )
   }
 
