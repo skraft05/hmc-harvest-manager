@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
-import { sendQuestionMail, sendReportMail, QUESTION_TO } from './mail.mjs'
+import { sendQuestionMail, sendReportMail } from './mail.mjs'
 import { addSubmission, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
@@ -40,6 +40,8 @@ function createHandler(options = {}) {
 function createServer(options = {}) {
   return createRealServer({ addressOf: testVisitor, reportToken: () => REPORT_TOKEN, ceilingMax: 100000, ...options })
 }
+
+const FAKE_ALERT_ADDRESS = 'alerts@example.com'
 
 const TRIAL_DOWNLOADS = [
   {
@@ -665,7 +667,7 @@ test('a question is mailed and stays off the public pages', async () => {
     const reviewPage = await (await fetch(`${ctx.base}/review.html`)).text()
     assert.doesNotMatch(home, /How does the demo start/)
     assert.doesNotMatch(reviewPage, /How does the demo start/)
-    assert.doesNotMatch(home, /simpleharvestmanager@gmail.com/)
+    assert.doesNotMatch(home, /@gmail\.com/)
   } finally {
     await stop(ctx)
   }
@@ -697,9 +699,16 @@ test('mail is skipped when the settings are absent and sent when they are presen
   let opened = false
   const skipped = await sendQuestionMail(
     { name: 'Sam', text: 'Hello' },
-    { env: {}, connect: () => { opened = true } },
+    { env: {}, to: FAKE_ALERT_ADDRESS, connect: () => { opened = true } },
   )
   assert.deepEqual(skipped, { sent: false })
+  assert.equal(opened, false)
+  const mailEnv = { SMTP_HOST: '127.0.0.1', SMTP_PORT: '2525', SMTP_USER: 'site@example.com', SMTP_PASS: 'pass-value-1234', MAIL_FROM: 'site@example.com' }
+  for (const to of [undefined, '', 'not an address']) {
+    const options = { env: mailEnv, connect: () => { opened = true } }
+    if (to !== undefined) options.to = to
+    assert.deepEqual(await sendQuestionMail({ name: 'Sam', text: 'Hello' }, options), { sent: false })
+  }
   assert.equal(opened, false)
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-mail-'))
@@ -726,19 +735,19 @@ test('mail is skipped when the settings are absent and sent when they are presen
           SMTP_PASS: pass,
           MAIL_FROM: 'site@example.com',
         },
+        to: FAKE_ALERT_ADDRESS,
         tls: { ca: cert, servername: 'localhost' },
         timeoutMs: 3000,
       },
     )
     assert.deepEqual(sent, { sent: true })
     const transcript = smtp.lines.join('\n')
-    assert.match(transcript, /RCPT TO:<simpleharvestmanager@gmail.com>/)
+    assert.match(transcript, new RegExp(`RCPT TO:<${FAKE_ALERT_ADDRESS}>`))
     assert.match(transcript, /From: site@example.com/)
     assert.match(transcript, /Name: Sam Injected/)
     assert.match(transcript, /\.\.How does shrink work\?/)
     assert.match(transcript, new RegExp(Buffer.from('site@example.com').toString('base64')))
     assert.match(transcript, new RegExp(Buffer.from(pass).toString('base64')))
-    assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
     const source = fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8')
     assert.match(source, /env\.SMTP_HOST/)
     assert.match(source, /env\.SMTP_PASS/)
@@ -2226,6 +2235,64 @@ test('a saved question tells the visitor when the mail settings are missing', as
   }
 })
 
+test('question alerts go to the QUESTION_ALERT_ADDRESS secret, read per request, and a missing address skips the alert but saves the question', async () => {
+  const previous = {}
+  const names = ['QUESTION_ALERT_ADDRESS', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM']
+  for (const name of names) {
+    previous[name] = process.env[name]
+    delete process.env[name]
+  }
+  const ctx = await start({ mail: undefined, visitorMax: 20, maxHits: 50, mailMax: 50 })
+  try {
+    await withLoggedErrors(async (logged) => {
+      const unset = [undefined, '', '   ', 'not an address', 'a@b']
+      for (const [i, value] of unset.entries()) {
+        if (value === undefined) delete process.env.QUESTION_ALERT_ADDRESS
+        else process.env.QUESTION_ALERT_ADDRESS = value
+        const posted = await postQuestionFrom(ctx, `no address ${i}`, `203.0.113.${i + 1}`)
+        assert.equal(posted.status, 200)
+        assert.deepEqual(await posted.json(), { ok: true, mailed: false })
+      }
+      assert.deepEqual(logged, Array(unset.length).fill('question mail not sent: QUESTION_ALERT_ADDRESS is not set to a valid address'))
+      logged.length = 0
+      process.env.QUESTION_ALERT_ADDRESS = FAKE_ALERT_ADDRESS
+      const posted = await postQuestionFrom(ctx, 'address set', '203.0.113.50')
+      assert.deepEqual(await posted.json(), { ok: true, mailed: false })
+      assert.equal(logged.length, 1)
+      assert.match(logged[0], /mail settings are missing/)
+      assert.equal(logged.join('\n').includes(FAKE_ALERT_ADDRESS), false)
+      delete process.env.QUESTION_ALERT_ADDRESS
+      const again = await postQuestionFrom(ctx, 'address removed', '203.0.113.51')
+      assert.deepEqual(await again.json(), { ok: true, mailed: false })
+      assert.match(logged[1], /QUESTION_ALERT_ADDRESS is not set/)
+    })
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.questions.length, 7)
+  } finally {
+    for (const name of names) {
+      if (previous[name] === undefined) delete process.env[name]
+      else process.env[name] = previous[name]
+    }
+    await stop(ctx)
+  }
+})
+
+test('no email address is kept in the site code or pages', () => {
+  const files = ['mail.mjs', 'server.mjs', 'store.mjs', 'index.html', 'question.html', 'feature.html', 'review.html', 'site.js', 'vercel.json', 'cursor-app.json']
+  const shape = /[A-Za-z0-9._%+-]+@(?!example\.(com|org)\b)[A-Za-z0-9-]+\.[A-Za-z]{2,}/
+  for (const name of files) {
+    const text = fs.readFileSync(path.join(ROOT, name), 'utf8')
+    assert.doesNotMatch(text, shape, name)
+    assert.doesNotMatch(text, /QUESTION_TO\b/, name)
+  }
+  for (const entry of fs.readdirSync(path.join(ROOT, 'api'))) {
+    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'api', entry), 'utf8'), shape, entry)
+  }
+  const checklist = fs.readFileSync(path.join(ROOT, '..', 'RELEASE_CHECKLIST.md'), 'utf8')
+  assert.match(checklist, /QUESTION_ALERT_ADDRESS/)
+  assert.doesNotMatch(checklist, shape)
+})
+
 test('a saved question tells the visitor when the mail limit is used up', async () => {
   const sent = []
   const ctx = await start({
@@ -3291,8 +3358,6 @@ test('the build writes a public directory and leaves private files out of it', (
     assert.equal(fs.existsSync(path.join(dest, name)), false, name)
   }
   assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
-  assert.equal(QUESTION_TO, 'simpleharvestmanager@gmail.com')
-  assert.match(fs.readFileSync(path.join(ROOT, 'mail.mjs'), 'utf8'), /simpleharvestmanager@gmail\.com/)
   const served = []
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -3302,7 +3367,7 @@ test('the build writes a public directory and leaves private files out of it', (
     }
   }
   walk(dest)
-  const address = Buffer.from('simpleharvestmanager@gmail.com')
+  const address = Buffer.from('@gmail.com')
   for (const file of served) {
     assert.equal(fs.readFileSync(file).includes(address), false, file)
   }
@@ -3325,7 +3390,6 @@ test('the build writes a public directory and leaves private files out of it', (
     assert.equal(packed.includes(name), true, name)
   }
   for (const rel of packed) {
-    if (rel === 'mail.mjs') continue
     assert.equal(fs.readFileSync(path.join(ROOT, rel)).includes(address), false, rel)
   }
   const dataFile = path.join(ROOT, 'data', 'submissions.json')
@@ -3427,7 +3491,7 @@ test('in-site links stay on one document so Back can return', () => {
   assert.match(script, /addEventListener\('popstate'/)
   assert.match(script, /history\.pushState/)
   assert.match(script, /source: 'cursor-app'/)
-  assert.doesNotMatch(script, /simpleharvestmanager@gmail\.com/)
+  assert.doesNotMatch(script, /@gmail\.com/)
   for (const name of ['index.html', 'question.html', 'feature.html', 'review.html']) {
     const html = fs.readFileSync(path.join(ROOT, name), 'utf8')
     assert.match(html, /<script src="site\.js"><\/script>/, name)

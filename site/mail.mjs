@@ -1,15 +1,15 @@
 /**
  * Sends a saved question, or a report from the desktop app, by SMTP. Settings
- * come from the environment. A report goes to the address the caller passes in,
- * which the site reads from its REPORT_TO_ADDRESS secret. If the settings are
- * missing, this does nothing. It never prints them.
+ * come from the environment. The recipient is the address the caller passes in:
+ * the site reads it from its QUESTION_ALERT_ADDRESS secret for a question and
+ * from its REPORT_TO_ADDRESS secret for a report. No address is kept in this
+ * file. If the settings or the address are missing, this does nothing. It never
+ * prints them.
  */
 import net from 'node:net'
 import tls from 'node:tls'
 
-export const QUESTION_TO = 'simpleharvestmanager@gmail.com'
-
-export function mailSettings(env = process.env, to = QUESTION_TO) {
+export function mailSettings(env = process.env, to = '') {
   const host = oneLine(env.SMTP_HOST)
   const portText = oneLine(env.SMTP_PORT)
   const user = oneLine(env.SMTP_USER)
@@ -25,7 +25,7 @@ export function mailSettings(env = process.env, to = QUESTION_TO) {
 }
 
 export function sendQuestionMail(message, options = {}) {
-  return sendMail(mailSettings(options.env ?? process.env), message, options)
+  return sendMail(mailSettings(options.env ?? process.env, typeof options.to === 'string' ? options.to : ''), message, options)
 }
 
 export function sendReportMail(message, options = {}) {

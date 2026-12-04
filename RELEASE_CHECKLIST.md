@@ -57,6 +57,10 @@ mailbox address; the site holds it. The site accepts a report only from a reques
 - [ ] The site accepts at most 2 reports per source and 6 site-wide per hour, so an app that sends
   reports in a loop is refused with a 429 and a `Retry-After` of 3600. The app does not retry on a 429 and
   tells the person to wait about an hour.
+- [ ] The site emails each new question to the address in the site secret `QUESTION_ALERT_ADDRESS`
+  (set it on cursor.com, never in code). With it unset or not a valid address the alert is skipped,
+  the question still saves, and the log says the alert address is not set. It uses the same `SMTP_*` and
+  `MAIL_FROM` secrets as the reports.
 - [ ] The site secret `VISITOR_TAG_SECRET` must be at least 32 characters (for example `openssl rand -hex 32`).
   A shorter value makes every post answer 503 until it is replaced.
 - [ ] Rotate the report address token whenever a build's token may have leaked (anyone who unpacks
