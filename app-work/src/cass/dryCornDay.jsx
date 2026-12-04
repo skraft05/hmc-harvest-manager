@@ -1,4 +1,4 @@
-import { h, Fragment, R } from './react.js'
+import { h } from './react.js'
 import { D } from './deps.js'
 import { M } from './store.js'
 import { CommodityBar, Header } from './ui.jsx'
@@ -13,7 +13,7 @@ import { useView } from './pgcil.jsx'
 const DRY = 'dry_corn'
 
 const SECTIONS = [
-  ['loads', 'Loads'],
+  ['loads', 'Load list'],
   ['settlements', 'Settlements'],
   ['contracts', 'Contracts'],
   ['export', 'Export'],
@@ -74,27 +74,32 @@ function DryPricing() {
 }
 
 /**
- * Dry Corn on the Harvest Day screen: the load list, hand entry, scale import,
- * sample station, settlements, contracts, export, and pricing rules for the
- * Dry Corn commodity. The loads live in the same CASS book as before.
+ * What Dry Corn has beyond the Harvest Day load form: the full load list (scale
+ * file import, per-load moisture and label, holds, contracts and delivery),
+ * settlements, contracts, export, and pricing rules. Closed until the office
+ * opens a section, so the top of the page matches High Moisture Corn.
  */
-export function DryCornDay() {
-  const [section, setSection] = useView('dryCornDay', 'loads')
-  const active = SECTIONS.some(([id]) => id === section) ? section : 'loads'
+export function DryCornMore() {
+  const [section, setSection] = useView('dryCornMore', '')
+  const active = SECTIONS.some(([id]) => id === section) ? section : ''
   return (
-    <div data-harvest-day="dry_corn">
-      <div className="page cass-page" style={{ paddingBottom: 0 }}>
-        <CommodityBar note="Dry Corn is paid on corrected bushels with a moisture premium or discount per bushel. Everything for it is on this screen.">
+    <div data-dry-more="1">
+      <div className="page" style={{ paddingTop: 0, paddingBottom: 0 }}>
+        <section className="panel panel-pad" aria-label="More for Dry Corn">
+          <h2 className="section-title">More for Dry Corn</h2>
+          <p className="muted" style={{ marginTop: 0 }}>
+            The load list with the scale file import, settlements, contracts, export, and the base moisture, shrink, and premium table. Click a section to open it, click it again to close it.
+          </p>
           <div className="chips" role="tablist" aria-label="Dry Corn sections">
             {SECTIONS.map(([id, label]) => (
-              <button key={id} type="button" role="tab" aria-selected={active === id} data-dry-tab={id} className={`chip${active === id ? ' is-active' : ''}`} onClick={() => setSection(id)}>
+              <button key={id} type="button" role="tab" aria-selected={active === id} data-dry-tab={id} className={`chip${active === id ? ' is-active' : ''}`} onClick={() => setSection(active === id ? '' : id)}>
                 {label}
               </button>
             ))}
           </div>
-        </CommodityBar>
+        </section>
       </div>
-      {active === 'loads' ? <CassScreen fixedCommodity={DRY} openSection={setSection} /> : null}
+      {active === 'loads' ? <CassScreen fixedCommodity={DRY} harvestDay openSection={setSection} /> : null}
       {active === 'settlements' ? <DrySettlements /> : null}
       {active === 'contracts' ? <DryContracts /> : null}
       {active === 'export' ? <DryExport /> : null}
@@ -103,32 +108,40 @@ export function DryCornDay() {
   )
 }
 
+const NOTES = {
+  hmc: 'High Moisture Corn loads are entered below. Dry Corn uses the same form, on its own contracts and pricing.',
+  [DRY]: 'Dry Corn loads are entered below, the same way as High Moisture Corn. The Dry Corn load list, settlements, contracts, export, and pricing rules are under More for Dry Corn at the bottom.',
+}
+
 /**
- * The Harvest Day tab. High Moisture Corn stays exactly as it was; Dry Corn is
- * the second choice at the top.
+ * The Harvest Day tab. High Moisture Corn and Dry Corn show the same page: the
+ * Needs grower / field list, then one load form (the HMC screen, given the
+ * crop), so the office sees the same layout and steps for both. Dry Corn's own
+ * records follow under More for Dry Corn.
  */
 export function HarvestDayScreen({ Hmc }) {
   const [crop, setCrop] = useView('harvestDay', 'hmc')
-  const dry = crop === DRY
+  const active = crop === DRY ? DRY : 'hmc'
   const choices = [
     ['hmc', M.commodityLabel('hmc')],
     [DRY, M.commodityLabel(DRY)],
   ]
   return (
-    <div data-cass-screen="harvest-day" data-harvest-day-crop={dry ? DRY : 'hmc'}>
-      <div className={dry ? 'page cass-page' : ''} style={dry ? { paddingBottom: 0 } : { padding: '16px 16px 0' }}>
-        <CommodityBar note={dry ? undefined : 'High moisture corn loads are entered below, as before. Dry Corn has its own loads, sample station, settlements, and pricing.'}>
+    <div data-cass-screen="harvest-day" data-harvest-day-crop={active}>
+      <div style={{ padding: '16px 16px 0' }}>
+        <CommodityBar note={NOTES[active]}>
           <div className="chips" role="tablist" aria-label="Harvest Day crop">
             {choices.map(([id, label]) => (
-              <button key={id} type="button" role="tab" aria-selected={crop === id || (id === 'hmc' && !dry)} data-harvest-day-crop-tab={id} className={`chip${(id === DRY) === dry ? ' is-active' : ''}`} onClick={() => setCrop(id)}>
+              <button key={id} type="button" role="tab" aria-selected={active === id} data-harvest-day-crop-tab={id} className={`chip${active === id ? ' is-active' : ''}`} onClick={() => setCrop(id)}>
                 {label}
               </button>
             ))}
           </div>
         </CommodityBar>
       </div>
-      {dry ? <DryCornDay /> : <HeldLoads commodity="hmc" />}
-      {dry ? null : Hmc ? <Hmc /> : null}
+      <HeldLoads key={`held-${active}`} commodity={active} />
+      {Hmc ? <Hmc key={active} commodity={active} /> : null}
+      {active === DRY ? <DryCornMore /> : null}
     </div>
   )
 }

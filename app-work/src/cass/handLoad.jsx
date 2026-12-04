@@ -2,6 +2,9 @@ import { h, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, newId, M } from './store.js'
 import { Text, Select } from './ui.jsx'
+import Entry from './harvestDayEntry.cjs'
+
+export const fieldChoices = Entry.fieldChoices
 
 function today() {
   const now = new Date()
@@ -26,27 +29,7 @@ function arrivedFrom(date, time) {
   }
 }
 
-export function fieldChoices(contract, book, growerId) {
-  const rows = []
-  const seen = new Set()
-  const add = (field, id) => {
-    const name = String(field?.name || '').trim()
-    const key = name.toLowerCase()
-    if (!name || seen.has(key)) return
-    seen.add(key)
-    rows.push({ id, name, field })
-  }
-  for (const field of contract?.fields || []) {
-    if (field.active === false) continue
-    add(field, `contract:${field.id}`)
-  }
-  for (const field of book || []) {
-    if (field.growerId === growerId && field.active !== false) add(field, field.id)
-  }
-  return rows
-}
-
-export function HandLoad({ commodity }) {
+export function HandLoad({ commodity, title = 'New load', intro = '' }) {
   const cass = useCass()
   const growers = (D.useStore((state) => state.growers) || []).filter((grower) => grower.active !== false)
   const companies = (D.useStore((state) => state.truckingCompanies) || []).filter((company) => company.active !== false)
@@ -211,11 +194,11 @@ export function HandLoad({ commodity }) {
 
   return (
     <section className="panel panel-pad" data-hand-load="1">
-      <h2 className="section-title">New load</h2>
+      <h2 className="section-title">{title}</h2>
       <p className="muted">
-        {dry
+        {intro || (dry
           ? 'Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. Type the moisture from your meter or elevator ticket, or leave it blank: a GAC reading with the same Sample ID as the ticket fills it in later from the sample station.'
-          : 'For a scale that is not automatic. Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. The grower, field, truck, and hauler are saved with the load. Moisture comes from the lab file or from an in-house reading for the load\'s field, not from a GAC import.'}
+          : 'For a scale that is not automatic. Enter the ticket, gross, tare, and net. Tons are the net pounds divided by 2,000. The grower, field, truck, and hauler are saved with the load. Moisture comes from the lab file or from an in-house reading for the load\'s field, not from a GAC import.')}
       </p>
       <div className="field-grid cols-4">
         <Select label="Grower" blank="Choose a grower" value={growerId} onChange={chooseGrower} options={growers.map((item) => [item.id, item.name])} />

@@ -129,6 +129,7 @@ edit(
   'HMC entry table: loads without a contract are unpriced',
   'n=t.find(t=>t.id===e.contractId)??B,r=n?.tranches[0]?ae(n.tranches[0]):ee,i=L({',
   'n=t.find(t=>t.id===e.contractId&&t.growerId===e.growerId)??null,r=n?.tranches?.[0]?ae(n.tranches[0]):0,i0=L({',
+  'n=t.find(t=>t.id===e.contractId&&t.growerId===e.growerId)??null,r=__dc?__dc.contractPrice(n):n?.tranches?.[0]?ae(n.tranches[0]):0,i0=(__dc?__dc.calculate:L)({',
 )
 edit(
   'HMC entry table: unpriced result',

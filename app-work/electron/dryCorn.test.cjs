@@ -614,9 +614,15 @@ test('the HMC label in the shipped bundle asks the CASS bundle for the same labe
   assert.deepEqual(lines(DS.labelHtml({ sampleId: 'D1', growerName: 'g', commodity: 'Dry Corn', moisture: 1, testWeight: 2, temperature: 3 })), ['Sample ID', 'Grower', 'Commodity', 'Moisture', 'BU test wt', 'Temp'])
 })
 
-test('the Dry Corn screen reuses the HMC device calls and leaves the HMC bundle alone', () => {
+test('Dry Corn uses the HMC screen for the GAC units and label printer, and keeps its per-load label', () => {
+  const dist = path.join(__dirname, '../dist')
+  const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
+  const main = fs.readFileSync(path.join(dist, 'assets', html.match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
+  const screen = main.slice(main.indexOf('function as(__p){'), main.indexOf('function os(e){'))
+  for (const call of ['onGacReading', 'getGacStatus', 'restartGacBridge', 'importGacCsv', 'revealGacFolder', 'printHtmlSilent', 'Pending GAC samples', 'Print sample label']) assert.ok(screen.includes(call), call)
   const source = fs.readFileSync(path.join(__dirname, '../src/cass/dryCornSamples.jsx'), 'utf8')
-  for (const call of ['onGacReading', 'getGacStatus', 'restartGacBridge', 'importGacCsv', 'revealGacFolder', 'printHtmlSilent', 'ingestGacReading', 'setGacReadingStatus', 'sampleLabelSettings']) assert.ok(source.includes(call), call)
-  const built = fs.readFileSync(path.join(__dirname, '../dist/assets/cass.js'), 'utf8')
-  for (const text of ['Sample station', 'Pending GAC samples for these loads', 'Print label']) assert.ok(built.includes(text), text)
+  for (const call of ['printHtmlSilent', 'sampleLabelSettings', 'recordGacLabel']) assert.ok(source.includes(call), call)
+  const built = fs.readFileSync(path.join(dist, 'assets/cass.js'), 'utf8')
+  for (const text of ['Print label', 'More for Dry Corn', 'Change or remove a load by weight']) assert.ok(built.includes(text), text)
+  assert.ok(!built.includes('Pending GAC samples for these loads'), 'no second GAC inbox')
 })
