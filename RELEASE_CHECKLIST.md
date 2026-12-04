@@ -53,6 +53,10 @@ Tip: run `bash "$f" --dry-run` first to preview the removals. (The one-paste lin
   `module.exports = '<the same value as the site secret>'`. A build without that file works as before,
   but the site refuses its reports. The site's `REPORT_TO_ADDRESS` secret holds the mailbox the reports go to,
   so the app never needs or sees that address.
+- [ ] The site accepts at most 2 reports per source and 6 site-wide per hour, so an app that sends
+  reports in a loop is refused with a 429 and a `Retry-After` of 3600. Do not retry on a 429.
+- [ ] The site secret `VISITOR_TAG_SECRET` must be at least 32 characters (for example `openssl rand -hex 32`).
+  A shorter value makes every post answer 503 until it is replaced.
 - [ ] Rotate the report address token whenever a build's token may have leaked (anyone who unpacks
   the app can read it; that is inherent to a desktop app):
   1. Make a new random value of at least 32 characters, for example `openssl rand -hex 32`.

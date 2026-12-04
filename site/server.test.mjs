@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
 import { sendQuestionMail, sendReportMail, QUESTION_TO } from './mail.mjs'
-import { addSubmission, decideKeep, VISITOR_SHARE, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
+import { addSubmission, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -481,7 +481,7 @@ test('a web request from the public site saves hello', async () => {
 test('web requests with no readable address share one limited bucket and spoofed headers pick no visitor', async () => {
   const previous = process.env.VERCEL
   delete process.env.VERCEL
-  const secret = 'web-visitor-key'
+  const secret = 'web-visitor-key-0123456789abcdef0123456789abcdef'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-visitor-'))
   const dataPath = path.join(dir, 'submissions.json')
   const shared = {
@@ -1109,7 +1109,7 @@ function limitTables(hits, quotas) {
 }
 
 test('a full list refuses a new visitor and leaves every stored note in place', async () => {
-  const secret = 'alpha-key'
+  const secret = 'alpha-key-0123456789abcdef0123456789abcdef'
   const rows = [
     { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'real note', at: '2020-01-01T00:00:00.000Z' },
     { id: 'other', kind: 'questions', visitor: visitorTag('203.0.113.11', secret), text: 'other note', at: '2020-01-02T00:00:00.000Z' },
@@ -1156,7 +1156,7 @@ test('a full list refuses a new visitor and leaves every stored note in place', 
 })
 
 test('a later note replaces that visitor own oldest row', async () => {
-  const secret = 'alpha-key'
+  const secret = 'alpha-key-0123456789abcdef0123456789abcdef'
   const mark = 'ab'.repeat(32)
   const rows = [
     { id: 'old', kind: 'questions', visitor: visitorTag('203.0.113.10', secret), text: 'oldest own', at: '2026-11-28T00:00:00.000Z' },
@@ -1188,7 +1188,7 @@ test('a later note replaces that visitor own oldest row', async () => {
 })
 
 test('a new row does not store the address or a client mark', async () => {
-  const secret = 'alpha-key'
+  const secret = 'alpha-key-0123456789abcdef0123456789abcdef'
   const mark = 'ab'.repeat(32)
   const rows = []
   const client = memoryClient(rows)
@@ -1235,11 +1235,11 @@ test('a new row does not store the address or a client mark', async () => {
 
 test('the visitor tag is a keyed hash and not the address', () => {
   const address = '203.0.113.10'
-  const tag = visitorTag(address, 'alpha-key')
-  assert.equal(visitorTag(address, 'alpha-key'), tag)
+  const tag = visitorTag(address, 'alpha-key-0123456789abcdef0123456789abcdef')
+  assert.equal(visitorTag(address, 'alpha-key-0123456789abcdef0123456789abcdef'), tag)
   assert.notEqual(visitorTag(address, 'beta-key'), tag)
   assert.equal(tag.includes(address), false)
-  assert.equal(tag.includes('alpha-key'), false)
+  assert.equal(tag.includes('alpha-key-0123456789abcdef0123456789abcdef'), false)
   assert.match(tag, /^[0-9a-f]{64}$/)
   const plain = crypto.createHash('sha256').update(address).digest('hex')
   const prefixed = crypto.createHash('sha256').update('simple-harvest-note\0').update(address).digest('hex')
@@ -1257,7 +1257,7 @@ test('the visitor tag is a keyed hash and not the address', () => {
 })
 
 test('a limit refusal reads one row and does not take the advisory lock', async () => {
-  const tag = visitorTag('203.0.113.10', 'alpha-key')
+  const tag = visitorTag('203.0.113.10', 'alpha-key-0123456789abcdef0123456789abcdef')
   const queries = []
   const client = {
     async query(text, params) {
@@ -1281,8 +1281,8 @@ test('a limit refusal reads one row and does not take the advisory lock', async 
 })
 
 test('a limit update writes only that visitor', async () => {
-  const tag = visitorTag('203.0.113.10', 'alpha-key')
-  const other = visitorTag('203.0.113.11', 'alpha-key')
+  const tag = visitorTag('203.0.113.10', 'alpha-key-0123456789abcdef0123456789abcdef')
+  const other = visitorTag('203.0.113.11', 'alpha-key-0123456789abcdef0123456789abcdef')
   const queries = []
   const client = {
     async query(text, params) {
@@ -1353,7 +1353,7 @@ test('a limit update writes only that visitor', async () => {
 })
 
 test('old limit rows are removed and a current visitor stays', async () => {
-  const secret = 'alpha-key'
+  const secret = 'alpha-key-0123456789abcdef0123456789abcdef'
   const current = visitorTag('203.0.113.20', secret)
   const recentOther = visitorTag('203.0.113.21', secret)
   const stale = visitorTag('203.0.113.22', secret)
@@ -1482,7 +1482,7 @@ test('with a real database, concurrent posts still meet every limit and the swee
   await admin.connect()
   await admin.query(`create schema ${schema}`)
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema}`, max: 10 })
-  const secret = 'real-db-key'
+  const secret = 'real-db-key-0123456789abcdef0123456789abcdef'
   const store = openStore({ storage: 'postgres', pool })
   const handler = (extra = {}) => createHandler({ root: ROOT, store, tagSecret: secret, mail: async () => ({ sent: true }), ...extra })
   const post = (run, kind, address, text) => acceptWeb(new Request(`https://10.0.0.8/api/${kind}`, {
@@ -1566,7 +1566,7 @@ test('a refused post does not take the limit lock', async () => {
       return fn(state())
     },
   }
-  const ctx = await start({ store, tagSecret: 'test-visitor-key', mailMax: 20 })
+  const ctx = await start({ store, tagSecret: 'test-visitor-key-0123456789abcdef0123456789abcdef', mailMax: 20 })
   try {
     const empty = await fetch(`${ctx.base}/review.html`, {
       method: 'POST',
@@ -1637,7 +1637,7 @@ test('a visitor already over a limit does not take the lock again', async () => 
       return fn(state())
     },
   }
-  const ctx = await start({ store, tagSecret: 'test-visitor-key', mailMax: 20 })
+  const ctx = await start({ store, tagSecret: 'test-visitor-key-0123456789abcdef0123456789abcdef', mailMax: 20 })
   try {
     const blocked = await fetch(`${ctx.base}/question.html`, {
       method: 'POST',
@@ -1676,7 +1676,7 @@ test('a visitor already at the kind quota does not take the lock again', async (
       return fn(state())
     },
   }
-  const ctx = await start({ store, tagSecret: 'test-visitor-key', mailMax: 20 })
+  const ctx = await start({ store, tagSecret: 'test-visitor-key-0123456789abcdef0123456789abcdef', mailMax: 20 })
   try {
     const blocked = await fetch(`${ctx.base}/feature.html`, {
       method: 'POST',
@@ -1848,7 +1848,7 @@ test('a stalled post does not block page or file reads', async () => {
 })
 
 test('a full list replaces that visitor oldest note and reviews stay off the page', async () => {
-  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, tagSecret: 'list-cap-key' })
+  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, tagSecret: 'list-cap-key-0123456789abcdef0123456789abcdef' })
   async function post(path, text, id) {
     const res = await fetch(`${ctx.base}${path}`, {
       method: 'POST',
@@ -1888,7 +1888,7 @@ test('a full list replaces that visitor oldest note and reviews stay off the pag
 test('a public visitor cannot push another note off a full list', async () => {
   const previous = process.env.VERCEL
   process.env.VERCEL = '1'
-  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, mailMax: 20, tagSecret: 'public-list-key' })
+  const ctx = await start({ listMax: 2, visitorMax: 5, maxHits: 30, mailMax: 20, tagSecret: 'public-list-key-0123456789abcdef0123456789abcdef' })
   async function post(text, ip) {
     return fetch(`${ctx.base}/question.html`, {
       method: 'POST',
@@ -1927,7 +1927,7 @@ test('one saved visitor cannot crowd out another while a later note still saves'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-own-'))
   const dataPath = path.join(dir, 'submissions.json')
   const store = openStore({ storage: 'file', dataPath })
-  const opts = { listMax: 10, visitorMax: 2, tagSecret: 'alpha-key' }
+  const opts = { listMax: 10, visitorMax: 2, tagSecret: 'alpha-key-0123456789abcdef0123456789abcdef' }
   const row = (id, text, visitor) => ({ id, name: '', text, at: '2026-11-28T00:00:00.000Z', visitor })
   try {
     assert.deepEqual(await store.add('questions', row('a1', 'first', '203.0.113.10'), opts), { full: false })
@@ -2382,7 +2382,7 @@ test('with Postgres storage a post is refused until VISITOR_TAG_SECRET is a usab
   const originalError = console.error
   console.error = (...args) => logged.push(args.join(' '))
   try {
-    for (const secret of [undefined, '', '   ', 'local-visitor-tag', ' local-visitor-tag ']) {
+    for (const secret of [undefined, '', '   ', 'local-visitor-tag', ' local-visitor-tag ', 'x'.repeat(31), `  ${'y'.repeat(31)}  `]) {
       const options = secret === undefined ? {} : { tagSecret: secret }
       delete process.env.VISITOR_TAG_SECRET
       const ctx = await start({ store, ...options })
@@ -2394,21 +2394,30 @@ test('with Postgres storage a post is refused until VISITOR_TAG_SECRET is a usab
         await stop(ctx)
       }
     }
-    process.env.VISITOR_TAG_SECRET = 'local-visitor-tag'
-    const known = await start({ store })
-    try {
-      assert.equal((await post(known, 'env placeholder')).status, 503)
-    } finally {
-      await stop(known)
+    for (const short of ['local-visitor-tag', 'z'.repeat(31)]) {
+      process.env.VISITOR_TAG_SECRET = short
+      const weak = await start({ store })
+      try {
+        assert.equal((await post(weak, 'env weak value')).status, 503)
+      } finally {
+        await stop(weak)
+      }
     }
     assert.deepEqual(added, [])
-    const good = await start({ store, tagSecret: 'a-real-visitor-secret-value' })
+    const exact = await start({ store, tagSecret: 'e'.repeat(32) })
+    try {
+      assert.equal((await post(exact, 'exactly 32')).status, 200)
+    } finally {
+      await stop(exact)
+    }
+    added.length = 0
+    const good = await start({ store, tagSecret: 'a-real-visitor-secret-value-0123456789abcdef0123456789abcdef' })
     try {
       assert.equal((await post(good, 'saved')).status, 200)
     } finally {
       await stop(good)
     }
-    process.env.VISITOR_TAG_SECRET = 'another-real-visitor-secret'
+    process.env.VISITOR_TAG_SECRET = 'another-real-visitor-secret-0123456789abcdef0123456789abcdef'
     const fromEnv = await start({ store })
     try {
       assert.equal((await post(fromEnv, 'saved from env')).status, 200)
@@ -2418,13 +2427,24 @@ test('with Postgres storage a post is refused until VISITOR_TAG_SECRET is a usab
     assert.deepEqual(added, ['saved', 'saved from env'])
     const text = logged.join('\n')
     assert.match(text, /VISITOR_TAG_SECRET is not set to a usable value/)
-    assert.equal(text.includes('another-real-visitor-secret'), false)
-    assert.equal(text.includes('a-real-visitor-secret-value'), false)
+    assert.equal(text.includes('another-real-visitor-secret-0123456789abcdef0123456789abcdef'), false)
+    assert.equal(text.includes('a-real-visitor-secret-value-0123456789abcdef0123456789abcdef'), false)
   } finally {
     console.error = originalError
     if (previous === undefined) delete process.env.VISITOR_TAG_SECRET
     else process.env.VISITOR_TAG_SECRET = previous
   }
+})
+
+test('a visitor secret under 32 characters is never used as a key', () => {
+  assert.equal(TAG_SECRET_MIN, 32)
+  assert.equal(visitorKey('k'.repeat(31)), '')
+  assert.equal(visitorKey(`  ${'k'.repeat(31)}  `), '')
+  assert.equal(visitorTag('203.0.113.10', 'k'.repeat(31)), '')
+  assert.equal(visitorKey('k'.repeat(32)), 'k'.repeat(32))
+  assert.equal(visitorKey(`  ${'k'.repeat(32)}  `), 'k'.repeat(32))
+  assert.match(visitorTag('203.0.113.10', 'k'.repeat(32)), /^[0-9a-f]{64}$/)
+  assert.equal(savedVisitorTag('203.0.113.10', 'k'.repeat(31)), '')
 })
 
 test('the local JSON store still works without a visitor secret, and the known value is never used as a key', async () => {
@@ -2501,7 +2521,7 @@ test('a visitor quota clears one hour after it started', () => {
 })
 
 test('a quota row older than one hour never refuses a visitor', async () => {
-  const tag = visitorTag('203.0.113.10', 'alpha-key')
+  const tag = visitorTag('203.0.113.10', 'alpha-key-0123456789abcdef0123456789abcdef')
   const hour = QUOTA_WINDOW_MS
   const full = { questions: 5, features: 5, reviews: 5, start_ms: 1000 }
   assert.equal(quotaRowRefused(full, 'questions', 5, 1000 + hour - 1), true)
@@ -2517,7 +2537,7 @@ test('a quota row older than one hour never refuses a visitor', async () => {
   assert.equal(await refusedQuota(client, tag, 'reviews', 5, 1000 + hour), false)
 
   const now = Date.parse('2026-06-15T12:00:00.000Z')
-  const other = visitorTag('203.0.113.30', 'alpha-key')
+  const other = visitorTag('203.0.113.30', 'alpha-key-0123456789abcdef0123456789abcdef')
   const quotas = [
     { tag, questions: 5, features: 5, reviews: 5, start_ms: now - hour - 1 },
     { tag: other, questions: 5, features: 0, reviews: 0, start_ms: now - hour - 1 },
@@ -2542,7 +2562,7 @@ test('the count clears after one hour and the post limit still applies', async (
   const realNow = Date.now
   let clock = Date.parse('2026-06-15T12:00:00.000Z')
   Date.now = () => clock
-  const ctx = await start({ tagSecret: 'hour-window-key', listMax: 50, mailMax: 50 })
+  const ctx = await start({ tagSecret: 'hour-window-key-0123456789abcdef0123456789abcdef', listMax: 50, mailMax: 50 })
   async function post(path, text) {
     return fetch(`${ctx.base}${path}`, {
       method: 'POST',
@@ -2773,7 +2793,7 @@ test('saved limits still apply after a restart', async () => {
       windowMs: 60000,
       mailMax: 1,
       mailWindowMs: 60000,
-      tagSecret: 'restart-visitor-key',
+      tagSecret: 'restart-visitor-key-0123456789abcdef0123456789abcdef',
       mail: (message) => {
         sent.push(message.text)
       },
@@ -2987,7 +3007,7 @@ test('with no socket at all, a header changed on every request still shares one 
     dataPath: path.join(dir, 'submissions.json'),
     root: ROOT,
     storage: 'file',
-    tagSecret: 'web-ceiling-key',
+    tagSecret: 'web-ceiling-key-0123456789abcdef0123456789abcdef',
     visitorMax: 100,
     maxHits: 1,
     ceilingMax: 10,
@@ -3022,7 +3042,7 @@ test('with no socket at all, a header changed on every request still shares one 
 })
 
 test('one address flooding the forms cannot use up the shared ceiling for everyone', async () => {
-  const secret = 'flood-ceiling-key'
+  const secret = 'flood-ceiling-key-0123456789abcdef0123456789abcdef'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-flood-'))
   const web = (dataPath, tagSecret) => {
     const handler = createHandler({ dataPath, root: ROOT, storage: 'file', tagSecret, ceilingMax: 50, mail: async () => ({ sent: true }) })
@@ -3460,7 +3480,7 @@ test('pages do not invent an email address or phone number', () => {
   }
 })
 
-const COOKIE_KEY = 'cookie-visitor-test-key'
+const COOKIE_KEY = 'cookie-visitor-test-key-0123456789abcdef0123456789abcdef'
 const COOKIE_SHAPE = new RegExp(`^${VISITOR_COOKIE}=[0-9a-f]{32}\\.[0-9a-f]{64}$`)
 
 function cookieOf(res) {
@@ -3597,7 +3617,7 @@ test('a ceiling hit never clears another visitor ten-minute limit row', async ()
 })
 
 test('a full list refuses new visitors through the web and every stored note stays', async () => {
-  const ctx = await start({ listMax: 3, visitorMax: 5, maxHits: 30, mailMax: 100, tagSecret: 'full-list-key' })
+  const ctx = await start({ listMax: 3, visitorMax: 5, maxHits: 30, mailMax: 100, tagSecret: 'full-list-key-0123456789abcdef0123456789abcdef' })
   const read = () => JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
   try {
     for (let i = 1; i <= 3; i += 1) {
@@ -3692,7 +3712,7 @@ test('the server reads no request header to pick the visitor', () => {
 })
 
 test('a request with no readable address is still held to both limits', async () => {
-  for (const tagSecret of ['no-address-key', undefined]) {
+  for (const tagSecret of ['no-address-key-0123456789abcdef0123456789abcdef', undefined]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-no-address-'))
     const dataPath = path.join(dir, 'submissions.json')
     const handler = createHandler({
@@ -3737,7 +3757,7 @@ test('a request with no readable address is still held to both limits', async ()
     dataPath: path.join(dir, 'submissions.json'),
     root: ROOT,
     storage: 'file',
-    tagSecret: 'no-address-key',
+    tagSecret: 'no-address-key-0123456789abcdef0123456789abcdef',
     visitorMax: 2,
     maxHits: 50,
     mail: async () => ({ sent: true }),
@@ -3762,7 +3782,7 @@ test('a request with no readable address is still held to both limits', async ()
 })
 
 test('a full list recovers as its oldest rows pass seven days and the 500 stop holds', async () => {
-  const secret = 'recover-key'
+  const secret = 'recover-key-0123456789abcdef0123456789abcdef'
   const day = 24 * 60 * 60 * 1000
   const now = Date.parse('2026-11-30T12:00:00.000Z')
   const at = (days) => new Date(now - days * day).toISOString()
@@ -3814,7 +3834,7 @@ test('the file store lets a full list recover and still stops at the cap', async
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-recover-'))
   const dataPath = path.join(dir, 'submissions.json')
   const store = openStore({ storage: 'file', dataPath })
-  const opts = { listMax: 3, visitorMax: 5, tagSecret: 'recover-key', now }
+  const opts = { listMax: 3, visitorMax: 5, tagSecret: 'recover-key-0123456789abcdef0123456789abcdef', now }
   const row = (id, days, who) => ({ id, name: '', text: id, at: at(days), visitor: who })
   const ids = () => JSON.parse(fs.readFileSync(dataPath, 'utf8')).questions.map((item) => item.id)
   try {
@@ -3833,7 +3853,7 @@ test('the file store lets a full list recover and still stops at the cap', async
 })
 
 test('each visitor holds at most the five-row share and never touches another visitor note', async () => {
-  const secret = 'share-key'
+  const secret = 'share-key-0123456789abcdef0123456789abcdef'
   const now = Date.parse('2026-11-30T12:00:00.000Z')
   const at = (minutes) => new Date(now - minutes * 60 * 1000).toISOString()
   const others = ['203.0.113.1', '203.0.113.2', '203.0.113.3'].map((who, i) => ({ id: `other${i}`, kind: 'questions', visitor: visitorTag(who, secret), text: `other ${i}`, at: at(1000 + i) }))
@@ -3848,7 +3868,7 @@ test('each visitor holds at most the five-row share and never touches another vi
 })
 
 test('a visitor at their share replaces their own oldest note even on a full list and reclaims nobody', async () => {
-  const secret = 'share-key'
+  const secret = 'share-key-0123456789abcdef0123456789abcdef'
   const day = 24 * 60 * 60 * 1000
   const now = Date.parse('2026-11-30T12:00:00.000Z')
   const at = (days) => new Date(now - days * day).toISOString()
@@ -3864,7 +3884,7 @@ test('a visitor at their share replaces their own oldest note even on a full lis
 })
 
 test('a flood of visitors at their share cannot push out a note inside seven days, and old rows free up one per new note', async () => {
-  const secret = 'flood-share-key'
+  const secret = 'flood-share-key-0123456789abcdef0123456789abcdef'
   const day = 24 * 60 * 60 * 1000
   const start = Date.parse('2026-11-30T12:00:00.000Z')
   const rows = []
@@ -3993,7 +4013,7 @@ test('both report web routes are part of the upload and the old one answers null
 
 test('POST /api/report emails the report to the REPORT_TO_ADDRESS secret and says only ok', async () => {
   const sink = reportSink({ reportAddress: () => `  ${FAKE_REPORT_ADDRESS}  ` })
-  const ctx = await start({ ...sink.options, addressMax: 100 })
+  const ctx = await start({ ...sink.options, addressMax: 100, reportMax: 100, reportCeiling: 100 })
   try {
     const res = await sendReport(ctx.base, { subject: 'Math Check\nBcc: x@example.com', version: '1.20.81', text: '  Line one\n\nLine two  ' })
     assert.equal(res.status, 200)
@@ -4170,7 +4190,7 @@ test('reports are limited per source and by one site-wide ceiling', async () => 
     assert.equal((await from('203.0.113.1')).status, 200)
     const refused = await from('203.0.113.1')
     assert.equal(refused.status, 429)
-    assert.equal(refused.headers.get('retry-after'), '600')
+    assert.equal(refused.headers.get('retry-after'), '3600')
     assert.deepEqual(await refused.json(), { error: 'Please wait a little while before sending another one.' })
     assert.equal((await from('203.0.113.2')).status, 200)
     assert.equal((await from('203.0.113.3')).status, 200)
@@ -4180,8 +4200,48 @@ test('reports are limited per source and by one site-wide ceiling', async () => 
     assert.equal((await from('203.0.113.6')).status, 429)
     assert.equal(sink.sent.length, 5)
     const source = fs.readFileSync(path.join(ROOT, 'server.mjs'), 'utf8')
-    assert.match(source, /const DEFAULT_REPORT_MAX = 5\n/)
-    assert.match(source, /const DEFAULT_REPORT_CEILING = 30\n/)
+    assert.match(source, /const DEFAULT_REPORT_MAX = 2\n/)
+    assert.match(source, /const DEFAULT_REPORT_CEILING = 6\n/)
+    assert.match(source, /const DEFAULT_REPORT_WINDOW_MS = 60 \* 60 \* 1000\n/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('by default a leaked token buys two reports per source and six site-wide in an hour', async () => {
+  const sink = reportSink()
+  const ctx = await start({ ...sink.options })
+  try {
+    const from = (address) => sendReport(ctx.base, { text: 'hello' }, { ...APP_HEADERS, 'x-vercel-forwarded-for': address })
+    assert.equal((await from('203.0.113.1')).status, 200)
+    assert.equal((await from('203.0.113.1')).status, 200)
+    const third = await from('203.0.113.1')
+    assert.equal(third.status, 429)
+    assert.equal(third.headers.get('retry-after'), '3600')
+    assert.deepEqual(await third.json(), { error: 'Please wait a little while before sending another one.' })
+    for (const n of [2, 3]) {
+      assert.equal((await from(`203.0.113.${n}`)).status, 200)
+      assert.equal((await from(`203.0.113.${n}`)).status, 200)
+    }
+    assert.equal(sink.sent.length, 6)
+    const ceiling = await from('203.0.113.9')
+    assert.equal(ceiling.status, 429)
+    assert.deepEqual(await ceiling.json(), { error: 'Please wait a little while before sending another one.' })
+    assert.equal(sink.sent.length, 6)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the report limits clear when their window passes', async () => {
+  const sink = reportSink()
+  const ctx = await start({ ...sink.options, reportMax: 1, reportCeiling: 1, reportWindowMs: 200 })
+  try {
+    const send = () => sendReport(ctx.base, { text: 'hello' }, { ...APP_HEADERS, 'x-vercel-forwarded-for': '203.0.113.1' })
+    assert.equal((await send()).status, 200)
+    assert.equal((await send()).status, 429)
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    assert.equal((await send()).status, 200)
   } finally {
     await stop(ctx)
   }
@@ -4427,7 +4487,7 @@ test('with a real database, one visitor gets one alert under a burst and the swe
   await admin.connect()
   await admin.query(`create schema ${schema}`)
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema}`, max: 10 })
-  const secret = 'real-db-mail-key'
+  const secret = 'real-db-mail-key-0123456789abcdef0123456789abcdef'
   const store = openStore({ storage: 'postgres', pool })
   const sent = []
   const run = createHandler({ root: ROOT, store, tagSecret: secret, mailMax: 5, mail: async (message) => { sent.push(message.text); return { sent: true } } })

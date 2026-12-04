@@ -45,6 +45,7 @@ const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
 const KNOWN_TAG_KEY = 'local-visitor-tag'
+export const TAG_SECRET_MIN = 32
 const TAG_KEY = /^[0-9a-f]{64}$/
 const HIT_ROW_SQL = 'select start_ms, count from limit_hits where tag = $1'
 const QUOTA_ROW_SQL = 'select questions, features, reviews, start_ms from limit_quotas where tag = $1'
@@ -629,7 +630,7 @@ function resolveTagKey(secret) {
   const picked = secret === undefined ? readTagSecret() : secret
   if (typeof picked !== 'string') return ''
   const key = picked.trim()
-  if (!key || key === KNOWN_TAG_KEY) return ''
+  if (!key || key === KNOWN_TAG_KEY || key.length < TAG_SECRET_MIN) return ''
   return key
 }
 
