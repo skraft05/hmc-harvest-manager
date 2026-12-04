@@ -44,11 +44,7 @@ function createServer(options = {}) {
 const TRIAL_DOWNLOADS = [
   {
     label: 'Mac download',
-    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.80/HMC-Harvest-Manager-1.20.80-mac.zip',
-  },
-  {
-    label: 'Windows download',
-    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.80/HMC-Harvest-Manager-1.20.80-windows.zip',
+    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.81/HMC-Harvest-Manager-1.20.81-mac.zip',
   },
 ]
 
