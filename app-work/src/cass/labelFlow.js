@@ -20,11 +20,19 @@ function saveLayout(type, layout) {
   state.setSampleLabelSettings(Layout.layoutsPatch(state.sampleLabelSettings || {}, type, layout))
 }
 
+function savePlacement(patch) {
+  const store = D.useStore
+  if (!store || typeof store.getState !== 'function') return
+  const state = store.getState()
+  if (typeof state.setSampleLabelSettings === 'function') state.setSampleLabelSettings(patch)
+}
+
 const isWindows = () => typeof navigator !== 'undefined' && /Windows/i.test(`${navigator.userAgent || ''} ${navigator.platform || ''}`)
 
 const deps = {
   pageFor,
   saveLayout,
+  savePlacement,
   ledger: labelLedger,
   preview: (request) => showLabelPreview({ ...request, isWindows: isWindows() }),
   send: (page, bodyHtml, doneText, settings) => printLabelPage(page, bodyHtml, doneText, settings),
@@ -50,10 +58,11 @@ export function arrangeLabel(type, model) {
     settings,
     layout: Layout.layoutFor(settings, type),
     contents: [
-      { id: 'typical', label: 'Typical sample', pageFor: (layout) => pageFor(type, typical, settings, layout) },
-      { id: 'longest', label: 'Longest names, every field filled', pageFor: (layout) => pageFor(type, longest, settings, layout) },
+      { id: 'typical', label: 'Typical sample', pageFor: (layout, st) => pageFor(type, typical, st || settings, layout) },
+      { id: 'longest', label: 'Longest names, every field filled', pageFor: (layout, st) => pageFor(type, longest, st || settings, layout) },
     ],
     onSave: (layout) => saveLayout(type, layout),
+    onSavePlacement: savePlacement,
     mode: 'arrange',
     isWindows: isWindows(),
   })
