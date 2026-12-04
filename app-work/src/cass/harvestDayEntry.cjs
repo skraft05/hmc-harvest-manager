@@ -305,12 +305,12 @@ function saveLoad(draft, load, ctx = {}) {
       const current = hv.assign[ticket] || {}
       const several = Alloc.rankContracts(draft.contracts, grower.id).length > 1
       const pinned = Object.prototype.hasOwnProperty.call(current, 'contractId')
-      if (several && !pinned) {
+      if (several && !pinned && !isSettled(current)) {
         const filled = Alloc.filledByContract(presentLines(draft, ctx.growers).filter((line) => DS.ticketKey(line.ticketNumber) !== DS.ticketKey(ticket)))
         const row = hv.loads.find((item) => DS.ticketKey(item.ticketNumber) === DS.ticketKey(ticket))
         placed = placement(draft, grower, row, filled)
       }
-      const pick = placed || (several && pinned ? { contractId: current.contractId, ...(current.split ? { split: current.split } : {}), ...(current.auto ? { auto: true } : {}) } : { contractId: contract.id })
+      const pick = placed || (isSettled(current) || (several && pinned) ? { contractId: current.contractId, ...(current.split ? { split: current.split } : {}), ...(current.auto ? { auto: true } : {}) } : { contractId: contract.id })
       hv.assign[ticket] = {
         ...current,
         ...pick,
@@ -417,9 +417,65 @@ function placement(draft, grower, row, filled) {
   return { contractId: plan.contractId, split: plan.split, note, overfilled: plan.overfilled, provisional }
 }
 
-/** A settled load is never moved. Nothing in the app sets this yet; the guard honours the flag when it is set. */
+/** A settled load is never moved. Set when its settlement is finalized or marked paid; cleared only by Unsettle in Settlements. */
 function isSettled(assigned) {
   return Boolean(assigned && (assigned.settled || assigned.settledAt))
+}
+
+/**
+ * A settlement was finalized (as 'finalized') or marked paid (as 'paid'): the
+ * loads it includes become settled and never move. Only loads that are in the
+ * settlement's pay are settled: placed on a contract, with tons and a moisture,
+ * not held off the check, not provisional, not already settled. The contract is
+ * pinned on the load, so a contract that was matched by scale name stays put too.
+ * Returns { settled, skipped: [{ ticketNumber, reason }] }.
+ */
+function settleLoads(draft, tickets, { as = 'finalized', now = new Date(), growers } = {}) {
+  const hv = draft.harvests[DRY]
+  if (!hv.assign) hv.assign = {}
+  const wanted = new Set((tickets || []).map((ticket) => DS.ticketKey(ticket)))
+  const out = { settled: 0, skipped: [] }
+  const stamp = (now instanceof Date ? now : new Date(now)).toISOString()
+  for (const line of presentLines(draft, growers)) {
+    if (!wanted.has(DS.ticketKey(line.ticketNumber))) continue
+    const current = hv.assign[line.ticketNumber] || {}
+    const skip = (reason) => out.skipped.push({ ticketNumber: line.ticketNumber, reason })
+    if (isSettled(current)) continue
+    if (!line.contractId) skip('no contract')
+    else if (!(num(line.wetTons) > 0)) skip('no tons yet')
+    else if (!line.matched) skip('no moisture')
+    else if (line.holdGrower) skip('held off the check')
+    else if (current.provisional) skip('still provisional')
+    else {
+      hv.assign[line.ticketNumber] = {
+        ...current,
+        contractId: Object.prototype.hasOwnProperty.call(current, 'contractId') ? current.contractId : line.contractId,
+        settled: true,
+        settledAs: as === 'paid' ? 'paid' : 'finalized',
+        settledAt: stamp,
+      }
+      out.settled += 1
+    }
+  }
+  return out
+}
+
+/** The explicit Unsettle action: the loads can move again. Returns how many were unsettled. */
+function unsettleLoads(draft, tickets) {
+  const hv = draft.harvests[DRY]
+  let count = 0
+  for (const ticket of tickets || []) {
+    const key = Object.keys(hv.assign || {}).find((item) => DS.ticketKey(item) === DS.ticketKey(ticket))
+    const current = key ? hv.assign[key] : null
+    if (!isSettled(current)) continue
+    const next = { ...current }
+    delete next.settled
+    delete next.settledAs
+    delete next.settledAt
+    hv.assign[key] = next
+    count += 1
+  }
+  return count
 }
 
 function byArrival(a, b) {
@@ -611,6 +667,8 @@ module.exports = {
   settleProvisional,
   fullGrowers,
   isSettled,
+  settleLoads,
+  unsettleLoads,
   entryLoads,
   findLoad,
   readingFor,
