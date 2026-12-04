@@ -37,7 +37,7 @@ const MESSAGES = {
   tooLarge: 'This report is too large to send. Save the report file instead.',
   bad: 'The site could not accept this report. Save the report file instead.',
   denied: 'This build is not allowed to send reports. Update the app, or save the report file instead.',
-  busy: 'Too many reports were sent recently. Wait about 10 minutes, then try again.',
+  busy: 'Too many reports were sent recently. Wait about an hour, then try again.',
   unavailable: 'Reports are not available right now. Try again later.',
   offline: 'Could not reach the site. Check the internet connection, then try again.',
   failed: 'The report could not be sent. Try again later, or save the report file instead.',
@@ -74,6 +74,7 @@ function waitText(retryAfter) {
   const seconds = Number(retryAfter)
   if (!Number.isFinite(seconds) || seconds <= 0) return MESSAGES.busy
   const minutes = Math.max(1, Math.min(60, Math.ceil(seconds / 60)))
+  if (minutes >= 60) return MESSAGES.busy
   return `Too many reports were sent recently. Wait about ${minutes} minute${minutes === 1 ? '' : 's'}, then try again.`
 }
 

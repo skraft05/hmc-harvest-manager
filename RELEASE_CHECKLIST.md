@@ -54,7 +54,12 @@ mailbox address; the site holds it. The site accepts a report only from a reques
   `module.exports = '<the same value as the site secret REPORT_ADDRESS_TOKEN>'`.
   The value must be at least 32 characters. A build without that file, or with a shorter value, still works,
   but Send report says "Reports are not set up in this build" (Save report file and Copy report still work).
-- [ ] Rotate the report token whenever a build's token may have leaked (anyone who unpacks
+- [ ] The site accepts at most 2 reports per source and 6 site-wide per hour, so an app that sends
+  reports in a loop is refused with a 429 and a `Retry-After` of 3600. The app does not retry on a 429 and
+  tells the person to wait about an hour.
+- [ ] The site secret `VISITOR_TAG_SECRET` must be at least 32 characters (for example `openssl rand -hex 32`).
+  A shorter value makes every post answer 503 until it is replaced.
+- [ ] Rotate the report address token whenever a build's token may have leaked (anyone who unpacks
   the app can read it; that is inherent to a desktop app):
   1. Make a new random value of at least 32 characters, for example `openssl rand -hex 32`.
   2. Change the site secret `REPORT_ADDRESS_TOKEN` to the new value. The site reads it on every

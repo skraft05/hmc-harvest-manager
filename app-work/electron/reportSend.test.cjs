@@ -124,13 +124,15 @@ test('send: a plain message for each answer, and no retry on any of them', async
   }
 })
 
-test('send: a 429 names the wait from Retry-After, and says about 10 minutes without it', async () => {
+test('send: a 429 names the wait from Retry-After, and says about an hour for 3600 or without it', async () => {
+  const hour = await RS.sendReport(REPORT, { token: TOKEN, fetchImpl: reply(429, {}, { 'Retry-After': '3600' }) })
+  assert.match(hour.message, /Wait about an hour/)
   const waited = await RS.sendReport(REPORT, { token: TOKEN, fetchImpl: reply(429, {}, { 'Retry-After': '600' }) })
   assert.match(waited.message, /Wait about 10 minutes/)
   const short = await RS.sendReport(REPORT, { token: TOKEN, fetchImpl: reply(429, {}, { 'Retry-After': '30' }) })
   assert.match(short.message, /Wait about 1 minute,/)
   const none = await RS.sendReport(REPORT, { token: TOKEN, fetchImpl: reply(429, {}) })
-  assert.match(none.message, /Wait about 10 minutes/)
+  assert.match(none.message, /Wait about an hour/)
 })
 
 test('send: a 200 without ok:true is not counted as sent', async () => {
