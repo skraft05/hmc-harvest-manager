@@ -10,6 +10,11 @@
  * Send that zip to a buyer as the demo. The same 30-day lock and offline
  * purchase code apply as on the Mac.
  *
+ * Test build (local only, never uploaded): add --test-version=1.20.83-test
+ *   npm run desktop:pack -- --test-version=1.20.83-test
+ * That puts the test version in package.json and the sidebar string for the build,
+ * names the zip HMC-Harvest-Manager-1.20.83-test-windows.zip, and puts the files back.
+ *
  * This does not codesign. It does not set CFBundleName, the bundle id, or the
  * saved-data folder. The exe name stays "HMC Harvest Manager.exe" so the
  * existing Windows update path can find it.
@@ -101,6 +106,32 @@ function runPack(plan) {
   return plan.zipPath
 }
 
+export const TEST_VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+-test[0-9]*$/
+
+export function stampTestVersion(dir, testVersion) {
+  if (!TEST_VERSION_PATTERN.test(testVersion)) {
+    throw new Error(`--test-version must look like 1.20.83-test, got "${testVersion}"`)
+  }
+  const pkgFile = path.join(dir, 'package.json')
+  const pkgText = fs.readFileSync(pkgFile, 'utf8')
+  const base = JSON.parse(pkgText).version
+  const index = fs.readFileSync(path.join(dir, 'dist', 'index.html'), 'utf8')
+  const bundleRel = (index.match(/assets\/main-[A-Za-z0-9_-]*\.js/) || [])[0]
+  if (!bundleRel) throw new Error('Could not find the main screen file in dist/index.html')
+  const bundleFile = path.join(dir, 'dist', bundleRel)
+  const bundleText = fs.readFileSync(bundleFile, 'utf8')
+  const pkgFrom = `"version": "${base}"`
+  const sidebarFrom = `\`${base}\``
+  if (pkgText.split(pkgFrom).length !== 2) throw new Error('package.json version line not found exactly once')
+  if (bundleText.split(sidebarFrom).length !== 2) throw new Error('sidebar version string not found exactly once')
+  fs.writeFileSync(pkgFile, pkgText.replace(pkgFrom, () => `"version": "${testVersion}"`))
+  fs.writeFileSync(bundleFile, bundleText.replace(sidebarFrom, () => `\`${testVersion}\``))
+  return () => {
+    fs.writeFileSync(pkgFile, pkgText)
+    fs.writeFileSync(bundleFile, bundleText)
+  }
+}
+
 function isMain() {
   const invoked = process.argv[1] ? path.resolve(process.argv[1]) : ''
   return invoked === fileURLToPath(import.meta.url)
@@ -108,11 +139,22 @@ function isMain() {
 
 if (isMain()) {
   const dry = process.argv.includes('--dry-run')
-  const plan = windowsPackPlan()
+  const testArg = process.argv.find((arg) => arg.startsWith('--test-version='))
+  const testVersion = testArg ? testArg.slice('--test-version='.length) : ''
+  if (testArg && !TEST_VERSION_PATTERN.test(testVersion)) {
+    console.error(`--test-version must look like 1.20.83-test, got "${testVersion}"`)
+    process.exit(2)
+  }
+  const plan = windowsPackPlan(testVersion ? { version: testVersion } : {})
   if (dry) {
     console.log(JSON.stringify({ zipPath: plan.zipPath, args: plan.args, exeName: plan.exeName }, null, 2))
   } else {
-    const zip = runPack(plan)
-    console.log(zip)
+    const restore = testVersion ? stampTestVersion(appDir, testVersion) : () => {}
+    try {
+      const zip = runPack(plan)
+      console.log(zip)
+    } finally {
+      restore()
+    }
   }
 }

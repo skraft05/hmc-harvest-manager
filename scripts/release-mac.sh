@@ -18,6 +18,11 @@
 #   --dry-run     print every step without doing anything (cleanup lists what it would remove)
 #   --no-publish  build and check the zip, but do not publish (and so do not clean up)
 #   --no-cleanup  publish as usual but leave all older copies alone
+#   --test-version=X.Y.Z-test
+#                 local test build only: stamps that version into the build (package.json and
+#                 the sidebar), builds HMC-Harvest-Manager-X.Y.Z-test-mac.zip, and stops. It never
+#                 creates a tag, a release or an upload, never cleans up, and never touches
+#                 /Applications. The stamp is reverted in the release copy afterwards.
 #   --help        show this text
 #
 # Nothing here prints or changes the saved GitHub token, or touches your HMC data.
@@ -46,13 +51,23 @@ PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$
 DRY=0
 PUBLISH=1
 CLEANUP=1
+TEST_VERSION=""
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY=1 ;;
     --no-publish) PUBLISH=0 ;;
     --no-cleanup) CLEANUP=0 ;;
+    --test-version=*)
+      TEST_VERSION="${arg#--test-version=}"
+      if ! printf '%s' "$TEST_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-test[0-9]*$'; then
+        echo "--test-version must look like 1.20.83-test (numbers, then -test): got '$TEST_VERSION'"
+        exit 2
+      fi
+      PUBLISH=0
+      CLEANUP=0
+      ;;
     -h | --help)
-      sed -n '2,26p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
+      sed -n '2,31p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -148,7 +163,11 @@ version_of() {
   node -p 'require(process.argv[1] + "/app-work/package.json").version' "$1" 2>/dev/null
 }
 
-echo "${BOLD}Simple Harvest: Mac release${RESET}"
+if [ -n "$TEST_VERSION" ]; then
+  echo "${BOLD}Simple Harvest: Mac TEST build ${TEST_VERSION}${RESET} (local only: no tag, no release, no upload)"
+else
+  echo "${BOLD}Simple Harvest: Mac release${RESET}"
+fi
 [ "$DRY" = 1 ] && echo "(dry run: nothing will be changed)"
 
 # ---------------------------------------------------------------- 1. checks
@@ -302,15 +321,43 @@ TAG="v${VERSION}"
 if [ "$VERSION" != "X.Y.Z" ] && ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
   fail "The release tag looks wrong: '$TAG' (expected something like v1.20.65)"
 fi
+BASE_VERSION="$VERSION"
+if [ -n "$TEST_VERSION" ]; then
+  VERSION="$TEST_VERSION"
+  TAG="v${VERSION}"
+fi
 ZIP_NAME="HMC-Harvest-Manager-${VERSION}-mac.zip"
 OUT_DIR="$REPO_DIR/release-${VERSION}"
 ZIP="$OUT_DIR/$ZIP_NAME"
 TITLE="${DISPLAY_NAME} ${VERSION}"
-say "Version: ${BOLD}${VERSION}${RESET}   tag: ${TAG}   zip: ${ZIP_NAME}"
+if [ -n "$TEST_VERSION" ]; then
+  say "Version: ${BOLD}${VERSION}${RESET} (test build of main, which is ${BASE_VERSION})   zip: ${ZIP_NAME}   (no tag, no release, no upload)"
+else
+  say "Version: ${BOLD}${VERSION}${RESET}   tag: ${TAG}   zip: ${ZIP_NAME}"
+fi
+
+# Test builds: put the test version in the two places the app reads it from
+# (package.json and the sidebar string). Reverted after the build, so the release copy
+# stays equal to main.
+stamp_version() {
+  node -e '
+    const fs = require("fs")
+    const [file, from, to] = process.argv.slice(1)
+    const text = fs.readFileSync(file, "utf8")
+    if (text.split(from).length !== 2) { console.error("expected exactly one " + from + " in " + file); process.exit(3) }
+    fs.writeFileSync(file, text.replace(from, () => to))
+  ' "$@"
+}
 
 if [ "$DRY" = 0 ]; then
   APP_DIR="$REPO_DIR/app-work"
   INDEX_BUNDLE="$(grep -o 'assets/main-[A-Za-z0-9_-]*\.js' "$APP_DIR/dist/index.html" 2>/dev/null | head -1)"
+  if [ -n "$TEST_VERSION" ]; then
+    [ -n "$INDEX_BUNDLE" ] && [ -f "$APP_DIR/dist/$INDEX_BUNDLE" ] || fail "Could not find the app's main screen file, so the test version cannot be put in the sidebar. Nothing was built."
+    stamp_version "$APP_DIR/package.json" "\"version\": \"${BASE_VERSION}\"" "\"version\": \"${VERSION}\"" || fail "Could not put the test version into package.json. Nothing was built."
+    stamp_version "$APP_DIR/dist/$INDEX_BUNDLE" "\`${BASE_VERSION}\`" "\`${VERSION}\`" || fail "Could not put the test version into the sidebar. Nothing was built."
+    ok "test version ${VERSION} stamped into package.json and the sidebar (undone after the build)"
+  fi
   if [ -n "$INDEX_BUNDLE" ] && [ -f "$APP_DIR/dist/$INDEX_BUNDLE" ]; then
     if grep -qF "\`${VERSION}\`" "$APP_DIR/dist/$INDEX_BUNDLE"; then
       ok "the version shown in the app's sidebar ($VERSION) matches package.json"
@@ -330,7 +377,8 @@ if [ "$DRY" = 0 ]; then
     fail "The copy of main on this Mac (${LOCAL_HEAD:0:7}) is not what GitHub has (${REMOTE_MAIN:0:7}). Run this again; if it keeps happening, delete the folder $REPO_DIR first."
   fi
 
-  TAG_LINES="$(gitx -C "$REPO_DIR" ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}" 2>/dev/null)"
+  TAG_LINES=""
+  [ -z "$TEST_VERSION" ] && TAG_LINES="$(gitx -C "$REPO_DIR" ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}" 2>/dev/null)"
   TAG_SHA="$(printf '%s\n' "$TAG_LINES" | awk '$2 ~ /\^\{\}$/ {print $1}' | head -1)"
   [ -z "$TAG_SHA" ] && TAG_SHA="$(printf '%s\n' "$TAG_LINES" | awk 'NF {print $1}' | head -1)"
   if [ -n "$TAG_SHA" ]; then
@@ -345,7 +393,7 @@ if [ "$DRY" = 0 ]; then
     fi
   fi
 
-  if [ "$GH_MODE" != none ]; then
+  if [ "$GH_MODE" != none ] && [ -z "$TEST_VERSION" ]; then
     if REL_ROW="$(ghx api "repos/${REPO_SLUG}/releases?per_page=100" --jq ".[] | select(.tag_name==\"${TAG}\") | [.id,.draft]|@tsv" 2>/dev/null)"; then
       REL_ROW="$(printf '%s\n' "$REL_ROW" | head -1)"
       if [ -n "$REL_ROW" ]; then
@@ -365,9 +413,10 @@ if [ "$DRY" = 0 ]; then
     fi
   fi
 else
+  [ -n "$TEST_VERSION" ] && plan "put $VERSION into app-work/package.json and the sidebar string for this build only (undone after the build)"
   plan "check the sidebar version inside dist/assets/main-*.js equals $VERSION"
   plan "check main on this Mac equals main on GitHub"
-  plan "check whether GitHub already has the tag $TAG or a release (published or draft) for it; if it has the release without the zip, attach the zip to it instead of stopping"
+  [ -z "$TEST_VERSION" ] && plan "check whether GitHub already has the tag $TAG or a release (published or draft) for it; if it has the release without the zip, attach the zip to it instead of stopping"
 fi
 
 # ---------------------------------------------------------------- 4. npm
@@ -512,6 +561,9 @@ EOF
   fi
   [ -s "$ZIP" ] || fail "The zip is empty or missing: $ZIP"
   ok "built $ZIP ($(du -h "$ZIP" | cut -f1))"
+  if [ -n "$TEST_VERSION" ]; then
+    git -C "$REPO_DIR" checkout -q -- app-work/package.json "app-work/dist/$INDEX_BUNDLE" || warn "could not undo the test version in $REPO_DIR; the next run resets it anyway"
+  fi
 fi
 
 # ---------------------------------------------------------------- 7. verify
@@ -683,7 +735,10 @@ publish_with_gh() {
 }
 
 PUBLISHED_OK=0
-if [ "$PUBLISH" = 0 ]; then
+if [ -n "$TEST_VERSION" ]; then
+  say "Skipped: this is a local test build. No tag, no release, no upload."
+  [ "$DRY" = 0 ] && say "The zip is here: $ZIP"
+elif [ "$PUBLISH" = 0 ]; then
   say "Skipped (--no-publish)."
   [ "$DRY" = 0 ] && say "The zip is here: $ZIP"
 elif [ "$DRY" = 1 ]; then
@@ -908,7 +963,9 @@ cleanup_old_copies() {
 # END cleanup functions
 
 step "Cleaning up older copies"
-if [ "$CLEANUP" = 0 ]; then
+if [ -n "$TEST_VERSION" ]; then
+  say "Skipped: this is a test build. Older copies and /Applications were left alone."
+elif [ "$CLEANUP" = 0 ]; then
   say "Skipped (--no-cleanup). Older copies were left alone."
 elif [ "$PUBLISH" = 0 ]; then
   say "Skipped: --no-publish, so nothing was published. Older copies were left alone."

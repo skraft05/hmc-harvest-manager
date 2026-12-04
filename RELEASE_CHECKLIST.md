@@ -72,6 +72,15 @@ mailbox address; the site holds it. The site accepts a report only from a reques
   3. Put the same value in `app-work/electron/reportToken.cjs`, raise the version, and ship a new build.
      Builds with the old token get "This build is not allowed to send reports" until they update. Nothing else changes.
 
+## Local test build (no tag, no release, no upload)
+To bench-test current `main` before a release, build with a test version. The script stamps it into the build only,
+never tags, publishes or uploads, never cleans up older copies and never touches `/Applications`:
+
+- Mac: `bash scripts/release-mac.sh --test-version=1.20.83-test` makes `HMC-Harvest-Manager-1.20.83-test-mac.zip` in `~/hmc-harvest-manager-release/release-1.20.83-test/`.
+- Windows: `cd app-work && npm run desktop:pack -- --test-version=1.20.83-test` makes `HMC-Harvest-Manager-1.20.83-test-windows.zip` in `release-windows/`.
+- The sidebar shows `1.20.83-test`. The updater treats it as 1.20.83, so it does not offer the shipped release.
+- The test app shares its data folder with the installed app unless it is opened with `--user-data-dir` (use a copy of the data).
+
 ## 1. Bump the version
 - [ ] Raise `package.json` version (and Info.plist) by one step  
   Example: `1.20.36` → `1.20.37`
