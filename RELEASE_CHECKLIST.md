@@ -104,6 +104,7 @@ To retag after a manual install:
 - [ ] Help → Updates → Check for updates → “You’re on the latest…”
 - [ ] Spot-check the thing you fixed
 - [ ] Trash any other HMC zips/apps that do **not** have the Keep tag
+- [ ] Simple Track tab (right after CASS): save a sample, print its label, scan the QR (it should read only the Sample ID). On Windows, print the label once on the real label printer; the Windows path uses the system print call, not `lp`.
 
 ---
 

@@ -1,6 +1,6 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
-import { updateCass, M } from './store.js'
+import { updateCass, getCass, recordGacLabel, M } from './store.js'
 
 const DS = M.DS
 
@@ -20,12 +20,30 @@ export async function printDryCornLabel(line, growerName) {
   if (!model.sampleId) return 'Enter a ticket number before printing a label.'
   const page = DS.labelPage(model, settings)
   const desk = window.hmcDesktop
+  const field = (getCass().fields || []).find((item) => item.id === line.fieldId)
+  const note = () =>
+    recordGacLabel({
+      source: 'gac-dry-corn',
+      sampleId: model.sampleId,
+      growerId: line.growerId || '',
+      growerName: model.growerName,
+      fieldId: line.fieldId || '',
+      fieldName: line.fieldName || (field && field.name) || '',
+      commodity: model.commodity,
+      date: model.sampleDate,
+      time: model.sampleTime,
+      moisture: model.moisture,
+      testWeight: model.testWeight,
+      temperature: model.temperature,
+    })
   if (settings.printerName && desk && desk.printHtmlSilent) {
     const result = await desk.printHtmlSilent({ html: page.html, deviceName: settings.printerName, pageWidthIn: page.widthIn, pageHeightIn: page.heightIn })
+    if (!result || result.ok !== false) note()
     return (result && result.message) || `Label sent for Sample ID ${model.sampleId}.`
   }
   if (typeof D.printHtml === 'function') {
     D.printHtml(page.title, DS.labelHtml(model), { kind: 'label', labelWidthIn: page.widthIn, labelHeightIn: page.heightIn })
+    note()
     return `Label ready for Sample ID ${model.sampleId}.`
   }
   return 'Printing is available in the desktop app.'

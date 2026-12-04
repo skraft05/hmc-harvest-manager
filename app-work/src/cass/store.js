@@ -3,6 +3,7 @@ import Rfv from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
 import Fx from './mathFormulas.cjs'
 import MathCheck from './mathCheck.cjs'
+import Track from './simpleTrack.cjs'
 import { R } from './react.js'
 import { normalizeHistory } from './importUndo.cjs'
 import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
@@ -50,6 +51,7 @@ export function blankState() {
     mathReports: [],
     mathReportTo: '',
     mathChecks: [],
+    track: Track.blankTrack(),
     seededDemo: true,
     exampleTrucksApplied: true,
   }
@@ -102,6 +104,7 @@ function load() {
   next.rfv = Rfv.normalizeRfvState(saved.rfv)
   next.cmeMarket = CmeSync.normalizeCmeMarket(saved.cmeMarket)
   Object.assign(next, MathCheck.normalizeMathState(saved))
+  next.track = Track.normalizeTrack(saved.track)
   next.seededDemo = !!saved.seededDemo
   next.exampleTrucksApplied = !!saved.exampleTrucksApplied
   return next
@@ -234,4 +237,15 @@ export function settleExamples() {
   })
 }
 
-export { M, F }
+/** Notes a label printed from the existing GAC flows in the Simple Track catalog. */
+export function recordGacLabel(entry) {
+  try {
+    updateCass((draft) => {
+      draft.track = Track.recordGacLabel(draft.track, entry, new Date())
+    })
+  } catch (error) {
+    console.error('[track] could not record the label', error)
+  }
+}
+
+export { M, F, Track }

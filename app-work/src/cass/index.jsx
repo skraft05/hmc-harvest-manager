@@ -1,6 +1,6 @@
 import { setReact } from './react.js'
 import { setDeps } from './deps.js'
-import { settleExamples, getCass, updateCass, flushCass, blankState, newId, M } from './store.js'
+import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track } from './store.js'
 import { pdfToText } from './contractImport.cjs'
 import { CassScreen, Facilities } from './cass.jsx'
 import { HaulersScreen, ScaleImportScreen } from './haulers.jsx'
@@ -14,6 +14,7 @@ import { SettlementsScreen } from './settlements.jsx'
 import { ExportScreen } from './exportScreen.jsx'
 import { AuditAllScreen } from './auditAll.jsx'
 import { MathCheckScreen } from './mathCheck.jsx'
+import { SimpleTrackScreen } from './simpleTrack.jsx'
 import { HarvestDayScreen } from './dryCornDay.jsx'
 import Formulas from './mathFormulas.cjs'
 import { RfvPricingScreen } from './rfvPricing.jsx'
@@ -48,6 +49,7 @@ function install(deps) {
     Export: ExportScreen,
     AuditAll: AuditAllScreen,
     MathCheck: MathCheckScreen,
+    SimpleTrack: SimpleTrackScreen,
     HarvestDay: HarvestDayScreen,
     Facilities,
     CmeSettings: CmeSettingsPanel,
@@ -69,6 +71,9 @@ window.HmcCass = {
   cme: cmeApi,
   pdfToText,
   FieldGround,
+  /** The sample label the HMC Harvest Day label function prints, and the catalog hook for it. */
+  trackLabelHtml: Track.labelHtml,
+  recordGacLabel,
   /** The HMC entry form parks a load that has no grower or contract yet. */
   holdHmcLoad(load) {
     let result = { ok: false, message: 'Could not save the load.' }
