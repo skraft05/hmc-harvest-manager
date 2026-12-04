@@ -3,6 +3,7 @@ import { Track } from './store.js'
 import { readLabelSettings, printLabelPage } from './labelSend.js'
 import { printLabel } from './labelFlow.js'
 import Layout from './labelLayout.cjs'
+import { calibrationPage } from './calibrationLabel.cjs'
 
 export { readLabelSettings, printLabelPage }
 
@@ -17,6 +18,18 @@ export async function printTestLabel(settings, longest) {
   const result = await printLabelPage(page, Track.labelHtml(model, Layout.layoutFor(settings, 'hmc')), ' (test label)')
   const pages = result.pages == null ? 'not reported' : String(result.pages)
   return { ok: result.ok, pages: result.pages, message: `${result.ok ? 'Test label sent' : 'Test label not printed'}. Pages sent: ${pages}. ${result.message}` }
+}
+
+/**
+ * Prints the calibration label: the page edge, 0.1 in rulers and inset boxes, so the numbers on
+ * the paper show how much the printer clips on each side. One page, no fit check.
+ */
+export async function printCalibrationLabel(settings) {
+  if (!settings.printerName) return { ok: false, message: 'Set the printer name first, then print the calibration label.', pages: null }
+  const page = calibrationPage(settings, { isWindows: typeof navigator !== 'undefined' && /Windows/i.test(`${navigator.userAgent || ''} ${navigator.platform || ''}`) })
+  const result = await printLabelPage(page, page.html, ' (calibration label)', settings)
+  const pages = result.pages == null ? 'not reported' : String(result.pages)
+  return { ok: result.ok, pages: result.pages, message: `${result.ok ? 'Calibration label sent' : 'Calibration label not printed'}. Pages sent: ${pages}. ${result.message}` }
 }
 
 /** Prints one Simple Track sample's label, through the preview when the label settings ask for it. */

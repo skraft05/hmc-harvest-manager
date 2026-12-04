@@ -1,6 +1,7 @@
 import Layout from './labelLayout.cjs'
 import FitLib from './labelFit.cjs'
 import LabelPrint from '../../electron/labelPrint.cjs'
+import Track from './simpleTrack.cjs'
 
 /**
  * The label preview and field arranger: a window over the app that shows the label exactly as it
@@ -53,6 +54,13 @@ const CSS = `
 .hmc-lp-btn{border:1px solid #9aa8a1;background:#fff;color:#1d2a24;border-radius:6px;padding:8px 16px;font-size:14px;cursor:pointer;font-family:inherit}
 .hmc-lp-btn.primary{background:#1f6b3f;border-color:#1f6b3f;color:#fff;font-weight:700}
 .hmc-lp-btn:disabled{opacity:.45;cursor:not-allowed}
+.hmc-lp-place{margin:12px 0 0;padding-top:8px;border-top:1px solid #e1e7e4}
+.hmc-lp-place h3{margin:0 0 4px;font-size:14px}
+.hmc-lp-place p{margin:0 0 6px;font-size:12.5px;color:#51615a}
+.hmc-lp-step{display:flex;align-items:center;gap:6px;margin:3px 0;font-size:13px}
+.hmc-lp-step .nm{flex:1}
+.hmc-lp-step button{border:1px solid #b7c3bd;background:#fff;border-radius:4px;width:28px;height:26px;cursor:pointer;font-size:15px;padding:0}
+.hmc-lp-step .val{width:62px;text-align:center;font-variant-numeric:tabular-nums}
 .hmc-lp-contents{display:flex;gap:12px;font-size:13px}
 `
 
@@ -102,6 +110,17 @@ export function showLabelPreview(req) {
   let savedLayout = layout
   let fit = null
   let drag = ''
+  const PLACE_KEYS = ['labelSafeMarginIn', 'labelBottomMarginIn', 'labelOffsetXIn', 'labelOffsetYIn']
+  const placeOf = (settings) => {
+    const p = Track.placementIn(settings)
+    return { labelSafeMarginIn: p.rightIn, labelBottomMarginIn: p.bottomIn, labelOffsetXIn: p.offsetXIn, labelOffsetYIn: p.offsetYIn }
+  }
+  const startPlace = placeOf(req.settings || {})
+  let place = { ...startPlace }
+  let savedPlace = { ...startPlace }
+  const curSettings = () => ({ ...(req.settings || {}), ...place })
+  const samePlace = (a, b) => PLACE_KEYS.every((key) => a[key] === b[key])
+  const defaultPlace = placeOf({})
   let measureToken = 0
 
   return new Promise((resolve) => {
@@ -126,7 +145,7 @@ export function showLabelPreview(req) {
     const saveButton = el('button', { type: 'button', class: 'hmc-lp-btn', 'data-label-save': '1', text: 'Save arrangement', onClick: save })
     const resetButton = el('button', { type: 'button', class: 'hmc-lp-btn', 'data-label-reset': '1', text: 'Reset to default', onClick: reset })
     const cancelButton = el('button', { type: 'button', class: 'hmc-lp-btn', 'data-label-cancel': '1', text: arrange ? 'Close' : 'Cancel', onClick: () => finish({ action: 'cancel' }) })
-    const printButton = el('button', { type: 'button', class: 'hmc-lp-btn primary', 'data-label-print': '1', text: 'Print', onClick: () => finish({ action: 'print', layout }) })
+    const printButton = el('button', { type: 'button', class: 'hmc-lp-btn primary', 'data-label-print': '1', text: 'Print', onClick: () => finish({ action: 'print', layout, placement: samePlace(place, startPlace) ? null : { ...place } }) })
 
     const stage = el('div', { class: 'hmc-lp-stage' }, [paper, status, shortNote])
     if (contents.length > 1) {
@@ -136,10 +155,12 @@ export function showLabelPreview(req) {
       })
       stage.insertBefore(contentRow, paper)
     }
+    const placePanel = el('div', { class: 'hmc-lp-place', 'data-label-place': '1' })
     const fieldsPanel = el('div', { class: 'hmc-lp-fields' }, [
       el('h3', { text: 'Fields on the label' }),
       list,
       el('p', { class: 'hmc-lp-fixed', text: 'The QR code keeps its size and stays at the lower right, inside the margin. The last three lines sit beside it. Drag a field, or use the arrows, to move it. Untick a field to leave it off.' }),
+      placePanel,
     ])
     dialog.appendChild(el('div', { class: 'hmc-lp-head' }, [heading, sub]))
     dialog.appendChild(el('div', { class: 'hmc-lp-body' }, [stage, fieldsPanel]))
@@ -159,16 +180,19 @@ export function showLabelPreview(req) {
     }
 
     function isDirty() {
-      return !FlowSame(type, layout, savedLayout)
+      return !FlowSame(type, layout, savedLayout) || !samePlace(place, savedPlace)
     }
     function save() {
       if (typeof req.onSave === 'function') req.onSave(layout)
+      if (!samePlace(place, savedPlace) && typeof req.onSavePlacement === 'function') req.onSavePlacement({ ...place })
+      savedPlace = { ...place }
       savedLayout = layout
       refreshButtons()
       saveNote.textContent = 'Arrangement saved. It is used for every label of this type.'
     }
     function reset() {
       layout = Layout.defaultLayout(type)
+      place = { ...defaultPlace }
       render()
     }
     function setLayout(next) {
@@ -179,7 +203,7 @@ export function showLabelPreview(req) {
 
     function refreshButtons() {
       saveButton.disabled = !isDirty()
-      resetButton.disabled = Layout.isDefaultLayout(type, layout)
+      resetButton.disabled = Layout.isDefaultLayout(type, layout) && samePlace(place, defaultPlace)
       printButton.disabled = !(fit && fit.checked !== false && fit.fits)
       printButton.title = printButton.disabled ? (fit ? 'This label does not fit, so it cannot be printed. Hide a field or move it, then print.' : 'Checking the fit…') : ''
       if (isDirty() && !saveNote.textContent) saveNote.textContent = arrange ? 'Not saved yet.' : 'Printing saves this arrangement. Cancel drops it.'
@@ -223,14 +247,42 @@ export function showLabelPreview(req) {
       })
     }
 
+    function nudge(key, delta) {
+      const next = Math.round((place[key] + delta) * 100) / 100
+      place = placeOf({ ...curSettings(), [key]: next })
+      saveNote.textContent = ''
+      render()
+    }
+    function renderPlace() {
+      placePanel.replaceChildren()
+      placePanel.appendChild(el('h3', { text: 'Position on the label' }))
+      placePanel.appendChild(el('p', { text: 'If the printer cuts off an edge, raise the bottom margin or shift the label. This preview and the print use the same numbers.' }))
+      const rows = [
+        ['labelBottomMarginIn', 'Bottom margin (QR sits above it)'],
+        ['labelSafeMarginIn', 'Right margin'],
+        ['labelOffsetXIn', 'Shift right (+) or left (−)'],
+        ['labelOffsetYIn', 'Shift down (+) or up (−)'],
+      ]
+      for (const [key, name] of rows) {
+        const value = place[key]
+        placePanel.appendChild(el('div', { class: 'hmc-lp-step', 'data-place-row': key }, [
+          el('span', { class: 'nm', text: name }),
+          el('button', { type: 'button', 'aria-label': `${name}: less`, 'data-place-minus': key, onClick: () => nudge(key, -0.05), text: '−' }),
+          el('span', { class: 'val', 'data-place-value': key, text: `${value.toFixed(2)} in` }),
+          el('button', { type: 'button', 'aria-label': `${name}: more`, 'data-place-plus': key, onClick: () => nudge(key, 0.05), text: '+' }),
+        ]))
+      }
+    }
+
     function render() {
       renderList()
+      renderPlace()
       fit = null
       status.className = 'hmc-lp-status wait'
       status.setAttribute('data-label-fit', 'checking')
       status.textContent = 'Checking the fit…'
       shortNote.textContent = ''
-      const { page } = content.pageFor(layout)
+      const { page } = content.pageFor(layout, curSettings())
       const sized = LabelPrint.previewPage(page.html, page.widthIn, page.heightIn, Boolean(req.isWindows))
       const zoom = Math.max(1, Math.min(2, (Math.min(window.innerWidth || 1100, 1100) - 400) / (sized.widthIn * DPI)))
       const widthPx = sized.widthIn * DPI
@@ -240,14 +292,14 @@ export function showLabelPreview(req) {
       frame.style.width = `${widthPx}px`
       frame.style.height = `${heightPx}px`
       frame.style.transform = `scale(${zoom})`
-      const safe = Number((req.settings || {}).labelSafeMarginIn) > 0 ? Math.min(0.5, Math.max(0.1, Number(req.settings.labelSafeMarginIn))) : 0.2
+      const here = Track.placementIn(curSettings())
       guide.style.right = '0'
       guide.style.bottom = '0'
-      guide.style.width = `${widthPx * zoom - safe * DPI * zoom}px`
-      guide.style.height = `${heightPx * zoom - safe * DPI * zoom}px`
+      guide.style.width = `${widthPx * zoom - here.rightIn * DPI * zoom}px`
+      guide.style.height = `${heightPx * zoom - here.bottomIn * DPI * zoom}px`
       guide.style.left = '0'
       guide.style.top = '0'
-      sub.textContent = `Exactly what will print: ${page.widthIn} x ${page.heightIn} in label${sized.media ? `, sent to the printer as ${sized.media}` : ''}. Dashed line: the safe margin.`
+      sub.textContent = `Exactly what will print: ${page.widthIn} x ${page.heightIn} in label${sized.media ? `, sent to the printer as ${sized.media}` : ''}. Dashed line: the right and bottom margins; the QR code sits inside it.`
       refreshButtons()
       const token = (measureToken += 1)
       frame.onload = () => {

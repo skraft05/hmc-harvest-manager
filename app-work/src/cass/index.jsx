@@ -2,7 +2,7 @@ import { setReact } from './react.js'
 import { setDeps } from './deps.js'
 import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track } from './store.js'
 import { pdfToText } from './contractImport.cjs'
-import { printTestLabel } from './trackDevice.js'
+import { printTestLabel, printCalibrationLabel } from './trackDevice.js'
 import LabelSettings from './labelSettings.cjs'
 import { labelLedger } from './labelLedger.js'
 import { labelFlow } from './labelFlow.js'
@@ -82,6 +82,7 @@ window.HmcCass = {
   trackLabelPageFor: Track.labelPageFor,
   trackPrintPayload: Track.printPayload,
   trackTestLabelPrint: printTestLabel,
+  trackCalibrationLabelPrint: printCalibrationLabel,
   migrateLabelSettings: LabelSettings.migrateLabelSettings,
   /** One automatic label per sample: Apply and Save both ask this before they print. */
   labelOnce: {

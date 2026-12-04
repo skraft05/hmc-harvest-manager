@@ -112,7 +112,7 @@ test('the label keeps a safe margin that the settings can change', () => {
   assert.equal(Track.safeMarginIn({ labelSafeMarginIn: 0.01 }), 0.1)
   assert.equal(Track.safeMarginIn({ labelSafeMarginIn: 'x' }), 0.2)
   const html = Track.labelPage(Track.testLabelModel({}), { labelSafeMarginIn: 0.25 }).html
-  assert.match(html, /--st-safe-r: 0\.25in; --st-safe-b: 0\.25in;/)
+  assert.match(html, /--st-safe-r: 0\.25in; --st-safe-b: 0\.3in;/)
 })
 
 test('the label commodity list is the Simple Track list, and saved settings move to the new names', () => {

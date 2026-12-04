@@ -16,11 +16,12 @@ const Layout = require('./labelLayout.cjs')
 /**
  * req: { type, model, settings, title, source, claimed, onPrinted, doneText, forcePreview }
  * deps: { pageFor(type, model, settings, layout) -> { page, bodyHtml }, preview(request) -> Promise,
- *         send(page, bodyHtml, doneText, settings) -> Promise<{ ok, message, pages }>, saveLayout(type, layout), ledger }
+ *         send(page, bodyHtml, doneText, settings) -> Promise<{ ok, message, pages }>, saveLayout(type, layout), savePlacement(patch), ledger }
  * Resolves { ok, message, pages, cancelled, busy }.
  */
 async function runLabelPrint(req, deps) {
-  const { type, model, settings, source, claimed } = req
+  const { type, model, source, claimed } = req
+  let settings = req.settings
   const ledger = deps.ledger
   const key = source && model ? String(model.sampleId == null ? '' : model.sampleId) : ''
   const release = () => {
@@ -35,8 +36,9 @@ async function runLabelPrint(req, deps) {
         title: req.title || (Layout.LABEL_TYPES[type] || {}).name || 'Label',
         settings,
         layout,
-        pageFor: (next) => deps.pageFor(type, model, settings, next),
+        pageFor: (next, st) => deps.pageFor(type, model, st || settings, next),
         onSave: (next) => deps.saveLayout(type, next),
+        onSavePlacement: (patch) => deps.savePlacement && deps.savePlacement(patch),
       })
       if (choice && choice.busy) {
         release()
@@ -48,6 +50,10 @@ async function runLabelPrint(req, deps) {
       }
       layout = Layout.normalizeLayout(type, choice.layout)
       if (!sameLayout(type, layout, Layout.layoutFor(settings, type))) deps.saveLayout(type, layout)
+      if (choice.placement && typeof choice.placement === 'object') {
+        settings = { ...settings, ...choice.placement }
+        if (deps.savePlacement) deps.savePlacement(choice.placement)
+      }
     }
     const { page, bodyHtml } = deps.pageFor(type, model, settings, layout)
     const result = await deps.send(page, bodyHtml, req.doneText || '', settings)

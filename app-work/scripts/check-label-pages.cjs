@@ -14,6 +14,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const Track = require('../src/cass/simpleTrack.cjs')
 const LabelPrint = require('../electron/labelPrint.cjs')
+const { calibrationPage } = require('../src/cass/calibrationLabel.cjs')
 
 const settings = process.env.SETTINGS ? JSON.parse(process.env.SETTINGS) : {}
 
@@ -31,13 +32,27 @@ app.whenReady().then(async () => {
   const name = process.env.CASE || 'normal'
   const out = process.env.OUT || path.join(require('node:os').tmpdir(), 'hmc-label-pages')
   fs.mkdirSync(out, { recursive: true })
-  const page = Track.labelPage(CASES[name], settings)
+  const page = name === 'calibration' ? calibrationPage(settings) : Track.labelPage(CASES[name], settings)
   const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } })
   await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page.html)}`)
   const media = LabelPrint.starMedia(page.widthIn, page.heightIn)
   const size = LabelPrint.mediaPageIn(media)
   const made = await LabelPrint.renderOneLabelPdf(win.webContents, size.widthIn, size.heightIn)
   if (made.pdf) fs.writeFileSync(path.join(out, `${name}.pdf`), made.pdf)
-  console.log('RESULT ' + JSON.stringify({ name, ok: made.ok, media: media.media, pages: made.pages, layoutPages: made.layoutPages, boxes: made.boxes, fit: made.fit, message: made.message }))
+  // Where the QR code and the label box ended up, in inches, in the layout the PDF was made from.
+  const geometry = await win.webContents.executeJavaScript(`(() => {
+    const px = 96
+    const label = document.querySelector('.st-label')
+    const qr = document.querySelector('[data-field="qr"]')
+    const svg = document.querySelector('.cal-svg')
+    const rect = (n) => { const r = n.getBoundingClientRect(); return { left: r.left / px, top: r.top / px, right: r.right / px, bottom: r.bottom / px } }
+    return {
+      page: { widthIn: document.documentElement.clientWidth / px, heightIn: document.documentElement.clientHeight / px },
+      label: label ? rect(label) : null,
+      qr: qr ? rect(qr) : null,
+      calibration: svg ? { lines: svg.querySelectorAll('line').length, texts: [...svg.querySelectorAll('text')].map((t) => t.textContent), rects: svg.querySelectorAll('rect').length, box: rect(svg) } : null,
+    }
+  })()`)
+  console.log('RESULT ' + JSON.stringify({ name, ok: made.ok, media: media.media, pages: made.pages, layoutPages: made.layoutPages, boxes: made.boxes, fit: made.fit, geometry, message: made.message }))
   app.quit()
 })

@@ -537,16 +537,41 @@ const SAFE_MARGIN_IN = 0.2
 const SAFE_MARGIN_MIN_IN = 0.1
 const SAFE_MARGIN_MAX_IN = 0.5
 
-/** The edge margin the label keeps clear on its right and bottom, from the label settings. */
+/** The edge margin the label keeps clear on its right, from the label settings (the bottom has its own: bottomMarginIn). */
 function safeMarginIn(labelSettings) {
   const value = Number((labelSettings || {}).labelSafeMarginIn)
   if (!Number.isFinite(value) || value <= 0) return SAFE_MARGIN_IN
   return Math.min(SAFE_MARGIN_MAX_IN, Math.max(SAFE_MARGIN_MIN_IN, Math.round(value * 100) / 100))
 }
 
+const BOTTOM_MARGIN_IN = 0.3
+const BOTTOM_MARGIN_MIN_IN = 0.1
+const BOTTOM_MARGIN_MAX_IN = 0.8
+const OFFSET_MAX_IN = 0.5
+
+/** The edge margin the label keeps clear at the bottom (the QR code sits just above it). */
+function bottomMarginIn(labelSettings) {
+  const value = Number((labelSettings || {}).labelBottomMarginIn)
+  if (!Number.isFinite(value) || value <= 0) return BOTTOM_MARGIN_IN
+  return Math.min(BOTTOM_MARGIN_MAX_IN, Math.max(BOTTOM_MARGIN_MIN_IN, Math.round(value * 100) / 100))
+}
+
+/** A shift of the whole label content in inches: positive is right (x) or down (y), negative is left or up. */
+function offsetIn(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return 0
+  return Math.min(OFFSET_MAX_IN, Math.max(-OFFSET_MAX_IN, Math.round(n * 100) / 100))
+}
+
+/** Right margin, bottom margin and shift, from the label settings, as the page builder uses them. */
+function placementIn(labelSettings) {
+  const settings = labelSettings || {}
+  return { rightIn: safeMarginIn(settings), bottomIn: bottomMarginIn(settings), offsetXIn: offsetIn(settings.labelOffsetXIn), offsetYIn: offsetIn(settings.labelOffsetYIn) }
+}
+
 const LABEL_CSS = `
-.sample-label.st-label{width:100%;height:100%;box-sizing:border-box;padding:0.06in var(--st-safe-r,0.2in) var(--st-safe-b,0.2in) 0.18in;margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10pt;line-height:1;color:#000;overflow:hidden;position:relative;page-break-after:avoid;page-break-inside:avoid;break-inside:avoid}
-.st-label .st-inner{width:100%;height:100%;display:flex;flex-direction:column;transform-origin:0 0}
+.sample-label.st-label{width:100%;height:100%;box-sizing:border-box;padding:0.06in var(--st-safe-r,0.2in) var(--st-safe-b,0.3in) 0.18in;margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10pt;line-height:1;color:#000;overflow:hidden;position:relative;page-break-after:avoid;page-break-inside:avoid;break-inside:avoid}
+.st-label .st-inner{width:100%;height:100%;display:flex;flex-direction:column;transform-origin:0 0;position:relative;left:var(--st-off-x,0in);top:var(--st-off-y,0in)}
 .st-label .st-head{font-size:12pt;font-weight:700;text-align:center;margin:0 0 1px;border-bottom:1.5px solid #000;padding-bottom:1px;line-height:1.1}
 .st-label .st-row{display:flex;align-items:baseline;min-height:0.16in}
 .st-label .st-k{flex:0 0 0.78in;font-size:8.5pt;font-weight:700}
@@ -631,17 +656,18 @@ function labelSize(labelSettings) {
 /** The page the label printer gets. The size rules are the HMC label's. */
 function labelPageFor(inner, title, labelSettings) {
   const { widthIn: w, heightIn: h } = labelSize(labelSettings)
-  const safe = safeMarginIn(labelSettings)
+  const place = placementIn(labelSettings)
   return {
     title,
     widthIn: w,
     heightIn: h,
     cutAfterLabel: (labelSettings || {}).cutAfterLabel !== false,
+    placement: place,
     html: `<!doctype html><html><head><meta charset="utf-8"/><title>${escapeHtml(title)}</title><style>
 @page { size: ${w}in ${h}in; margin: 0; }
 html, body { width: ${w}in; height: ${h}in; margin: 0; padding: 0; overflow: hidden; }
 body { font-family: Arial, Helvetica, sans-serif; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-.sample-label.st-label { --st-safe-r: ${safe}in; --st-safe-b: ${safe}in; }
+.sample-label.st-label { --st-safe-r: ${place.rightIn}in; --st-safe-b: ${place.bottomIn}in; --st-off-x: ${place.offsetXIn}in; --st-off-y: ${place.offsetYIn}in; }
 </style></head><body>${inner}</body></html>`,
   }
 }
@@ -719,6 +745,10 @@ module.exports = {
   printPayload,
   testLabelModel,
   safeMarginIn,
+  bottomMarginIn,
+  offsetIn,
+  placementIn,
+  BOTTOM_MARGIN_IN,
   SAFE_MARGIN_IN,
   LABEL_CSS,
   headSize,
