@@ -4,6 +4,7 @@ import CmeSync from './cmeSync.cjs'
 import Fx from './mathFormulas.cjs'
 import MathCheck from './mathCheck.cjs'
 import Track from './simpleTrack.cjs'
+import Ship from './simpleTrackShipments.cjs'
 import { R } from './react.js'
 import { normalizeHistory } from './importUndo.cjs'
 import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
@@ -248,4 +249,4 @@ export function recordGacLabel(entry) {
   }
 }
 
-export { M, F, Track }
+export { M, F, Track, Ship }

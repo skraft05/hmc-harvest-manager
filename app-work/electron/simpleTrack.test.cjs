@@ -284,8 +284,10 @@ test('the CSV has a header, one row per sample, quotes where needed, and guards 
 })
 
 test('a saved catalog is made safe on load, and an old install with no catalog starts empty', () => {
-  assert.deepEqual(T.normalizeTrack(undefined), { samples: [], seq: {} })
-  assert.deepEqual(T.normalizeTrack('nope'), { samples: [], seq: {} })
+  const empty = { samples: [], seq: {}, shipments: [], shipSeq: {}, manifestContact: { contactName: '', contactPhone: '', emails: [] } }
+  assert.deepEqual(T.normalizeTrack(undefined), empty)
+  assert.deepEqual(T.normalizeTrack('nope'), empty)
+  assert.deepEqual(T.normalizeTrack({ samples: [], seq: {} }), empty, 'a catalog saved before shipments gets an empty shipment list')
   const odd = T.normalizeTrack({ samples: [null, 5, { sampleId: '' }, { sampleId: 'A1', type: 'Mystery', at: 'bad', moisturePct: '-4', printCount: 'x' }, { id: 'dup', sampleId: 'A2' }, { id: 'dup', sampleId: 'A3' }], seq: { '261204': 3, bad: 9, '261205': -1 } })
   assert.deepEqual(odd.samples.map((row) => row.sampleId), ['A1', 'A2'])
   assert.equal(odd.samples[0].type, 'Other')
@@ -386,9 +388,10 @@ test('the screen has the form, the catalog, and the print and CSV buttons', () =
   for (const text of ['Sample type', 'Type (write in)', 'label="Grower"', 'label="Field"', 'label="Date"', 'label="Time"', 'Moisture (%), optional', 'BU test wt (lb/bu), optional', 'Temperature (°F), optional', 'Save and print label', 'data-track-search', 'datetime-local', 'Print this view', 'Print all samples', 'Export CSV (this view)', 'Export CSV (all samples)']) {
     assert.ok(jsx.includes(text), text)
   }
-  assert.match(jsx, /exportToFolder/)
-  assert.match(jsx, /printHtmlSilent/)
-  assert.doesNotMatch(jsx, /fetch\(/)
+  const device = read('src', 'cass', 'trackDevice.js')
+  assert.match(device, /exportToFolder/)
+  assert.match(device, /printHtmlSilent/)
+  assert.doesNotMatch(jsx + device, /fetch\(/)
   const built = read('dist', 'assets', 'cass.js')
   for (const text of ['Simple Track', 'Save and print label', 'Export CSV (this view)', 'SimpleTrack:']) assert.ok(built.includes(text), text)
   const store = read('src', 'cass', 'store.js')

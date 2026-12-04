@@ -1,7 +1,9 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
-import { useCass, updateCass, Track } from './store.js'
+import { useCass, updateCass, Track, Ship } from './store.js'
 import { Header, Empty, Text, Select, useDocument } from './ui.jsx'
+import { printSampleLabel, exportCsv } from './trackDevice.js'
+import { ShipmentsPanel } from './simpleTrackShipments.jsx'
 
 const TYPE_OPTIONS = Track.TYPES.map((type) => [type, type])
 
@@ -18,33 +20,6 @@ const SCREEN_CSS = `
 .simple-track .st-row-actions{display:flex;flex-direction:column;gap:4px;align-items:stretch}
 .simple-track .st-wide{grid-column:span 2}
 `
-
-function readLabelSettings() {
-  if (!D.useStore || typeof D.useStore.getState !== 'function') return {}
-  return D.useStore.getState().sampleLabelSettings || {}
-}
-
-/**
- * Prints one sample's label on the label printer and settings the Harvest Day tab
- * uses (printer name, label size). Without a chosen printer it opens the label for
- * printing, as the Harvest Day tab does. Resolves { ok, message }.
- */
-export async function printSampleLabel(sample) {
-  const settings = readLabelSettings()
-  const model = Track.labelModel(sample, settings)
-  const page = Track.labelPage(model, settings)
-  const desk = window.hmcDesktop
-  if (settings.printerName && desk && desk.printHtmlSilent) {
-    const result = await desk.printHtmlSilent({ html: page.html, deviceName: settings.printerName, pageWidthIn: page.widthIn, pageHeightIn: page.heightIn })
-    const ok = !result || result.ok !== false
-    return { ok, message: (result && result.message) || `Label sent for Sample ID ${model.sampleId}.` }
-  }
-  if (typeof D.printHtml === 'function') {
-    D.printHtml(page.title, Track.labelHtml(model), { kind: 'label', labelWidthIn: page.widthIn, labelHeightIn: page.heightIn })
-    return { ok: true, message: `Label ready for Sample ID ${model.sampleId}.` }
-  }
-  return { ok: false, message: 'Printing is available in the desktop app.' }
-}
 
 function noteReprint(id) {
   updateCass((draft) => {
@@ -78,30 +53,6 @@ export function fieldsForGrower(cass, growerId) {
 
 function nowInputs() {
   return Track.inputsFor(new Date().toISOString())
-}
-
-function downloadText(name, content, type) {
-  const blob = new Blob([content], { type })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = name
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  URL.revokeObjectURL(url)
-}
-
-/** Saves a CSV through the app's folder export when it is the desktop app, else as a download. */
-async function exportCsv(name, content) {
-  const desk = window.hmcDesktop
-  if (desk && typeof desk.exportToFolder === 'function') {
-    const result = await desk.exportToFolder([{ relativePath: name, content }])
-    if (result && result.cancelled) return { ok: false, message: 'Export cancelled.' }
-    return { ok: Boolean(result && result.ok), message: (result && result.message) || (result && result.ok ? `Saved ${name}.` : 'The file was not saved.') }
-  }
-  downloadText(name, content, 'text/csv;charset=utf-8')
-  return { ok: true, message: `Downloaded ${name}.` }
 }
 
 function dateStamp() {
@@ -289,6 +240,12 @@ function CatalogPanel({ cass }) {
   }
 
   function remove(sample) {
+    const boxed = Ship.boxOfSample(cass.track, sample.id)
+    if (boxed) {
+      setProblem(true)
+      setNote(`${sample.sampleId} is in a shipment box (${boxed.shipment.shipmentId}, Box ${boxed.box.number}), so it cannot be removed from the catalog.`)
+      return
+    }
     if (typeof window.confirm === 'function' && !window.confirm(`Remove sample ${sample.sampleId} from the catalog? Its label will still scan, but the app will no longer list it.`)) return
     updateCass((draft) => {
       draft.track = Track.removeSample(draft.track, sample.id)
@@ -406,25 +363,30 @@ function CatalogPanel({ cass }) {
 const SECTIONS = [
   ['samples', 'Samples'],
   ['catalog', 'Catalog'],
+  ['shipments', 'Shipments'],
 ]
 
 export function SimpleTrackScreen() {
   const cass = useCass()
   const [section, setSection] = R.useState('samples')
   const count = ((cass.track && cass.track.samples) || []).length
+  const openCount = Ship.openShipment(cass.track) ? 1 : 0
   return (
     <div className="page cass-page simple-track" data-cass-screen="track">
       <style>{SCREEN_CSS}</style>
-      <Header kicker="Samples" title="Simple Track" lead="Make a sample, print its label with a QR code, and keep a catalog of every sample you have taken." />
+      <Header kicker="Samples" title="Simple Track" lead="Make a sample, print its label with a QR code, keep a catalog of every sample, and pack samples into boxes for a shipment." />
       <div className="chips" role="tablist" aria-label="Simple Track sections" style={{ margin: '12px 0' }}>
         {SECTIONS.map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={section === id} data-track-tab={id} className={`chip${section === id ? ' is-active' : ''}`} onClick={() => setSection(id)}>
             {label}
             {id === 'catalog' ? ` (${count})` : ''}
+            {id === 'shipments' && openCount ? ' •' : ''}
           </button>
         ))}
       </div>
-      {section === 'samples' ? <SamplesPanel cass={cass} /> : <CatalogPanel cass={cass} />}
+      {section === 'samples' ? <SamplesPanel cass={cass} /> : null}
+      {section === 'catalog' ? <CatalogPanel cass={cass} /> : null}
+      {section === 'shipments' ? <ShipmentsPanel cass={cass} /> : null}
     </div>
   )
 }
