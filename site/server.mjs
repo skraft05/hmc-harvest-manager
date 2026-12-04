@@ -40,13 +40,16 @@
  * that is older than seven days. If no note is that old, the new visitor is
  * refused. A note newer than seven days is never dropped for someone else.
  *
- * Known limits: a client that clears its cookies on every request is a new
- * visitor each time, so one source can add five new visitors a minute. A host
- * that passes the forwarding headers through unchanged lets a sender choose
- * its source, so a sender rotating them can use up the backstop and refuse other
- * first-time visitors until the minute ends. Many real sources can fill a list.
- * New visitors are then refused until notes pass seven days. A fixed per-hour
- * allotment of rows would change this and has not been chosen.
+ * Known limits, accepted by the owner: a client that clears its cookies on every
+ * request is a new visitor each time, so one source can add five new visitors a
+ * minute. Many real sources can fill a list, and new visitors are then refused
+ * until notes pass seven days. The seven-day reclaim is the chosen design, with
+ * no per-hour allotment of rows. A request with no usable address shares one
+ * ceiling row. It has no cookie either, so there is no visitor token to key a
+ * row on, and a request with a valid cookie skips the ceiling anyway. A host
+ * that passes the forwarding headers through unchanged lets a sender choose its
+ * source, so a sender rotating them can use up the backstop and refuse other
+ * first-time visitors until the minute ends.
  *
  * Visitor tag: the saved tag is a one-way HMAC keyed by VISITOR_TAG_SECRET and
  * the raw address is not stored. A key that is unset, empty, shorter than 32
