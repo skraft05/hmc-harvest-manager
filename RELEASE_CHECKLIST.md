@@ -89,6 +89,17 @@ mailbox address; the site holds it. The site accepts a report only from a reques
 - [ ] Attach the Mac zip
 - [ ] Publish release (not draft)
 
+## 3b. Windows zip (same release, same code)
+The Windows zip must carry every change the Mac app has, in the same release, so build it from the same
+clean copy the Mac script just built from (`~/hmc-harvest-manager-release`). Nothing extra is needed:
+`npm run desktop:pack` packs `dist`, `electron`, `src` and `node_modules` the same way the Mac script does
+(the only exclusions are `vendor` and `release`).
+- [ ] Add `app-work/electron/reportToken.cjs` to that copy first (same as the Mac build), or Windows says "Reports are not set up in this build"
+- [ ] `cd ~/hmc-harvest-manager-release/app-work && npm run desktop:pack`
+- [ ] Output: `~/hmc-harvest-manager-release/release-windows/HMC-Harvest-Manager-X.Y.Z-windows.zip` (name **must** include `windows`)
+- [ ] Attach it to the same release: `gh release upload vX.Y.Z <that zip> --clobber`
+- [ ] Check the release lists both the `-mac.zip` and the `-windows.zip`
+
 ## 4. Install on this Mac / beta Macs
 **Preferred while private:** install the zip (or run `scripts/install-mac.sh`).
 
@@ -108,7 +119,25 @@ To retag after a manual install:
 - [ ] Help → Updates → Check for updates → “You’re on the latest…”
 - [ ] Spot-check the thing you fixed
 - [ ] Trash any other HMC zips/apps that do **not** have the Keep tag
-- [ ] Simple Track tab (right after CASS): save a sample, print its label, scan the QR (it should read only the Sample ID). On Windows, print the label once on the real label printer; the Windows path uses the system print call, not `lp`.
+- [ ] Simple Track: do the checks in section 6 (labels, QR scan, manifest) on the Star printer and the real Windows label printer
+
+## 6. Simple Track checks (real hardware, every release that touches Simple Track)
+Simple Track is the tab right after CASS. The code is the same on Mac and Windows; only the print path differs
+(Mac uses `lp` to the Star printer, Windows uses the system print call, no `lp`/CUPS). These need the real
+printers and scanner, so they cannot be done by the automated tests.
+
+On the Mac (Star printer):
+- [ ] Save one sample, then **Print label** for it. The label has the company name, Sample ID, Grower, Commodity, Moisture, BU test wt, Temp and the QR, and only the rows that have a value.
+- [ ] Start a shipment with that sample in a box, then **Print box label**. The QR reads `BX-YYMMDD-NN-NN`.
+- [ ] Scan the printed sample QR with the real scanner: it reads only the Sample ID. Scan the box QR: it reads only the box ID.
+- [ ] **Print manifest** for the shipment (and **Print this box manifest** for one box). Check that every sample and box listed is the one you packed.
+
+On the real Windows label printer (open the Windows zip on the Windows PC):
+- [ ] Print one sample label and one box label. Same rows and a readable QR.
+- [ ] Scan a printed QR with the real scanner.
+- [ ] Print one manifest.
+
+If a Windows print fails, note the exact message and the printer name, and do not publish a fix by hand: raise a new version.
 
 ---
 
