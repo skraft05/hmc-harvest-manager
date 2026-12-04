@@ -658,33 +658,7 @@ function reportMailto(report, to) {
   return `mailto:${encodeURIComponent(String(to).trim())}?subject=${encodeURIComponent(report.subject)}&body=${encodeURIComponent(body)}`
 }
 
-/**
- * The suggested "Send reports to" address. A typed address is never replaced and
- * never looked up again. With the field empty, the desktop app is asked for the
- * address the Simple Harvest site hands out; offline, with no desktop bridge, or on
- * any failure, the answer is 'unavailable' and the field stays a typed field.
- * Resolves { status: 'kept' | 'suggested' | 'unavailable', address }.
- */
-async function reportAddressSuggestion({ current, online, fetcher, timeoutMs = 3000 }) {
-  if (String(current || '').trim()) return { status: 'kept', address: String(current).trim() }
-  if (online === false || typeof fetcher !== 'function') return { status: 'unavailable', address: '' }
-  let timer
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), timeoutMs)
-  })
-  try {
-    const result = await Promise.race([Promise.resolve().then(fetcher), timeout])
-    const address = result && result.ok === true && typeof result.address === 'string' ? result.address.trim() : ''
-    return validAddress(address) ? { status: 'suggested', address } : { status: 'unavailable', address: '' }
-  } catch {
-    return { status: 'unavailable', address: '' }
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 module.exports = {
-  reportAddressSuggestion,
   validAddress,
   SAMPLE_PER_COMMODITY,
   whyFor,

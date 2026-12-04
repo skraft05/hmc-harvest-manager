@@ -466,7 +466,7 @@ test('the shipped app has the Math Check tab, route, screen and the HMC hook, an
   assert.ok(main.includes('window.HmcCass?.formulas?.stock'))
   assert.ok(chunk.includes('function hmcFormulaFx('))
   assert.equal(chunk.split('hmcFormulaFx(`').length - 1, 4, 'shrink, tons, bushels and assessment')
-  assert.ok(cass.includes('MathCheck:') && cass.includes('Send reports to') && cass.includes('Pick new random loads'))
+  assert.ok(cass.includes('MathCheck:') && cass.includes('Send report') && cass.includes('Pick new random loads'))
   assert.ok(!/HMC Harvest Manager/.test(cass), 'the screens bundle keeps the old name out')
   for (const file of ['mathCheck.jsx', 'mathCheck.cjs', 'mathFormulas.cjs']) assert.ok(!/HMC Harvest Manager/.test(fs.readFileSync(path.join(__dirname, '../src/cass', file), 'utf8')))
 })
