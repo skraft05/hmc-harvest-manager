@@ -2,6 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, programFor, M, F } from './store.js'
 import Entry from './harvestDayEntry.cjs'
+import HmcSettled from './hmcSettled.cjs'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
@@ -468,6 +469,68 @@ function PackerSettlements({ commodity }) {
   )
 }
 
+/** Finalize / Mark paid and Unsettle for the grower picked on the HMC Settlements screen above. */
+function HmcSettledPanel() {
+  const growers = D.useStore((st) => st.growers) || []
+  const contracts = D.useStore((st) => st.contracts) || []
+  const loads = D.useStore((st) => st.loads) || []
+  const selected = D.useStore((st) => st.selectedGrowerId)
+  const growerId = selected || growers[0]?.id || null
+  const grower = growers.find((item) => item.id === growerId) || null
+  const [note, setNote] = R.useState('')
+  if (!grower) return null
+  const mine = loads.filter((load) => load.growerId === growerId)
+  const done = mine.filter((load) => HmcSettled.isSettled(load))
+  const bushelsOf = (load) => M.hmcLoadBushels(load, D.calculateLoad)
+
+  function settle(as) {
+    const state = D.useStore.getState()
+    const result = HmcSettled.settleLoads({ growerId, contracts: state.contracts, loads: state.loads, bushelsOf, as, now: new Date() })
+    if (result.settled) D.useStore.setState({ loads: result.loads })
+    const skipped = result.skipped.length ? ` ${result.skipped.length} not settled: ${result.skipped.slice(0, 6).map((row) => `${row.ticketNumber} (${row.reason})`).join(', ')}${result.skipped.length > 6 ? ', …' : ''}.` : ''
+    setNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? 'paid' : 'finalized'}. Settled loads do not move.${skipped}`)
+  }
+
+  function unsettle(tickets) {
+    if (!tickets.length) return
+    const text = tickets.length === 1 ? `ticket ${tickets[0]}` : `${tickets.length} loads`
+    if (typeof window.confirm === 'function' && !window.confirm(`Unsettle ${text}? After this the load can move: its contract, grower, weights and moisture can be changed, it can be removed, and its pay can change. Settle it again when the settlement is final.`)) return
+    const state = D.useStore.getState()
+    const result = HmcSettled.unsettleLoads(state.loads, tickets)
+    if (result.count) D.useStore.setState({ loads: result.loads })
+    setNote(`${result.count} load${result.count === 1 ? '' : 's'} unsettled. ${result.count === 1 ? 'It' : 'They'} can move again.`)
+  }
+
+  return (
+    <section className="panel panel-pad" style={{ marginTop: 16 }} data-hmc-settle="1">
+      <h2 className="section-title" style={{ marginTop: 0 }}>Settled loads — {grower.name}</h2>
+      <p className="muted">Finalize or mark paid when this grower's settlement is final. Every load in its pay becomes settled and never moves: its contract, weights and moisture cannot be changed and it cannot be removed. Loads with no contract, no tons, no moisture, no CME price, or held off the check (over the contracted bushels) are left open and named in the message. Pay is not changed.</p>
+      <p data-settled-count="1">{done.length} of {mine.length} load{mine.length === 1 ? '' : 's'} settled.</p>
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" data-finalize-settlement="1" onClick={() => settle('finalized')}>Finalize settlement</button>
+        <button type="button" className="btn btn-secondary" data-mark-paid="1" onClick={() => settle('paid')}>Mark paid</button>
+        {done.length ? <button type="button" className="btn btn-secondary" data-unsettle-all="1" onClick={() => unsettle(done.map((load) => load.ticketNumber))}>Unsettle all</button> : null}
+      </div>
+      {note ? <p className="banner ok" data-settle-note="1">{note}</p> : null}
+      {done.length ? (
+        <table className="data-table">
+          <thead><tr><th>Ticket</th><th>Contract</th><th>Settled</th><th></th></tr></thead>
+          <tbody>
+            {done.map((load) => (
+              <tr key={load.id || load.ticketNumber} data-settled-row={load.ticketNumber}>
+                <td>{load.ticketNumber}</td>
+                <td>{contracts.find((contract) => contract.id === load.contractId)?.name || '—'}</td>
+                <td><span className="flag">Settled</span> {load.settledAs === 'paid' ? 'Paid' : 'Finalized'} {String(load.settledAt || '').slice(0, 10)}</td>
+                <td><button type="button" className="btn btn-secondary btn-sm" data-unsettle={load.ticketNumber} onClick={() => unsettle([load.ticketNumber])}>Unsettle</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+    </section>
+  )
+}
+
 export function SettlementsScreen({ Hmc }) {
   const [commodity, setCommodity] = useView('settlements', 'hmc')
   return (
@@ -478,6 +541,7 @@ export function SettlementsScreen({ Hmc }) {
       {commodity === 'hmc' ? (
         <Fragment>
           {Hmc ? <Hmc /> : null}
+          <HmcSettledPanel />
           <PayoutCalendar commodity={commodity} />
           <PackerSettlements commodity={commodity} />
         </Fragment>

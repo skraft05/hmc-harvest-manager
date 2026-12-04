@@ -155,7 +155,7 @@ edit(
 edit(
   'moving a saved load to another contract needs a ready contract',
   'r={...r,ticketNumber:e}}return e(e=>({loads:e.loads.map(e=>e.id===t?{...e,...r}:e)})),{ok:!0}}',
-  'r={...r,ticketNumber:e}}let __cur=n().loads.find(e=>e.id===t);if(__cur&&(r.contractId!=null&&r.contractId!==__cur.contractId||r.growerId!=null&&r.growerId!==__cur.growerId)){let e=__hrBlock(n().contracts,{...__cur,...r});if(e)return{ok:!1,message:e}}return e(e=>({loads:e.loads.map(e=>e.id===t?{...e,...r}:e)})),{ok:!0}}',
+  'r={...r,ticketNumber:e}}let __cur=n().loads.find(e=>e.id===t);if(__cur&&(__cur.settled||__cur.settledAt))return{ok:!1,message:`Ticket ${__cur.ticketNumber} is settled, so it cannot be changed. Unsettle it in Settlements first.`};if(__cur&&(r.contractId!=null&&r.contractId!==__cur.contractId||r.growerId!=null&&r.growerId!==__cur.growerId)){let e=__hrBlock(n().contracts,{...__cur,...r});if(e)return{ok:!1,message:e}}return e(e=>({loads:e.loads.map(e=>e.id===t?{...e,...r}:e)})),{ok:!0}}',
 )
 
 /* ------------------------------------ write ----------------------------------- */
