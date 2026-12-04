@@ -423,6 +423,16 @@ test('the Mac release and the Windows zip both pack the app with its dist and no
   assert.equal(new RegExp('^/release').test('/node_modules/qrcode-generator/dist/qrcode.js'), false)
 })
 
+test('the release checklist lists the Simple Track hardware checks and the Windows zip step', () => {
+  const list = fs.readFileSync(path.join(root, '..', 'RELEASE_CHECKLIST.md'), 'utf8')
+  assert.match(list, /Star printer/)
+  assert.match(list, /real Windows label printer/)
+  assert.match(list, /real scanner/)
+  assert.match(list, /Print manifest/)
+  assert.match(list, /npm run desktop:pack/)
+  assert.match(list, /gh release upload vX\.Y\.Z/)
+})
+
 test('on Windows the label goes straight to the system printer path; the CUPS lp path stays for the Mac', () => {
   const source = read('electron', 'main.cjs')
   assert.match(source, /if \(pageSize && process\.platform !== 'win32'\) \{/)
