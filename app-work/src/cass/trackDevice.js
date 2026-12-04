@@ -15,15 +15,28 @@ export async function printLabelPage(page, bodyHtml, doneText) {
   const settings = readLabelSettings()
   const desk = window.hmcDesktop
   if (settings.printerName && desk && desk.printHtmlSilent) {
-    const result = await desk.printHtmlSilent({ html: page.html, deviceName: settings.printerName, pageWidthIn: page.widthIn, pageHeightIn: page.heightIn })
+    const result = await desk.printHtmlSilent(Track.printPayload(page, settings.printerName))
     const ok = !result || result.ok !== false
-    return { ok, message: (result && result.message) || `Label sent${doneText}.` }
+    return { ok, message: (result && result.message) || `Label sent${doneText}.`, pages: result && result.pdfPages != null ? result.pdfPages : null }
   }
   if (typeof D.printHtml === 'function') {
     D.printHtml(page.title, bodyHtml, { kind: 'label', labelWidthIn: page.widthIn, labelHeightIn: page.heightIn })
     return { ok: true, message: `Label ready${doneText}.` }
   }
   return { ok: false, message: 'Printing is available in the desktop app.' }
+}
+
+/**
+ * Prints one test label with sample content (no GAC reading needed) and says how many pages
+ * the print step sent. `longest` uses the longest realistic names to check the fit.
+ */
+export async function printTestLabel(settings, longest) {
+  const model = Track.testLabelModel(settings, longest)
+  const page = Track.labelPage(model, settings)
+  if (!settings.printerName) return { ok: false, message: 'Set the printer name first, then print the test label.', pages: null }
+  const result = await printLabelPage(page, Track.labelHtml(model), ' (test label)')
+  const pages = result.pages == null ? 'not reported' : String(result.pages)
+  return { ok: result.ok, pages: result.pages, message: `${result.ok ? 'Test label sent' : 'Test label not printed'}. Pages sent: ${pages}. ${result.message}` }
 }
 
 /** Prints one sample's label. */

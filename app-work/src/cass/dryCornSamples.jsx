@@ -1,5 +1,5 @@
 import { D } from './deps.js'
-import { getCass, recordGacLabel, M } from './store.js'
+import { getCass, recordGacLabel, M, Track } from './store.js'
 
 const DS = M.DS
 
@@ -36,7 +36,7 @@ export async function printDryCornLabel(line, growerName) {
       temperature: model.temperature,
     })
   if (settings.printerName && desk && desk.printHtmlSilent) {
-    const result = await desk.printHtmlSilent({ html: page.html, deviceName: settings.printerName, pageWidthIn: page.widthIn, pageHeightIn: page.heightIn })
+    const result = await desk.printHtmlSilent(Track.printPayload(page, settings.printerName))
     if (!result || result.ok !== false) note()
     return (result && result.message) || `Label sent for Sample ID ${model.sampleId}.`
   }

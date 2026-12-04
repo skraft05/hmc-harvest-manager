@@ -532,16 +532,29 @@ function labelModel(sample, labelSettings) {
   }
 }
 
+const SAFE_MARGIN_IN = 0.2
+const SAFE_MARGIN_MIN_IN = 0.1
+const SAFE_MARGIN_MAX_IN = 0.5
+
+/** The edge margin the label keeps clear on its right and bottom, from the label settings. */
+function safeMarginIn(labelSettings) {
+  const value = Number((labelSettings || {}).labelSafeMarginIn)
+  if (!Number.isFinite(value) || value <= 0) return SAFE_MARGIN_IN
+  return Math.min(SAFE_MARGIN_MAX_IN, Math.max(SAFE_MARGIN_MIN_IN, Math.round(value * 100) / 100))
+}
+
 const LABEL_CSS = `
-.sample-label.st-label{width:100%;height:100%;box-sizing:border-box;padding:0.06in 0.10in 0.02in 0.18in;margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10pt;line-height:1;color:#000;overflow:hidden;display:flex;flex-direction:column;page-break-after:avoid;page-break-inside:avoid}
+.sample-label.st-label{width:100%;height:100%;box-sizing:border-box;padding:0.06in var(--st-safe-r,0.2in) var(--st-safe-b,0.2in) 0.18in;margin:0;font-family:Arial,Helvetica,sans-serif;font-size:10pt;line-height:1;color:#000;overflow:hidden;position:relative;page-break-after:avoid;page-break-inside:avoid;break-inside:avoid}
+.st-label .st-inner{width:100%;height:100%;display:flex;flex-direction:column;transform-origin:0 0}
 .st-label .st-head{font-size:12pt;font-weight:700;text-align:center;margin:0 0 1px;border-bottom:1.5px solid #000;padding-bottom:1px;line-height:1.1}
 .st-label .st-row{display:flex;align-items:baseline;min-height:0.16in}
 .st-label .st-k{flex:0 0 0.78in;font-size:8.5pt;font-weight:700}
-.st-label .st-v{flex:1 1 auto;min-width:0;font-size:10pt;line-height:1.12;overflow:hidden;max-height:0.36in}
-.st-label .st-id{flex:1 1 auto;font-size:14pt;font-weight:800;letter-spacing:0.02em}
-.st-label .st-low{flex:1 1 auto;display:flex;align-items:stretch;justify-content:space-between;min-height:0}
+.st-label .st-v{flex:1 1 auto;min-width:0;font-size:10pt;line-height:1.12;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.st-label .st-id{flex:1 1 auto;min-width:0;font-size:14pt;font-weight:800;letter-spacing:0.02em;white-space:nowrap}
+.st-label .st-top{flex:0 0 auto}
+.st-label .st-low{flex:1 0 auto;display:flex;align-items:stretch;justify-content:space-between}
 .st-label .st-fields{flex:1 1 auto;min-width:0;padding-right:0.06in}
-.st-label .st-qr{flex:0 0 auto;align-self:flex-end;line-height:0;margin-bottom:0.08in}
+.st-label .st-qr{flex:0 0 auto;align-self:flex-end;line-height:0}
 .st-label .st-qr svg{display:block}
 .st-label .label-note{margin:1px 0 0;font-size:8pt}
 `
@@ -551,6 +564,13 @@ function headSize(name) {
   const length = String(name ?? '').trim().length
   if (length <= 24) return ''
   return length <= 34 ? ' style="font-size:10pt"' : ' style="font-size:9pt"'
+}
+
+/** The one box every label sits in: the style, then an inner box the print step can scale if a label is too tall. */
+function labelShell(inner) {
+  return `<div class="sheet sample-label st-label"><style>${LABEL_CSS}</style><div class="st-inner">
+${inner}
+</div></div>`
 }
 
 /**
@@ -564,28 +584,26 @@ function labelHtml(model) {
     const raw = String(value ?? '').trim()
     return raw === '—' || raw === '-' ? '' : raw
   }
-  const row = (label, value, suffix = '') => {
+  const row = (label, value, suffix = '', field = '') => {
     const cell = shown(value)
-    return cell ? `<div class="st-row"><span class="st-k">${label}</span><span class="st-v">${escapeHtml(cell)}${suffix}</span></div>` : ''
+    return cell ? `<div class="st-row" data-field="${field}"><span class="st-k">${label}</span><span class="st-v">${escapeHtml(cell)}${suffix}</span></div>` : ''
   }
   const moisture = typeof model.moisture === 'number' ? '%' : ''
   const weight = typeof model.testWeight === 'number' ? ' lb/bu' : ''
   const temp = typeof model.temperature === 'number' ? ' °F' : ''
   const id = shown(model.sampleId) || '—'
-  const qr = text(model.sampleId) ? `<div class="st-qr">${qrSvg(text(model.sampleId))}</div>` : ''
-  const readings = [row('Moisture', model.moisture, moisture), row('BU test wt', model.testWeight, weight), row('Temp', model.temperature, temp)].filter(Boolean).join('\n')
-  return `<div class="sheet sample-label st-label"><style>${LABEL_CSS}</style>
-<div class="st-head"${headSize(model.facilityName)}>${escapeHtml(model.facilityName)}</div>
+  const qr = text(model.sampleId) ? `<div class="st-qr" data-field="qr">${qrSvg(text(model.sampleId))}</div>` : ''
+  const readings = [row('Moisture', model.moisture, moisture, 'moisture'), row('BU test wt', model.testWeight, weight, 'testWeight'), row('Temp', model.temperature, temp, 'temp')].filter(Boolean).join('\n')
+  return labelShell(`<div class="st-head" data-field="company"${headSize(model.facilityName)}>${escapeHtml(model.facilityName)}</div>
 <div class="st-top">
-<div class="st-row"><span class="st-k">Sample ID</span><span class="st-id">${escapeHtml(id)}</span></div>
-${row('Grower', model.growerName)}
-${row('Commodity', model.commodity)}
+<div class="st-row" data-field="sampleId"><span class="st-k">Sample ID</span><span class="st-id">${escapeHtml(id)}</span></div>
+${row('Grower', model.growerName, '', 'grower')}
+${row('Commodity', model.commodity, '', 'commodity')}
 </div>
 <div class="st-low"><div class="st-fields">
 ${readings}
 </div>${qr}</div>
-${model.note ? `<p class="label-note">${escapeHtml(model.note)}</p>` : ''}
-</div>`
+${model.note ? `<p class="label-note">${escapeHtml(model.note)}</p>` : ''}`)
 }
 
 function labelSize(labelSettings) {
@@ -599,20 +617,54 @@ function labelSize(labelSettings) {
 /** The page the label printer gets. The size rules are the HMC label's. */
 function labelPageFor(inner, title, labelSettings) {
   const { widthIn: w, heightIn: h } = labelSize(labelSettings)
+  const safe = safeMarginIn(labelSettings)
   return {
     title,
     widthIn: w,
     heightIn: h,
+    cutAfterLabel: (labelSettings || {}).cutAfterLabel !== false,
     html: `<!doctype html><html><head><meta charset="utf-8"/><title>${escapeHtml(title)}</title><style>
 @page { size: ${w}in ${h}in; margin: 0; }
 html, body { width: ${w}in; height: ${h}in; margin: 0; padding: 0; overflow: hidden; }
 body { font-family: Arial, Helvetica, sans-serif; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.sample-label.st-label { --st-safe-r: ${safe}in; --st-safe-b: ${safe}in; }
 </style></head><body>${inner}</body></html>`,
   }
 }
 
 function labelPage(model, labelSettings) {
   return labelPageFor(labelHtml(model), `Sample label — ${model.sampleId}`, labelSettings)
+}
+
+/** What the print step is sent for a label page. */
+function printPayload(page, deviceName) {
+  return { html: page.html, deviceName, pageWidthIn: page.widthIn, pageHeightIn: page.heightIn, cutAfterLabel: page.cutAfterLabel !== false }
+}
+
+/** Sample content for the "Print test label" buttons: a normal label, or the longest realistic one. */
+function testLabelModel(labelSettings, longest = false) {
+  const settings = labelSettings || {}
+  const facility = settings.facilityName || 'Facility'
+  if (longest) {
+    return {
+      facilityName: 'Hartman Brothers Family Farms and Custom Harvesting LLC',
+      sampleId: 'TEST-20261204-0099',
+      growerName: 'Hartman Brothers Family Farms and Custom Harvesting of Weld County',
+      commodity: 'Small Grains Silage',
+      moisture: 18.4,
+      testWeight: 56.2,
+      temperature: 68,
+    }
+  }
+  return {
+    facilityName: facility,
+    sampleId: 'TEST-0001',
+    growerName: 'Sample Grower',
+    commodity: text(settings.defaultCommodity) || 'High Moisture Corn',
+    moisture: 18.4,
+    testWeight: 56.2,
+    temperature: 68,
+  }
 }
 
 module.exports = {
@@ -647,8 +699,13 @@ module.exports = {
   labelModel,
   labelHtml,
   labelSize,
+  labelShell,
   labelPage,
   labelPageFor,
+  printPayload,
+  testLabelModel,
+  safeMarginIn,
+  SAFE_MARGIN_IN,
   LABEL_CSS,
   headSize,
   escapeHtml,
