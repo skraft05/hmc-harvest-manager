@@ -455,7 +455,7 @@ test('the Shipments section is in the Simple Track tab, with the scan input, the
 
 test('the box label and the sample label share one print path, so the Mac and Windows paths are the same', () => {
   const device = read('src', 'cass', 'trackDevice.js')
-  assert.match(device, /printHtmlSilent\(\{ html: page\.html, deviceName: settings\.printerName, pageWidthIn: page\.widthIn, pageHeightIn: page\.heightIn \}\)/)
+  assert.match(device, /printHtmlSilent\(Track\.printPayload\(page, settings\.printerName\)\)/)
   assert.match(device, /kind: 'label'/)
   const shipments = read('src', 'cass', 'simpleTrackShipments.jsx')
   assert.match(shipments, /printLabelPage\(page, Ship\.boxLabelHtml\(model\)/)

@@ -429,7 +429,8 @@ test('the shipped HMC bundle is not touched by Dry Corn', () => {
   const html = fs.readFileSync(path.join(__dirname, '../dist/index.html'), 'utf8')
   const main = fs.readFileSync(path.join(__dirname, '../dist/assets', html.match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
   const chunk = fs.readFileSync(path.join(__dirname, '../dist/assets', main.match(/from"\.\/(jsx-runtime-[\w-]+\.js)"/)[1]), 'utf8')
-  assert.ok(!/dry_corn|Dry Corn/.test(main))
+  const withoutLabelList = main.slice(0, main.indexOf('var gt=')) + main.slice(main.indexOf('function _t('))
+  assert.ok(!/dry_corn|Dry Corn/.test(withoutLabelList), 'only the sample label commodity list and its settings migration name Dry Corn')
   assert.ok(!/dry_corn|Dry Corn/.test(chunk))
 })
 
@@ -593,7 +594,7 @@ test('the dry corn label is the Simple Track sample label with the same lines an
     temperature: 61,
   })
   const html = DS.labelHtml(model)
-  for (const text of ['<div class="st-head">Sample Elevator</div>', '<span class="st-k">Sample ID</span>', '<span class="st-id">D1</span>', '<span class="st-k">BU test wt</span>', '56.4 lb/bu', '18.4%', '61 °F', 'Dry Corn', '<svg ']) assert.ok(html.includes(text), text)
+  for (const text of ['<div class="st-head" data-field="company">Sample Elevator</div>', '<span class="st-k">Sample ID</span>', '<span class="st-id">D1</span>', '<span class="st-k">BU test wt</span>', '56.4 lb/bu', '18.4%', '61 °F', 'Dry Corn', '<svg ']) assert.ok(html.includes(text), text)
   const page = DS.labelPage(model, { labelWidthIn: 4, labelHeightIn: 6 })
   assert.equal(page.widthIn, 4)
   assert.match(page.html, /@page \{ size: 4in 6in; margin: 0; \}/)

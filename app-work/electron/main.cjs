@@ -34,6 +34,7 @@ const cmeQuotes = require('./cmeQuotes.cjs')
 const reportSend = require('./reportSend.cjs')
 const { osrmRouteUrl, milesFromOsrm } = require('../src/harvest-day/figuring.cjs')
 const legacyPins = require('./legacyPins.cjs')
+const labelPrint = require('./labelPrint.cjs')
 const demoLicense = require('./demoLicense.cjs')
 const companyMove = require('./companyMove.cjs')
 
@@ -2325,7 +2326,8 @@ async function setupLabelPrinter() {
 ipcMain.handle('hmc:setup-label-printer', async () => setupLabelPrinter())
 
 ipcMain.handle('hmc:print-html', async (_e, payload) => {
-  // Sample labels: render exact-size PDF, then lp to CUPS (Star-safe).
+  // Sample labels: lay out at the real page size, make a one-page PDF, then lp to CUPS (Star-safe).
+  // Windows has no lp, so it prints the same laid-out page through the system print path.
   const html = String(payload?.html || '')
   const requestedName = String(payload?.deviceName || '').trim()
   if (!html.trim()) {
@@ -2338,13 +2340,7 @@ ipcMain.handle('hmc:print-html', async (_e, payload) => {
     Number.isFinite(heightIn) &&
     widthIn > 0 &&
     heightIn > 0
-  /** Electron custom pageSize uses microns (1 in = 25400 µm). */
-  const pageSize = hasSize
-    ? {
-        width: Math.round(widthIn * 25400),
-        height: Math.round(heightIn * 25400),
-      }
-    : undefined
+  const cutAfterLabel = payload?.cutAfterLabel !== false
 
   const win = new BrowserWindow({
     show: false,
@@ -2367,88 +2363,29 @@ ipcMain.handle('hmc:print-html', async (_e, payload) => {
       ? resolvePrinterName(requestedName, printers)
       : printers.find((p) => p.isDefault)?.name || printers[0]?.name || null
 
-    // Prefer PDF → lp for label sizes (Chromium silent print ignores thermal media).
     // lp and lpstat are CUPS tools (macOS, Linux). Windows has neither, so it goes
     // straight to the system print path below with the same page size.
-    if (pageSize && process.platform !== 'win32') {
-      let pdf
-      try {
-        pdf = await win.webContents.printToPDF({
-          printBackground: true,
-          pageSize,
-          landscape: false,
-          margins: { marginType: 'none' },
-          preferCSSPageSize: true,
-        })
-      } catch {
-        pdf = await win.webContents.printToPDF({
-          printBackground: true,
-          pageSize,
-          landscape: false,
-          margins: { marginType: 'none' },
-        })
+    if (hasSize && process.platform !== 'win32') {
+      const star = labelPrint.starMedia(widthIn, heightIn)
+      const { media } = star
+      // The PDF page is exactly the Star media, so CUPS has nothing to scale, crop or split.
+      const page = labelPrint.mediaPageIn(star)
+      const made = await labelPrint.renderOneLabelPdf(win.webContents, page.widthIn, page.heightIn)
+      if (!made.ok) return { ok: false, message: made.message, fit: made.fit }
+      const { pdf, pages: pdfPages, layoutPages } = made
+      if (pdfPages !== 1) {
+        return { ok: false, message: `The label made ${pdfPages} pages, so nothing was sent to the printer.`, pdfPages, layoutPages }
       }
       const outDir = path.join(app.getPath('temp'), 'hmc-labels')
       fs.mkdirSync(outDir, { recursive: true })
-      const pdfPath = path.join(outDir, `label_${Date.now()}.pdf`)
-      fs.writeFileSync(pdfPath, pdf)
+      const printPdf = path.join(outDir, `label_${Date.now()}.pdf`)
+      fs.writeFileSync(printPdf, pdf)
 
       const queue = cupsQueueFromPrinterName(
         resolved || requestedName || 'Star_TSP743II__STR_T_001__2',
       )
-      // Star TSP only accepts discrete mm sizes (Y30/Y40/Y50…).
-      // Round inches → nearest valid height so we don't fall back to Y200MM
-      // (which burns ~4× 2" labels per job).
-      const STAR_HEIGHTS_MM = [
-        30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170,
-        180, 190, 200,
-      ]
-      const widthMm = Math.round(widthIn * 25.4)
-      const heightMmWanted = heightIn * 25.4
-      // Prefer the shorter valid height when nearly equidistant so we don't overrun
-      // the die-cut (e.g. 1.55in → Y40, not Y50).
-      const heightMm = STAR_HEIGHTS_MM.reduce((best, n) => {
-        const dN = Math.abs(n - heightMmWanted)
-        const dB = Math.abs(best - heightMmWanted)
-        if (dN < dB - 0.05) return n
-        if (Math.abs(dN - dB) <= 0.05) return Math.min(best, n)
-        return best
-      })
-      const media =
-        widthMm >= 70
-          ? `X80MMY${heightMm}MM`
-          : widthMm >= 50
-            ? `X72MMY${heightMm}MM`
-            : `X52MMY${heightMm}MM`
 
       try {
-        // Keep only page 1 — a 2nd PDF page prints as a blank label.
-        let printPdf = pdfPath
-        let pdfPages = '?'
-        try {
-          const onePath = path.join(outDir, `label1_${Date.now()}.pdf`)
-          const py = [
-            'try:',
-            ' from pypdf import PdfReader, PdfWriter',
-            'except ImportError:',
-            ' from PyPDF2 import PdfReader, PdfWriter',
-            `r=PdfReader(${JSON.stringify(pdfPath)})`,
-            'w=PdfWriter()',
-            'w.add_page(r.pages[0])',
-            `w.write(${JSON.stringify(onePath)})`,
-            'print(len(r.pages))',
-          ].join('\n')
-          pdfPages = await new Promise((resolve, reject) => {
-            execFile('python3', ['-c', py], (err, stdout) => {
-              if (err) reject(err)
-              else resolve(String(stdout || '').trim())
-            })
-          })
-          printPdf = onePath
-        } catch {
-          printPdf = pdfPath
-        }
-
         // Wait until queue has no jobs (PDF or raw).
         const waitIdle = async () => {
           const start = Date.now()
@@ -2489,27 +2426,32 @@ ipcMain.handle('hmc:print-html', async (_e, payload) => {
         ])
         await waitIdle()
 
-        try {
-          const cutFile = path.join(outDir, `cut_${Date.now()}.bin`)
-          fs.writeFileSync(
-            cutFile,
-            Buffer.from([
-              0x1b,
-              0x64,
-              0x01, // ESC d 1 — partial cut now, no feed
-            ]),
-          )
-          await execFilePromise('lp', ['-d', queue, '-o', 'raw', cutFile])
-        } catch {
-          /* cut pulse best-effort */
+        if (cutAfterLabel) {
+          try {
+            const cutFile = path.join(outDir, `cut_${Date.now()}.bin`)
+            fs.writeFileSync(
+              cutFile,
+              Buffer.from([
+                0x1b,
+                0x64,
+                0x01, // ESC d 1 — partial cut now, no feed
+              ]),
+            )
+            await execFilePromise('lp', ['-d', queue, '-o', 'raw', cutFile])
+          } catch {
+            /* cut pulse best-effort */
+          }
         }
         return {
           ok: true,
-          message: `Printed 1 label to ${queue} (${media}, ${widthIn}×${heightIn} in, pdfPages=${pdfPages})`,
+          message: `Printed ${pdfPages} label (${pdfPages} page) to ${queue} (${media}, ${page.widthIn}×${page.heightIn} in, layoutPages=${layoutPages}, cutCommand=${cutAfterLabel ? 'sent' : 'off'}${made.fit?.scale && made.fit.scale < 1 ? `, shrunk to ${Math.round(made.fit.scale * 100)}%` : ''})`,
           printer: queue,
           media,
           pdfPath: printPdf,
           pdfPages,
+          layoutPages,
+          pageBoxes: made.boxes,
+          fit: made.fit,
         }
       } catch (lpErr) {
         // Fall through to Chromium print with resolved name
@@ -2531,15 +2473,26 @@ ipcMain.handle('hmc:print-html', async (_e, payload) => {
       }
     }
 
+    // The silent print path (Windows, and the fallback if lp failed). Same layout and fit check;
+    // the PDF is only made to count the pages, and print() is told to send page 1 only.
+    let pages = null
+    let layoutPages = null
+    let fit = null
+    if (hasSize) {
+      const made = await labelPrint.renderOneLabelPdf(win.webContents, widthIn, heightIn)
+      if (!made.ok) return { ok: false, message: made.message, fit: made.fit }
+      pages = made.pages
+      layoutPages = made.layoutPages
+      fit = made.fit
+    }
     await new Promise((resolve, reject) => {
       win.webContents.print(
-        {
+        labelPrint.silentPrintOptions({
+          deviceName: resolved,
           silent: Boolean(resolved),
-          deviceName: resolved || undefined,
-          printBackground: true,
-          margins: { marginType: 'none' },
-          ...(pageSize ? { pageSize, landscape: false } : {}),
-        },
+          widthIn: hasSize ? widthIn : undefined,
+          heightIn: hasSize ? heightIn : undefined,
+        }),
         (success, failureReason) => {
           if (!success) reject(new Error(failureReason || 'Print failed'))
           else resolve(undefined)
@@ -2548,7 +2501,12 @@ ipcMain.handle('hmc:print-html', async (_e, payload) => {
     })
     return {
       ok: true,
-      message: resolved ? `Printed to ${resolved}` : 'Print dialog completed',
+      message: resolved
+        ? `Printed to ${resolved}${pages ? ` (1 page sent, layoutPages=${layoutPages})` : ''}`
+        : 'Print dialog completed',
+      pdfPages: pages,
+      layoutPages,
+      fit,
     }
   } catch (e) {
     return {

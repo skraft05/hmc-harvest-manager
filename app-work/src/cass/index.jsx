@@ -2,6 +2,8 @@ import { setReact } from './react.js'
 import { setDeps } from './deps.js'
 import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track } from './store.js'
 import { pdfToText } from './contractImport.cjs'
+import { printTestLabel } from './trackDevice.js'
+import LabelSettings from './labelSettings.cjs'
 import { CassScreen, Facilities } from './cass.jsx'
 import { HaulersScreen, ScaleImportScreen } from './haulers.jsx'
 import { DashboardScreen } from './dashboard.jsx'
@@ -74,6 +76,10 @@ window.HmcCass = {
   FieldGround,
   /** The sample label the HMC Harvest Day label function prints, and the catalog hook for it. */
   trackLabelHtml: Track.labelHtml,
+  trackLabelPageFor: Track.labelPageFor,
+  trackPrintPayload: Track.printPayload,
+  trackTestLabelPrint: printTestLabel,
+  migrateLabelSettings: LabelSettings.migrateLabelSettings,
   recordGacLabel,
   /** The Harvest Day load form (the HMC screen) reads Dry Corn through this hook; null for HMC. */
   useHarvestDayEntry,
