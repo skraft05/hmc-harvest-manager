@@ -605,33 +605,8 @@ function ChangesPanel({ cass }) {
 function ReportsPanel({ cass, focusId, version }) {
   const reports = [...(cass.mathReports || [])].reverse()
   const [message, setMessage] = R.useState('')
-  const [suggested, setSuggested] = R.useState('')
-  const [lookupNote, setLookupNote] = R.useState('')
-  const typed = R.useRef(false)
-  const stored = R.useRef('')
-  stored.current = cass.mathReportTo || ''
-  R.useEffect(() => {
-    if (stored.current.trim()) return undefined
-    let live = true
-    MC.reportAddressSuggestion({
-      current: stored.current,
-      online: typeof navigator === 'undefined' ? true : navigator.onLine,
-      fetcher: window.hmcDesktop?.getReportAddress,
-    }).then((result) => {
-      if (!live || typed.current || stored.current.trim()) return
-      if (result.status === 'suggested') setSuggested(result.address)
-      else if (result.status === 'unavailable') setLookupNote('No address could be suggested right now (you may be offline). Type the address to send reports to.')
-    })
-    return () => { live = false }
-  }, [])
-  const reportTo = (cass.mathReportTo || '').trim() ? cass.mathReportTo : suggested
-  function acceptSuggested() {
-    if (!suggested) return ''
-    updateCass((draft) => { draft.mathReportTo = suggested })
-    const address = suggested
-    setSuggested('')
-    return address
-  }
+  const [problem, setProblem] = R.useState(false)
+  const [sending, setSending] = R.useState('')
   function record(report, kind) {
     updateCass((draft) => {
       const row = (draft.mathReports || []).find((item) => item.id === report.id)
@@ -642,9 +617,11 @@ function ReportsPanel({ cass, focusId, version }) {
     try {
       await navigator.clipboard.writeText(report.text)
       record(report, 'copied')
+      setProblem(false)
       setMessage('Report copied. Paste it into an email or message.')
       return true
     } catch {
+      setProblem(true)
       setMessage('Could not copy automatically. Select the report text and copy it.')
       return false
     }
@@ -658,60 +635,51 @@ function ReportsPanel({ cass, focusId, version }) {
       const result = await window.hmcDesktop.exportToFolder(files)
       if (result && result.ok) {
         record(report, 'saved-file')
+        setProblem(false)
         setMessage(`Saved ${files.length} files. Attach them to an email to the person who sends app updates.`)
       } else {
+        setProblem(true)
         setMessage(result?.message || 'The report was not saved.')
       }
     } else {
       downloadText(`${report.filename}.txt`, report.text)
       record(report, 'saved-file')
+      setProblem(false)
       setMessage('Report downloaded as a text file.')
     }
   }
-  async function draft(report) {
-    await copy(report)
-    record(report, 'email-draft')
-    const to = (cass.mathReportTo || '').trim() ? cass.mathReportTo : suggested
-    const link = MC.reportMailto(report, to)
-    if (link && to === suggested && suggested) acceptSuggested()
-    if (!link) {
-      setMessage('Type the email address to send reports to first. The report is copied.')
+  async function send(report) {
+    if (sending) return
+    if (typeof window.hmcDesktop?.sendReport !== 'function') {
+      setProblem(true)
+      setMessage('Reports can be sent from the desktop app only. Save the report file or copy the report instead.')
       return
     }
-    window.open(link, '_blank')
-    setMessage(`Opened an email draft to ${String(to).trim()}. Nothing is sent until you send it from your mail program. The full report is also copied, so paste it in.`)
+    setSending(report.id)
+    setProblem(false)
+    setMessage('Sending the report…')
+    let result = null
+    try {
+      result = await window.hmcDesktop.sendReport({ text: report.text, subject: report.subject })
+    } catch {
+      result = null
+    }
+    setSending('')
+    if (result && result.ok === true) {
+      record(report, 'sent')
+      setMessage(typeof result.message === 'string' && result.message ? result.message : 'Report sent. Thank you.')
+    } else {
+      setProblem(true)
+      setMessage(result && typeof result.message === 'string' && result.message ? result.message : 'The report could not be sent. Try again later, or save the report file instead.')
+    }
   }
   return (
     <section className="panel panel-pad" style={{ marginTop: 16 }} data-math-reports="1">
       <h2 className="section-title">Reports for a possible app update</h2>
       <p className="muted" style={{ marginTop: 0 }}>
-        A report says where the math differs, the original and proposed formula, why, the sample loads and the commodities affected. The app cannot send email by itself: a report is kept here, saved as a file, copied, or opened as an email draft for you to send. App version {version || 'unknown'}.
+        A report says where the math differs, the original and proposed formula, why, the sample loads and the commodities affected. Send report sends it to Simple Harvest. Nothing is sent until you press it. You can also save it as a file or copy it. App version {version || 'unknown'}.
       </p>
-      <label className="field" style={{ maxWidth: 420, marginBottom: 10 }}>
-        <span>Send reports to (email address)</span>
-        <input
-          type="email"
-          value={reportTo || ''}
-          placeholder="name@example.com"
-          data-math-report-to="1"
-          onChange={(event) => {
-            typed.current = true
-            setSuggested('')
-            setLookupNote('')
-            updateCass((draft) => { draft.mathReportTo = event.target.value })
-          }}
-        />
-      </label>
-      {suggested && !(cass.mathReportTo || '').trim() ? (
-        <p className="muted" style={{ margin: '0 0 10px' }} data-math-report-suggested="1">
-          Suggested by Simple Harvest. You can change it. It is saved on this computer once you use it.{' '}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={acceptSuggested}>
-            Use this address
-          </button>
-        </p>
-      ) : null}
-      {lookupNote && !suggested ? <p className="muted" style={{ margin: '0 0 10px' }} data-math-report-note="1">{lookupNote}</p> : null}
-      {message ? <p className="banner ok" style={{ marginBottom: 10 }}>{message}</p> : null}
+      {message ? <p className={problem ? 'banner warn' : 'banner ok'} style={{ marginBottom: 10 }} data-math-report-message="1">{message}</p> : null}
       {!reports.length ? <Empty>No reports yet.</Empty> : null}
       {reports.map((report, index) => (
         <details key={report.id} open={report.id === focusId || (!focusId && index === 0)} style={{ marginTop: 8 }} data-math-report={report.id}>
@@ -720,14 +688,14 @@ function ReportsPanel({ cass, focusId, version }) {
             {(report.actions || []).length ? <span className="muted"> · {report.actions.map((item) => item.kind).join(', ')}</span> : null}
           </summary>
           <div className="btn-row" style={{ margin: '8px 0' }}>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => save(report)}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => send(report)} disabled={Boolean(sending)} data-math-report-send="1">
+              {sending === report.id ? 'Sending…' : 'Send report'}
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => save(report)}>
               Save report file
             </button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => copy(report)}>
               Copy report
-            </button>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => draft(report)}>
-              Email draft
             </button>
           </div>
           <pre className="mc-report">{report.text}</pre>
