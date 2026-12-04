@@ -12,16 +12,21 @@
  */
 
 const Layout = require('./labelLayout.cjs')
+const Commodity = require('./labelCommodity.cjs')
 
 /**
- * req: { type, model, settings, title, source, claimed, onPrinted, doneText, forcePreview }
+ * req: { type, model, settings, title, source, claimed, onPrinted, doneText, forcePreview, commodity }
  * deps: { pageFor(type, model, settings, layout) -> { page, bodyHtml }, preview(request) -> Promise,
- *         send(page, bodyHtml, doneText, settings) -> Promise<{ ok, message, pages }>, saveLayout(type, layout), savePlacement(patch), ledger }
+ *         send(page, bodyHtml, doneText, settings) -> Promise<{ ok, message, pages }>,
+ *         saveLayout(type, layout, commodity), savePlacement(patch, commodity), ledger }
+ * The label uses its commodity's setup (labelCommodity.cjs); what the preview saves goes to that
+ * commodity only. Box labels have no commodity.
  * Resolves { ok, message, pages, cancelled, busy }.
  */
 async function runLabelPrint(req, deps) {
   const { type, model, source, claimed } = req
-  let settings = req.settings
+  const commodity = Commodity.commodityFor(type, req.settings, model, req.commodity)
+  let settings = Commodity.effectiveSettings(req.settings, commodity, type)
   const ledger = deps.ledger
   const key = source && model ? String(model.sampleId == null ? '' : model.sampleId) : ''
   const release = () => {
@@ -36,9 +41,11 @@ async function runLabelPrint(req, deps) {
         title: req.title || (Layout.LABEL_TYPES[type] || {}).name || 'Label',
         settings,
         layout,
+        commodity,
+        ownSetup: Commodity.hasOwnSetup(req.settings, commodity),
         pageFor: (next, st) => deps.pageFor(type, model, st || settings, next),
-        onSave: (next) => deps.saveLayout(type, next),
-        onSavePlacement: (patch) => deps.savePlacement && deps.savePlacement(patch),
+        onSave: (next) => deps.saveLayout(type, next, commodity),
+        onSavePlacement: (patch) => deps.savePlacement && deps.savePlacement(patch, commodity),
       })
       if (choice && choice.busy) {
         release()
@@ -49,10 +56,10 @@ async function runLabelPrint(req, deps) {
         return { ok: false, cancelled: true, message: 'Label not printed: cancelled in the preview.' }
       }
       layout = Layout.normalizeLayout(type, choice.layout)
-      if (!sameLayout(type, layout, Layout.layoutFor(settings, type))) deps.saveLayout(type, layout)
+      if (!sameLayout(type, layout, Layout.layoutFor(settings, type))) deps.saveLayout(type, layout, commodity)
       if (choice.placement && typeof choice.placement === 'object') {
         settings = { ...settings, ...choice.placement }
-        if (deps.savePlacement) deps.savePlacement(choice.placement)
+        if (deps.savePlacement) deps.savePlacement(choice.placement, commodity)
       }
     }
     const { page, bodyHtml } = deps.pageFor(type, model, settings, layout)

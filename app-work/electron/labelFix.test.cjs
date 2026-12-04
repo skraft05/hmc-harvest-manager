@@ -152,7 +152,7 @@ test('the main window loads saved label settings through the same migration, and
 
 test('the test label button reports the page count it sent', () => {
   const device = read('src', 'cass', 'trackDevice.js')
-  assert.match(device, /export async function printTestLabel\(settings, longest\)/)
+  assert.match(device, /export async function printTestLabel\((settings|saved), longest\)/)
   assert.match(device, /Pages sent: \$\{pages\}/)
   assert.match(read('src', 'cass', 'labelSend.js'), /pages: result && result\.pdfPages != null \? result\.pdfPages : null/)
 })
