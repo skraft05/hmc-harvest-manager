@@ -2368,7 +2368,9 @@ ipcMain.handle('hmc:print-html', async (_e, payload) => {
       : printers.find((p) => p.isDefault)?.name || printers[0]?.name || null
 
     // Prefer PDF → lp for label sizes (Chromium silent print ignores thermal media).
-    if (pageSize) {
+    // lp and lpstat are CUPS tools (macOS, Linux). Windows has neither, so it goes
+    // straight to the system print path below with the same page size.
+    if (pageSize && process.platform !== 'win32') {
       let pdf
       try {
         pdf = await win.webContents.printToPDF({

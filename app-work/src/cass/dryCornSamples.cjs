@@ -10,6 +10,8 @@
 
 'use strict'
 
+const Track = require('./simpleTrack.cjs')
+
 /** Load fields that say where a moisture came from. Kept when a scale file is imported again. */
 const DEVICE_FIELDS = ['moistureSource', 'gacReadingId', 'gacSampleId', 'gacUnit', 'testWeightLbsBu', 'temperatureF', 'sampleDate', 'sampleTime', 'sampledAt']
 
@@ -107,10 +109,6 @@ function keepDeviceFields(fresh, previous) {
   return next
 }
 
-function escapeHtml(value) {
-  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
-
 function roundTenth(value) {
   return Number.isFinite(value) ? Math.round(value * 10) / 10 : 0
 }
@@ -156,81 +154,6 @@ function labelModel(line, labelSettings, now = new Date()) {
   }
 }
 
-/** The same label markup the HMC side of Harvest Day prints. */
-function labelHtml(model) {
-  const cell = (value) => (typeof value === 'number' ? (Number.isFinite(value) ? String(value) : '—') : String(value ?? '').trim() || '—')
-  return `
-  <div class="sheet sample-label">
-    <div class="label-facility">${escapeHtml(model.facilityName)}</div>
-    <table class="label-grid">
-      <tr>
-        <th>Sample ID</th>
-        <td class="label-id">${escapeHtml(cell(model.sampleId))}</td>
-      </tr>
-      <tr>
-        <th>Date</th>
-        <td>${escapeHtml(cell(model.sampleDate))}</td>
-      </tr>
-      <tr>
-        <th>Time</th>
-        <td>${escapeHtml(cell(model.sampleTime))}</td>
-      </tr>
-      <tr>
-        <th>Grower</th>
-        <td>${escapeHtml(cell(model.growerName))}</td>
-      </tr>
-      <tr>
-        <th>Commodity</th>
-        <td>${escapeHtml(cell(model.commodity))}</td>
-      </tr>
-      <tr>
-        <th>Moisture</th>
-        <td>${escapeHtml(cell(model.moisture))}${typeof model.moisture === 'number' ? '%' : ''}</td>
-      </tr>
-      <tr>
-        <th>BU test wt</th>
-        <td>${escapeHtml(cell(model.testWeight))}${typeof model.testWeight === 'number' ? ' lb/bu' : ''}</td>
-      </tr>
-      <tr>
-        <th>Temp</th>
-        <td>${escapeHtml(cell(model.temperature))}${typeof model.temperature === 'number' && model.temperature ? ' °F' : ''}</td>
-      </tr>
-    </table>
-  </div>`
-}
-
-/** Label size from the shared label settings, with the HMC defaults. */
-function labelSize(labelSettings) {
-  const settings = labelSettings || {}
-  return {
-    widthIn: Math.max(1, Number(settings.labelWidthIn) || 3.15),
-    heightIn: Math.max(1, Number(settings.labelHeightIn) || 2),
-  }
-}
-
-/** The page the label printer gets (the HMC label page, same size rules). */
-function labelPage(model, labelSettings) {
-  const { widthIn: w, heightIn: h } = labelSize(labelSettings)
-  const title = `Sample label — ${model.sampleId}`
-  return {
-    title,
-    widthIn: w,
-    heightIn: h,
-    html: `<!doctype html><html><head><meta charset="utf-8"/><title>${escapeHtml(title)}</title><style>
-@page { size: ${w}in ${h}in; margin: 0; }
-html, body { width: ${w}in; height: ${h}in; margin: 0; padding: 0; overflow: hidden; }
-body { font-family: Arial, Helvetica, sans-serif; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-.sample-label { width: 100%; height: 100%; box-sizing: border-box; padding: 0.06in 0.10in 0.02in 0.18in; margin-top: 0; font-size: 10pt; line-height: 1.0; overflow: hidden; page-break-after: avoid; page-break-inside: avoid; }
-.label-facility { font-size: 12pt; font-weight: 700; text-align: center; margin: 0 0 1px; border-bottom: 1.5px solid #000; padding-bottom: 1px; }
-table.label-grid { width: 100%; border-collapse: collapse; }
-table.label-grid th { text-align: left; width: 36%; font-size: 8.5pt; font-weight: 700; padding: 0 4px 0 0; vertical-align: middle; }
-table.label-grid td { font-size: 10pt; padding: 0; vertical-align: middle; }
-table.label-grid td.label-id { font-size: 14pt; font-weight: 800; letter-spacing: 0.02em; }
-.label-note { margin: 1px 0 0; font-size: 8pt; }
-</style></head><body>${labelHtml(model)}</body></html>`,
-  }
-}
-
 module.exports = {
   DEVICE_FIELDS,
   ticketKey,
@@ -244,7 +167,7 @@ module.exports = {
   keepDeviceFields,
   clockText,
   labelModel,
-  labelHtml,
-  labelSize,
-  labelPage,
+  labelHtml: Track.labelHtml,
+  labelSize: Track.labelSize,
+  labelPage: Track.labelPage,
 }

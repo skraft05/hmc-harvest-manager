@@ -578,7 +578,7 @@ test('importing the scale file again keeps the GAC readings and typed moisture o
   assert.deepEqual(DS.keepDeviceFields(fresh, undefined), fresh)
 })
 
-test('the dry corn label is the HMC sample label with the same eight lines and page', () => {
+test('the dry corn label is the Simple Track sample label with the same lines and page', () => {
   const filled = DS.applyReading(load('D1', 25, null), reading('D1', 18.44))
   const model = DS.labelModel({ ...filled, growerName: 'Test Farm' }, { facilityName: 'Sample Elevator' })
   assert.deepEqual(model, {
@@ -593,7 +593,7 @@ test('the dry corn label is the HMC sample label with the same eight lines and p
     temperature: 61,
   })
   const html = DS.labelHtml(model)
-  for (const text of ['<div class="label-facility">Sample Elevator</div>', '<th>Sample ID</th>', '<td class="label-id">D1</td>', '<th>BU test wt</th>', '56.4 lb/bu', '18.4%', '61 °F', 'Dry Corn']) assert.ok(html.includes(text), text)
+  for (const text of ['<div class="st-head">Sample Elevator</div>', '<span class="st-k">Sample ID</span>', '<span class="st-id">D1</span>', '<span class="st-k">BU test wt</span>', '56.4 lb/bu', '18.4%', '61 °F', 'Dry Corn', '<svg ']) assert.ok(html.includes(text), text)
   const page = DS.labelPage(model, { labelWidthIn: 4, labelHeightIn: 6 })
   assert.equal(page.widthIn, 4)
   assert.match(page.html, /@page \{ size: 4in 6in; margin: 0; \}/)
@@ -604,13 +604,14 @@ test('the dry corn label is the HMC sample label with the same eight lines and p
   assert.ok(DS.labelHtml(typedModel).includes('&lt;b&gt;x&lt;/b&gt;'), 'names are escaped')
 })
 
-test('the HMC label markup in the shipped bundle matches the Dry Corn label lines', () => {
+test('the HMC label in the shipped bundle asks the CASS bundle for the same label the Dry Corn label uses', () => {
   const dist = path.join(__dirname, '../dist')
   const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
   const main = fs.readFileSync(path.join(dist, 'assets', html.match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
-  const hmcLines = [...main.match(/<table class="label-grid">[\s\S]*?<\/table>/)[0].matchAll(/<th>([^<]+)<\/th>/g)].map((match) => match[1])
-  const dryLines = [...DS.labelHtml(DS.labelModel(load('D1', 1, 18), {})).matchAll(/<th>([^<]+)<\/th>/g)].map((match) => match[1])
-  assert.deepEqual(dryLines, hmcLines)
+  assert.match(main, /function vt\(e\)\{if\(window\.HmcCass&&window\.HmcCass\.trackLabelHtml\)return window\.HmcCass\.trackLabelHtml\(e\);/)
+  const lines = (html) => [...html.matchAll(/<span class="st-k">([^<]+)<\/span>/g)].map((match) => match[1])
+  assert.deepEqual(lines(DS.labelHtml(DS.labelModel(load('D1', 1, 18), {}))), ['Sample ID', 'Grower', 'Commodity', 'Moisture'], 'a reading that was not taken has no row')
+  assert.deepEqual(lines(DS.labelHtml({ sampleId: 'D1', growerName: 'g', commodity: 'Dry Corn', moisture: 1, testWeight: 2, temperature: 3 })), ['Sample ID', 'Grower', 'Commodity', 'Moisture', 'BU test wt', 'Temp'])
 })
 
 test('the Dry Corn screen reuses the HMC device calls and leaves the HMC bundle alone', () => {
