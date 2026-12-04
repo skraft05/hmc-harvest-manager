@@ -355,7 +355,7 @@ test('both existing GAC label paths note the label, and only once it went to the
   assert.match(dry, /if \(!result \|\| result\.ok !== false\) note\(\)/)
   const bundle = main()
   assert.ok(bundle.includes('__tk={source:`gac-hmc`,sampleId:n,growerId:z,growerName:St(e,z),commodity:k||d.defaultCommodity,date:c,time:l,moisture:r,testWeight:i,temperature:a}'))
-  assert.ok(bundle.includes(';t.ok!==!1&&window.HmcCass?.recordGacLabel?.(__tk),O(t.message)}else window.HmcCass?.recordGacLabel?.(__tk),oe(s,o,'))
+  assert.ok(bundle.includes(';t.ok!==!1?(window.HmcCass?.recordGacLabel?.(__tk),window.HmcCass.labelOnce.done(__lk,n)):__cl&&window.HmcCass.labelOnce.release(__lk,n),O(t.message)}else window.HmcCass?.recordGacLabel?.(__tk),window.HmcCass.labelOnce.done(__lk,n),oe(s,o,'))
   const entry = DS.labelModel({ ticketNumber: 'D7', moisturePct: 18, growerName: 'Test Farm' }, {})
   assert.equal(entry.sampleId, 'D7')
 })
