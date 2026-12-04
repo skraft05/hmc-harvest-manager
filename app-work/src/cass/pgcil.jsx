@@ -4,6 +4,7 @@ import { useCass, updateCass, ensureProgram, programFor, newId, M, F } from './s
 import { CommodityPicker, CommodityBar, Header, fmtMoney, fmtTons, Num, Text, Select, Results } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { HiredPackers } from './operators.jsx'
+import { PerTonField, PerTonInputs } from './perTonUi.jsx'
 import forms from './contractForms.cjs'
 
 function setPath(root, path, value) {
@@ -498,6 +499,7 @@ function SilagePricing({ commodity }) {
         onChange={(value) => setPricing('defaultChopperId', value)}
       />
       <PrivatePackerChoice value={pricing.privatePacker} onChange={(value) => setPricing('privatePacker', value)} />
+      <PerTonInputs commodity={commodity} />
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Trucking</h2>
         <p className="muted">Adjusted ton + miles is the price for the adjusted load plus the mileage: pay tons × $ / adjusted ton + loaded miles × $ / mile, per load.</p>
@@ -509,7 +511,10 @@ function SilagePricing({ commodity }) {
             options={[['adjusted_ton_miles', 'Adjusted ton + miles'], ['straight_ton_miles', 'Straight ton + miles'], ['flat_load', 'Flat rate / load']]}
           />
           {t.mode === 'flat_load' ? (
-            <Num label="Flat $ / load" value={t.flatPerLoad} onChange={(v) => edit('trucking.flatPerLoad', v)} />
+            <Fragment>
+              <Num label="Flat $ / load" value={t.flatPerLoad} onChange={(v) => edit('trucking.flatPerLoad', v)} />
+              <PerTonField commodity={commodity} kind="load" rate={t.flatPerLoad} />
+            </Fragment>
           ) : (
             <Fragment>
               {t.mode === 'adjusted_ton_miles' ? (
@@ -518,6 +523,7 @@ function SilagePricing({ commodity }) {
                 <Num label="$ / straight ton" value={t.straightTonRate} onChange={(v) => edit('trucking.straightTonRate', v)} />
               )}
               <Num label="$ / loaded mile" value={t.perMile} onChange={(v) => edit('trucking.perMile', v)} />
+              <PerTonField commodity={commodity} kind="mile" rate={t.perMile} />
             </Fragment>
           )}
           <Select
@@ -543,6 +549,9 @@ function SilagePricing({ commodity }) {
             options={[['none', 'None'], ['percent_trucking', '% of trucking'], ['adjusted_ton', '$ / adjusted ton'], ['straight_ton', '$ / straight ton'], ['mile', '$ / mile'], ['flat', 'Flat $ / load']]}
           />
           <Num label={program.fuelSurcharge.basis === 'percent_trucking' ? '%' : '$'} value={program.fuelSurcharge.rate} onChange={(v) => edit('fuelSurcharge.rate', v)} />
+          {program.fuelSurcharge.basis === 'mile' || program.fuelSurcharge.basis === 'flat' ? (
+            <PerTonField commodity={commodity} kind={program.fuelSurcharge.basis === 'mile' ? 'mile' : 'load'} rate={program.fuelSurcharge.rate} />
+          ) : null}
         </div>
       </section>
       <OtherCharges commodity={commodity} />
@@ -683,7 +692,11 @@ function OtherCharges({ commodity }) {
             <Text label="Name" value={row.name || ''} placeholder="Raking, bagging, wait time…" onChange={(v) => edit(`extras.${index}.name`, v)} />
             <Select label="Method" value={method} onChange={(v) => edit(`extras.${index}.method`, v)} options={EXTRA_METHODS} />
             <Num label={extraRateLabel(method)} value={row.rate || 0} onChange={(v) => edit(`extras.${index}.rate`, v)} />
+            {method === 'acre' || method === 'flat_load' || method === 'mile' ? (
+              <PerTonField commodity={commodity} kind={method === 'acre' ? 'acre' : method === 'mile' ? 'mile' : 'load'} rate={row.rate} />
+            ) : null}
             {miles ? <Num label="$ / mile" value={row.perMile || 0} onChange={(v) => edit(`extras.${index}.perMile`, v)} /> : null}
+            {miles ? <PerTonField commodity={commodity} kind="mile" rate={row.perMile} /> : null}
             <div className="field">
               <label>Piece</label>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => remove(row.id)}>

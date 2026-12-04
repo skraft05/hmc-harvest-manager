@@ -4,6 +4,7 @@ import { useCass, programFor, M } from './store.js'
 import { CommodityBar, Header } from './ui.jsx'
 import { CASS_EXPORT_KINDS, buildCassExport, buildCassExports, storeZip } from './cassExport.js'
 import { buildRfvExportFiles } from './rfvExport.js'
+import { useArchivedActuals } from './rfvPricing.jsx'
 
 const ALL = 'cass'
 
@@ -280,9 +281,10 @@ function RfvScheduleExport() {
   const [note, setNote] = R.useState('')
   const [error, setError] = R.useState('')
   const desktop = typeof window !== 'undefined' && window.hmcDesktop?.isDesktop && typeof window.hmcDesktop.exportToFolder === 'function'
+  const archivedActuals = useArchivedActuals()
   const files = R.useMemo(
-    () => buildRfvExportFiles({ rfv: cass.rfv, cmeMarket: cass.cmeMarket, company: company || {} }),
-    [cass.rfv, cass.cmeMarket, company],
+    () => buildRfvExportFiles({ rfv: cass.rfv, cmeMarket: cass.cmeMarket, company: company || {}, cass, actuals: archivedActuals }),
+    [cass.rfv, cass.cmeMarket, cass.programs, cass.pricing, cass.choppers, cass.packers, cass.rfvSource, archivedActuals, company],
   )
 
   async function run(mode) {

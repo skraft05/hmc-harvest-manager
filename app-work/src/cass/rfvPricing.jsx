@@ -3,6 +3,7 @@ import { updateCass, useCass } from './store.js'
 import { D } from './deps.js'
 import M from './cassMath.cjs'
 import rfvMath from './rfvMath.cjs'
+import rfvCpht from './rfvCpht.cjs'
 import CmeSync from './cmeSync.cjs'
 import { rfvScheduleCsv, rfvScheduleHtml } from './rfvExport.js'
 import { useDocument } from './ui.jsx'
@@ -57,6 +58,107 @@ function NumCell({ value, onChange, step = '0.1', min = 0, max, disabled = false
   )
 }
 
+const SOURCE_OPTIONS = [
+  ['auto', 'Automatic'],
+  ['saved', 'Saved rates'],
+  ['archive', 'Last archived season'],
+  ['custom', 'Est. all-in'],
+]
+
+/**
+ * The latest full archived season per CASS commodity, read from the Season Archive in the
+ * desktop app. Empty when there are no archives (or in a browser, which has none).
+ */
+export function useArchivedActuals() {
+  const [actuals, setActuals] = R.useState({})
+  R.useEffect(() => {
+    const api = typeof window !== 'undefined' ? window.hmcDesktop : null
+    if (!api || !api.seasonArchiveList || !api.seasonArchiveRead) return undefined
+    let live = true
+    ;(async () => {
+      try {
+        const listed = await api.seasonArchiveList()
+        const manifests = (listed && listed.ok ? listed.archives : []).filter((m) => rfvCpht.isSeasonArchive(m)).slice(0, 12)
+        const read = []
+        for (const manifest of manifests) {
+          const out = await api.seasonArchiveRead(manifest.id)
+          if (out && out.ok) read.push({ manifest: out.manifest || manifest, data: out.data })
+          const found = rfvCpht.latestArchivedActuals(read)
+          if (M.CASS_IDS.every((id) => found[id])) break
+        }
+        if (live) setActuals(rfvCpht.latestArchivedActuals(read))
+      } catch {
+        if (live) setActuals({})
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [])
+  return actuals
+}
+
+function LoadedPriceCell({ row, loaded, onChoose }) {
+  const known = loaded && loaded.value != null
+  const title = known ? loaded.hover : loaded.reason
+  const selectable = row.priceUnit === 'ton' && row.cassCommodity
+  return (
+    <td className="num" data-rfv-loaded={row.id} title={title}>
+      {known ? (
+        <div>
+          <strong>{fmtMoneyVal(loaded.value)}</strong>
+          <div className="muted" style={{ fontSize: 11 }} data-rfv-loaded-split={row.id}>
+            {loaded.source === 'custom'
+              ? `+ ${fmtMoneyVal(loaded.customTotal)} est. all-in PGCIL + CPHT`
+              : `+ ${fmtMoneyVal(loaded.pgcil)} PGCIL + ${fmtMoneyVal(loaded.cpht)} CPHT`}
+          </div>
+          <div style={{ fontSize: 11, fontWeight: 600 }} data-rfv-loaded-source={row.id}>
+            {loaded.sourceLabel}
+          </div>
+        </div>
+      ) : (
+        <div>
+          <div>—</div>
+          <div className="muted" style={{ fontSize: 11 }} data-rfv-loaded-why={row.id}>
+            {loaded.caption}
+          </div>
+        </div>
+      )}
+      {selectable ? (
+        <div style={{ marginTop: 4, display: 'flex', gap: 4, justifyContent: 'flex-end' }}>
+          <select
+            aria-label={`${row.name} PGCIL and CPHT source`}
+            data-rfv-source={row.id}
+            value={loaded.mode}
+            style={{ fontSize: 11, maxWidth: 150 }}
+            onChange={(e) => onChoose(row.id, { mode: e.target.value })}
+          >
+            {SOURCE_OPTIONS.map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+          {loaded.mode === 'custom' ? (
+            <input
+              type="number"
+              min={0}
+              step="0.25"
+              aria-label={`${row.name} est. all-in PGCIL + CPHT $/ton`}
+              data-rfv-custom={row.id}
+              placeholder="$/ton"
+              className="rfv-cell-input"
+              style={{ width: 62, fontSize: 11 }}
+              value={loaded.custom == null ? '' : loaded.custom}
+              onChange={(e) => onChoose(row.id, { mode: 'custom', customPerTon: e.target.value === '' ? null : Number(e.target.value) })}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </td>
+  )
+}
+
 export function RfvPricingScreen() {
   const cass = useCass()
   const company = D.useStore((st) => st.companyProfile) || {}
@@ -64,6 +166,16 @@ export function RfvPricingScreen() {
   const market = CmeSync.normalizeCmeMarket(cass.cmeMarket)
   const evaluated = R.useMemo(() => rfvMath.evaluateRfv(rfv, market), [rfv, market])
   const issues = R.useMemo(() => rfvMath.validateRfvState(evaluated), [evaluated])
+  const archivedActuals = useArchivedActuals()
+  const loadedByRow = R.useMemo(
+    () => Object.fromEntries(evaluated.rows.map((row) => [row.id, rfvCpht.loadedPriceForRow(row, cass, archivedActuals)])),
+    [evaluated, cass.programs, cass.pricing, cass.choppers, cass.packers, cass.rfvSource, archivedActuals],
+  )
+  const chooseSource = (rowId, patch) =>
+    updateCass((draft) => {
+      const current = (draft.rfvSource && draft.rfvSource[rowId]) || {}
+      draft.rfvSource = { ...(draft.rfvSource || {}), [rowId]: { ...current, ...patch } }
+    })
   const eff = evaluated.effective
   const contract = eff.contract
 
@@ -202,8 +314,8 @@ export function RfvPricingScreen() {
   )
 
   const docHtml = R.useMemo(
-    () => rfvScheduleHtml({ evaluated, company }),
-    [evaluated, company],
+    () => rfvScheduleHtml({ evaluated, company, cass, actuals: archivedActuals }),
+    [evaluated, company, cass.programs, cass.pricing, cass.choppers, cass.packers, cass.rfvSource, archivedActuals],
   )
 
   const pricingErrors = issues.filter((i) => i.severity === 'error')
@@ -229,7 +341,7 @@ export function RfvPricingScreen() {
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => downloadFile(`RFV_Forage_Pricing_${contract.symbol}.csv`, 'text/csv;charset=utf-8', rfvScheduleCsv({ evaluated, company }))}
+            onClick={() => downloadFile(`RFV_Forage_Pricing_${contract.symbol}.csv`, 'text/csv;charset=utf-8', rfvScheduleCsv({ evaluated, company, cass, actuals: archivedActuals }))}
             data-rfv-csv-btn="1"
           >
             Download CSV
@@ -558,6 +670,13 @@ export function RfvPricingScreen() {
                 <th className="num">Price Low $/ton</th>
                 <th className="num">Price High $/ton</th>
                 <th className="num">Median Price $/ton</th>
+                <th
+                  className="num"
+                  data-rfv-loaded-head="1"
+                  title="Ballpark: Median Price $/ton plus PGCIL and CPHT per ton. Each row names its source: saved rates, last archived season, or est. all-in. Automatic uses saved rates until a season is archived, then the last archived season."
+                >
+                  Median + PGCIL + CPHT $/ton
+                </th>
                 <th className="num">$/lb CP AF</th>
                 <th>Notes</th>
               </tr>
@@ -685,6 +804,7 @@ export function RfvPricingScreen() {
                         : '—'
                       : fmtMoneyVal(row.medianPrice, row.priced)}
                   </td>
+                  <LoadedPriceCell row={row} loaded={loadedByRow[row.id]} onChoose={chooseSource} />
                   <td className="num" data-rfv-cp-af={row.id}>
                     {row.priced && row.pricePerLbCpAf != null ? `$${row.pricePerLbCpAf.toFixed(3)}` : '—'}
                   </td>
@@ -701,6 +821,9 @@ export function RfvPricingScreen() {
             </tbody>
           </table>
         </div>
+        <p className="muted cass-hint" style={{ marginTop: 8 }} data-rfv-loaded-note="1">
+          Median + PGCIL + CPHT is a ballpark: Median $/ton is the baseline for grower contract prices. Per-acre, per-loaded-mile and flat-per-load charges are converted to $/ton with tons per acre, miles per load and tons per load. Set them per commodity on Pricing Rules under Per-ton conversion inputs; an unset input uses a labeled assumption.
+        </p>
 
         <div className="rfv-notes-box">
           <strong>Notes</strong>
