@@ -170,7 +170,9 @@ test('home page describes Simple Track with what the app does and nothing more',
     ]) assert.match(section, phrase)
     assert.doesNotMatch(section, /<img|<video/)
     assert.match(html, /Simple Track makes a sample, prints its QR label, and packs the boxes for a lab shipment\./)
-    assert.equal((html.match(/<section class="ticket"/g) || []).length, 7)
+    assert.equal((html.match(/<section class="ticket"/g) || []).length, 8)
+    assert.match(html, /we can help tailor the program to your exact needs/i)
+    assert.match(html, /shots\/label-setup\.png/)
   } finally {
     await stop(ctx)
   }
@@ -223,10 +225,11 @@ test('the demo page plays a narrated walkthrough instead of a typed request', as
     const vtt = await captions.text()
     assert.match(vtt, /^WEBVTT/)
     assert.match(vtt, /Simple Harvest/)
-    assert.match(vtt, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
+    assert.match(vtt, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, Alfalfa Haylage, and Dry Corn/)
     assert.match(vtt, /Colorado Corn Promotion Council/)
     assert.match(vtt, /Pull-out, feed, and pad docks belong to the grower, so they stay on the grower's check/)
     assert.match(vtt, /That number leaves out the corn assessment and the docks, because those are not the buyer's cost/)
+    assert.match(vtt, /we can help tailor the program to your exact needs/i)
     assert.match(vtt, /four thousand dollars once, or five hundred dollars a month for twelve months, then one thousand dollars a year/)
     assert.match(vtt, /thirty-day demo/)
     assert.doesNotMatch(vtt, /Stratton|you still pay them out/)
@@ -266,13 +269,17 @@ test('the home page has a Math Check line and a Harvest Day line', async () => {
   }
 })
 
-test('the demo video, its captions, and the demo script keep the five-crop wording', () => {
+test('the demo video, its captions, and the demo script cover all six crops, recent upgrades, and tailoring', () => {
   const vtt = fs.readFileSync(path.join(ROOT, 'media', 'simple-harvest-demo.vtt'), 'utf8')
   const script = fs.readFileSync(path.join(ROOT, 'simple-harvest-demo-script.txt'), 'utf8')
-  assert.match(vtt, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
-  assert.match(script, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage/)
-  assert.doesNotMatch(vtt, /Dry Corn/)
-  assert.doesNotMatch(script, /Dry Corn/)
+  for (const text of [vtt, script]) {
+    assert.match(text, /High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, Alfalfa Haylage, and Dry Corn/)
+    assert.match(text, /Simple Track/)
+    assert.match(text, /Math Check/)
+    assert.match(text, /calibration label/)
+    assert.match(text, /we can help tailor the program to your exact needs/i)
+  }
+  assert.match(script, /Voice: Kokoro \(af_heart, speed 0\.95\)/)
 })
 
 test('icon is the jpeg shipped with the site', async () => {
@@ -3318,6 +3325,7 @@ const UPLOAD_KEPT = [
   'server.mjs',
   'shots/alfalfa-cuttings.png',
   'shots/harvest-ticket.png',
+  'shots/label-setup.png',
   'shots/payout-calendar.png',
   'shots/rfv-and-board.png',
   'shots/season-board.png',

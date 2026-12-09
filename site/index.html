@@ -65,6 +65,7 @@
           <p class="follow">Harvest Day holds the HMC and Dry Corn load entry. A load can be saved before it has a grower. It waits in a "Needs grower / field" list until someone assigns a grower and field.</p>
           <p class="follow">Math Check checks the figures before a season is closed. It sits between Export and Season Archive.</p>
           <p class="follow">Simple Track makes a sample, prints its QR label, and packs the boxes for a lab shipment.</p>
+          <p class="follow tailor-note">Every operation runs a little differently — we can help tailor the program to your exact needs, from custom commodities and contract terms to pricing rules, label layouts, and office workflows.</p>
           <p class="actions">
             <a class="ask" href="question.html">Watch the demo</a>
             <a class="ask ask-ghost" href="question.html#ask">Ask us a question</a>
@@ -100,7 +101,7 @@
         <p class="stub">03</p>
         <div>
           <h2>Price the load before the driver climbs back in</h2>
-          <p>Ticket number, moisture, and weight, written while the truck is on the scale. Corrected tons, corrected bushels, the contract price, and what that load comes to, on the same sheet. Hauler, truck, and driver ride along when you have them.</p>
+          <p>Harvest Day handles both High Moisture Corn and Dry Corn on the same clean screen. Ticket number, moisture, and weight go in while the truck is on the scale. Corrected tons, corrected bushels, the contract price, and what that load comes to appear on the same sheet, while hauler, truck, and driver ride along when you have them. Dry Corn contracts carry their own priority, payout months, foreign material, and overnight pay, and loads without tons yet sit provisionally until tons are entered and recalculate by contract date.</p>
           <figure class="shot">
             <img src="shots/harvest-ticket.png" width="1901" height="1124" alt="A high moisture corn load being entered: ticket 101, moisture, bushel weight, delivered tons, and the price for that load." loading="lazy" decoding="async">
             <figcaption>Ticket 101, high moisture corn. Moisture, weight, and the dollars for the load.</figcaption>
@@ -124,7 +125,7 @@
         <p class="stub">05</p>
         <div>
           <h2>Let the lab sheet and the corn board set the price</h2>
-          <p>Alfalfa Haylage follows RFV, the feed value on the test. Corn Silage, Sorghum Silage, and Small Grains Silage follow the corn price from CME quotes, the Chicago board. Each cutting gets a row. Print the sheet and take it to the table.</p>
+          <p>Alfalfa Haylage follows RFV, the feed value on the test. Corn Silage, Sorghum Silage, and Small Grains Silage follow the corn price from CME quotes, the Chicago board. Each cutting gets a row, and the Median + PGCIL + CPHT $/ton column brings delivered cost into the same view with a per-row source. On the silage side, in-house moisture readings can apply per truck or across a field until the next test. Print the sheet and take it to the table.</p>
           <figure class="shot">
             <img src="shots/rfv-and-board.png" width="1500" height="1000" alt="RFV pricing with the December CME corn price and rows for High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage." loading="lazy" decoding="async">
             <figcaption>December corn on the board, then a row for Corn Silage, Sorghum Silage, Small Grains Silage, and first-cutting Alfalfa Haylage.</figcaption>
@@ -136,7 +137,7 @@
         <p class="stub">06</p>
         <div>
           <h2>Write the check the contract already promised</h2>
-          <p>Each grower is a row. Each date on the contract is a column. A landowner split takes the next row when the contract calls for a separate check. The lien holder is named on the grower's check, and that money is paid once.</p>
+          <p>Each grower is a row. Each date on the contract is a column. A landowner split takes the next row when the contract calls for a separate check. The lien holder is named on the grower's check, and that money is paid once. When a settlement is finalized and marked paid, settled High Moisture Corn and Dry Corn loads are clearly marked and protected from accidental edits, with an explicit Unsettle option whenever something needs to be revised.</p>
           <figure class="shot">
             <img src="shots/payout-calendar.png" width="1901" height="1124" alt="High moisture corn payout calendar with grower, landowner, and lien-holder amounts on the contract dates." loading="lazy" decoding="async">
             <figcaption>High moisture corn, paid on the dates already written into the contract.</figcaption>
@@ -154,12 +155,25 @@
         </div>
       </section>
 
+      <section class="ticket" id="label-setup">
+        <p class="stub">08</p>
+        <div>
+          <h2>Arrange, preview, and calibrate thermal labels per commodity</h2>
+          <p>Each commodity keeps its own label layout: which fields print, their order, safe margins, and horizontal or vertical shift, with a Copy from option so you never rebuild a layout from scratch. Preview every High Moisture Corn, Dry Corn, Simple Track sample, or box label before it prints, or switch to automatic mode for one complete label per sample with no accidental reprints. Date and Time always print when turned on, and a built-in calibration label with live preview steppers lines up any thermal printer on the first roll.</p>
+          <figure class="shot">
+            <img src="shots/label-setup.png" width="1280" height="720" alt="Live label preview and field arranger for a High Moisture Corn thermal sample label, with field toggles, margins, and position steppers." loading="lazy" decoding="async">
+            <figcaption>Live preview, field order, margins, and position steppers, saved separately for each commodity.</figcaption>
+          </figure>
+        </div>
+      </section>
+
       <section class="offer">
         <p class="kicker">Put it on the desk</p>
         <h2>A harvest you can buy outright, or pay through the year</h2>
         <p class="price">$4,000 once, or $500 a month for 12 months. Then $1,000 a year for updates.</p>
-        <p class="follow">A 30-day demo comes first. Run a real harvest on your own computer. After 30 days the working screens lock, and the harvest you saved stays right there.</p>
+        <p class="follow">A 30-day demo comes first. Run a real harvest on your own Mac or Windows computer. After 30 days the working screens lock, and the harvest you saved stays right there.</p>
         <p class="follow">Unzip and open the app, and the 30-day demo starts.</p>
+        <p class="follow">Have a contract structure, commodity, or workflow that is unique to your yard? We can help tailor the program to your exact needs.</p>
         <p class="actions">
           <a class="ask" href="https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.82/HMC-Harvest-Manager-1.20.82-mac.zip">Mac download</a>
           <a class="ask" href="https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.82/HMC-Harvest-Manager-1.20.82-windows.zip">Windows download</a>
