@@ -76,9 +76,9 @@ mailbox address; the site holds it. The site accepts a report only from a reques
 To bench-test current `main` before a release, build with a test version. The script stamps it into the build only,
 never tags, publishes or uploads, never cleans up older copies and never touches `/Applications`:
 
-- Mac: `bash scripts/release-mac.sh --test-version=1.20.83-test` makes `HMC-Harvest-Manager-1.20.83-test-mac.zip` in `~/hmc-harvest-manager-release/release-1.20.83-test/`.
-- Windows: `cd app-work && npm run desktop:pack -- --test-version=1.20.83-test` makes `HMC-Harvest-Manager-1.20.83-test-windows.zip` in `release-windows/`.
-- The sidebar shows `1.20.83-test`. The updater treats it as 1.20.83, so it does not offer the shipped release.
+- Mac: `bash scripts/release-mac.sh --test-version=1.20.84-test` makes `HMC-Harvest-Manager-1.20.84-test-mac.zip` in `~/hmc-harvest-manager-release/release-1.20.84-test/`.
+- Windows: `cd app-work && npm run desktop:pack -- --test-version=1.20.84-test` makes `HMC-Harvest-Manager-1.20.84-test-windows.zip` in `release-windows/`.
+- The sidebar shows `1.20.84-test`. The updater treats it as 1.20.84, so it does not offer the shipped release.
 - The test app shares its data folder with the installed app unless it is opened with `--user-data-dir` (use a copy of the data).
 
 ## 1. Bump the version
@@ -136,13 +136,14 @@ Simple Track is the tab right after CASS. The code is the same on Mac and Window
 printers and scanner, so they cannot be done by the automated tests.
 
 On the Mac (Star printer):
+- [ ] Print one calibration label and one test label (confirm 1 page sent, nothing cut off, Date and Time print when enabled, and per-commodity setup/preview steppers apply).
 - [ ] Save one sample, then **Print label** for it. The label has the company name, Sample ID, Grower, Commodity, Moisture, BU test wt, Temp and the QR, and only the rows that have a value.
 - [ ] Start a shipment with that sample in a box, then **Print box label**. The QR reads `BX-YYMMDD-NN-NN`.
 - [ ] Scan the printed sample QR with the real scanner: it reads only the Sample ID. Scan the box QR: it reads only the box ID.
 - [ ] **Print manifest** for the shipment (and **Print this box manifest** for one box). Check that every sample and box listed is the one you packed.
 
 On the real Windows label printer (open the Windows zip on the Windows PC):
-- [ ] Print one sample label and one box label. Same rows and a readable QR.
+- [ ] Print one calibration label, one sample label, and one box label. Same rows, 1 page each, and a readable QR.
 - [ ] Scan a printed QR with the real scanner.
 - [ ] Print one manifest.
 
