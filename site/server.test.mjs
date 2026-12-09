@@ -4709,3 +4709,78 @@ test('with a real database, one visitor gets one alert under a burst and the swe
     await admin.end()
   }
 })
+
+test('a single source clearing cookies hits the per-source hourly new-visitor cap while another source still passes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-hourly-'))
+  const handler = createRealHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    tagSecret: COOKIE_KEY,
+    ceilingMax: 2,
+    ceilingWindowMs: 60 * 1000,
+    ceilingHourMax: 3,
+    ceilingHourWindowMs: 60 * 60 * 1000,
+    hintedMax: 100,
+    mailMax: 100,
+    mail: async () => ({ sent: true }),
+  })
+  const postFromIp = (ip, text) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', 'x-vercel-forwarded-for': ip },
+    body: JSON.stringify({ text }),
+  }), '/api/feature', handler)
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  try {
+    assert.equal((await postFromIp('203.0.113.91', 's1-0')).status, 200)
+    assert.equal((await postFromIp('203.0.113.91', 's1-1')).status, 200)
+    clock += 61 * 1000 // clear per-minute window, still inside hourly window
+    assert.equal((await postFromIp('203.0.113.91', 's1-2')).status, 200)
+    assert.equal((await postFromIp('203.0.113.91', 's1-3')).status, 429)
+    assert.equal((await postFromIp('203.0.113.92', 's2-0')).status, 200)
+  } finally {
+    Date.now = realNow
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('POST /api/report refuses browser cross-site fetch metadata while keeping the desktop app contract', async () => {
+  const token = 't'.repeat(32)
+  const sent = []
+  const ctx = await start({
+    reportAddress: () => 'owner@example.com',
+    reportToken: () => token,
+    sendReport: async (report) => {
+      sent.push(report)
+      return { sent: true }
+    },
+  })
+  try {
+    const blocked = await fetch(`${ctx.base}/api/report`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Simple-Harvest-Client': 'hmc-desktop',
+        'X-Simple-Harvest-Token': token,
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: JSON.stringify({ subject: 'Test', version: '1.20.83', text: 'blocked cross-site' }),
+    })
+    assert.equal(blocked.status, 403)
+    const ok = await fetch(`${ctx.base}/api/report`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Simple-Harvest-Client': 'hmc-desktop',
+        'X-Simple-Harvest-Token': token,
+      },
+      body: JSON.stringify({ subject: 'Test', version: '1.20.83', text: 'desktop report ok' }),
+    })
+    assert.equal(ok.status, 200)
+    assert.equal(sent.length, 1)
+  } finally {
+    await stop(ctx)
+  }
+})

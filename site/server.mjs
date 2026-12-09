@@ -144,8 +144,10 @@ const LIST_MAX = 500
 const VISITOR_MAX = VISITOR_SHARE
 const SOCKET_SCALE = 10
 const DEFAULT_CEILING_MAX = 5
+const DEFAULT_CEILING_HOUR_MAX = 20
 const DEFAULT_HINTED_MAX = 20
 const DEFAULT_CEILING_WINDOW_MS = 60 * 1000
+const DEFAULT_CEILING_HOUR_WINDOW_MS = 60 * 60 * 1000
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
 const DEFAULT_WINDOW_MS = RATE_WINDOW_MS
@@ -205,10 +207,13 @@ export function createHandler(options = {}) {
   const noteMaxAgeMs = options.noteMaxAgeMs ?? NOTE_MAX_AGE_MS
   const fullNoteMaxAgeMs = options.fullNoteMaxAgeMs
   const ceilingHits = options.ceilingHits || new Map()
+  const ceilingHourHits = options.ceilingHourHits || new Map()
   const hintedHits = options.hintedHits || new Map()
   const hintedMax = options.hintedMax ?? DEFAULT_HINTED_MAX
   const ceilingMax = options.ceilingMax ?? DEFAULT_CEILING_MAX
   const ceilingWindowMs = options.ceilingWindowMs ?? DEFAULT_CEILING_WINDOW_MS
+  const ceilingHourMax = options.ceilingHourMax ?? Math.max(DEFAULT_CEILING_HOUR_MAX, ceilingMax)
+  const ceilingHourWindowMs = options.ceilingHourWindowMs ?? DEFAULT_CEILING_HOUR_WINDOW_MS
   const tagSecret = options.tagSecret
   const addressHits = options.addressHits || new Map()
   const addressMax = options.addressMax ?? DEFAULT_ADDRESS_HITS
@@ -231,7 +236,7 @@ export function createHandler(options = {}) {
     root, store, hits, visitors, mail, mailSends, mailVisitors,
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
     mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
-    ceilingHits, ceilingMax, ceilingWindowMs, hintedHits, hintedMax,
+    ceilingHits, ceilingMax, ceilingWindowMs, ceilingHourHits, ceilingHourMax, ceilingHourWindowMs, hintedHits, hintedMax,
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport,
     addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
   }
@@ -429,6 +434,8 @@ function fromDesktopApp(req, ctx) {
   const headers = req.headers || {}
   if (headerToken(headers[REPORT_ADDRESS_HEADER]) !== REPORT_ADDRESS_CLIENT) return false
   if (foreignOrigin(req)) return false
+  const fetchSite = headerToken(headers['sec-fetch-site'])
+  if (fetchSite && fetchSite.toLowerCase() !== 'none') return false
   return reportTokenOk(req, ctx)
 }
 
@@ -1201,6 +1208,8 @@ function tagFor(ctx, visitor) {
 function ceilingRefused(ctx, source, now) {
   const own = { windowMs: ctx.ceilingWindowMs, maxHits: ctx.ceilingMax, hitCap: ctx.hitCap }
   if (rememberHit(ctx.ceilingHits, source.id, now, own)) return true
+  const hourly = { windowMs: ctx.ceilingHourWindowMs, maxHits: ctx.ceilingHourMax, hitCap: ctx.hitCap }
+  if (rememberHit(ctx.ceilingHourHits, source.id, now, hourly)) return true
   if (!source.hinted) return false
   return rememberHit(ctx.hintedHits, 'ceiling:hinted', now, { windowMs: ctx.ceilingWindowMs, maxHits: ctx.hintedMax, hitCap: ctx.hitCap })
 }
