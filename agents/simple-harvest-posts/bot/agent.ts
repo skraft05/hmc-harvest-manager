@@ -9,14 +9,7 @@ export default defineAgent({
     ],
   },
   hosting: {
-    // Gmail SMTP is raw TCP, so the host needs a port.
-    egressDomains: ["smtp.gmail.com:587", "smtp.gmail.com:465"], // pragma: allowlist secret
-    secretNames: [
-      "SMTP_HOST",
-      "SMTP_PORT",
-      "SMTP_USER",
-      "SMTP_PASS",
-      "MAIL_FROM",
-    ],
+    egressDomains: ["simple-harvest.apps.grok.bot"],
+    secretNames: ["REPORT_ADDRESS_TOKEN"],
   },
 });
