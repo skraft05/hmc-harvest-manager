@@ -97,5 +97,5 @@ test('the sidebar names the tab Harvest Day, puts Math Check between Export and 
   assert.ok(main.includes('title:`HMC Harvest`,lead:`Enter ticket'), 'the High Moisture Corn view keeps its own heading')
   assert.equal(at('Math Check'), at('Export') + 1)
   assert.equal(at('Season Archive'), at('Math Check') + 1)
-  assert.ok(main.includes('var zn=`1.20.82`'))
+  assert.ok(main.includes('var zn=`1.20.83`'))
 })
