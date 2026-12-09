@@ -19,7 +19,7 @@ type SaveDraftToolResult = {
 
 export default defineTool({
   description:
-    "Save one Facebook post draft for this ISO week and email that draft through the Simple Harvest site /api/report endpoint when REPORT_ADDRESS_TOKEN is set. This does not post to Facebook. The same body saved again in the same week is kept once.",
+    "Save one Facebook post draft for this ISO week and email that draft via Resend when RESEND_API_KEY and MAIL_FROM are set. This does not post to Facebook. The same body saved again in the same week is kept once.",
   effect: "idempotent",
   inputSchema: z.object({
     topic: z.string().min(1).max(80),
