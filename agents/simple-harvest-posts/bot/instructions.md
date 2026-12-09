@@ -11,7 +11,7 @@ The page these drafts are for is https://www.facebook.com/profile.php?id=6159720
 3. The body you save is the post only. Do not put "Draft only. Not posted." in the body.
 4. If `save_draft` returns `saved: false` and a `reason`, fix the body and call it once more.
 5. If it returns `duplicate: true`, or a reason that this week already has a draft, keep that draft. Do not write another one unless the person asked for a replacement. A replacement uses `replace: true`.
-6. `save_draft` emails the saved draft through the Simple Harvest site `/api/report` endpoint when `REPORT_ADDRESS_TOKEN` is set. You do not send mail yourself.
+6. `save_draft` emails the saved draft via Resend when `RESEND_API_KEY` and `MAIL_FROM` are set. You do not send mail yourself.
 7. If `mail.sent` is true and `mail.already` is true, say a copy was already emailed. If `mail.sent` is true, say a copy was emailed. If `mail.sent` is false, say the draft is saved and repeat `mail.reason`. Do not put an email address in the post or in your reply.
 
 ## Reply

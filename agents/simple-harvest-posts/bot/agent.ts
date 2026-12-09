@@ -9,7 +9,7 @@ export default defineAgent({
     ],
   },
   hosting: {
-    egressDomains: ["simple-harvest.apps.grok.bot"],
-    secretNames: ["REPORT_ADDRESS_TOKEN"],
+    egressDomains: ["api.resend.com"],
+    secretNames: ["RESEND_API_KEY", "MAIL_FROM"],
   },
 });
