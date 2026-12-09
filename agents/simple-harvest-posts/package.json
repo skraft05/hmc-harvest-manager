@@ -2,9 +2,10 @@
   "name": "simple-harvest-posts",
   "private": true,
   "type": "module",
-  "description": "Writes one Simple Harvest Facebook post draft each Monday and emails it when SMTP is set. It does not post.",
+  "description": "Writes one Simple Harvest Facebook post draft each Monday and emails it via the Simple Harvest site /api/report endpoint when REPORT_ADDRESS_TOKEN is set. It does not post.",
   "scripts": {
     "check": "tsc --noEmit",
+    "test": "tsx --test bot/lib/site-mail.test.ts",
     "dev": "agent-sdk dev"
   },
   "dependencies": {

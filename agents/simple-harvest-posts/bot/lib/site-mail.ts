@@ -1,278 +1,140 @@
-import net from "node:net";
-import tls from "node:tls";
-
 /**
- * Same SMTP dialogue as site/mail.mjs. Settings come from the environment.
- * If any setting is missing, this sends nothing. It never prints them.
- * Read the settings inside the call. Hosted secrets are not available at import time.
+ * Emails a saved weekly draft by posting it over HTTPS to the Simple Harvest
+ * site's /api/report endpoint (site/server.mjs -> site/mail.mjs).
+ * Read REPORT_ADDRESS_TOKEN inside the call; hosted secrets arrive per request
+ * after modules load. Never print or return the token.
  */
-export const DRAFT_TO = "simpleharvestmanager@gmail.com"; // pragma: allowlist secret
+export const REPORT_URL = "https://simple-harvest.apps.grok.bot/api/report";
+export const REPORT_CLIENT_HEADER = "X-Simple-Harvest-Client";
+export const REPORT_CLIENT_NAME = "hmc-desktop";
+export const REPORT_TOKEN_HEADER = "X-Simple-Harvest-Token";
 
-type MailSettings = {
-  host: string;
-  port: number;
-  user: string;
-  pass: string;
-  from: string;
-  to: string;
-};
-
-type MailIo = {
-  next: () => Promise<{ code: number; lines: string[] }>;
-  stop: () => void;
-};
-
-type Opened = {
-  socket: net.Socket;
-  io: MailIo;
-};
+const REPORT_TOKEN_MIN = 32;
+const REPORT_SUBJECT_MAX = 100;
+const REPORT_TEXT_MAX = 40000;
+const REPORT_BODY_MAX_BYTES = 64000;
+const REPORT_TIMEOUT_MS = 15000;
 
 export type DraftMailResult = {
   sent: boolean;
   reason?: string;
 };
 
-export function mailSettings(
-  env: NodeJS.ProcessEnv = process.env,
-): MailSettings | null {
-  const host = oneLine(env.SMTP_HOST);
-  const portText = oneLine(env.SMTP_PORT);
-  const user = oneLine(env.SMTP_USER);
-  const from = oneLine(env.MAIL_FROM);
-  const pass = typeof env.SMTP_PASS === "string" ? env.SMTP_PASS : "";
-  if (!host || !portText || !user || !pass || !from) return null;
-  if (/[\r\n\0]/.test(pass)) return null;
-  const port = Number(portText);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  if (!mailbox(from) || !mailbox(DRAFT_TO)) return null;
-  return { host, port, user, pass, from, to: DRAFT_TO };
+type TokenCheck =
+  | { ok: true; token: string }
+  | { ok: false; reason: string };
+
+export function mailToken(env: NodeJS.ProcessEnv = process.env): TokenCheck {
+  const raw = env.REPORT_ADDRESS_TOKEN;
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { ok: false, reason: "REPORT_ADDRESS_TOKEN is not set" };
+  }
+  const token = raw.trim();
+  if (token.length < REPORT_TOKEN_MIN || /[\r\n\0]/.test(token)) {
+    return { ok: false, reason: "REPORT_ADDRESS_TOKEN is not valid" };
+  }
+  return { ok: true, token };
 }
 
 export async function sendDraftMail(
   draft: { weekKey: string; topic: string; body: string },
   env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<DraftMailResult> {
-  const settings = mailSettings(env);
-  if (!settings) return { sent: false, reason: "SMTP is not set" };
-  const timeoutMs = 15000;
-  let socket: net.Socket | undefined;
+  const checked = mailToken(env);
+  if (!checked.ok) return { sent: false, reason: checked.reason };
+  if (typeof fetchImpl !== "function") {
+    return { sent: false, reason: "mail failed" };
+  }
+
+  const payload = buildPayload(draft);
+  if (!payload.ok) return { sent: false, reason: payload.reason };
+
   try {
-    await withTimeout(timeoutMs, (async () => {
-      const opened =
-        settings.port === 465
-          ? await openTls(settings)
-          : await openPlain(settings);
-      socket = opened.socket;
-      await deliver(opened, settings, draft);
-    })());
+    const res = await fetchImpl(REPORT_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        [REPORT_CLIENT_HEADER]: REPORT_CLIENT_NAME,
+        [REPORT_TOKEN_HEADER]: checked.token,
+      },
+      body: payload.body,
+      redirect: "error",
+      cache: "no-store",
+      credentials: "omit",
+      signal: AbortSignal.timeout(REPORT_TIMEOUT_MS),
+    });
+
+    if (res.status === 200) {
+      let data: unknown = null;
+      try {
+        data = JSON.parse(await res.text());
+      } catch {
+        data = null;
+      }
+      if (
+        data &&
+        typeof data === "object" &&
+        "ok" in data &&
+        (data as { ok?: unknown }).ok === true
+      ) {
+        return { sent: true };
+      }
+      return { sent: false, reason: "mail relay returned an unexpected response" };
+    }
+
+    return { sent: false, reason: statusReason(res.status) };
   } catch (error) {
     return { sent: false, reason: safeMailError(error) };
-  } finally {
-    socket?.destroy();
   }
-  return { sent: true };
 }
 
-async function deliver(
-  opened: Opened,
-  settings: MailSettings,
-  draft: { weekKey: string; topic: string; body: string },
-): Promise<void> {
-  let socket = opened.socket;
-  let io = opened.io;
-  const secure = settings.port === 465;
-  await expectCode(io, 220, "greeting");
-  let caps = await ehlo(io, socket);
-  if (!secure) {
-    if (!caps.some((line) => line.toUpperCase().includes("STARTTLS"))) {
-      throw new Error("mail unavailable");
-    }
-    await command(io, socket, "STARTTLS", 220, "starttls");
-    io.stop();
-    const upgraded = await openTls(settings, socket);
-    socket = upgraded.socket;
-    io = upgraded.io;
-    caps = await ehlo(io, socket);
-  }
-  if (!caps.some((line) => line.toUpperCase().includes("AUTH"))) {
-    throw new Error("mail unavailable");
-  }
-  await command(io, socket, "AUTH LOGIN", 334, "auth");
-  await command(io, socket, Buffer.from(settings.user).toString("base64"), 334, "auth-user");
-  await command(
-    io,
-    socket,
-    Buffer.from(settings.pass).toString("base64"),
-    235,
-    "auth-pass",
-  );
-  await command(io, socket, `MAIL FROM:<${settings.from}>`, 250, "from");
-  await command(io, socket, `RCPT TO:<${settings.to}>`, 250, "to");
-  await command(io, socket, "DATA", 354, "data");
-  socket.write(messageBytes(settings, draft));
-  await expectCode(io, 250, "body");
-  await command(io, socket, "QUIT", 221, "quit").catch(() => undefined);
-}
-
-function messageBytes(
-  settings: MailSettings,
-  draft: { weekKey: string; topic: string; body: string },
-): string {
+function buildPayload(draft: {
+  weekKey: string;
+  topic: string;
+  body: string;
+}): { ok: true; body: string } | { ok: false; reason: string } {
   const weekKey = oneLine(draft.weekKey) || "this week";
   const topic = oneLine(draft.topic) || "Weekly draft";
-  const text = String(draft.body || "")
+  const subject = `Simple Harvest Facebook draft ${weekKey}`.slice(
+    0,
+    REPORT_SUBJECT_MAX,
+  );
+  const content = String(draft.body || "")
     .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n");
-  const body = [
+    .replace(/\r/g, "\n")
+    .trim();
+  const text = [
     `Week: ${weekKey}`,
     `Topic: ${topic}`,
     "",
-    text,
+    content,
     "",
     "Draft only. Not posted to Facebook.",
-    "",
   ].join("\n");
-  const stuffed = body
-    .split("\n")
-    .map((line) => (line.startsWith(".") ? `.${line}` : line))
-    .join("\r\n");
-  return [
-    `From: ${settings.from}`,
-    `To: ${settings.to}`,
-    `Subject: Simple Harvest Facebook draft ${weekKey}`,
-    "MIME-Version: 1.0",
-    "Content-Type: text/plain; charset=utf-8",
-    `Date: ${new Date().toUTCString()}`,
-    "",
-    stuffed,
-    ".",
-    "",
-  ].join("\r\n");
-}
 
-async function ehlo(io: MailIo, socket: net.Socket): Promise<string[]> {
-  const response = await command(io, socket, "EHLO simple-harvest", 250, "ehlo");
-  return response.lines;
-}
-
-async function command(
-  io: MailIo,
-  socket: net.Socket,
-  line: string,
-  code: number,
-  phase: string,
-): Promise<{ code: number; lines: string[] }> {
-  socket.write(`${line}\r\n`);
-  return expectCode(io, code, phase);
-}
-
-async function expectCode(
-  io: MailIo,
-  code: number,
-  phase: string,
-): Promise<{ code: number; lines: string[] }> {
-  const response = await io.next();
-  if (response.code !== code) {
-    throw new Error(`mail refused at ${phase} (${response.code})`);
+  if (!text.trim()) {
+    return { ok: false, reason: "draft text is empty" };
   }
-  return response;
-}
-
-function openPlain(settings: MailSettings): Promise<Opened> {
-  return new Promise((resolve, reject) => {
-    const socket = net.connect({ host: settings.host, port: settings.port });
-    const fail = (error: Error) => {
-      socket.destroy();
-      reject(error);
-    };
-    socket.once("error", fail);
-    socket.once("connect", () => {
-      socket.off("error", fail);
-      resolve({ socket, io: reader(socket) });
-    });
-  });
-}
-
-function openTls(
-  settings: MailSettings,
-  existing?: net.Socket,
-): Promise<Opened> {
-  return new Promise((resolve, reject) => {
-    const socket = tls.connect({
-      host: settings.host,
-      port: existing ? undefined : settings.port,
-      socket: existing,
-      servername: settings.host,
-      rejectUnauthorized: true,
-    });
-    const fail = (error: Error) => {
-      socket.destroy();
-      reject(error);
-    };
-    socket.once("error", fail);
-    socket.once("secureConnect", () => {
-      socket.off("error", fail);
-      resolve({ socket, io: reader(socket) });
-    });
-  });
-}
-
-function reader(socket: net.Socket): MailIo {
-  let buf = "";
-  let waiting: {
-    resolve: (value: { code: number; lines: string[] }) => void;
-    reject: (error: Error) => void;
-  } | null = null;
-  const onData = (chunk: Buffer) => {
-    buf += chunk.toString("utf8");
-    pump();
-  };
-  const onError = (error: Error) => finishReject(error);
-  const onClose = () => finishReject(new Error("mail closed"));
-  function finishReject(error: Error) {
-    if (!waiting) return;
-    const current = waiting;
-    waiting = null;
-    current.reject(error);
+  if (text.length > REPORT_TEXT_MAX) {
+    return { ok: false, reason: "draft is too large to email" };
   }
-  function pump() {
-    if (!waiting) return;
-    const lines: string[] = [];
-    while (waiting) {
-      const idx = buf.indexOf("\n");
-      if (idx === -1) return;
-      let line = buf.slice(0, idx);
-      buf = buf.slice(idx + 1);
-      if (line.endsWith("\r")) line = line.slice(0, -1);
-      lines.push(line);
-      if (line.length >= 4 && line[3] === " ") {
-        const current = waiting;
-        waiting = null;
-        current.resolve({ code: Number(line.slice(0, 3)), lines });
-        return;
-      }
-    }
+
+  const body = JSON.stringify({ subject, text });
+  if (Buffer.byteLength(body, "utf8") > REPORT_BODY_MAX_BYTES) {
+    return { ok: false, reason: "draft is too large to email" };
   }
-  socket.on("data", onData);
-  socket.on("error", onError);
-  socket.on("close", onClose);
-  return {
-    next() {
-      return new Promise((resolve, reject) => {
-        if (socket.destroyed) {
-          reject(new Error("mail closed"));
-          return;
-        }
-        waiting = { resolve, reject };
-        pump();
-      });
-    },
-    stop() {
-      socket.off("data", onData);
-      socket.off("error", onError);
-      socket.off("close", onClose);
-    },
-  };
+  return { ok: true, body };
+}
+
+function statusReason(status: number): string {
+  if (status === 400) return "mail relay rejected the draft (400)";
+  if (status === 403) return "mail relay rejected the token (403)";
+  if (status === 413) return "draft is too large to email (413)";
+  if (status === 429) return "mail relay rate limit reached (429)";
+  if (status === 503) return "mail relay is unavailable (503)";
+  return `mail relay failed (${status})`;
 }
 
 function oneLine(value: string | undefined): string {
@@ -280,46 +142,25 @@ function oneLine(value: string | undefined): string {
   return value.replace(/[\r\n\0]/g, " ").trim();
 }
 
-function mailbox(value: string): boolean {
-  return /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(value);
-}
-
-function withTimeout<T>(ms: number, promise: Promise<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("mail timeout")), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error instanceof Error ? error : new Error("mail failed"));
-      },
-    );
-  });
+function errorCode(error: unknown): string {
+  if (!error || typeof error !== "object") return "";
+  if ("code" in error && typeof error.code === "string") return error.code;
+  if ("cause" in error) return errorCode(error.cause);
+  return "";
 }
 
 function safeMailError(error: unknown): string {
   if (!(error instanceof Error)) return "mail failed";
-  if (error.message === "mail refused at auth-pass (535)") {
-    return "the mail server rejected the SMTP login";
+  if (error.name === "TimeoutError" || error.name === "AbortError") {
+    return "mail timeout";
   }
-  if (
-    error.message === "mail timeout" ||
-    error.message === "mail unavailable" ||
-    error.message === "mail closed" ||
-    /^mail refused at [a-z-]+ \(\d{3}\)$/.test(error.message)
-  ) {
-    return error.message;
-  }
-  const code =
-    "code" in error && typeof error.code === "string" ? error.code : "";
+  const code = errorCode(error);
   if (
     code === "ENOTFOUND" ||
     code === "ECONNREFUSED" ||
     code === "ETIMEDOUT" ||
-    code === "EAI_AGAIN"
+    code === "EAI_AGAIN" ||
+    code === "ECONNRESET"
   ) {
     return `mail failed (${code})`;
   }
