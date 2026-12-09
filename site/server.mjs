@@ -24,32 +24,23 @@
  * hour. Each visitor also holds at most five rows per list (VISITOR_SHARE), and
  * a later note replaces that visitor's own oldest one.
  *
- * Limits for new visitors: a request without a valid cookie also counts against
- * a ceiling of five new visitors per minute for its source. The source is the
- * socket address. A host's web functions have no socket address, so there the
- * source is the forwarded address the host adds (x-vercel-forwarded-for, then
- * the last entry of x-forwarded-for, then x-real-ip; an IPv6 sender is one
- * source per /64). Each source has its own row, so one source cannot use up the
- * ceiling of another. A request with no usable address shares one row. A source
- * taken from a forwarding header also counts against one backstop of twenty new
- * visitors per minute, counted only after the source passed its own row. A
- * visitor with a valid cookie skips both.
+ * Limits for new visitors: a request without a valid cookie counts against a
+ * per-source ceiling of five new visitors per minute and twenty per hour, plus
+ * global caps across all sources of forty new visitors per hour and one hundred
+ * fifty per day. The source is the socket address. A host's web functions have
+ * no socket address, so there the source is the forwarded address the host adds
+ * (x-vercel-forwarded-for, then the last entry of x-forwarded-for, then
+ * x-real-ip; an IPv6 sender is one source per /64). Each source has its own
+ * row, so one source cannot use up another source's per-source allowance. A
+ * request with no usable address shares one row. A source taken from a
+ * forwarding header also counts against a twenty-per-minute backstop, counted
+ * only after the source passed its own row. A visitor with a valid signed
+ * cookie skips all new-visitor ceilings.
  *
  * Lists: each list holds at most 500 rows, and notes older than thirty days are
  * left out. When a list is full, a new visitor's note replaces the oldest note
  * that is older than seven days. If no note is that old, the new visitor is
  * refused. A note newer than seven days is never dropped for someone else.
- *
- * Known limits, accepted by the owner: a client that clears its cookies on every
- * request is a new visitor each time, so one source can add five new visitors a
- * minute. Many real sources can fill a list, and new visitors are then refused
- * until notes pass seven days. The seven-day reclaim is the chosen design, with
- * no per-hour allotment of rows. A request with no usable address shares one
- * ceiling row. It has no cookie either, so there is no visitor token to key a
- * row on, and a request with a valid cookie skips the ceiling anyway. A host
- * that passes the forwarding headers through unchanged lets a sender choose its
- * source, so a sender rotating them can use up the backstop and refuse other
- * first-time visitors until the minute ends.
  *
  * Visitor tag: the saved tag is a one-way HMAC keyed by VISITOR_TAG_SECRET and
  * the raw address is not stored. A key that is unset, empty, shorter than 32
@@ -145,9 +136,12 @@ const VISITOR_MAX = VISITOR_SHARE
 const SOCKET_SCALE = 10
 const DEFAULT_CEILING_MAX = 5
 const DEFAULT_CEILING_HOUR_MAX = 20
+const DEFAULT_GLOBAL_NEW_VISITOR_HOUR_MAX = 40
+const DEFAULT_GLOBAL_NEW_VISITOR_DAY_MAX = 150
 const DEFAULT_HINTED_MAX = 20
 const DEFAULT_CEILING_WINDOW_MS = 60 * 1000
 const DEFAULT_CEILING_HOUR_WINDOW_MS = 60 * 60 * 1000
+const DEFAULT_GLOBAL_NEW_VISITOR_DAY_WINDOW_MS = 24 * 60 * 60 * 1000
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
 const DEFAULT_WINDOW_MS = RATE_WINDOW_MS
@@ -208,12 +202,17 @@ export function createHandler(options = {}) {
   const fullNoteMaxAgeMs = options.fullNoteMaxAgeMs
   const ceilingHits = options.ceilingHits || new Map()
   const ceilingHourHits = options.ceilingHourHits || new Map()
+  const globalHourHits = options.globalHourHits || new Map()
+  const globalDayHits = options.globalDayHits || new Map()
   const hintedHits = options.hintedHits || new Map()
   const hintedMax = options.hintedMax ?? DEFAULT_HINTED_MAX
   const ceilingMax = options.ceilingMax ?? DEFAULT_CEILING_MAX
   const ceilingWindowMs = options.ceilingWindowMs ?? DEFAULT_CEILING_WINDOW_MS
   const ceilingHourMax = options.ceilingHourMax ?? Math.max(DEFAULT_CEILING_HOUR_MAX, ceilingMax)
   const ceilingHourWindowMs = options.ceilingHourWindowMs ?? DEFAULT_CEILING_HOUR_WINDOW_MS
+  const globalHourMax = options.globalHourMax ?? Math.max(DEFAULT_GLOBAL_NEW_VISITOR_HOUR_MAX, ceilingHourMax, hintedMax)
+  const globalDayMax = options.globalDayMax ?? Math.max(DEFAULT_GLOBAL_NEW_VISITOR_DAY_MAX, globalHourMax)
+  const globalDayWindowMs = options.globalDayWindowMs ?? DEFAULT_GLOBAL_NEW_VISITOR_DAY_WINDOW_MS
   const tagSecret = options.tagSecret
   const addressHits = options.addressHits || new Map()
   const addressMax = options.addressMax ?? DEFAULT_ADDRESS_HITS
@@ -236,7 +235,8 @@ export function createHandler(options = {}) {
     root, store, hits, visitors, mail, mailSends, mailVisitors,
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
     mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
-    ceilingHits, ceilingMax, ceilingWindowMs, ceilingHourHits, ceilingHourMax, ceilingHourWindowMs, hintedHits, hintedMax,
+    ceilingHits, ceilingMax, ceilingWindowMs, ceilingHourHits, ceilingHourMax, ceilingHourWindowMs,
+    globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs, hintedHits, hintedMax,
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport,
     addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
   }
@@ -1210,6 +1210,8 @@ function ceilingRefused(ctx, source, now) {
   if (rememberHit(ctx.ceilingHits, source.id, now, own)) return true
   const hourly = { windowMs: ctx.ceilingHourWindowMs, maxHits: ctx.ceilingHourMax, hitCap: ctx.hitCap }
   if (rememberHit(ctx.ceilingHourHits, source.id, now, hourly)) return true
+  if (rememberHit(ctx.globalHourHits, 'ceiling:global:hour', now, { windowMs: ctx.ceilingHourWindowMs, maxHits: ctx.globalHourMax, hitCap: ctx.hitCap })) return true
+  if (rememberHit(ctx.globalDayHits, 'ceiling:global:day', now, { windowMs: ctx.globalDayWindowMs, maxHits: ctx.globalDayMax, hitCap: ctx.hitCap })) return true
   if (!source.hinted) return false
   return rememberHit(ctx.hintedHits, 'ceiling:hinted', now, { windowMs: ctx.ceilingWindowMs, maxHits: ctx.hintedMax, hitCap: ctx.hitCap })
 }

@@ -4784,3 +4784,54 @@ test('POST /api/report refuses browser cross-site fetch metadata while keeping t
     await stop(ctx)
   }
 })
+
+test('global hourly and daily new-visitor caps stop multi-source floods while signed-cookie visitors still pass', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-global-'))
+  const handler = createRealHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    tagSecret: COOKIE_KEY,
+    ceilingMax: 5,
+    ceilingWindowMs: 60 * 1000,
+    ceilingHourMax: 5,
+    ceilingHourWindowMs: 60 * 60 * 1000,
+    globalHourMax: 3,
+    globalDayMax: 5,
+    globalDayWindowMs: 24 * 60 * 60 * 1000,
+    hintedMax: 100,
+    mailMax: 100,
+    mail: async () => ({ sent: true }),
+  })
+  const postFromIp = (ip, text, extra = {}) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', 'x-vercel-forwarded-for': ip, ...extra },
+    body: JSON.stringify({ text }),
+  }), '/api/feature', handler)
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  try {
+    const first = await postFromIp('203.0.113.101', 'visitor-a')
+    assert.equal(first.status, 200)
+    const cookie = (first.headers.get('set-cookie') || '').split(';')[0]
+    assert.ok(cookie.startsWith(`${VISITOR_COOKIE}=`))
+    assert.equal((await postFromIp('203.0.113.102', 'visitor-b')).status, 200)
+    assert.equal((await postFromIp('203.0.113.103', 'visitor-c')).status, 200)
+    // 4th distinct source in the same hour hits globalHourMax=3
+    assert.equal((await postFromIp('203.0.113.104', 'visitor-d-blocked-hour')).status, 429)
+    // Returning visitor with a valid signed cookie still passes
+    assert.equal((await postFromIp('203.0.113.101', 'visitor-a-again', { Cookie: cookie })).status, 200)
+    // Advance past 1 hour (hourly resets, daily cap of 5 still applies: 3 used so 2 left)
+    clock += 61 * 60 * 1000
+    assert.equal((await postFromIp('203.0.113.105', 'visitor-e')).status, 200)
+    assert.equal((await postFromIp('203.0.113.106', 'visitor-f')).status, 200)
+    // 6th distinct new visitor in the same day hits globalDayMax=5
+    assert.equal((await postFromIp('203.0.113.107', 'visitor-g-blocked-day')).status, 429)
+    // Returning signed-cookie visitor is still unaffected
+    assert.equal((await postFromIp('203.0.113.101', 'visitor-a-third', { Cookie: cookie })).status, 200)
+  } finally {
+    Date.now = realNow
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
