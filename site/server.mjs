@@ -252,6 +252,11 @@ export function createHandler(options = {}) {
 
 let liveHandler
 
+export default function handler(req, res) {
+  if (!liveHandler) liveHandler = createHandler()
+  return liveHandler(req, res)
+}
+
 export function apiHandler(pathname) {
   return (req, res) => {
     const carried = absoluteHost(req && req.url)

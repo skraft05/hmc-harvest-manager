@@ -17,7 +17,7 @@ function fail(error) {
   process.exit(1)
 }
 
-const url = process.env.DATABASE_URL?.trim() ?? ''
+const url = process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || ''
 const files = (await readdir(migrationsDir).catch(() => []))
   .filter((file) => file.endsWith('.sql'))
   .sort()
@@ -36,7 +36,9 @@ try {
 }
 
 const client = new pg.Client({
-  connectionString: process.env.DATABASE_URL_UNPOOLED?.trim() || url,
+  connectionString: process.env.DATABASE_URL_UNPOOLED?.trim()
+    || process.env.POSTGRES_URL_NON_POOLING?.trim()
+    || url,
 })
 
 try {
