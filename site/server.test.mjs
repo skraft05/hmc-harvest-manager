@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, verifyStripeSignature, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
-import { sendQuestionMail, sendReportMail } from './mail.mjs'
+import { sendQuestionMail, sendReportMail, sendTrialMail } from './mail.mjs'
 import { addSubmission, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
@@ -5158,8 +5158,8 @@ test('Stripe webhook verifies HMAC-SHA256 signature, marks signup verified, gene
     stripePriceOnetime: () => 'price_onetime_4000',
     stripeWebhookSecret: () => webhookSecret,
     reportAddress: () => FAKE_ALERT_ADDRESS,
-    sendTrialMail: async (signup, to) => {
-      emailed.push({ signup, to })
+    sendTrialMail: async (signup, to, stage) => {
+      emailed.push({ signup, to, stage })
       return { sent: true }
     },
     fetch: async () => new Response(JSON.stringify({
@@ -5173,6 +5173,18 @@ test('Stripe webhook verifies HMAC-SHA256 signature, marks signup verified, gene
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(VALID_TRIAL_PAYLOAD),
     })).json()
+
+    // Lead email is sent immediately on form submit before Stripe checkout completes
+    assert.equal(emailed.length, 1)
+    assert.equal(emailed[0].stage, 'lead')
+    assert.equal(emailed[0].to, FAKE_ALERT_ADDRESS)
+    assert.equal(emailed[0].signup.full_name, 'Jane Miller')
+    assert.equal(emailed[0].signup.company_name, 'Miller Feedlot, LLC')
+    assert.equal(emailed[0].signup.address, VALID_TRIAL_PAYLOAD.address)
+    assert.equal(emailed[0].signup.email, 'jane@example.com')
+    assert.equal(emailed[0].signup.phone, VALID_TRIAL_PAYLOAD.phone)
+    assert.equal(emailed[0].signup.plan, 'onetime')
+    assert.equal(emailed[0].signup.platform, 'mac')
 
     const eventPayload = JSON.stringify({
       id: 'evt_test_1',
@@ -5220,7 +5232,7 @@ test('Stripe webhook verifies HMAC-SHA256 signature, marks signup verified, gene
     assert.equal(oldSig.status, 400)
     assert.equal(verifyStripeSignature(eventPayload, signStripePayload(eventPayload, webhookSecret), webhookSecret), true)
 
-    // Valid signature -> 200, verified + emailed once
+    // Valid signature -> 200, verified + completion email sent once
     const goodSigHeader = signStripePayload(eventPayload, webhookSecret)
     const ok = await fetch(`${ctx.base}/api/stripe/webhook`, {
       method: 'POST',
@@ -5228,13 +5240,14 @@ test('Stripe webhook verifies HMAC-SHA256 signature, marks signup verified, gene
       body: eventPayload,
     })
     assert.equal(ok.status, 200)
-    assert.equal(emailed.length, 1)
-    assert.equal(emailed[0].to, FAKE_ALERT_ADDRESS)
-    assert.equal(emailed[0].signup.full_name, 'Jane Miller')
-    assert.equal(emailed[0].signup.company_name, 'Miller Feedlot, LLC')
-    assert.equal(emailed[0].signup.email, 'jane@example.com')
-    assert.equal(emailed[0].signup.plan, 'onetime')
-    assert.equal(emailed[0].signup.platform, 'mac')
+    assert.equal(emailed.length, 2)
+    assert.equal(emailed[1].stage, 'completed')
+    assert.equal(emailed[1].to, FAKE_ALERT_ADDRESS)
+    assert.equal(emailed[1].signup.full_name, 'Jane Miller')
+    assert.equal(emailed[1].signup.company_name, 'Miller Feedlot, LLC')
+    assert.equal(emailed[1].signup.email, 'jane@example.com')
+    assert.equal(emailed[1].signup.plan, 'onetime')
+    assert.equal(emailed[1].signup.platform, 'mac')
 
     // Replaying the webhook must NOT double-email or change download_token
     const firstSaved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).trialSignups[0]
@@ -5247,7 +5260,7 @@ test('Stripe webhook verifies HMAC-SHA256 signature, marks signup verified, gene
       body: eventPayload,
     })
     assert.equal(replay.status, 200)
-    assert.equal(emailed.length, 1)
+    assert.equal(emailed.length, 2)
     const secondSaved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).trialSignups[0]
     assert.equal(secondSaved.download_token, firstSaved.download_token)
   } finally {
@@ -5266,8 +5279,8 @@ test('trial status verifies with Stripe when webhook has not arrived, and downlo
     stripeSecretKey: () => 'sk_test_secret_abc',
     stripePriceMonthly: () => 'price_monthly_500',
     questionAddress: () => FAKE_ALERT_ADDRESS,
-    sendTrialMail: async (signup, to) => {
-      emailed.push({ signup, to })
+    sendTrialMail: async (signup, to, stage) => {
+      emailed.push({ signup, to, stage })
       return { sent: true }
     },
     fetch: async (url, init) => {
@@ -5317,15 +5330,17 @@ test('trial status verifies with Stripe when webhook has not arrived, and downlo
     assert.equal((await fetch(`${ctx.base}/api/download?token=${'a'.repeat(64)}&platform=mac`, { redirect: 'manual' })).status, 403)
     assert.equal((await fetch(`${ctx.base}/api/download?token=${'a'.repeat(64)}&platform=linux`, { redirect: 'manual' })).status, 400)
 
-    // Create pending signup
+    // Create pending signup -> sends lead email immediately
     const checkoutRes = await fetch(`${ctx.base}/api/trial/checkout`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'monthly', platform: 'windows' }),
     })
     assert.equal(checkoutRes.status, 200)
+    assert.equal(emailed.length, 1)
+    assert.equal(emailed[0].stage, 'lead')
 
-    // Status poll verifies with Stripe, returns download_token, and emails owner once
+    // Status poll verifies with Stripe, returns download_token, and sends completion email once
     const statusRes = await fetch(`${ctx.base}/api/trial/status?session_id=cs_test_status_1`)
     assert.equal(statusRes.status, 200)
     const statusData = await statusRes.json()
@@ -5334,14 +5349,15 @@ test('trial status verifies with Stripe when webhook has not arrived, and downlo
     assert.equal(statusData.plan, 'monthly')
     assert.match(statusData.download_token, /^[0-9a-f]{64}$/)
     assert.equal(stripeGetCalls, 1)
-    assert.equal(emailed.length, 1)
+    assert.equal(emailed.length, 2)
+    assert.equal(emailed[1].stage, 'completed')
 
     // Second status poll does not hit Stripe again or re-email
     const statusRes2 = await fetch(`${ctx.base}/api/trial/status?session_id=cs_test_status_1`)
     const statusData2 = await statusRes2.json()
     assert.equal(statusData2.download_token, statusData.download_token)
     assert.equal(stripeGetCalls, 1)
-    assert.equal(emailed.length, 1)
+    assert.equal(emailed.length, 2)
 
     // Verified token gets 302 to latest GitHub release assets and caches GitHub lookup
     const dlWin = await fetch(`${ctx.base}/api/download?token=${statusData.download_token}&platform=windows`, { redirect: 'manual' })
@@ -5663,5 +5679,115 @@ test('checkout completion idempotently creates Stripe Subscription Schedules for
     assert.match(trialHtml, /12 monthly payments starting day 30, then \$1,000\/yr renewal/)
   } finally {
     await stop(ctx)
+  }
+})
+
+test('trial checkout still redirects to Stripe when lead email fails over SMTP', async () => {
+  let mailAttempts = 0
+  const ctx = await start({
+    stripeSecretKey: () => 'sk_test_secret_abc',
+    stripePriceOnetime: () => 'price_onetime_4000',
+    reportAddress: () => FAKE_ALERT_ADDRESS,
+    sendTrialMail: async () => {
+      mailAttempts += 1
+      throw new Error('SMTP connection refused')
+    },
+    fetch: async () => new Response(JSON.stringify({
+      id: 'cs_test_smtp_fail_1',
+      url: 'https://checkout.stripe.com/c/pay/cs_test_smtp_fail_1',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  })
+  try {
+    const res = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+    })
+    assert.equal(res.status, 200)
+    const data = await res.json()
+    assert.equal(data.url, 'https://checkout.stripe.com/c/pay/cs_test_smtp_fail_1')
+    assert.equal(data.session_id, 'cs_test_smtp_fail_1')
+    assert.ok(data.trial_id)
+    assert.equal(mailAttempts, 1)
+
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).trialSignups
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].status, 'pending')
+    assert.equal(saved[0].stripe_session_id, 'cs_test_smtp_fail_1')
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('sendTrialMail distinguishes lead (checkout started) and completed emails over SMTP', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-trial-mail-'))
+  const keyPath = path.join(dir, 'key.pem')
+  const certPath = path.join(dir, 'cert.pem')
+  const made = spawnSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath,
+    '-days', '1', '-nodes', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost',
+  ], { encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const cert = fs.readFileSync(certPath)
+  const key = fs.readFileSync(keyPath)
+  const env = {
+    SMTP_HOST: '127.0.0.1',
+    SMTP_USER: 'site@example.com',
+    SMTP_PASS: 'pass-value-1234',
+    MAIL_FROM: 'site@example.com',
+  }
+
+  async function sendAndDecode(stage) {
+    const smtp = await startSmtp({ cert, key })
+    try {
+      const sent = await sendTrialMail(
+        {
+          full_name: 'Jane Miller',
+          company_name: 'Miller Feedlot, LLC',
+          address: '1420 County Rd 12, Kearney, NE 68845',
+          email: 'jane@example.com',
+          phone: '308-555-0192',
+          plan: 'onetime',
+          platform: 'mac',
+        },
+        {
+          env: { ...env, SMTP_PORT: String(smtp.port) },
+          to: FAKE_ALERT_ADDRESS,
+          stage,
+          tls: { ca: cert, servername: 'localhost' },
+          timeoutMs: 3000,
+        },
+      )
+      assert.deepEqual(sent, { sent: true })
+      const transcript = smtp.lines.join('\n')
+      const startIdx = smtp.lines.indexOf('') + 1
+      const encoded = smtp.lines.slice(startIdx, smtp.lines.lastIndexOf('.')).join('')
+      const body = Buffer.from(encoded, 'base64').toString('utf8')
+      return { transcript, body }
+    } finally {
+      await new Promise((resolve) => smtp.server.close(resolve))
+    }
+  }
+
+  try {
+    const lead = await sendAndDecode('lead')
+    assert.match(lead.transcript, /Subject: Simple Harvest trial lead \(checkout started\): Miller Feedlot, LLC/)
+    assert.match(lead.body, /NOT completed Stripe checkout yet/)
+    assert.match(lead.body, /Name: Jane Miller/)
+    assert.match(lead.body, /Company: Miller Feedlot, LLC/)
+    assert.match(lead.body, /Address: 1420 County Rd 12, Kearney, NE 68845/)
+    assert.match(lead.body, /Email: jane@example\.com/)
+    assert.match(lead.body, /Phone: 308-555-0192/)
+    assert.match(lead.body, /Plan: \$4,000 one-time \(after 30-day trial\)/)
+    assert.match(lead.body, /Platform: Mac/)
+
+    const completed = await sendAndDecode('completed')
+    assert.match(completed.transcript, /Subject: Simple Harvest trial completed: Miller Feedlot, LLC/)
+    assert.match(completed.body, /Stripe checkout is verified and the app download is unlocked/)
+    assert.match(completed.body, /Name: Jane Miller/)
+    assert.match(completed.body, /Company: Miller Feedlot, LLC/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
