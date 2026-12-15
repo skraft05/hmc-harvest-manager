@@ -25,9 +25,9 @@
  * a later note replaces that visitor's own oldest one.
  *
  * Limits for new visitors: a request without a valid cookie counts against a
- * per-source ceiling of five new visitors per minute and twenty per hour, plus
- * global caps across all sources of forty new visitors per hour and one hundred
- * fifty per day. The source is the socket address. A host's web functions have
+ * per-source ceiling of five new visitors per minute, ten per hour, and thirty
+ * per day, plus global caps across all sources of forty new visitors per hour
+ * and one hundred fifty per day. The source is the socket address. A host's web functions have
  * no socket address, so there the source is the forwarded address the host adds
  * (x-vercel-forwarded-for, then the last entry of x-forwarded-for, then
  * x-real-ip; an IPv6 sender is one source per /64). Each source has its own
@@ -137,12 +137,14 @@ const LIST_MAX = 500
 const VISITOR_MAX = VISITOR_SHARE
 const SOCKET_SCALE = 10
 const DEFAULT_CEILING_MAX = 5
-const DEFAULT_CEILING_HOUR_MAX = 20
+const DEFAULT_CEILING_HOUR_MAX = 10
+const DEFAULT_CEILING_DAY_MAX = 30
 const DEFAULT_GLOBAL_NEW_VISITOR_HOUR_MAX = 40
 const DEFAULT_GLOBAL_NEW_VISITOR_DAY_MAX = 150
 const DEFAULT_HINTED_MAX = 20
 const DEFAULT_CEILING_WINDOW_MS = 60 * 1000
 const DEFAULT_CEILING_HOUR_WINDOW_MS = 60 * 60 * 1000
+const DEFAULT_CEILING_DAY_WINDOW_MS = 24 * 60 * 60 * 1000
 const DEFAULT_GLOBAL_NEW_VISITOR_DAY_WINDOW_MS = 24 * 60 * 60 * 1000
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
@@ -204,6 +206,7 @@ export function createHandler(options = {}) {
   const fullNoteMaxAgeMs = options.fullNoteMaxAgeMs
   const ceilingHits = options.ceilingHits || new Map()
   const ceilingHourHits = options.ceilingHourHits || new Map()
+  const ceilingDayHits = options.ceilingDayHits || new Map()
   const globalHourHits = options.globalHourHits || new Map()
   const globalDayHits = options.globalDayHits || new Map()
   const hintedHits = options.hintedHits || new Map()
@@ -212,8 +215,10 @@ export function createHandler(options = {}) {
   const ceilingWindowMs = options.ceilingWindowMs ?? DEFAULT_CEILING_WINDOW_MS
   const ceilingHourMax = options.ceilingHourMax ?? Math.max(DEFAULT_CEILING_HOUR_MAX, ceilingMax)
   const ceilingHourWindowMs = options.ceilingHourWindowMs ?? DEFAULT_CEILING_HOUR_WINDOW_MS
+  const ceilingDayMax = options.ceilingDayMax ?? Math.max(DEFAULT_CEILING_DAY_MAX, ceilingHourMax)
+  const ceilingDayWindowMs = options.ceilingDayWindowMs ?? DEFAULT_CEILING_DAY_WINDOW_MS
   const globalHourMax = options.globalHourMax ?? Math.max(DEFAULT_GLOBAL_NEW_VISITOR_HOUR_MAX, ceilingHourMax, hintedMax)
-  const globalDayMax = options.globalDayMax ?? Math.max(DEFAULT_GLOBAL_NEW_VISITOR_DAY_MAX, globalHourMax)
+  const globalDayMax = options.globalDayMax ?? Math.max(DEFAULT_GLOBAL_NEW_VISITOR_DAY_MAX, globalHourMax, ceilingDayMax)
   const globalDayWindowMs = options.globalDayWindowMs ?? DEFAULT_GLOBAL_NEW_VISITOR_DAY_WINDOW_MS
   const tagSecret = options.tagSecret
   const addressHits = options.addressHits || new Map()
@@ -238,6 +243,7 @@ export function createHandler(options = {}) {
     maxHits, windowMs, hitCap, visitorMax, quotaWindowMs, visitorCap,
     mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
     ceilingHits, ceilingMax, ceilingWindowMs, ceilingHourHits, ceilingHourMax, ceilingHourWindowMs,
+    ceilingDayHits, ceilingDayMax, ceilingDayWindowMs,
     globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs, hintedHits, hintedMax,
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport,
     addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
@@ -1218,6 +1224,8 @@ function ceilingRefused(ctx, source, now) {
   if (rememberHit(ctx.ceilingHits, source.id, now, own)) return true
   const hourly = { windowMs: ctx.ceilingHourWindowMs, maxHits: ctx.ceilingHourMax, hitCap: ctx.hitCap }
   if (rememberHit(ctx.ceilingHourHits, source.id, now, hourly)) return true
+  const daily = { windowMs: ctx.ceilingDayWindowMs, maxHits: ctx.ceilingDayMax, hitCap: ctx.hitCap }
+  if (rememberHit(ctx.ceilingDayHits, source.id, now, daily)) return true
   if (rememberHit(ctx.globalHourHits, 'ceiling:global:hour', now, { windowMs: ctx.ceilingHourWindowMs, maxHits: ctx.globalHourMax, hitCap: ctx.hitCap })) return true
   if (rememberHit(ctx.globalDayHits, 'ceiling:global:day', now, { windowMs: ctx.globalDayWindowMs, maxHits: ctx.globalDayMax, hitCap: ctx.hitCap })) return true
   if (!source.hinted) return false

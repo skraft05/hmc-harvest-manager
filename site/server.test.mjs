@@ -3042,7 +3042,7 @@ test('a header changed on every request runs into the socket limit and gets no f
 })
 
 test('a header changed on every request is held to the ceiling, which clears one short window after the flood', async () => {
-  const ctx = await start({ visitorMax: 1, maxHits: 100, mailMax: 100, ceilingMax: 10, ceilingWindowMs: 150 })
+  const ctx = await start({ visitorMax: 1, maxHits: 100, mailMax: 100, ceilingMax: 10, ceilingWindowMs: 150, ceilingHourMax: 20 })
   try {
     const statuses = []
     for (let i = 0; i < 14; i += 1) {
@@ -4746,6 +4746,65 @@ test('a single source clearing cookies hits the per-source hourly new-visitor ca
     assert.equal((await postFromIp('203.0.113.91', 's1-2')).status, 200)
     assert.equal((await postFromIp('203.0.113.91', 's1-3')).status, 429)
     assert.equal((await postFromIp('203.0.113.92', 's2-0')).status, 200)
+  } finally {
+    Date.now = realNow
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('default per-source new-visitor caps enforce 5 per minute, 10 per hour, and 30 per day', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-default-caps-'))
+  const handler = createRealHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    tagSecret: COOKIE_KEY,
+    mailMax: 100,
+    mail: async () => ({ sent: true }),
+  })
+  const postFromIp = (ip, text) => acceptWeb(new Request('https://10.0.0.8/api/feature', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://simple-harvest.apps.grok.bot', 'x-vercel-forwarded-for': ip },
+    body: JSON.stringify({ text }),
+  }), '/api/feature', handler)
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  try {
+    // Hour 1: 5 per minute, then 6th in the same minute is refused
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal((await postFromIp('203.0.113.93', `h1-m1-${i}`)).status, 200)
+    }
+    assert.equal((await postFromIp('203.0.113.93', 'h1-m1-blocked')).status, 429)
+
+    // Clear minute window: 5 more pass (10 total in hour 1), 11th is refused by hourly cap
+    clock += 61 * 1000
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal((await postFromIp('203.0.113.93', `h1-m2-${i}`)).status, 200)
+    }
+    assert.equal((await postFromIp('203.0.113.93', 'h1-hour-blocked')).status, 429)
+
+    // Hours 2 and 3: 10 more each hour (30 total in the day)
+    for (let hour = 2; hour <= 3; hour += 1) {
+      clock += 61 * 60 * 1000
+      for (let i = 0; i < 5; i += 1) {
+        assert.equal((await postFromIp('203.0.113.93', `h${hour}-m1-${i}`)).status, 200)
+      }
+      clock += 61 * 1000
+      for (let i = 0; i < 5; i += 1) {
+        assert.equal((await postFromIp('203.0.113.93', `h${hour}-m2-${i}`)).status, 200)
+      }
+    }
+
+    // Hour 4: hourly window reset, but 31st in the same day hits per-source daily cap of 30
+    clock += 61 * 60 * 1000
+    assert.equal((await postFromIp('203.0.113.93', 'h4-day-blocked')).status, 429)
+    // Another source still passes
+    assert.equal((await postFromIp('203.0.113.94', 'other-source-ok')).status, 200)
+
+    // Next day: daily window reset, original source passes again
+    clock += 24 * 60 * 60 * 1000
+    assert.equal((await postFromIp('203.0.113.93', 'next-day-ok')).status, 200)
   } finally {
     Date.now = realNow
     fs.rmSync(dir, { recursive: true, force: true })
