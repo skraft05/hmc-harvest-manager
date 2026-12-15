@@ -37,7 +37,7 @@ test('send: posts JSON to the production report endpoint with the client and tok
   const result = await RS.sendReport(REPORT, { fetchImpl, token: ` ${TOKEN} `, version: '1.20.80' })
   assert.deepEqual(result, { ok: true, message: RS.MESSAGES.sent })
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].url, 'https://simple-harvest.apps.grok.bot/api/report')
+  assert.equal(calls[0].url, 'https://simpleharvestmanager.com/api/report')
   const { options } = calls[0]
   assert.equal(options.method, 'POST')
   assert.equal(options.headers['Content-Type'], 'application/json')
@@ -62,7 +62,7 @@ test('send: the constants match the ones the site checks', () => {
   assert.equal(RS.CLIENT_HEADER.toLowerCase(), grab('REPORT_ADDRESS_HEADER'))
   assert.equal(RS.CLIENT_NAME, grab('REPORT_ADDRESS_CLIENT'))
   assert.equal(RS.TOKEN_HEADER.toLowerCase(), grab('REPORT_ADDRESS_TOKEN_HEADER'))
-  assert.equal(RS.REPORT_URL, `https://simple-harvest.apps.grok.bot${grab('REPORT_PATH')}`)
+  assert.equal(RS.REPORT_URL, `https://simpleharvestmanager.com${grab('REPORT_PATH')}`)
   assert.equal(RS.TOKEN_MIN, Number(grab('REPORT_TOKEN_MIN')))
   assert.equal(RS.TEXT_MAX, Number(grab('REPORT_TEXT_MAX')))
   assert.equal(RS.SUBJECT_MAX, Number(grab('REPORT_SUBJECT_MAX')))
