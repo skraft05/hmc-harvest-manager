@@ -646,10 +646,16 @@ function validateTrialFields(fields) {
   }
 }
 
-// Stripe Checkout's trial_period_days requires mode=subscription with recurring Prices:
-// - STRIPE_PRICE_MONTHLY: recurring $500/month price (configured in Stripe for 12 billing cycles / schedule)
-// - STRIPE_PRICE_ONETIME: recurring $4,000 price (configured in Stripe with a subscription schedule
-//   that cancels after the first charge on day 30, or transitions to the $1,000/yr update plan)
+// Stripe Checkout's subscription_data[trial_period_days]=30 only works in
+// mode=subscription and requires a recurring Price (a one-time Price is rejected
+// by Stripe in subscription mode). A Stripe Price alone cannot cap billing cycles,
+// so the owner enforces the end date on the created subscription in Stripe:
+// - STRIPE_PRICE_MONTHLY: recurring $500 Price, interval=month (interval_count=1).
+//   Enforce the 12-month limit by setting cancel_at (trial end + 12 months) or a
+//   Subscription Schedule (iterations=12, end_behavior=cancel) on the subscription.
+// - STRIPE_PRICE_ONETIME: recurring $4,000 Price, interval=year (interval_count=1).
+//   Enforce a single charge by setting a Subscription Schedule (iterations=1,
+//   end_behavior=cancel) or canceling the subscription after the day-30 invoice pays.
 // payment_method_collection=always collects the card up front with $0 due today.
 async function postTrialCheckout(req, res, ctx) {
   if (foreignOrigin(req)) {
