@@ -32,6 +32,10 @@ export function sendReportMail(message, options = {}) {
   return sendMail(mailSettings(options.env ?? process.env, typeof options.to === 'string' ? options.to : ''), { ...message, report: true }, options)
 }
 
+export function sendTrialMail(signup, options = {}) {
+  return sendMail(mailSettings(options.env ?? process.env, typeof options.to === 'string' ? options.to : ''), { ...signup, trial: true }, options)
+}
+
 async function sendMail(settings, message, options) {
   if (!settings) return { sent: false }
   const timeoutMs = options.timeoutMs ?? 8000
@@ -78,6 +82,7 @@ async function deliver(opened, settings, message, options) {
 
 function messageBytes(settings, message) {
   if (message && message.report) return reportBytes(settings, message)
+  if (message && message.trial) return trialBytes(settings, message)
   const name = oneLine(message?.name) || 'No name given'
   const text = String(message?.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   const body = [`Name: ${name}`, '', text, ''].join('\n')
@@ -106,6 +111,51 @@ function reportBytes(settings, message) {
     `From: ${settings.from}`,
     `To: ${settings.to}`,
     `Subject: Simple Harvest report: ${subject}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: base64',
+    `Date: ${new Date().toUTCString()}`,
+    '',
+    encoded,
+    '.',
+    '',
+  ].join('\r\n')
+}
+
+function trialBytes(settings, signup) {
+  const fullName = oneLine(signup.fullName || signup.full_name) || 'Unknown'
+  const company = oneLine(signup.companyName || signup.company_name) || 'Unknown'
+  const address = oneLine(signup.address) || ''
+  const email = oneLine(signup.email) || ''
+  const phone = oneLine(signup.phone) || ''
+  const plan = signup.plan === 'onetime'
+    ? '$4,000 one-time (after 30-day trial)'
+    : signup.plan === 'monthly'
+      ? '$500/month for 12 months (after 30-day trial)'
+      : oneLine(signup.plan)
+  const platform = signup.platform === 'mac'
+    ? 'Mac'
+    : signup.platform === 'windows'
+      ? 'Windows'
+      : oneLine(signup.platform)
+  const safeSubjectCompany = company.replace(/[^\x20-\x7e]/g, '?').slice(0, 80)
+  const body = [
+    'A new 30-day trial signup has been verified on Simple Harvest.',
+    '',
+    `Name: ${fullName}`,
+    `Company: ${company}`,
+    `Address: ${address}`,
+    `Email: ${email}`,
+    `Phone: ${phone}`,
+    `Plan: ${plan}`,
+    `Platform: ${platform}`,
+    '',
+  ].join('\n')
+  const encoded = (Buffer.from(body, 'utf8').toString('base64').match(/.{1,76}/g) || []).join('\r\n')
+  return [
+    `From: ${settings.from}`,
+    `To: ${settings.to}`,
+    `Subject: New Simple Harvest 30-day trial: ${safeSubjectCompany}`,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset=utf-8',
     'Content-Transfer-Encoding: base64',

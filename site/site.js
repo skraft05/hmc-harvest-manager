@@ -1,6 +1,6 @@
 // Stay on this document when moving between our pages. A full load drops the
 // host frame, and Back then reports that the pages are not talking.
-const PAGE_NAME = /^(?:index|question|feature|review)\.html$/
+const PAGE_NAME = /^(?:index|question|feature|review|trial)\.html$/
 
 function sameSitePath(href) {
   let url
@@ -49,6 +49,7 @@ async function visit(path, push) {
   settlePlayers(document)
   const shown = `${page}${target.hash}`
   if (push) history.pushState({ path: page }, '', shown)
+  initTrialPage(document)
   const anchor = target.hash ? document.getElementById(decodeURIComponent(target.hash.slice(1))) : null
   if (anchor) anchor.scrollIntoView()
   else window.scrollTo(0, 0)
@@ -129,10 +130,16 @@ document.addEventListener('ended', (event) => {
 }, true)
 
 settlePlayers(document)
+initTrialPage(document)
 
 document.addEventListener('submit', async (event) => {
   const form = event.target
   if (!(form instanceof HTMLFormElement)) return
+  if (form.id === 'trial-form') {
+    event.preventDefault()
+    await submitTrialForm(form)
+    return
+  }
   if (!form.elements.text) return
   event.preventDefault()
   const button = form.querySelector('button[type="submit"]')
@@ -190,4 +197,117 @@ function showError(form, message) {
 
 function clearError() {
   document.querySelector('#error-note')?.remove()
+}
+
+function initTrialPage(root) {
+  const scope = root && root.querySelector ? root : document
+  const form = scope.querySelector('#trial-form')
+  const signupPanel = scope.querySelector('#trial-signup-panel')
+  const statusPanel = scope.querySelector('#trial-status-panel')
+  if (!form || !signupPanel || !statusPanel) return
+
+  const params = new URLSearchParams(window.location.search)
+  const requestedPlatform = (params.get('platform') || '').trim().toLowerCase()
+  if (requestedPlatform === 'mac' || requestedPlatform === 'windows') {
+    const radio = form.querySelector(`input[name="platform"][value="${requestedPlatform}"]`)
+    if (radio instanceof HTMLInputElement) radio.checked = true
+  }
+
+  const notice = scope.querySelector('#trial-notice')
+  if (notice && params.get('canceled') === '1') {
+    notice.innerHTML = ''
+    const note = document.createElement('p')
+    note.className = 'note'
+    note.textContent = 'Checkout was canceled. Your card was not charged. You can start your 30-day trial below whenever you are ready.'
+    notice.appendChild(note)
+  }
+
+  const sessionId = (params.get('session_id') || '').trim()
+  if (!sessionId) return
+
+  signupPanel.hidden = true
+  statusPanel.hidden = false
+  verifyTrialSession(scope, sessionId)
+}
+
+async function submitTrialForm(form) {
+  const button = form.querySelector('button[type="submit"]')
+  if (button) button.disabled = true
+  clearError()
+  const data = new FormData(form)
+  const body = {
+    fullName: String(data.get('fullName') || ''),
+    companyName: String(data.get('companyName') || ''),
+    address: String(data.get('address') || ''),
+    email: String(data.get('email') || ''),
+    phone: String(data.get('phone') || ''),
+    platform: String(data.get('platform') || ''),
+    plan: String(data.get('plan') || ''),
+  }
+  try {
+    const response = await fetch('/api/trial/checkout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+    })
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok || typeof result.url !== 'string' || !result.url) {
+      showError(form, result.error || 'Could not start trial checkout. Try again.')
+      if (button) button.disabled = false
+      return
+    }
+    window.location.assign(result.url)
+  } catch {
+    showError(form, 'Could not start trial checkout. Try again.')
+    if (button) button.disabled = false
+  }
+}
+
+async function verifyTrialSession(scope, sessionId) {
+  const heading = scope.querySelector('#trial-status-heading')
+  const message = scope.querySelector('#trial-status-message')
+  const actions = scope.querySelector('#trial-download-actions')
+  const retry = scope.querySelector('#trial-status-retry')
+  try {
+    const response = await fetch(`/api/trial/status?session_id=${encodeURIComponent(sessionId)}`, {
+      headers: { Accept: 'application/json' },
+    })
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      if (heading) heading.textContent = 'Could not verify your trial'
+      if (message) message.textContent = result.error || 'We could not find that checkout session. Try again or contact us.'
+      if (retry) retry.hidden = false
+      return
+    }
+    if (!result.verified || !result.download_token) {
+      if (heading) heading.textContent = 'Waiting for Stripe confirmation'
+      if (message) message.textContent = 'Your checkout is still processing. Reload this page in a few seconds to unlock your download.'
+      if (retry) retry.hidden = false
+      return
+    }
+    if (heading) heading.textContent = 'Your 30-day free trial is ready'
+    if (message) {
+      message.textContent = 'Download Simple Harvest below. Unzip and open the app to start your 30-day trial.'
+    }
+    if (actions) {
+      actions.innerHTML = ''
+      const chosen = result.platform === 'windows' ? 'windows' : 'mac'
+      const order = chosen === 'windows' ? ['windows', 'mac'] : ['mac', 'windows']
+      for (const plat of order) {
+        const link = document.createElement('a')
+        link.className = plat === chosen ? 'ask' : 'ask ask-ghost'
+        link.href = `/api/download?token=${encodeURIComponent(result.download_token)}&platform=${plat}`
+        link.textContent = plat === 'mac' ? 'Mac download' : 'Windows download'
+        actions.appendChild(link)
+      }
+      actions.hidden = false
+    }
+  } catch {
+    if (heading) heading.textContent = 'Could not verify your trial'
+    if (message) message.textContent = 'Network error while checking your trial. Reload this page to try again.'
+    if (retry) retry.hidden = false
+  }
 }

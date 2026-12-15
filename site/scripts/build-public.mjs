@@ -17,6 +17,7 @@ const files = [
   'question.html',
   'feature.html',
   'review.html',
+  'trial.html',
   'robots.txt',
   'sitemap.xml',
   'styles.css',

@@ -9,7 +9,7 @@ import tls from 'node:tls'
 import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
-import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
+import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, verifyStripeSignature, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
 import { sendQuestionMail, sendReportMail } from './mail.mjs'
 import { addSubmission, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 
@@ -46,24 +46,21 @@ const FAKE_ALERT_ADDRESS = 'alerts@example.com'
 const TRIAL_DOWNLOADS = [
   {
     label: 'Mac download',
-    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.83/HMC-Harvest-Manager-1.20.83-mac.zip',
+    href: 'trial.html?platform=mac',
   },
   {
     label: 'Windows download',
-    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.83/HMC-Harvest-Manager-1.20.83-windows.zip',
+    href: 'trial.html?platform=windows',
   },
 ]
 
 function assertTrialDownloads(html) {
   assert.match(html, /A 30-day demo comes first/)
   assert.match(html, /Unzip and open the app, and the 30-day demo starts\./)
+  assert.doesNotMatch(html, /github\.com\/skraft05\/hmc-harvest-manager\/releases/)
   for (const asset of TRIAL_DOWNLOADS) {
     const href = asset.href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     assert.match(html, new RegExp(`<a class="ask" href="${href}">${asset.label}</a>`))
-  }
-  if (!TRIAL_DOWNLOADS.some((asset) => asset.href.endsWith('-windows.zip'))) {
-    assert.doesNotMatch(html, /HMC-Harvest-Manager-[^"']+-windows\.zip/)
-    assert.doesNotMatch(html, /Windows download/)
   }
 }
 
@@ -664,7 +661,7 @@ test('schema statements are sent one at a time', async () => {
   assert.ok(seen.length >= 5)
   assert.match(seen[0], /^create table if not exists submissions/i)
   assert.equal(seen.filter((text) => text.includes(';')).length, 0)
-  const files = ['001_submissions.sql', '002_visitor.sql', '003_limits.sql']
+  const files = ['001_submissions.sql', '002_visitor.sql', '003_limits.sql', '004_mail_visitors.sql', '005_trial_signups.sql']
   for (const name of files) {
     const sql = fs.readFileSync(path.join(ROOT, 'migrations', name), 'utf8')
     const parts = sqlStatements(sql)
@@ -2314,16 +2311,21 @@ test('question alerts go to the QUESTION_ALERT_ADDRESS secret, read per request,
 })
 
 test('no email address is kept in the site code or pages', () => {
-  const files = ['mail.mjs', 'server.mjs', 'store.mjs', 'index.html', 'question.html', 'feature.html', 'review.html', 'site.js', 'vercel.json', 'cursor-app.json']
+  const files = ['mail.mjs', 'server.mjs', 'store.mjs', 'index.html', 'question.html', 'feature.html', 'review.html', 'trial.html', 'site.js', 'vercel.json', 'cursor-app.json']
   const shape = /[A-Za-z0-9._%+-]+@(?!example\.(com|org)\b)[A-Za-z0-9-]+\.[A-Za-z]{2,}/
   for (const name of files) {
     const text = fs.readFileSync(path.join(ROOT, name), 'utf8')
     assert.doesNotMatch(text, shape, name)
     assert.doesNotMatch(text, /QUESTION_TO\b/, name)
   }
-  for (const entry of fs.readdirSync(path.join(ROOT, 'api'))) {
-    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'api', entry), 'utf8'), shape, entry)
+  const walkApi = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walkApi(full)
+      else assert.doesNotMatch(fs.readFileSync(full, 'utf8'), shape, full)
+    }
   }
+  walkApi(path.join(ROOT, 'api'))
   const checklist = fs.readFileSync(path.join(ROOT, '..', 'RELEASE_CHECKLIST.md'), 'utf8')
   assert.match(checklist, /QUESTION_ALERT_ADDRESS/)
   assert.doesNotMatch(checklist, shape)
@@ -3302,11 +3304,16 @@ function uploadSkipped(ignoreText, rel) {
 
 const UPLOAD_KEPT = [
   '.vercelignore',
+  'api/download.mjs',
   'api/feature.mjs',
   'api/question.mjs',
   'api/report-address.mjs',
   'api/report.mjs',
   'api/review.mjs',
+  'api/stripe/webhook.mjs',
+  'api/trial/checkout.mjs',
+  'api/trial/report.mjs',
+  'api/trial/status.mjs',
   'cursor-app.json',
   'feature.html',
   'index.html',
@@ -3318,6 +3325,7 @@ const UPLOAD_KEPT = [
   'migrations/002_visitor.sql',
   'migrations/003_limits.sql',
   'migrations/004_mail_visitors.sql',
+  'migrations/005_trial_signups.sql',
   'package-lock.json',
   'package.json',
   'question.html',
@@ -3338,6 +3346,7 @@ const UPLOAD_KEPT = [
   'sitemap.xml',
   'store.mjs',
   'styles.css',
+  'trial.html',
   'vercel.json',
 ]
 
@@ -3397,7 +3406,7 @@ test('the build writes a public directory and leaves private files out of it', (
     encoding: 'utf8',
   })
   assert.equal(built.status, 0, built.stderr)
-  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'robots.txt', 'sitemap.xml', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
+  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'trial.html', 'robots.txt', 'sitemap.xml', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
     assert.equal(fs.existsSync(path.join(dest, name)), true, name)
   }
   for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs', 'api/report.mjs']) {
@@ -4920,6 +4929,7 @@ test('serves robots.txt, sitemap.xml, and canonical links for simpleharvestmanag
       'https://simpleharvestmanager.com/question.html',
       'https://simpleharvestmanager.com/feature.html',
       'https://simpleharvestmanager.com/review.html',
+      'https://simpleharvestmanager.com/trial.html',
     ]
     for (const loc of expectedUrls) {
       assert.ok(sitemapBody.includes(`<loc>${loc}</loc>`), `sitemap missing ${loc}`)
@@ -4932,6 +4942,7 @@ test('serves robots.txt, sitemap.xml, and canonical links for simpleharvestmanag
       ['/question.html', 'https://simpleharvestmanager.com/question.html'],
       ['/feature.html', 'https://simpleharvestmanager.com/feature.html'],
       ['/review.html', 'https://simpleharvestmanager.com/review.html'],
+      ['/trial.html', 'https://simpleharvestmanager.com/trial.html'],
     ]
     for (const [route, canonical] of pages) {
       const res = await fetch(`${ctx.base}${route}`)
@@ -4991,5 +5002,666 @@ test('server.mjs exports a default request handler function and openStore falls 
     else process.env.DATABASE_URL = prevDb
     if (prevPg === undefined) delete process.env.POSTGRES_URL
     else process.env.POSTGRES_URL = prevPg
+  }
+})
+
+function signStripePayload(rawBody, secret, timestamp = Math.floor(Date.now() / 1000)) {
+  const sig = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')
+  return `t=${timestamp},v1=${sig}`
+}
+
+const VALID_TRIAL_PAYLOAD = {
+  fullName: 'Jane Miller',
+  companyName: 'Miller Feedlot, LLC',
+  address: '1234 County Rd 19, Fort Morgan, CO 80701',
+  email: 'jane@example.com',
+  phone: '970-555-0142',
+  platform: 'mac',
+  plan: 'onetime',
+}
+
+test('no site HTML page contains hardcoded GitHub release download URLs and all include Vercel Web Analytics', () => {
+  const htmlFiles = fs.readdirSync(ROOT).filter((name) => name.endsWith('.html'))
+  assert.ok(htmlFiles.length >= 5)
+  for (const name of htmlFiles) {
+    const html = fs.readFileSync(path.join(ROOT, name), 'utf8')
+    assert.doesNotMatch(html, /github\.com\/skraft05\/hmc-harvest-manager\/releases/i, `${name} still has a hardcoded GitHub release URL`)
+    assert.match(html, /<script defer src="\/_vercel\/insights\/script\.js"><\/script>/, `${name} missing Vercel Web Analytics script`)
+  }
+})
+
+test('trial checkout validates all required fields and rejects foreign origins or missing Stripe config', async () => {
+  const ctx = await start({
+    stripeSecretKey: () => 'sk_test_123456',
+    stripePriceOnetime: () => 'price_onetime_123',
+    stripePriceMonthly: () => 'price_monthly_123',
+    fetch: async () => {
+      throw new Error('fetch should not be called on invalid input')
+    },
+  })
+  try {
+    const cases = [
+      [{ ...VALID_TRIAL_PAYLOAD, fullName: '' }, /full name/i],
+      [{ ...VALID_TRIAL_PAYLOAD, companyName: '   ' }, /company name/i],
+      [{ ...VALID_TRIAL_PAYLOAD, address: '' }, /street address/i],
+      [{ ...VALID_TRIAL_PAYLOAD, email: 'not-an-email' }, /valid email/i],
+      [{ ...VALID_TRIAL_PAYLOAD, phone: '123' }, /valid phone/i],
+      [{ ...VALID_TRIAL_PAYLOAD, platform: 'linux' }, /Mac or Windows/i],
+      [{ ...VALID_TRIAL_PAYLOAD, plan: 'free' }, /Choose a plan/i],
+    ]
+    for (const [payload, pattern] of cases) {
+      const res = await fetch(`${ctx.base}/api/trial/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      assert.equal(res.status, 400)
+      const data = await res.json()
+      assert.match(data.error, pattern)
+    }
+
+    const foreign = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+    })
+    assert.equal(foreign.status, 403)
+  } finally {
+    await stop(ctx)
+  }
+
+  const unconfigured = await start({
+    stripeSecretKey: () => '',
+    stripePriceOnetime: () => '',
+    stripePriceMonthly: () => '',
+  })
+  try {
+    const res = await fetch(`${unconfigured.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+    })
+    assert.equal(res.status, 503)
+  } finally {
+    await stop(unconfigured)
+  }
+})
+
+test('trial checkout creates a Stripe Checkout Session with 30-day trial, card up front, and persists pending signup', async () => {
+  const stripeCalls = []
+  const ctx = await start({
+    stripeSecretKey: () => 'sk_test_secret_abc',
+    stripePriceOnetime: () => 'price_onetime_4000',
+    stripePriceMonthly: () => 'price_monthly_500',
+    fetch: async (url, init) => {
+      stripeCalls.push({ url, init })
+      const idx = stripeCalls.length
+      return new Response(JSON.stringify({
+        id: `cs_test_session_${idx}`,
+        url: `https://checkout.stripe.com/c/pay/cs_test_session_${idx}`,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    },
+  })
+  try {
+    const resOne = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+    })
+    assert.equal(resOne.status, 200)
+    const dataOne = await resOne.json()
+    assert.equal(dataOne.session_id, 'cs_test_session_1')
+    assert.equal(dataOne.url, 'https://checkout.stripe.com/c/pay/cs_test_session_1')
+    assert.ok(dataOne.trial_id)
+
+    assert.equal(stripeCalls.length, 1)
+    assert.equal(stripeCalls[0].url, 'https://api.stripe.com/v1/checkout/sessions')
+    assert.equal(stripeCalls[0].init.method, 'POST')
+    assert.equal(stripeCalls[0].init.headers.Authorization, 'Bearer sk_test_secret_abc')
+    const paramsOne = new URLSearchParams(stripeCalls[0].init.body)
+    assert.equal(paramsOne.get('mode'), 'subscription')
+    assert.equal(paramsOne.get('payment_method_collection'), 'always')
+    assert.equal(paramsOne.get('line_items[0][price]'), 'price_onetime_4000')
+    assert.equal(paramsOne.get('subscription_data[trial_period_days]'), '30')
+    assert.equal(paramsOne.get('customer_email'), 'jane@example.com')
+    assert.equal(paramsOne.get('metadata[trial_id]'), dataOne.trial_id)
+    assert.equal(paramsOne.get('metadata[plan]'), 'onetime')
+    assert.equal(paramsOne.get('metadata[platform]'), 'mac')
+    assert.equal(paramsOne.get('success_url'), 'https://simpleharvestmanager.com/trial.html?session_id={CHECKOUT_SESSION_ID}')
+    assert.equal(paramsOne.get('cancel_url'), 'https://simpleharvestmanager.com/trial.html?canceled=1')
+
+    const resMonthly = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'monthly', platform: 'windows' }),
+    })
+    assert.equal(resMonthly.status, 200)
+    const paramsMonthly = new URLSearchParams(stripeCalls[1].init.body)
+    assert.equal(paramsMonthly.get('line_items[0][price]'), 'price_monthly_500')
+    assert.equal(paramsMonthly.get('metadata[plan]'), 'monthly')
+    assert.equal(paramsMonthly.get('metadata[platform]'), 'windows')
+
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8'))
+    assert.equal(saved.trialSignups.length, 2)
+    assert.equal(saved.trialSignups[0].status, 'pending')
+    assert.equal(saved.trialSignups[0].stripe_session_id, 'cs_test_session_1')
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('Stripe webhook verifies HMAC-SHA256 signature, marks signup verified, generates token, and emails owner once', async () => {
+  const webhookSecret = 'whsec_test_signing_secret_0123456789'
+  const emailed = []
+  const ctx = await start({
+    stripeSecretKey: () => 'sk_test_secret_abc',
+    stripePriceOnetime: () => 'price_onetime_4000',
+    stripeWebhookSecret: () => webhookSecret,
+    reportAddress: () => FAKE_ALERT_ADDRESS,
+    sendTrialMail: async (signup, to) => {
+      emailed.push({ signup, to })
+      return { sent: true }
+    },
+    fetch: async () => new Response(JSON.stringify({
+      id: 'cs_test_wh_1',
+      url: 'https://checkout.stripe.com/c/pay/cs_test_wh_1',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  })
+  try {
+    const checkout = await (await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+    })).json()
+
+    const eventPayload = JSON.stringify({
+      id: 'evt_test_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_wh_1',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_test_123',
+          subscription: 'sub_test_123',
+          metadata: { trial_id: checkout.trial_id, plan: 'onetime', platform: 'mac' },
+        },
+      },
+    })
+
+    // Missing signature -> 400
+    const noSig = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: eventPayload,
+    })
+    assert.equal(noSig.status, 400)
+
+    // Wrong signature -> 400
+    const badSig = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Stripe-Signature': signStripePayload(eventPayload, 'whsec_wrong'),
+      },
+      body: eventPayload,
+    })
+    assert.equal(badSig.status, 400)
+
+    // Expired timestamp -> 400
+    const oldSig = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Stripe-Signature': signStripePayload(eventPayload, webhookSecret, Math.floor(Date.now() / 1000) - 600),
+      },
+      body: eventPayload,
+    })
+    assert.equal(oldSig.status, 400)
+    assert.equal(verifyStripeSignature(eventPayload, signStripePayload(eventPayload, webhookSecret), webhookSecret), true)
+
+    // Valid signature -> 200, verified + emailed once
+    const goodSigHeader = signStripePayload(eventPayload, webhookSecret)
+    const ok = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': goodSigHeader },
+      body: eventPayload,
+    })
+    assert.equal(ok.status, 200)
+    assert.equal(emailed.length, 1)
+    assert.equal(emailed[0].to, FAKE_ALERT_ADDRESS)
+    assert.equal(emailed[0].signup.full_name, 'Jane Miller')
+    assert.equal(emailed[0].signup.company_name, 'Miller Feedlot, LLC')
+    assert.equal(emailed[0].signup.email, 'jane@example.com')
+    assert.equal(emailed[0].signup.plan, 'onetime')
+    assert.equal(emailed[0].signup.platform, 'mac')
+
+    // Replaying the webhook must NOT double-email or change download_token
+    const firstSaved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).trialSignups[0]
+    assert.equal(firstSaved.status, 'verified')
+    assert.match(firstSaved.download_token, /^[0-9a-f]{64}$/)
+
+    const replay = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': goodSigHeader },
+      body: eventPayload,
+    })
+    assert.equal(replay.status, 200)
+    assert.equal(emailed.length, 1)
+    const secondSaved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).trialSignups[0]
+    assert.equal(secondSaved.download_token, firstSaved.download_token)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('trial status verifies with Stripe when webhook has not arrived, and download endpoint gates on verified token with GitHub cache and fallback', async () => {
+  const emailed = []
+  let stripeGetCalls = 0
+  let githubCalls = 0
+  let githubShouldFail = false
+  let trialIdCreated = ''
+
+  const ctx = await start({
+    stripeSecretKey: () => 'sk_test_secret_abc',
+    stripePriceMonthly: () => 'price_monthly_500',
+    questionAddress: () => FAKE_ALERT_ADDRESS,
+    sendTrialMail: async (signup, to) => {
+      emailed.push({ signup, to })
+      return { sent: true }
+    },
+    fetch: async (url, init) => {
+      if (url === 'https://api.stripe.com/v1/checkout/sessions' && init.method === 'POST') {
+        const params = new URLSearchParams(init.body)
+        trialIdCreated = params.get('metadata[trial_id]')
+        return new Response(JSON.stringify({
+          id: 'cs_test_status_1',
+          url: 'https://checkout.stripe.com/c/pay/cs_test_status_1',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === 'https://api.stripe.com/v1/checkout/sessions/cs_test_status_1') {
+        stripeGetCalls += 1
+        return new Response(JSON.stringify({
+          id: 'cs_test_status_1',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_status_1',
+          subscription: 'sub_status_1',
+          metadata: { trial_id: trialIdCreated, plan: 'monthly', platform: 'windows' },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === 'https://api.github.com/repos/skraft05/hmc-harvest-manager/releases/latest') {
+        githubCalls += 1
+        if (githubShouldFail) return new Response('rate limited', { status: 403 })
+        return new Response(JSON.stringify({
+          tag_name: 'v1.20.99',
+          assets: [
+            {
+              name: 'HMC-Harvest-Manager-1.20.99-mac.zip',
+              browser_download_url: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.99/HMC-Harvest-Manager-1.20.99-mac.zip',
+            },
+            {
+              name: 'HMC-Harvest-Manager-1.20.99-windows.zip',
+              browser_download_url: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.99/HMC-Harvest-Manager-1.20.99-windows.zip',
+            },
+          ],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    },
+  })
+  try {
+    // Missing or invalid download token -> 403
+    assert.equal((await fetch(`${ctx.base}/api/download?platform=mac`, { redirect: 'manual' })).status, 403)
+    assert.equal((await fetch(`${ctx.base}/api/download?token=deadbeef&platform=mac`, { redirect: 'manual' })).status, 403)
+    assert.equal((await fetch(`${ctx.base}/api/download?token=${'a'.repeat(64)}&platform=mac`, { redirect: 'manual' })).status, 403)
+    assert.equal((await fetch(`${ctx.base}/api/download?token=${'a'.repeat(64)}&platform=linux`, { redirect: 'manual' })).status, 400)
+
+    // Create pending signup
+    const checkoutRes = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'monthly', platform: 'windows' }),
+    })
+    assert.equal(checkoutRes.status, 200)
+
+    // Status poll verifies with Stripe, returns download_token, and emails owner once
+    const statusRes = await fetch(`${ctx.base}/api/trial/status?session_id=cs_test_status_1`)
+    assert.equal(statusRes.status, 200)
+    const statusData = await statusRes.json()
+    assert.equal(statusData.verified, true)
+    assert.equal(statusData.platform, 'windows')
+    assert.equal(statusData.plan, 'monthly')
+    assert.match(statusData.download_token, /^[0-9a-f]{64}$/)
+    assert.equal(stripeGetCalls, 1)
+    assert.equal(emailed.length, 1)
+
+    // Second status poll does not hit Stripe again or re-email
+    const statusRes2 = await fetch(`${ctx.base}/api/trial/status?session_id=cs_test_status_1`)
+    const statusData2 = await statusRes2.json()
+    assert.equal(statusData2.download_token, statusData.download_token)
+    assert.equal(stripeGetCalls, 1)
+    assert.equal(emailed.length, 1)
+
+    // Verified token gets 302 to latest GitHub release assets and caches GitHub lookup
+    const dlWin = await fetch(`${ctx.base}/api/download?token=${statusData.download_token}&platform=windows`, { redirect: 'manual' })
+    assert.equal(dlWin.status, 302)
+    assert.equal(
+      dlWin.headers.get('location'),
+      'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.99/HMC-Harvest-Manager-1.20.99-windows.zip',
+    )
+    assert.equal(githubCalls, 1)
+
+    const dlMac = await fetch(`${ctx.base}/api/download?token=${statusData.download_token}&platform=mac`, { redirect: 'manual' })
+    assert.equal(dlMac.status, 302)
+    assert.equal(
+      dlMac.headers.get('location'),
+      'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.99/HMC-Harvest-Manager-1.20.99-mac.zip',
+    )
+    assert.equal(githubCalls, 1) // served from 5-min cache
+
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).trialSignups[0]
+    assert.equal(saved.download_count, 2)
+    assert.ok(saved.last_downloaded_at)
+  } finally {
+    await stop(ctx)
+  }
+
+  // Verify safe fallback when GitHub API fails and cache is empty
+  const fallbackCtx = await start({
+    stripeSecretKey: () => 'sk_test_secret_abc',
+    stripePriceOnetime: () => 'price_onetime_4000',
+    fetch: async (url) => {
+      if (url.includes('api.github.com')) return new Response('down', { status: 503 })
+      if (url.endsWith('/checkout/sessions')) {
+        return new Response(JSON.stringify({ id: 'cs_test_fb_1', url: 'https://checkout.stripe.com/fb' }), { status: 200 })
+      }
+      return new Response(JSON.stringify({
+        id: 'cs_test_fb_1',
+        status: 'complete',
+        payment_status: 'no_payment_required',
+        metadata: {},
+      }), { status: 200 })
+    },
+  })
+  try {
+    await fetch(`${fallbackCtx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+    })
+    const st = await (await fetch(`${fallbackCtx.base}/api/trial/status?session_id=cs_test_fb_1`)).json()
+    const dl = await fetch(`${fallbackCtx.base}/api/download?token=${st.download_token}&platform=mac`, { redirect: 'manual' })
+    assert.equal(dl.status, 302)
+    assert.equal(dl.headers.get('location'), 'https://github.com/skraft05/hmc-harvest-manager/releases/latest')
+  } finally {
+    await stop(fallbackCtx)
+  }
+})
+
+test('trial report endpoint enforces Bearer ADMIN_REPORT_TOKEN and returns JSON or CSV with download counts', async () => {
+  const adminToken = 'admin-secret-token-0123456789abcdef'
+
+  const noTokenCtx = await start({ adminReportToken: () => '' })
+  try {
+    const res = await fetch(`${noTokenCtx.base}/api/trial/report`)
+    assert.equal(res.status, 503)
+  } finally {
+    await stop(noTokenCtx)
+  }
+
+  const ctx = await start({
+    adminReportToken: () => adminToken,
+    stripeSecretKey: () => 'sk_test_secret_abc',
+    stripePriceOnetime: () => 'price_onetime_4000',
+    fetch: async (url) => {
+      if (url.endsWith('/checkout/sessions')) {
+        return new Response(JSON.stringify({ id: 'cs_test_rep_1', url: 'https://checkout.stripe.com/rep' }), { status: 200 })
+      }
+      if (url.includes('/checkout/sessions/cs_test_rep_1')) {
+        return new Response(JSON.stringify({
+          id: 'cs_test_rep_1',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          metadata: {},
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({
+        assets: [
+          {
+            name: 'HMC-Harvest-Manager-1.20.99-mac.zip',
+            browser_download_url: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.99/HMC-Harvest-Manager-1.20.99-mac.zip',
+          },
+        ],
+      }), { status: 200 })
+    },
+  })
+  try {
+    // Missing or wrong Bearer token -> 401
+    assert.equal((await fetch(`${ctx.base}/api/trial/report`)).status, 401)
+    assert.equal((await fetch(`${ctx.base}/api/trial/report`, {
+      headers: { Authorization: 'Bearer wrong-token' },
+    })).status, 401)
+
+    await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+    })
+    const st = await (await fetch(`${ctx.base}/api/trial/status?session_id=cs_test_rep_1`)).json()
+    await fetch(`${ctx.base}/api/download?token=${st.download_token}&platform=mac`, { redirect: 'manual' })
+
+    // JSON report
+    const jsonRes = await fetch(`${ctx.base}/api/trial/report`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    })
+    assert.equal(jsonRes.status, 200)
+    const jsonData = await jsonRes.json()
+    assert.equal(jsonData.signups.length, 1)
+    assert.equal(jsonData.signups[0].full_name, 'Jane Miller')
+    assert.equal(jsonData.signups[0].company_name, 'Miller Feedlot, LLC')
+    assert.equal(jsonData.signups[0].address, '1234 County Rd 19, Fort Morgan, CO 80701')
+    assert.equal(jsonData.signups[0].email, 'jane@example.com')
+    assert.equal(jsonData.signups[0].phone, '970-555-0142')
+    assert.equal(jsonData.signups[0].plan, 'onetime')
+    assert.equal(jsonData.signups[0].platform, 'mac')
+    assert.equal(jsonData.signups[0].download_count, 1)
+    assert.equal(jsonData.signups[0].download_token, undefined)
+
+    // CSV report (checks RFC 4180 quoting of commas in company & address)
+    const csvRes = await fetch(`${ctx.base}/api/trial/report?format=csv`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    })
+    assert.equal(csvRes.status, 200)
+    assert.match(csvRes.headers.get('content-type') || '', /^text\/csv/)
+    const csv = await csvRes.text()
+    const lines = csv.trim().split('\r\n')
+    assert.equal(lines[0], 'full_name,company_name,address,email,phone,plan,platform,status,created_at,verified_at,download_count,last_downloaded_at')
+    assert.match(lines[1], /^Jane Miller,"Miller Feedlot, LLC","1234 County Rd 19, Fort Morgan, CO 80701",jane@example\.com,970-555-0142,onetime,mac,verified,.*,1,/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('acceptWeb preserves query parameters for Vercel API routes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-web-qs-'))
+  const adminToken = 'web-admin-token-0123456789abcdef'
+  const handler = createHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    adminReportToken: () => adminToken,
+  })
+  try {
+    const csvRes = await acceptWeb(new Request('https://simpleharvestmanager.com/api/trial/report?format=csv', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }), '/api/trial/report', handler)
+    assert.equal(csvRes.status, 200)
+    assert.match(csvRes.headers.get('content-type') || '', /^text\/csv/)
+
+    const dlRes = await acceptWeb(new Request('https://simpleharvestmanager.com/api/download?platform=mac&token=bad', {
+      method: 'GET',
+    }), '/api/download', handler)
+    assert.equal(dlRes.status, 403)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('checkout completion idempotently creates Stripe Subscription Schedules for monthly and onetime plans with STRIPE_PRICE_RENEWAL', async () => {
+  const webhookSecret = 'whsec_test_schedule_secret_0123456789'
+  const scheduleCalls = []
+  let checkoutCount = 0
+
+  const ctx = await start({
+    stripeSecretKey: () => 'sk_test_schedule_key',
+    stripePriceOnetime: () => 'price_onetime_4000',
+    stripePriceMonthly: () => 'price_monthly_500',
+    stripePriceRenewal: () => 'price_renewal_1000',
+    stripeWebhookSecret: () => webhookSecret,
+    reportAddress: () => FAKE_ALERT_ADDRESS,
+    sendTrialMail: async () => ({ sent: true }),
+    fetch: async (url, init) => {
+      if (url === 'https://api.stripe.com/v1/checkout/sessions' && init.method === 'POST') {
+        checkoutCount += 1
+        return new Response(JSON.stringify({
+          id: `cs_test_sched_${checkoutCount}`,
+          url: `https://checkout.stripe.com/c/pay/cs_test_sched_${checkoutCount}`,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === 'https://api.stripe.com/v1/subscription_schedules' && init.method === 'POST') {
+        const params = new URLSearchParams(init.body)
+        const subId = params.get('from_subscription')
+        scheduleCalls.push({ kind: 'create', url, headers: init.headers, params })
+        return new Response(JSON.stringify({
+          id: `sub_sched_for_${subId}`,
+          phases: [{ start_date: 1700000000, trial_end: 1702592000 }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.startsWith('https://api.stripe.com/v1/subscription_schedules/') && init.method === 'POST') {
+        const params = new URLSearchParams(init.body)
+        scheduleCalls.push({ kind: 'update', url, headers: init.headers, params })
+        return new Response(JSON.stringify({ id: url.split('/').pop(), status: 'active' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url === 'https://api.stripe.com/v1/checkout/sessions/cs_test_sched_1') {
+        return new Response(JSON.stringify({
+          id: 'cs_test_sched_1',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_sched_1',
+          subscription: 'sub_monthly_1',
+          metadata: {},
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    },
+  })
+  try {
+    // 1. Monthly plan via webhook + subsequent status poll (idempotency check)
+    const monthlyCheckout = await (await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'monthly', platform: 'mac' }),
+    })).json()
+
+    const monthlyEvent = JSON.stringify({
+      id: 'evt_sched_monthly',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_sched_1',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_sched_1',
+          subscription: 'sub_monthly_1',
+          metadata: { trial_id: monthlyCheckout.trial_id, plan: 'monthly', platform: 'mac' },
+        },
+      },
+    })
+    const monthlySig = signStripePayload(monthlyEvent, webhookSecret)
+    const whMonthly = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': monthlySig },
+      body: monthlyEvent,
+    })
+    assert.equal(whMonthly.status, 200)
+
+    // Verify monthly Subscription Schedule create + update
+    assert.equal(scheduleCalls.length, 2)
+    assert.equal(scheduleCalls[0].kind, 'create')
+    assert.equal(scheduleCalls[0].params.get('from_subscription'), 'sub_monthly_1')
+    assert.equal(scheduleCalls[0].headers['Idempotency-Key'], 'trial-schedule-create-sub_monthly_1')
+    assert.equal(scheduleCalls[1].kind, 'update')
+    assert.equal(scheduleCalls[1].url, 'https://api.stripe.com/v1/subscription_schedules/sub_sched_for_sub_monthly_1')
+    assert.equal(scheduleCalls[1].headers['Idempotency-Key'], 'trial-schedule-update-sub_monthly_1')
+    assert.equal(scheduleCalls[1].params.get('end_behavior'), 'release')
+    assert.equal(scheduleCalls[1].params.get('phases[0][start_date]'), '1700000000')
+    assert.equal(scheduleCalls[1].params.get('phases[0][trial_end]'), '1702592000')
+    assert.equal(scheduleCalls[1].params.get('phases[0][items][0][price]'), 'price_monthly_500')
+    assert.equal(scheduleCalls[1].params.get('phases[0][iterations]'), '12')
+    assert.equal(scheduleCalls[1].params.get('phases[1][items][0][price]'), 'price_renewal_1000')
+    assert.equal(scheduleCalls[1].params.get('phases[1][iterations]'), '1')
+
+    // Replaying webhook AND polling /api/trial/status must NOT call subscription_schedules again
+    assert.equal((await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': monthlySig },
+      body: monthlyEvent,
+    })).status, 200)
+    assert.equal((await fetch(`${ctx.base}/api/trial/status?session_id=cs_test_sched_1`)).status, 200)
+    assert.equal(scheduleCalls.length, 2)
+
+    // 2. One-time plan via webhook
+    const onetimeCheckout = await (await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'onetime', platform: 'windows' }),
+    })).json()
+
+    const onetimeEvent = JSON.stringify({
+      id: 'evt_sched_onetime',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_sched_2',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_sched_2',
+          subscription: 'sub_onetime_1',
+          metadata: { trial_id: onetimeCheckout.trial_id, plan: 'onetime', platform: 'windows' },
+        },
+      },
+    })
+    const whOnetime = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': signStripePayload(onetimeEvent, webhookSecret) },
+      body: onetimeEvent,
+    })
+    assert.equal(whOnetime.status, 200)
+
+    assert.equal(scheduleCalls.length, 4)
+    assert.equal(scheduleCalls[2].params.get('from_subscription'), 'sub_onetime_1')
+    assert.equal(scheduleCalls[2].headers['Idempotency-Key'], 'trial-schedule-create-sub_onetime_1')
+    assert.equal(scheduleCalls[3].headers['Idempotency-Key'], 'trial-schedule-update-sub_onetime_1')
+    assert.equal(scheduleCalls[3].params.get('end_behavior'), 'release')
+    assert.equal(scheduleCalls[3].params.get('phases[0][start_date]'), '1700000000')
+    assert.equal(scheduleCalls[3].params.get('phases[0][trial_end]'), '1702592000')
+    assert.equal(scheduleCalls[3].params.get('phases[0][items][0][price]'), 'price_onetime_4000')
+    assert.equal(scheduleCalls[3].params.get('phases[0][iterations]'), '1')
+    assert.equal(scheduleCalls[3].params.get('phases[1][items][0][price]'), 'price_renewal_1000')
+    assert.equal(scheduleCalls[3].params.get('phases[1][iterations]'), '1')
+
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).trialSignups
+    assert.equal(saved[0].stripe_schedule_id, 'sub_sched_for_sub_monthly_1')
+    assert.equal(saved[1].stripe_schedule_id, 'sub_sched_for_sub_onetime_1')
+
+    // Verify trial.html copy clearly states the $1,000/yr renewal for both plans
+    const trialHtml = await (await fetch(`${ctx.base}/trial.html`)).text()
+    assert.match(trialHtml, /\$4,000 on day 30, then \$1,000\/yr renewal starting 12 months later/)
+    assert.match(trialHtml, /12 monthly payments starting day 30, then \$1,000\/yr renewal/)
+  } finally {
+    await stop(ctx)
   }
 })

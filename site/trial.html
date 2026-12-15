@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Start your 30-day free trial · Simple Harvest</title>
+  <meta name="description" content="Start a 30-day free trial of Simple Harvest Manager for Mac or Windows. $0 today, with your choice of $4,000 one-time or $500/month for 12 months on day 30.">
+  <link rel="canonical" href="https://simpleharvestmanager.com/trial.html">
+  <link rel="icon" href="simple-harvest-icon.jpg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="mast">
+    <div class="mast-inner">
+      <a class="brand" href="index.html">
+        <img src="simple-harvest-icon.jpg" width="1024" height="1024" alt="">
+        <span class="brand-text">
+          <h1>Simple Harvest</h1>
+          <p class="seller">Simple Harvest, Fort Morgan, Colorado</p>
+        </span>
+      </a>
+      <nav class="site-nav" aria-label="Pages">
+        <a href="index.html">Home</a>
+        <a href="question.html">Watch the demo</a>
+        <a href="question.html#ask">Ask us a question</a>
+        <a href="feature.html">Request a feature</a>
+        <a href="review.html">Write a review</a>
+        <a href="https://www.facebook.com/profile.php?id=61597208992272">Facebook</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <main id="content">
+      <section class="sheet" id="trial-status-panel" hidden>
+        <p class="kicker">30-day free trial</p>
+        <h2 id="trial-status-heading">Verifying your trial</h2>
+        <p id="trial-status-message">Checking your Stripe checkout confirmation...</p>
+        <div class="actions" id="trial-download-actions" hidden></div>
+        <p class="follow quiet" id="trial-status-retry" hidden><a href="trial.html">Return to trial signup</a></p>
+      </section>
+
+      <section class="sheet" id="trial-signup-panel">
+        <p class="kicker">30-day free trial · $0 today</p>
+        <h2>Start your 30-day free trial</h2>
+        <p>Run a real harvest on your own Mac or Windows computer. Your card is collected up front with <strong>$0 charged today</strong>. After 30 days, your chosen plan is charged automatically unless you cancel.</p>
+        <div id="trial-notice"></div>
+        <form id="trial-form" method="post" action="/api/trial/checkout">
+          <label for="fullName">Full Name</label>
+          <input id="fullName" name="fullName" maxlength="120" autocomplete="name" required>
+
+          <label for="companyName">Company Name</label>
+          <input id="companyName" name="companyName" maxlength="160" autocomplete="organization" required>
+
+          <label for="address">Street Address</label>
+          <input id="address" name="address" maxlength="300" autocomplete="street-address" required>
+
+          <label for="email">Email Address</label>
+          <input id="email" name="email" type="email" maxlength="254" autocomplete="email" required>
+
+          <label for="phone">Phone Number</label>
+          <input id="phone" name="phone" type="tel" maxlength="40" autocomplete="tel" required>
+
+          <fieldset class="choice-group">
+            <legend>Platform</legend>
+            <div class="choice-grid">
+              <label class="choice-card" for="platform-mac">
+                <input id="platform-mac" type="radio" name="platform" value="mac" checked>
+                <span><strong>Mac</strong><small>macOS desktop app (.zip)</small></span>
+              </label>
+              <label class="choice-card" for="platform-windows">
+                <input id="platform-windows" type="radio" name="platform" value="windows">
+                <span><strong>Windows</strong><small>Windows desktop app (.zip)</small></span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="choice-group">
+            <legend>Plan after 30-day free trial</legend>
+            <div class="choice-grid">
+              <label class="choice-card" for="plan-onetime">
+                <input id="plan-onetime" type="radio" name="plan" value="onetime" checked>
+                <span><strong>$4,000 one-time</strong><small>$0 today · $4,000 on day 30, then $1,000/yr renewal starting 12 months later</small></span>
+              </label>
+              <label class="choice-card" for="plan-monthly">
+                <input id="plan-monthly" type="radio" name="plan" value="monthly">
+                <span><strong>$500/month for 12 months</strong><small>$0 today · 12 monthly payments starting day 30, then $1,000/yr renewal</small></span>
+              </label>
+            </div>
+          </fieldset>
+
+          <p class="follow quiet">Both plans include a 30-day free trial ($0 today) followed by an automatic $1,000/year Simple Harvest Renewal after the initial 12 months. You will be redirected to Stripe to add your card and unlock your Mac and Windows download links.</p>
+          <button type="submit">Continue to $0 trial checkout</button>
+        </form>
+      </section>
+    </main>
+
+    <footer>
+      <p>Simple Harvest, Fort Morgan, Colorado</p>
+    </footer>
+  </div>
+  <script src="site.js"></script>
+  <script defer src="/_vercel/insights/script.js"></script>
+</body>
+</html>
