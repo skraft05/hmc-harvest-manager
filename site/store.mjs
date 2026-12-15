@@ -41,6 +41,7 @@ const SCHEMA_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/001_submi
 const VISITOR_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/002_visitor.sql', import.meta.url)), 'utf8')
 const LIMITS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/003_limits.sql', import.meta.url)), 'utf8')
 const MAIL_VISITORS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/004_mail_visitors.sql', import.meta.url)), 'utf8')
+const TRIAL_SIGNUPS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/005_trial_signups.sql', import.meta.url)), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
@@ -248,6 +249,102 @@ function createFileStore(dataPath) {
         return result
       })
     },
+    createTrialSignup(row) {
+      return lock(async () => {
+        const data = load()
+        const saved = {
+          id: row.id,
+          full_name: row.fullName,
+          company_name: row.companyName,
+          address: row.address,
+          email: row.email,
+          phone: row.phone,
+          platform: row.platform,
+          plan: row.plan,
+          status: 'pending',
+          stripe_session_id: null,
+          stripe_customer_id: null,
+          stripe_subscription_id: null,
+          download_token: null,
+          owner_notified_at: null,
+          verified_at: null,
+          download_count: 0,
+          last_downloaded_at: null,
+          created_at: row.createdAt || new Date().toISOString(),
+        }
+        data.trialSignups.push(saved)
+        writeData(dataPath, data)
+        return toTrialSignup(saved)
+      })
+    },
+    attachTrialSession(id, stripeSessionId) {
+      return lock(async () => {
+        const data = load()
+        const row = data.trialSignups.find((item) => item.id === id)
+        if (!row) return null
+        row.stripe_session_id = stripeSessionId
+        writeData(dataPath, data)
+        return toTrialSignup(row)
+      })
+    },
+    getTrialBySessionId(stripeSessionId) {
+      return lock(async () => {
+        const data = load()
+        const row = data.trialSignups.find((item) => item.stripe_session_id === stripeSessionId)
+        return row ? toTrialSignup(row) : null
+      })
+    },
+    getTrialById(id) {
+      return lock(async () => {
+        const data = load()
+        const row = data.trialSignups.find((item) => item.id === id)
+        return row ? toTrialSignup(row) : null
+      })
+    },
+    verifyTrialSignup({ id, stripeSessionId, stripeCustomerId, stripeSubscriptionId, downloadToken, verifiedAt }) {
+      return lock(async () => {
+        const data = load()
+        const row = data.trialSignups.find((item) => (id && item.id === id) || (stripeSessionId && item.stripe_session_id === stripeSessionId))
+        if (!row) return null
+        row.status = 'verified'
+        if (stripeSessionId && !row.stripe_session_id) row.stripe_session_id = stripeSessionId
+        if (stripeCustomerId) row.stripe_customer_id = stripeCustomerId
+        if (stripeSubscriptionId) row.stripe_subscription_id = stripeSubscriptionId
+        if (!row.download_token) row.download_token = downloadToken
+        if (!row.verified_at) row.verified_at = verifiedAt || new Date().toISOString()
+        writeData(dataPath, data)
+        return toTrialSignup(row)
+      })
+    },
+    markTrialOwnerNotified(id, notifiedAt) {
+      return lock(async () => {
+        const data = load()
+        const row = data.trialSignups.find((item) => item.id === id)
+        if (!row || row.owner_notified_at) return false
+        row.owner_notified_at = notifiedAt || new Date().toISOString()
+        writeData(dataPath, data)
+        return true
+      })
+    },
+    recordTrialDownload(downloadToken, downloadedAt) {
+      return lock(async () => {
+        const data = load()
+        const row = data.trialSignups.find((item) => item.status === 'verified' && item.download_token === downloadToken)
+        if (!row) return null
+        row.download_count = whole(row.download_count) + 1
+        row.last_downloaded_at = downloadedAt || new Date().toISOString()
+        writeData(dataPath, data)
+        return toTrialSignup(row)
+      })
+    },
+    listTrialSignups() {
+      return lock(async () => {
+        const data = load()
+        return [...data.trialSignups]
+          .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+          .map(toTrialSignup)
+      })
+    },
   }
 }
 
@@ -313,6 +410,97 @@ function createPostgresStore(injected) {
       await sweepWhenDue(db, now, windows)
       return result
     },
+    async createTrialSignup(row) {
+      const db = getPool()
+      await ensureSchema(db)
+      const createdAt = row.createdAt || new Date().toISOString()
+      const result = await db.query(
+        `insert into trial_signups
+          (id, full_name, company_name, address, email, phone, platform, plan, status, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9)
+         returning *`,
+        [row.id, row.fullName, row.companyName, row.address, row.email, row.phone, row.platform, row.plan, createdAt],
+      )
+      return result.rows[0] ? toTrialSignup(result.rows[0]) : null
+    },
+    async attachTrialSession(id, stripeSessionId) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query(
+        'update trial_signups set stripe_session_id = $2 where id = $1 returning *',
+        [id, stripeSessionId],
+      )
+      return result.rows[0] ? toTrialSignup(result.rows[0]) : null
+    },
+    async getTrialBySessionId(stripeSessionId) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query(
+        'select * from trial_signups where stripe_session_id = $1',
+        [stripeSessionId],
+      )
+      return result.rows[0] ? toTrialSignup(result.rows[0]) : null
+    },
+    async getTrialById(id) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query(
+        'select * from trial_signups where id = $1',
+        [id],
+      )
+      return result.rows[0] ? toTrialSignup(result.rows[0]) : null
+    },
+    async verifyTrialSignup({ id, stripeSessionId, stripeCustomerId, stripeSubscriptionId, downloadToken, verifiedAt }) {
+      const db = getPool()
+      await ensureSchema(db)
+      const when = verifiedAt || new Date().toISOString()
+      const result = await db.query(
+        `update trial_signups
+         set status = 'verified',
+             stripe_session_id = coalesce(stripe_session_id, $2),
+             stripe_customer_id = coalesce($3, stripe_customer_id),
+             stripe_subscription_id = coalesce($4, stripe_subscription_id),
+             download_token = coalesce(download_token, $5),
+             verified_at = coalesce(verified_at, $6)
+         where ($1::text is not null and id = $1)
+            or ($2::text is not null and stripe_session_id = $2)
+         returning *`,
+        [id || null, stripeSessionId || null, stripeCustomerId || null, stripeSubscriptionId || null, downloadToken, when],
+      )
+      return result.rows[0] ? toTrialSignup(result.rows[0]) : null
+    },
+    async markTrialOwnerNotified(id, notifiedAt) {
+      const db = getPool()
+      await ensureSchema(db)
+      const when = notifiedAt || new Date().toISOString()
+      const result = await db.query(
+        'update trial_signups set owner_notified_at = $2 where id = $1 and owner_notified_at is null returning id',
+        [id, when],
+      )
+      return result.rows.length > 0
+    },
+    async recordTrialDownload(downloadToken, downloadedAt) {
+      const db = getPool()
+      await ensureSchema(db)
+      const when = downloadedAt || new Date().toISOString()
+      const result = await db.query(
+        `update trial_signups
+         set download_count = download_count + 1,
+             last_downloaded_at = $2
+         where status = 'verified' and download_token = $1
+         returning *`,
+        [downloadToken, when],
+      )
+      return result.rows[0] ? toTrialSignup(result.rows[0]) : null
+    },
+    async listTrialSignups() {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query(
+        'select * from trial_signups order by created_at desc',
+      )
+      return result.rows.map(toTrialSignup)
+    },
   }
 }
 
@@ -331,7 +519,7 @@ export function sqlStatements(sql) {
 }
 
 export async function prepareSchema(db) {
-  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL]
+  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL]
   for (const sql of files) {
     const statements = sqlStatements(sql)
     for (const statement of statements) {
@@ -495,6 +683,7 @@ function readData(dataPath) {
     visitors: asRecord(data.visitors),
     mail: mailState(data.mail),
     mailVisitors: asRecord(data.mailVisitors),
+    trialSignups: Array.isArray(data.trialSignups) ? data.trialSignups : [],
   }
 }
 
@@ -508,6 +697,7 @@ function writeData(dataPath, data) {
     visitors: limits.visitors,
     mail: limits.mail,
     mailVisitors: limits.mailVisitors,
+    trialSignups: Array.isArray(data.trialSignups) ? data.trialSignups : [],
   }
   fs.mkdirSync(path.dirname(dataPath), { recursive: true })
   const tmp = dataPath + '.' + String(process.pid) + '.tmp'
@@ -524,6 +714,7 @@ function emptyData() {
     visitors: {},
     mail: mailState(null),
     mailVisitors: {},
+    trialSignups: [],
   }
 }
 
@@ -601,6 +792,29 @@ function toReview(row) {
     name: row.name,
     text: row.text,
     at: asIso(row.created_at),
+  }
+}
+
+function toTrialSignup(row) {
+  return {
+    id: row.id,
+    full_name: row.full_name,
+    company_name: row.company_name,
+    address: row.address,
+    email: row.email,
+    phone: row.phone,
+    platform: row.platform,
+    plan: row.plan,
+    status: row.status,
+    stripe_session_id: row.stripe_session_id || null,
+    stripe_customer_id: row.stripe_customer_id || null,
+    stripe_subscription_id: row.stripe_subscription_id || null,
+    download_token: row.download_token || null,
+    owner_notified_at: row.owner_notified_at ? asIso(row.owner_notified_at) : null,
+    verified_at: row.verified_at ? asIso(row.verified_at) : null,
+    download_count: whole(row.download_count),
+    last_downloaded_at: row.last_downloaded_at ? asIso(row.last_downloaded_at) : null,
+    created_at: asIso(row.created_at),
   }
 }
 

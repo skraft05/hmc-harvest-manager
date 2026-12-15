@@ -78,7 +78,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openStore, VISITOR_SHARE, savedVisitorTag, visitorKey, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS } from './store.mjs'
-import { sendQuestionMail, sendReportMail } from './mail.mjs'
+import { sendQuestionMail, sendReportMail, sendTrialMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp', '.mp4', '.vtt', '.xml'])
@@ -157,6 +157,27 @@ const DEFAULT_REPORT_CEILING = 6
 const DEFAULT_REPORT_WINDOW_MS = 60 * 60 * 1000
 export const REPORT_PATH = '/api/report'
 export const REPORT_BODY_MAX = 64000
+export const TRIAL_CHECKOUT_PATH = '/api/trial/checkout'
+export const TRIAL_STATUS_PATH = '/api/trial/status'
+export const TRIAL_REPORT_PATH = '/api/trial/report'
+export const STRIPE_WEBHOOK_PATH = '/api/stripe/webhook'
+export const DOWNLOAD_PATH = '/api/download'
+export const WEBHOOK_BODY_MAX = 256000
+const STRIPE_API_BASE = 'https://api.stripe.com/v1'
+const STRIPE_WEBHOOK_TOLERANCE_S = 300
+const TRIAL_SUCCESS_URL = 'https://simpleharvestmanager.com/trial.html?session_id={CHECKOUT_SESSION_ID}'
+const TRIAL_CANCEL_URL = 'https://simpleharvestmanager.com/trial.html?canceled=1'
+const GITHUB_RELEASES_LATEST_URL = 'https://api.github.com/repos/skraft05/hmc-harvest-manager/releases/latest'
+const GITHUB_RELEASE_DOWNLOAD_PREFIX = 'https://github.com/skraft05/hmc-harvest-manager/releases/download/'
+const GITHUB_RELEASE_FALLBACK = {
+  mac: 'https://github.com/skraft05/hmc-harvest-manager/releases/latest',
+  windows: 'https://github.com/skraft05/hmc-harvest-manager/releases/latest',
+}
+const GITHUB_RELEASE_CACHE_MS = 5 * 60 * 1000
+const TRIAL_PLATFORMS = new Set(['mac', 'windows'])
+const TRIAL_PLANS = new Set(['onetime', 'monthly'])
+const TRIAL_SESSION_ID_SHAPE = /^[A-Za-z0-9_]{8,200}$/
+const DOWNLOAD_TOKEN_SHAPE = /^[0-9a-f]{32,128}$/
 export const REPORT_TEXT_MAX = 40000
 export const REPORT_SUBJECT_MAX = 100
 const REPORT_VERSION_MAX = 40
@@ -230,6 +251,16 @@ export function createHandler(options = {}) {
   const reportCeiling = options.reportCeiling ?? DEFAULT_REPORT_CEILING
   const reportWindowMs = options.reportWindowMs ?? DEFAULT_REPORT_WINDOW_MS
   const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
+  const sendTrialAlert = options.sendTrialMail || ((signup, to) => sendTrialMail(signup, { to }))
+  const fetchFn = options.fetch || globalThis.fetch
+  const readStripeSecretKey = options.stripeSecretKey || (() => process.env.STRIPE_SECRET_KEY)
+  const readStripeWebhookSecret = options.stripeWebhookSecret || (() => process.env.STRIPE_WEBHOOK_SECRET)
+  const readStripePriceOnetime = options.stripePriceOnetime || (() => process.env.STRIPE_PRICE_ONETIME)
+  const readStripePriceMonthly = options.stripePriceMonthly || (() => process.env.STRIPE_PRICE_MONTHLY)
+  const readAdminReportToken = options.adminReportToken || (() => process.env.ADMIN_REPORT_TOKEN)
+  const releaseCache = options.releaseCache || { fetchedAt: 0, assets: null }
+  const releaseCacheMs = options.releaseCacheMs ?? GITHUB_RELEASE_CACHE_MS
+  const webhookToleranceS = options.webhookToleranceS ?? STRIPE_WEBHOOK_TOLERANCE_S
   const addressOf = typeof options.addressOf === 'function' ? options.addressOf : null
   const requireTagKey = options.requireTagKey ?? store.mode === 'postgres'
   const persistLimits = options.persistLimits !== false
@@ -245,8 +276,10 @@ export function createHandler(options = {}) {
     ceilingHits, ceilingMax, ceilingWindowMs, ceilingHourHits, ceilingHourMax, ceilingHourWindowMs,
     ceilingDayHits, ceilingDayMax, ceilingDayWindowMs,
     globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs, hintedHits, hintedMax,
-    reportHits, reportMax, reportCeiling, reportWindowMs, sendReport,
-    addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
+    reportHits, reportMax, reportCeiling, reportWindowMs, sendReport, sendTrialAlert,
+    addressHits, addressMax, readReportAddress, readQuestionAddress, readReportToken, addressOf, requireTagKey,
+    fetchFn, readStripeSecretKey, readStripeWebhookSecret, readStripePriceOnetime, readStripePriceMonthly,
+    readAdminReportToken, releaseCache, releaseCacheMs, webhookToleranceS,
   }
   return (req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -266,7 +299,9 @@ export default function handler(req, res) {
 export function apiHandler(pathname) {
   return (req, res) => {
     const carried = absoluteHost(req && req.url)
-    if (req) req.url = pathname
+    const parsed = req && req.url ? parseUrl(req.url) : null
+    const search = parsed ? parsed.search : ''
+    if (req) req.url = pathname + search
     if (carried && req.headers && headerToken(headerMap(req).host) === '') {
       try {
         req.headers.host = carried
@@ -302,7 +337,11 @@ export async function acceptWeb(request, pathname, handler) {
     headers[key] = value
   })
   if (!headers.host) headers.host = target.host
-  const bodyLimit = pathname === REPORT_PATH ? REPORT_BODY_MAX : BODY_MAX
+  const bodyLimit = pathname === REPORT_PATH
+    ? REPORT_BODY_MAX
+    : pathname === STRIPE_WEBHOOK_PATH
+      ? WEBHOOK_BODY_MAX
+      : BODY_MAX
   const body = await webBody(request, bodyLimit)
   let bytes = Buffer.alloc(0)
   if (body.tooLarge) headers['content-length'] = String(bodyLimit + 1)
@@ -313,7 +352,7 @@ export async function acceptWeb(request, pathname, handler) {
   const listeners = { data: [], end: [], error: [] }
   const req = {
     method: request.method,
-    url: pathname,
+    url: pathname + target.search,
     headers,
     socket: {},
     resume() {},
@@ -394,6 +433,26 @@ async function handle(req, res, ctx) {
     if (req.method === 'OPTIONS') return refuseReportPreflight(res)
     res.writeHead(405, { ...REPORT_ADDRESS_HEADERS, Allow: 'POST' })
     return res.end(JSON.stringify({ error: ERRORS.reportMethod }))
+  }
+  if (url.pathname === TRIAL_CHECKOUT_PATH) {
+    if (req.method === 'POST') return postTrialCheckout(req, res, ctx)
+    return sendJson(res, 405, { error: 'Use POST for trial checkout.' })
+  }
+  if (url.pathname === STRIPE_WEBHOOK_PATH) {
+    if (req.method === 'POST') return postStripeWebhook(req, res, ctx)
+    return sendJson(res, 405, { error: 'Use POST for Stripe webhooks.' })
+  }
+  if (url.pathname === TRIAL_STATUS_PATH) {
+    if (req.method === 'GET') return getTrialStatus(req, res, ctx, url)
+    return sendJson(res, 405, { error: 'Use GET for trial status.' })
+  }
+  if (url.pathname === DOWNLOAD_PATH) {
+    if (req.method === 'GET') return getDownload(req, res, ctx, url)
+    return sendJson(res, 405, { error: 'Use GET for downloads.' })
+  }
+  if (url.pathname === TRIAL_REPORT_PATH) {
+    if (req.method === 'GET') return getTrialReport(req, res, ctx, url)
+    return sendJson(res, 405, { error: 'Use GET for trial reports.' })
   }
   if (req.method === 'POST' && KINDS[url.pathname]) {
     return postSubmission(req, res, ctx, url.pathname)
@@ -538,6 +597,463 @@ async function postReport(req, res, ctx) {
     return reportReply(res, 503, { error: ERRORS.reportUnavailable })
   }
   return reportReply(res, 200, { ok: true })
+}
+
+function readSetting(fn) {
+  try {
+    const value = fn()
+    return typeof value === 'string' ? value.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+function validateTrialFields(fields) {
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+    return { error: 'Could not read the trial signup form.' }
+  }
+  const fullName = clean(fields.fullName ?? fields.full_name ?? '', 120)
+  const companyName = clean(fields.companyName ?? fields.company_name ?? '', 160)
+  const address = clean(fields.address ?? '', 300)
+  const emailRaw = clean(fields.email ?? '', 254)
+  const phone = clean(fields.phone ?? '', 40)
+  const platform = typeof fields.platform === 'string' ? fields.platform.trim().toLowerCase() : ''
+  const plan = typeof fields.plan === 'string' ? fields.plan.trim().toLowerCase() : ''
+
+  if (fullName.error === 'type' || !fullName.value) return { error: 'Enter your full name.' }
+  if (fullName.error === 'long') return { error: 'Keep your full name under 120 characters.' }
+  if (companyName.error === 'type' || !companyName.value) return { error: 'Enter your company name.' }
+  if (companyName.error === 'long') return { error: 'Keep your company name under 160 characters.' }
+  if (address.error === 'type' || !address.value) return { error: 'Enter your street address.' }
+  if (address.error === 'long') return { error: 'Keep your address under 300 characters.' }
+  if (emailRaw.error || !validReportAddress(emailRaw.value)) return { error: 'Enter a valid email address.' }
+  if (phone.error === 'type' || !phone.value) return { error: 'Enter your phone number.' }
+  if (phone.error === 'long') return { error: 'Keep your phone number under 40 characters.' }
+  if (phone.value.replace(/\D/g, '').length < 7) return { error: 'Enter a valid phone number.' }
+  if (!TRIAL_PLATFORMS.has(platform)) return { error: 'Choose Mac or Windows.' }
+  if (!TRIAL_PLANS.has(plan)) return { error: 'Choose a plan for after the 30-day trial.' }
+
+  return {
+    value: {
+      fullName: fullName.value,
+      companyName: companyName.value,
+      address: address.value,
+      email: validReportAddress(emailRaw.value),
+      phone: phone.value,
+      platform,
+      plan,
+    },
+  }
+}
+
+// Stripe Checkout's trial_period_days requires mode=subscription with recurring Prices:
+// - STRIPE_PRICE_MONTHLY: recurring $500/month price (configured in Stripe for 12 billing cycles / schedule)
+// - STRIPE_PRICE_ONETIME: recurring $4,000 price (configured in Stripe with a subscription schedule
+//   that cancels after the first charge on day 30, or transitions to the $1,000/yr update plan)
+// payment_method_collection=always collects the card up front with $0 due today.
+async function postTrialCheckout(req, res, ctx) {
+  if (foreignOrigin(req)) {
+    req.resume()
+    return sendJson(res, 403, { error: ERRORS.origin })
+  }
+  let raw
+  try {
+    raw = await readBody(req, BODY_MAX, ctx.bodyTimeoutMs)
+  } catch (error) {
+    req.resume()
+    if (error.status === 413) return sendJson(res, 413, { error: ERRORS.large })
+    if (error.status === 408) return closeAfter(res, req, 408, ERRORS.timeout)
+    return sendJson(res, 400, { error: ERRORS.bad })
+  }
+  let fields
+  try {
+    fields = parseFields(raw, req.headers['content-type'] || '')
+  } catch {
+    return sendJson(res, 400, { error: ERRORS.bad })
+  }
+  const checked = validateTrialFields(fields)
+  if (checked.error) return sendJson(res, 400, { error: checked.error })
+
+  const stripeKey = readSetting(ctx.readStripeSecretKey)
+  const priceId = checked.value.plan === 'onetime'
+    ? readSetting(ctx.readStripePriceOnetime)
+    : readSetting(ctx.readStripePriceMonthly)
+  if (!stripeKey || !priceId) {
+    console.error('trial checkout unavailable: Stripe settings are missing')
+    return sendJson(res, 503, { error: 'Trial checkout is not available right now. Try again later.' })
+  }
+
+  const trialId = crypto.randomBytes(12).toString('hex')
+  try {
+    await ctx.store.createTrialSignup({
+      id: trialId,
+      ...checked.value,
+      createdAt: new Date().toISOString(),
+    })
+  } catch {
+    return sendJson(res, 500, { error: ERRORS.save })
+  }
+
+  const params = new URLSearchParams()
+  params.set('mode', 'subscription')
+  params.set('payment_method_collection', 'always')
+  params.set('line_items[0][price]', priceId)
+  params.set('line_items[0][quantity]', '1')
+  params.set('subscription_data[trial_period_days]', '30')
+  params.set('subscription_data[metadata][trial_id]', trialId)
+  params.set('subscription_data[metadata][plan]', checked.value.plan)
+  params.set('subscription_data[metadata][platform]', checked.value.platform)
+  params.set('metadata[trial_id]', trialId)
+  params.set('metadata[plan]', checked.value.plan)
+  params.set('metadata[platform]', checked.value.platform)
+  params.set('customer_email', checked.value.email)
+  params.set('success_url', TRIAL_SUCCESS_URL)
+  params.set('cancel_url', TRIAL_CANCEL_URL)
+
+  let stripeRes
+  let session
+  try {
+    stripeRes = await ctx.fetchFn(`${STRIPE_API_BASE}/checkout/sessions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+    })
+    session = await stripeRes.json().catch(() => null)
+  } catch {
+    console.error('trial checkout failed: Stripe request error')
+    return sendJson(res, 502, { error: 'Could not start trial checkout. Try again.' })
+  }
+  if (!stripeRes.ok || !session || typeof session.id !== 'string' || typeof session.url !== 'string') {
+    console.error(`trial checkout failed: Stripe returned status ${stripeRes ? stripeRes.status : 'unknown'}`)
+    return sendJson(res, 502, { error: 'Could not start trial checkout. Try again.' })
+  }
+
+  try {
+    await ctx.store.attachTrialSession(trialId, session.id)
+  } catch {
+    return sendJson(res, 500, { error: ERRORS.save })
+  }
+
+  return sendJson(res, 200, {
+    url: session.url,
+    session_id: session.id,
+    trial_id: trialId,
+  })
+}
+
+export function verifyStripeSignature(rawBody, signatureHeader, secret, options = {}) {
+  if (typeof rawBody !== 'string' || typeof signatureHeader !== 'string' || typeof secret !== 'string' || !secret) {
+    return false
+  }
+  const parts = signatureHeader.split(/\s*,\s*/).filter(Boolean)
+  let timestamp = null
+  const signatures = []
+  for (const part of parts) {
+    const eq = part.indexOf('=')
+    if (eq <= 0) continue
+    const key = part.slice(0, eq).trim()
+    const val = part.slice(eq + 1).trim()
+    if (key === 't' && /^\d+$/.test(val)) timestamp = Number(val)
+    else if (key === 'v1' && /^[0-9a-fA-F]{64}$/.test(val)) signatures.push(val.toLowerCase())
+  }
+  if (timestamp === null || signatures.length === 0) return false
+  const nowS = options.nowS ?? Math.floor(Date.now() / 1000)
+  const toleranceS = options.toleranceS ?? STRIPE_WEBHOOK_TOLERANCE_S
+  if (Math.abs(nowS - timestamp) > toleranceS) return false
+  const expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')
+  return signatures.some((sig) => sameSecret(sig, expected))
+}
+
+async function notifyTrialOwner(ctx, signup) {
+  if (!signup || !signup.id) return false
+  let claimed = false
+  try {
+    claimed = await ctx.store.markTrialOwnerNotified(signup.id, new Date().toISOString())
+  } catch {
+    return false
+  }
+  if (!claimed) return false
+  const to = validReportAddress(readSetting(ctx.readReportAddress))
+    || validReportAddress(readSetting(ctx.readQuestionAddress))
+  if (!to) {
+    console.error('trial mail not sent: REPORT_TO_ADDRESS / QUESTION_ALERT_ADDRESS is not set to a valid address')
+    return false
+  }
+  try {
+    const result = await waitFor(ctx.mailWaitMs, ctx.sendTrialAlert(signup, to))
+    if (result && result.sent === false) {
+      console.error('trial mail not sent: the mail settings are missing or not usable')
+      return false
+    }
+    return true
+  } catch (error) {
+    console.error(`trial mail failed: ${mailReason(error)}`)
+    return false
+  }
+}
+
+async function completeTrialFromSession(ctx, session) {
+  if (!session || typeof session !== 'object') return null
+  const paid = session.payment_status === 'paid' || session.payment_status === 'no_payment_required'
+  if (session.status !== 'complete' || !paid) return null
+  const trialId = session.metadata && typeof session.metadata.trial_id === 'string' ? session.metadata.trial_id : null
+  const sessionId = typeof session.id === 'string' ? session.id : null
+  if (!trialId && !sessionId) return null
+  const verified = await ctx.store.verifyTrialSignup({
+    id: trialId,
+    stripeSessionId: sessionId,
+    stripeCustomerId: typeof session.customer === 'string' ? session.customer : null,
+    stripeSubscriptionId: typeof session.subscription === 'string' ? session.subscription : null,
+    downloadToken: crypto.randomBytes(32).toString('hex'),
+    verifiedAt: new Date().toISOString(),
+  })
+  if (!verified) return null
+  await notifyTrialOwner(ctx, verified)
+  return verified
+}
+
+async function postStripeWebhook(req, res, ctx) {
+  const secret = readSetting(ctx.readStripeWebhookSecret)
+  if (!secret) {
+    req.resume()
+    console.error('stripe webhook unavailable: STRIPE_WEBHOOK_SECRET is not set')
+    return sendJson(res, 503, { error: 'Webhook is not configured.' })
+  }
+  let raw
+  try {
+    raw = await readBody(req, WEBHOOK_BODY_MAX, ctx.bodyTimeoutMs)
+  } catch (error) {
+    req.resume()
+    if (error.status === 413) return sendJson(res, 413, { error: ERRORS.large })
+    if (error.status === 408) return closeAfter(res, req, 408, ERRORS.timeout)
+    return sendJson(res, 400, { error: ERRORS.bad })
+  }
+  const rawSig = (req.headers || {})['stripe-signature']
+  const sigHeader = typeof rawSig === 'string' ? rawSig.trim() : ''
+  if (!sigHeader || !verifyStripeSignature(raw, sigHeader, secret, { toleranceS: ctx.webhookToleranceS })) {
+    return sendJson(res, 400, { error: 'Invalid Stripe signature.' })
+  }
+  let event
+  try {
+    event = JSON.parse(raw)
+  } catch {
+    return sendJson(res, 400, { error: ERRORS.bad })
+  }
+  if (event && (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded')) {
+    const session = event.data && event.data.object
+    try {
+      await completeTrialFromSession(ctx, session)
+    } catch {
+      return sendJson(res, 500, { error: ERRORS.save })
+    }
+  }
+  return sendJson(res, 200, { received: true })
+}
+
+async function getTrialStatus(req, res, ctx, url) {
+  const sessionId = (url.searchParams.get('session_id') || '').trim()
+  if (!TRIAL_SESSION_ID_SHAPE.test(sessionId)) {
+    return sendJson(res, 400, { error: 'A valid session_id is required.' })
+  }
+  let trial
+  try {
+    trial = await ctx.store.getTrialBySessionId(sessionId)
+  } catch {
+    return sendJson(res, 500, { error: ERRORS.save })
+  }
+  if (!trial) return sendJson(res, 404, { error: 'Trial signup not found.' })
+
+  if (trial.status !== 'verified' || !trial.download_token) {
+    const stripeKey = readSetting(ctx.readStripeSecretKey)
+    if (stripeKey) {
+      try {
+        const stripeRes = await ctx.fetchFn(`${STRIPE_API_BASE}/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${stripeKey}` },
+        })
+        if (stripeRes.ok) {
+          const session = await stripeRes.json().catch(() => null)
+          const updated = await completeTrialFromSession(ctx, session)
+          if (updated) trial = updated
+        }
+      } catch {
+        // Keep current status; the client or webhook can verify again.
+      }
+    }
+  }
+
+  if (trial.status === 'verified' && trial.download_token) {
+    return sendJson(res, 200, {
+      verified: true,
+      download_token: trial.download_token,
+      platform: trial.platform,
+      plan: trial.plan,
+      full_name: trial.full_name,
+      company_name: trial.company_name,
+    })
+  }
+  return sendJson(res, 200, {
+    verified: false,
+    status: trial.status,
+  })
+}
+
+async function resolveLatestDownloadUrl(ctx, platform) {
+  const now = Date.now()
+  if (ctx.releaseCache.assets && now - ctx.releaseCache.fetchedAt < ctx.releaseCacheMs && ctx.releaseCache.assets[platform]) {
+    return ctx.releaseCache.assets[platform]
+  }
+  try {
+    const ghRes = await ctx.fetchFn(GITHUB_RELEASES_LATEST_URL, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'simple-harvest-site',
+      },
+    })
+    if (ghRes.ok) {
+      const release = await ghRes.json().catch(() => null)
+      const list = Array.isArray(release && release.assets) ? release.assets : []
+      const assets = {}
+      for (const asset of list) {
+        if (!asset || typeof asset.name !== 'string' || typeof asset.browser_download_url !== 'string') continue
+        if (!asset.browser_download_url.startsWith(GITHUB_RELEASE_DOWNLOAD_PREFIX)) continue
+        if (asset.name.endsWith('-mac.zip')) assets.mac = asset.browser_download_url
+        if (asset.name.endsWith('-windows.zip')) assets.windows = asset.browser_download_url
+      }
+      if (assets.mac || assets.windows) {
+        ctx.releaseCache.fetchedAt = now
+        ctx.releaseCache.assets = assets
+        if (assets[platform]) return assets[platform]
+      }
+    }
+  } catch {
+    // Fall back to the last known cached asset or GitHub's latest release page.
+  }
+  if (ctx.releaseCache.assets && ctx.releaseCache.assets[platform]) {
+    return ctx.releaseCache.assets[platform]
+  }
+  return GITHUB_RELEASE_FALLBACK[platform]
+}
+
+async function getDownload(req, res, ctx, url) {
+  const platform = (url.searchParams.get('platform') || '').trim().toLowerCase()
+  const token = (url.searchParams.get('token') || '').trim()
+  if (!TRIAL_PLATFORMS.has(platform)) {
+    return sendJson(res, 400, { error: 'Choose mac or windows.' })
+  }
+  if (!DOWNLOAD_TOKEN_SHAPE.test(token)) {
+    return sendJson(res, 403, { error: 'A valid trial download token is required.' })
+  }
+  let trial
+  try {
+    trial = await ctx.store.recordTrialDownload(token, new Date().toISOString())
+  } catch {
+    return sendJson(res, 500, { error: ERRORS.save })
+  }
+  if (!trial) {
+    return sendJson(res, 403, { error: 'A valid trial download token is required.' })
+  }
+  const target = await resolveLatestDownloadUrl(ctx, platform)
+  res.writeHead(302, {
+    ...SECURITY,
+    Location: target,
+    'Content-Type': 'text/plain; charset=utf-8',
+  })
+  res.end(`Redirecting to ${target}\n`)
+}
+
+function csvCell(value) {
+  const text = value == null ? '' : String(value)
+  if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`
+  return text
+}
+
+function signupsToCsv(signups) {
+  const header = [
+    'full_name',
+    'company_name',
+    'address',
+    'email',
+    'phone',
+    'plan',
+    'platform',
+    'status',
+    'created_at',
+    'verified_at',
+    'download_count',
+    'last_downloaded_at',
+  ]
+  const lines = [header.join(',')]
+  for (const row of signups) {
+    lines.push([
+      row.full_name,
+      row.company_name,
+      row.address,
+      row.email,
+      row.phone,
+      row.plan,
+      row.platform,
+      row.status,
+      row.created_at,
+      row.verified_at || '',
+      row.download_count ?? 0,
+      row.last_downloaded_at || '',
+    ].map(csvCell).join(','))
+  }
+  return `${lines.join('\r\n')}\r\n`
+}
+
+async function getTrialReport(req, res, ctx, url) {
+  const expected = readSetting(ctx.readAdminReportToken)
+  if (!expected) {
+    console.error('trial report unavailable: admin report setting is not configured')
+    return sendJson(res, 503, { error: 'Trial report is not available right now.' })
+  }
+  const auth = headerToken((req.headers || {}).authorization)
+  const match = typeof auth === 'string' ? /^Bearer\s+(.+)$/i.exec(auth) : null
+  const given = match ? match[1].trim() : ''
+  if (!given || !sameSecret(given, expected)) {
+    res.writeHead(401, {
+      ...SECURITY,
+      'Content-Type': 'application/json; charset=utf-8',
+      'WWW-Authenticate': 'Bearer',
+    })
+    return res.end(JSON.stringify({ error: 'Unauthorized.' }))
+  }
+  let rows
+  try {
+    rows = await ctx.store.listTrialSignups()
+  } catch {
+    return sendJson(res, 500, { error: ERRORS.save })
+  }
+  const signups = rows.map((row) => ({
+    id: row.id,
+    full_name: row.full_name,
+    company_name: row.company_name,
+    address: row.address,
+    email: row.email,
+    phone: row.phone,
+    plan: row.plan,
+    platform: row.platform,
+    status: row.status,
+    created_at: row.created_at,
+    verified_at: row.verified_at,
+    download_count: row.download_count,
+    last_downloaded_at: row.last_downloaded_at,
+  }))
+  const format = (url.searchParams.get('format') || '').trim().toLowerCase()
+  if (format === 'csv') {
+    res.writeHead(200, {
+      ...SECURITY,
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="trial-signups.csv"',
+    })
+    return res.end(signupsToCsv(signups))
+  }
+  return sendJson(res, 200, { signups })
 }
 
 async function postSubmission(req, res, ctx, pathname) {

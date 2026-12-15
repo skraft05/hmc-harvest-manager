@@ -551,6 +551,69 @@ section.sheet {
   margin-right: auto;
 }
 
+.choice-group {
+  border: 0;
+  margin: 1rem 0 0;
+  padding: 0;
+}
+
+.choice-group legend {
+  padding: 0;
+  margin: 0 0 0.45rem;
+  color: var(--field);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.choice-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+}
+
+.choice-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0.75rem 0.85rem;
+  background: #fff;
+  border: 1px solid #ddd2c0;
+  border-radius: 0.65rem;
+  cursor: pointer;
+}
+
+.choice-card:has(input:checked) {
+  background: var(--note);
+  border-color: var(--field);
+  box-shadow: 0 0 0 1px var(--field) inset;
+}
+
+.choice-card input[type="radio"] {
+  width: auto;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  accent-color: var(--field);
+  flex: none;
+}
+
+.choice-card span {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.choice-card strong {
+  color: var(--field);
+  font-size: 0.98rem;
+}
+
+.choice-card small {
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+
 footer {
   text-align: center;
   color: var(--muted);
@@ -673,6 +736,7 @@ footer {
 
 @media (max-width: 40rem) {
   .ticket { grid-template-columns: 1fr; }
+  .choice-grid { grid-template-columns: 1fr; }
   .stub { margin-bottom: 0.1rem; }
   .wrap,
   .mast-inner { padding-left: 1rem; padding-right: 1rem; }
