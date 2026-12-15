@@ -81,7 +81,7 @@ import { openStore, VISITOR_SHARE, savedVisitorTag, visitorKey, quotaExpired, NO
 import { sendQuestionMail, sendReportMail } from './mail.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
-const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp', '.mp4', '.vtt'])
+const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp', '.mp4', '.vtt', '.xml'])
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -94,6 +94,8 @@ const TYPES = {
   '.webp': 'image/webp',
   '.mp4': 'video/mp4',
   '.vtt': 'text/vtt; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
 }
 const STREAMED = new Set(['.mp4'])
 const KINDS = {
@@ -778,7 +780,8 @@ function renderReviews(reviews) {
   }).join('')
 }
 
-const PUBLIC_HOST = 'simple-harvest.apps.grok.bot'
+const PUBLIC_HOST = 'simpleharvestmanager.com'
+const PUBLIC_HOST_ALIASES = new Set(['simple-harvest.apps.grok.bot'])
 
 function headerMap(req) {
   const headers = req && req.headers
@@ -874,7 +877,7 @@ function sameEndpoint(originUrl, host) {
 
 function knownPublicSite(originUrl) {
   return originUrl.protocol === 'https:'
-    && originUrl.hostname === PUBLIC_HOST
+    && (originUrl.hostname === PUBLIC_HOST || PUBLIC_HOST_ALIASES.has(originUrl.hostname))
     && (originUrl.port === '' || originUrl.port === '443')
 }
 
@@ -1296,7 +1299,7 @@ function staticPath(root, pathname) {
   const dataPrefix = path.resolve(root, 'data') + path.sep
   if (full.startsWith(dataPrefix)) return null
   const ext = path.extname(full).toLowerCase()
-  if (!ALLOWED.has(ext)) return null
+  if (!ALLOWED.has(ext) && !(ext === '.txt' && rel === 'robots.txt')) return null
   let real
   try {
     real = fs.realpathSync(full)
