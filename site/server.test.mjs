@@ -3320,6 +3320,7 @@ const UPLOAD_KEPT = [
   'package.json',
   'question.html',
   'review.html',
+  'robots.txt',
   'scripts/build-public.mjs',
   'scripts/migrate.mjs',
   'server.mjs',
@@ -3332,6 +3333,7 @@ const UPLOAD_KEPT = [
   'shots/shrink-and-cost.png',
   'simple-harvest-icon.jpg',
   'site.js',
+  'sitemap.xml',
   'store.mjs',
   'styles.css',
   'vercel.json',
@@ -3391,7 +3393,7 @@ test('the build writes a public directory and leaves private files out of it', (
     encoding: 'utf8',
   })
   assert.equal(built.status, 0, built.stderr)
-  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
+  for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'robots.txt', 'sitemap.xml', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
     assert.equal(fs.existsSync(path.join(dest, name)), true, name)
   }
   for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs', 'api/report.mjs']) {
@@ -4832,6 +4834,69 @@ test('global hourly and daily new-visitor caps stop multi-source floods while si
     assert.equal((await postFromIp('203.0.113.101', 'visitor-a-third', { Cookie: cookie })).status, 200)
   } finally {
     Date.now = realNow
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('serves robots.txt, sitemap.xml, and canonical links for simpleharvestmanager.com', async () => {
+  const ctx = await start()
+  try {
+    const robots = await fetch(`${ctx.base}/robots.txt`)
+    assert.equal(robots.status, 200)
+    assert.match(robots.headers.get('content-type') || '', /^text\/plain/)
+    const robotsBody = await robots.text()
+    assert.match(robotsBody, /User-agent:\s*\*/)
+    assert.match(robotsBody, /Sitemap:\s*https:\/\/simpleharvestmanager\.com\/sitemap\.xml/)
+
+    const sitemap = await fetch(`${ctx.base}/sitemap.xml`)
+    assert.equal(sitemap.status, 200)
+    assert.match(sitemap.headers.get('content-type') || '', /^application\/xml/)
+    const sitemapBody = await sitemap.text()
+    const expectedUrls = [
+      'https://simpleharvestmanager.com/',
+      'https://simpleharvestmanager.com/question.html',
+      'https://simpleharvestmanager.com/feature.html',
+      'https://simpleharvestmanager.com/review.html',
+    ]
+    for (const loc of expectedUrls) {
+      assert.ok(sitemapBody.includes(`<loc>${loc}</loc>`), `sitemap missing ${loc}`)
+    }
+
+    assert.equal((await fetch(`${ctx.base}/simple-harvest-demo-script.txt`)).status, 404)
+
+    const pages = [
+      ['/', 'https://simpleharvestmanager.com/'],
+      ['/question.html', 'https://simpleharvestmanager.com/question.html'],
+      ['/feature.html', 'https://simpleharvestmanager.com/feature.html'],
+      ['/review.html', 'https://simpleharvestmanager.com/review.html'],
+    ]
+    for (const [route, canonical] of pages) {
+      const res = await fetch(`${ctx.base}${route}`)
+      assert.equal(res.status, 200, route)
+      const html = await res.text()
+      assert.ok(html.includes(`<link rel="canonical" href="${canonical}">`), `${route} missing canonical`)
+    }
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('accepts POSTs from simpleharvestmanager.com and keeps simple-harvest.apps.grok.bot working', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-custom-domain-'))
+  const handler = createHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    mail: async () => ({ sent: true }),
+  })
+  try {
+    for (const origin of ['https://simpleharvestmanager.com', 'https://simple-harvest.apps.grok.bot']) {
+      const res = await acceptWeb(new Request('https://10.0.0.8/api/feature', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: origin },
+        body: JSON.stringify({ text: `note from ${origin}` }),
+      }), '/api/feature', handler)
+      assert.equal(res.status, 200, origin)
+    }
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

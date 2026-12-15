@@ -17,6 +17,8 @@ const files = [
   'question.html',
   'feature.html',
   'review.html',
+  'robots.txt',
+  'sitemap.xml',
   'styles.css',
   'site.js',
   'simple-harvest-icon.jpg',
