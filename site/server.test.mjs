@@ -384,8 +384,8 @@ test('the default https port still counts as the same host', async () => {
   try {
     const saved = await postRaw(ctx.port, '/api/question', {
       headers: {
-        Host: 'simple-harvest.apps.grok.bot:443',
-        Origin: 'https://simple-harvest.apps.grok.bot',
+        Host: 'simpleharvestmanager.com:443',
+        Origin: 'https://simpleharvestmanager.com',
       },
       body: JSON.stringify({ text: 'hello' }),
     })
@@ -393,15 +393,15 @@ test('the default https port still counts as the same host', async () => {
     assert.equal(JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).questions[0].text, 'hello')
     const otherPort = await postRaw(ctx.port, '/api/question', {
       headers: {
-        Host: 'simple-harvest.apps.grok.bot:443',
-        Origin: 'http://simple-harvest.apps.grok.bot',
+        Host: 'simpleharvestmanager.com:443',
+        Origin: 'http://simpleharvestmanager.com',
       },
       body: JSON.stringify({ text: 'wrong scheme' }),
     })
     assert.equal(otherPort.status, 403)
     const otherHost = await postRaw(ctx.port, '/api/question', {
       headers: {
-        Host: 'simple-harvest.apps.grok.bot:443',
+        Host: 'simpleharvestmanager.com:443',
         Origin: 'https://evil.example',
       },
       body: JSON.stringify({ text: 'other site' }),
@@ -5677,6 +5677,93 @@ test('checkout completion idempotently creates Stripe Subscription Schedules for
     const trialHtml = await (await fetch(`${ctx.base}/trial.html`)).text()
     assert.match(trialHtml, /\$4,000 on day 30, then \$1,000\/yr renewal starting 12 months later/)
     assert.match(trialHtml, /12 monthly payments starting day 30, then \$1,000\/yr renewal/)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('grok host requests 301 redirect to simpleharvestmanager.com except POST /api/report', async () => {
+  const token = 't'.repeat(32)
+  const sent = []
+  const ctx = await start({
+    reportAddress: () => 'owner@example.com',
+    reportToken: () => token,
+    sendReport: async (message, to) => {
+      sent.push({ message, to })
+      return { sent: true }
+    },
+  })
+  const port = Number(new URL(ctx.base).port)
+  const rawRequest = ({ method = 'GET', path: reqPath, headers = {}, body = '' }) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }))
+    })
+    req.on('error', reject)
+    if (body) req.write(body)
+    req.end()
+  })
+  try {
+    // Host: simple-harvest.apps.grok.bot redirects / and /index.html and other routes with 301
+    const rootRes = await rawRequest({ path: '/', headers: { Host: 'simple-harvest.apps.grok.bot' } })
+    assert.equal(rootRes.status, 301)
+    assert.equal(rootRes.headers.location, 'https://simpleharvestmanager.com/')
+
+    const indexRes = await rawRequest({ path: '/index.html', headers: { Host: 'simple-harvest.apps.grok.bot' } })
+    assert.equal(indexRes.status, 301)
+    assert.equal(indexRes.headers.location, 'https://simpleharvestmanager.com/index.html')
+
+    const trialRes = await rawRequest({ path: '/trial.html?plan=monthly', headers: { Host: 'simple-harvest.apps.grok.bot' } })
+    assert.equal(trialRes.status, 301)
+    assert.equal(trialRes.headers.location, 'https://simpleharvestmanager.com/trial.html?plan=monthly')
+
+    const dlRes = await rawRequest({ path: '/api/download?platform=mac', headers: { Host: 'simple-harvest.apps.grok.bot' } })
+    assert.equal(dlRes.status, 301)
+    assert.equal(dlRes.headers.location, 'https://simpleharvestmanager.com/api/download?platform=mac')
+
+    const headRes = await rawRequest({ method: 'HEAD', path: '/', headers: { Host: 'simple-harvest.apps.grok.bot' } })
+    assert.equal(headRes.status, 301)
+    assert.equal(headRes.headers.location, 'https://simpleharvestmanager.com/')
+    assert.equal(headRes.body, '')
+
+    // X-Forwarded-Host ending in .apps.grok.bot also redirects
+    const fwdRes = await rawRequest({ path: '/index.html', headers: { 'X-Forwarded-Host': 'simple-harvest.apps.grok.bot' } })
+    assert.equal(fwdRes.status, 301)
+    assert.equal(fwdRes.headers.location, 'https://simpleharvestmanager.com/index.html')
+
+    // POST /api/report on *.apps.grok.bot is NOT redirected
+    const reportBody = JSON.stringify({ subject: 'Legacy report', version: '1.20.80', text: 'Still works on old host' })
+    const reportRes = await rawRequest({
+      method: 'POST',
+      path: '/api/report',
+      headers: {
+        Host: 'simple-harvest.apps.grok.bot',
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(reportBody)),
+        'X-Simple-Harvest-Client': 'hmc-desktop',
+        'X-Simple-Harvest-Token': token,
+      },
+      body: reportBody,
+    })
+    assert.equal(reportRes.status, 200)
+    assert.deepEqual(JSON.parse(reportRes.body), { ok: true })
+    assert.equal(sent.length, 1)
+
+    // Non-grok hosts are NOT redirected
+    for (const allowedHost of [
+      'simpleharvestmanager.com',
+      'www.simpleharvestmanager.com',
+      'localhost',
+      'simple-harvest.vercel.app',
+    ]) {
+      const okRes = await rawRequest({ path: '/', headers: { Host: allowedHost } })
+      assert.equal(okRes.status, 200, `expected 200 for Host: ${allowedHost}`)
+    }
   } finally {
     await stop(ctx)
   }

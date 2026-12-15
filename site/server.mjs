@@ -422,6 +422,16 @@ export function createServer(options = {}) {
 async function handle(req, res, ctx) {
   const url = parseUrl(req.url)
   if (!url) return sendText(res, 400, ERRORS.bad)
+  if (isGrokHost(req) && !(req.method === 'POST' && url.pathname === REPORT_PATH)) {
+    if (typeof req.resume === 'function') req.resume()
+    const target = `https://${PUBLIC_HOST}${url.pathname}${url.search}`
+    res.writeHead(301, {
+      ...SECURITY,
+      Location: target,
+      'Content-Type': 'text/plain; charset=utf-8',
+    })
+    return res.end(req.method === 'HEAD' ? undefined : `Moved permanently to ${target}\n`)
+  }
   if (req.method === 'GET' && url.pathname === '/api/reviews') {
     return sendJson(res, 200, { reviews: [] })
   }
@@ -1411,6 +1421,24 @@ function renderReviews(reviews) {
 
 const PUBLIC_HOST = 'simpleharvestmanager.com'
 const PUBLIC_HOST_ALIASES = new Set(['simple-harvest.apps.grok.bot'])
+const GROK_HOST_SUFFIX = '.apps.grok.bot'
+
+function hostNameFromHeader(value) {
+  const text = Array.isArray(value) ? value[0] : value
+  if (typeof text !== 'string') return ''
+  const comma = text.indexOf(',')
+  const first = (comma === -1 ? text : text.slice(0, comma)).trim().toLowerCase()
+  if (!first || first.startsWith('[')) return ''
+  return first.replace(/:\d+$/, '')
+}
+
+function isGrokHost(req) {
+  const headers = (req && req.headers) || {}
+  const forwarded = hostNameFromHeader(headers['x-forwarded-host'])
+  if (forwarded) return forwarded.endsWith(GROK_HOST_SUFFIX)
+  const host = hostNameFromHeader(headers.host)
+  return host.endsWith(GROK_HOST_SUFFIX)
+}
 
 function headerMap(req) {
   const headers = req && req.headers
