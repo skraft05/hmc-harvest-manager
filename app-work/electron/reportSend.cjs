@@ -19,7 +19,7 @@
  * the report, or the site's own answer.
  */
 
-const REPORT_URL = 'https://simple-harvest.apps.grok.bot/api/report'
+const REPORT_URL = 'https://simpleharvestmanager.com/api/report'
 const REPORT_TIMEOUT_MS = 20000
 const CLIENT_HEADER = 'X-Simple-Harvest-Client'
 const CLIENT_NAME = 'hmc-desktop'
