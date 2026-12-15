@@ -162,6 +162,15 @@ export const REPORT_ADDRESS_HEADER = 'x-simple-harvest-client'
 export const REPORT_ADDRESS_CLIENT = 'hmc-desktop'
 export const REPORT_ADDRESS_TOKEN_HEADER = 'x-simple-harvest-token'
 export const REPORT_TOKEN_MIN = 32
+export const DOWNLOAD_PATH = '/api/download'
+export const RELEASE_API_URL = 'https://api.github.com/repos/skraft05/hmc-harvest-manager/releases/latest'
+export const RELEASE_FALLBACK_URL = 'https://github.com/skraft05/hmc-harvest-manager/releases/latest'
+const DOWNLOAD_SUFFIXES = {
+  mac: '-mac.zip',
+  windows: '-windows.zip',
+}
+const DEFAULT_RELEASE_CACHE_MS = 5 * 60 * 1000
+const DEFAULT_RELEASE_TIMEOUT_MS = 5000
 export const VISITOR_COOKIE = 'sh_visitor'
 const VISITOR_COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60
 const DEFAULT_BODY_TIMEOUT_MS = 10000
@@ -227,6 +236,9 @@ export function createHandler(options = {}) {
   const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
   const addressOf = typeof options.addressOf === 'function' ? options.addressOf : null
   const requireTagKey = options.requireTagKey ?? store.mode === 'postgres'
+  const fetchRelease = typeof options.fetchRelease === 'function' ? options.fetchRelease : defaultFetchRelease
+  const releaseCacheMs = options.releaseCacheMs ?? DEFAULT_RELEASE_CACHE_MS
+  const releaseCache = options.releaseCache || { expiresAt: 0, assets: null }
   const persistLimits = options.persistLimits !== false
     && !options.hits
     && !options.visitors
@@ -241,6 +253,7 @@ export function createHandler(options = {}) {
     globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs, hintedHits, hintedMax,
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport,
     addressHits, addressMax, readReportAddress, readReportToken, addressOf, requireTagKey,
+    fetchRelease, releaseCacheMs, releaseCache,
   }
   return (req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -260,7 +273,10 @@ export default function handler(req, res) {
 export function apiHandler(pathname) {
   return (req, res) => {
     const carried = absoluteHost(req && req.url)
-    if (req) req.url = pathname
+    if (req) {
+      const parsed = parseUrl(req.url || '')
+      req.url = `${pathname}${parsed ? parsed.search : ''}`
+    }
     if (carried && req.headers && headerToken(headerMap(req).host) === '') {
       try {
         req.headers.host = carried
@@ -307,7 +323,7 @@ export async function acceptWeb(request, pathname, handler) {
   const listeners = { data: [], end: [], error: [] }
   const req = {
     method: request.method,
-    url: pathname,
+    url: `${pathname}${target.search}`,
     headers,
     socket: {},
     resume() {},
@@ -379,6 +395,11 @@ async function handle(req, res, ctx) {
   if (req.method === 'GET' && url.pathname === '/api/reviews') {
     return sendJson(res, 200, { reviews: [] })
   }
+  if (url.pathname === DOWNLOAD_PATH) {
+    if (req.method === 'GET') return handleDownload(res, ctx, url)
+    res.writeHead(405, { ...SECURITY, Allow: 'GET', 'Content-Type': 'text/plain; charset=utf-8' })
+    return res.end('Method not allowed.')
+  }
   if (url.pathname === '/api/report-address') {
     if (req.method === 'GET') return reportAddress(req, res, ctx)
     if (req.method === 'OPTIONS') return refuseReportAddressPreflight(res)
@@ -394,6 +415,78 @@ async function handle(req, res, ctx) {
   }
   if (req.method === 'GET') return sendFile(req, res, ctx, url)
   sendText(res, 405, 'Method not allowed.')
+}
+
+async function defaultFetchRelease() {
+  const response = await fetch(RELEASE_API_URL, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'simple-harvest-site',
+    },
+    signal: AbortSignal.timeout(DEFAULT_RELEASE_TIMEOUT_MS),
+  })
+  if (!response.ok) throw new Error(`GitHub API returned ${response.status}`)
+  return response.json()
+}
+
+function validReleaseAssetUrl(value) {
+  if (typeof value !== 'string' || !value) return null
+  let parsed
+  try {
+    parsed = new URL(value)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:') return null
+  if (parsed.hostname !== 'github.com' && parsed.hostname !== 'objects.githubusercontent.com') return null
+  return parsed.href
+}
+
+function extractReleaseAssets(release) {
+  const assets = {}
+  const list = release && Array.isArray(release.assets) ? release.assets : []
+  for (const item of list) {
+    if (!item || typeof item.name !== 'string') continue
+    const lower = item.name.toLowerCase()
+    const href = validReleaseAssetUrl(item.browser_download_url)
+    if (!href) continue
+    for (const [platform, suffix] of Object.entries(DOWNLOAD_SUFFIXES)) {
+      if (!assets[platform] && lower.endsWith(suffix)) assets[platform] = href
+    }
+  }
+  return assets
+}
+
+async function resolveDownloadUrl(ctx, platform) {
+  const now = Date.now()
+  if (ctx.releaseCache.assets && now < ctx.releaseCache.expiresAt) {
+    return ctx.releaseCache.assets[platform] || RELEASE_FALLBACK_URL
+  }
+  try {
+    const release = await ctx.fetchRelease()
+    const assets = extractReleaseAssets(release)
+    if (assets.mac || assets.windows) {
+      ctx.releaseCache.assets = assets
+      ctx.releaseCache.expiresAt = now + ctx.releaseCacheMs
+    }
+    return assets[platform] || RELEASE_FALLBACK_URL
+  } catch {
+    return RELEASE_FALLBACK_URL
+  }
+}
+
+async function handleDownload(res, ctx, url) {
+  const platform = (url.searchParams.get('platform') || '').trim().toLowerCase()
+  if (!DOWNLOAD_SUFFIXES[platform]) {
+    return sendJson(res, 400, { error: 'Unknown download platform. Use mac or windows.' })
+  }
+  const location = await resolveDownloadUrl(ctx, platform)
+  res.writeHead(302, {
+    ...SECURITY,
+    Location: location,
+    'Content-Type': 'text/plain; charset=utf-8',
+  })
+  res.end(`Redirecting to ${location}\n`)
 }
 
 const REPORT_ADDRESS_MAX = 254

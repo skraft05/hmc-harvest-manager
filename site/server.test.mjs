@@ -46,11 +46,11 @@ const FAKE_ALERT_ADDRESS = 'alerts@example.com'
 const TRIAL_DOWNLOADS = [
   {
     label: 'Mac download',
-    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.83/HMC-Harvest-Manager-1.20.83-mac.zip',
+    href: '/api/download?platform=mac',
   },
   {
     label: 'Windows download',
-    href: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.83/HMC-Harvest-Manager-1.20.83-windows.zip',
+    href: '/api/download?platform=windows',
   },
 ]
 
@@ -61,7 +61,7 @@ function assertTrialDownloads(html) {
     const href = asset.href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     assert.match(html, new RegExp(`<a class="ask" href="${href}">${asset.label}</a>`))
   }
-  if (!TRIAL_DOWNLOADS.some((asset) => asset.href.endsWith('-windows.zip'))) {
+  if (!TRIAL_DOWNLOADS.some((asset) => asset.href.includes('platform=windows'))) {
     assert.doesNotMatch(html, /HMC-Harvest-Manager-[^"']+-windows\.zip/)
     assert.doesNotMatch(html, /Windows download/)
   }
@@ -3302,6 +3302,7 @@ function uploadSkipped(ignoreText, rel) {
 
 const UPLOAD_KEPT = [
   '.vercelignore',
+  'api/download.mjs',
   'api/feature.mjs',
   'api/question.mjs',
   'api/report-address.mjs',
@@ -4932,5 +4933,108 @@ test('server.mjs exports a default request handler function and openStore falls 
     else process.env.DATABASE_URL = prevDb
     if (prevPg === undefined) delete process.env.POSTGRES_URL
     else process.env.POSTGRES_URL = prevPg
+  }
+})
+
+test('GET /api/download redirects to latest Mac and Windows release assets and caches results', async () => {
+  let calls = 0
+  const macUrl = 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.25.0/HMC-Harvest-Manager-1.25.0-mac.zip'
+  const winUrl = 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.25.0/HMC-Harvest-Manager-1.25.0-windows.zip'
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-download-'))
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  const handler = createHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    releaseCacheMs: 60 * 1000,
+    fetchRelease: async () => {
+      calls += 1
+      return {
+        assets: [
+          { name: 'HMC-Harvest-Manager-1.25.0-mac.zip', browser_download_url: macUrl },
+          { name: 'HMC-Harvest-Manager-1.25.0-windows.zip', browser_download_url: winUrl },
+        ],
+      }
+    },
+  })
+  try {
+    const macRes = await acceptWeb(new Request('https://simpleharvestmanager.com/api/download?platform=mac'), '/api/download', handler)
+    assert.equal(macRes.status, 302)
+    assert.equal(macRes.headers.get('location'), macUrl)
+    assert.equal(calls, 1)
+
+    const winRes = await acceptWeb(new Request('https://simpleharvestmanager.com/api/download?platform=windows'), '/api/download', handler)
+    assert.equal(winRes.status, 302)
+    assert.equal(winRes.headers.get('location'), winUrl)
+    assert.equal(calls, 1, 'should serve Windows URL from in-memory cache')
+
+    clock += 61 * 1000
+    const refreshed = await acceptWeb(new Request('https://simpleharvestmanager.com/api/download?platform=mac'), '/api/download', handler)
+    assert.equal(refreshed.status, 302)
+    assert.equal(refreshed.headers.get('location'), macUrl)
+    assert.equal(calls, 2, 'should refetch after cache expiry')
+  } finally {
+    Date.now = realNow
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/download falls back to GitHub releases/latest on API failure or missing asset', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-download-fallback-'))
+  const fallback = 'https://github.com/skraft05/hmc-harvest-manager/releases/latest'
+  const failingHandler = createHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    fetchRelease: async () => { throw new Error('network down') },
+  })
+  const emptyAssetsHandler = createHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    fetchRelease: async () => ({ assets: [] }),
+  })
+  try {
+    const errRes = await acceptWeb(new Request('https://simpleharvestmanager.com/api/download?platform=mac'), '/api/download', failingHandler)
+    assert.equal(errRes.status, 302)
+    assert.equal(errRes.headers.get('location'), fallback)
+
+    const missingRes = await acceptWeb(new Request('https://simpleharvestmanager.com/api/download?platform=windows'), '/api/download', emptyAssetsHandler)
+    assert.equal(missingRes.status, 302)
+    assert.equal(missingRes.headers.get('location'), fallback)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/download rejects invalid or missing platform and non-GET methods', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-download-invalid-'))
+  const handler = createHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    fetchRelease: async () => ({ assets: [] }),
+  })
+  try {
+    const missing = await acceptWeb(new Request('https://simpleharvestmanager.com/api/download'), '/api/download', handler)
+    assert.equal(missing.status, 400)
+
+    const invalid = await acceptWeb(new Request('https://simpleharvestmanager.com/api/download?platform=linux'), '/api/download', handler)
+    assert.equal(invalid.status, 400)
+
+    const post = await acceptWeb(new Request('https://simpleharvestmanager.com/api/download?platform=mac', { method: 'POST' }), '/api/download', handler)
+    assert.equal(post.status, 405)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('website HTML download links point to /api/download instead of hardcoded release versions', async () => {
+  const ctx = await start()
+  try {
+    for (const route of ['/', '/question.html']) {
+      const res = await fetch(`${ctx.base}${route}`)
+      assert.equal(res.status, 200, route)
+      const html = await res.text()
+      assert.ok(html.includes('href="/api/download?platform=mac"'), `${route} missing Mac download link`)
+      assert.ok(html.includes('href="/api/download?platform=windows"'), `${route} missing Windows download link`)
+      assert.ok(!html.includes('/releases/download/'), `${route} still has hardcoded release download URL`)
+    }
+  } finally {
+    await stop(ctx)
   }
 })
