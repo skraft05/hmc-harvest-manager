@@ -33,7 +33,8 @@ export function sendReportMail(message, options = {}) {
 }
 
 export function sendTrialMail(signup, options = {}) {
-  return sendMail(mailSettings(options.env ?? process.env, typeof options.to === 'string' ? options.to : ''), { ...signup, trial: true }, options)
+  const stage = options.stage || signup?.stage || 'completed'
+  return sendMail(mailSettings(options.env ?? process.env, typeof options.to === 'string' ? options.to : ''), { ...signup, trial: true, stage }, options)
 }
 
 async function sendMail(settings, message, options) {
@@ -139,8 +140,15 @@ function trialBytes(settings, signup) {
       ? 'Windows'
       : oneLine(signup.platform)
   const safeSubjectCompany = company.replace(/[^\x20-\x7e]/g, '?').slice(0, 80)
+  const isLead = signup.stage === 'lead'
+  const subject = isLead
+    ? `Simple Harvest trial lead (checkout started): ${safeSubjectCompany}`
+    : `Simple Harvest trial completed: ${safeSubjectCompany}`
+  const intro = isLead
+    ? 'A customer submitted the 30-day trial form on Simple Harvest and was sent to Stripe Checkout. They have NOT completed Stripe checkout yet.'
+    : 'A 30-day trial signup has completed Stripe Checkout on Simple Harvest. Stripe checkout is verified and the app download is unlocked.'
   const body = [
-    'A new 30-day trial signup has been verified on Simple Harvest.',
+    intro,
     '',
     `Name: ${fullName}`,
     `Company: ${company}`,
@@ -155,7 +163,7 @@ function trialBytes(settings, signup) {
   return [
     `From: ${settings.from}`,
     `To: ${settings.to}`,
-    `Subject: New Simple Harvest 30-day trial: ${safeSubjectCompany}`,
+    `Subject: ${subject}`,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset=utf-8',
     'Content-Transfer-Encoding: base64',

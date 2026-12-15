@@ -251,7 +251,7 @@ export function createHandler(options = {}) {
   const reportCeiling = options.reportCeiling ?? DEFAULT_REPORT_CEILING
   const reportWindowMs = options.reportWindowMs ?? DEFAULT_REPORT_WINDOW_MS
   const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
-  const sendTrialAlert = options.sendTrialMail || ((signup, to) => sendTrialMail(signup, { to }))
+  const sendTrialAlert = options.sendTrialMail || ((signup, to, stage) => sendTrialMail(signup, { to, stage }))
   const fetchFn = options.fetch || globalThis.fetch
   const readStripeSecretKey = options.stripeSecretKey || (() => process.env.STRIPE_SECRET_KEY)
   const readStripeWebhookSecret = options.stripeWebhookSecret || (() => process.env.STRIPE_WEBHOOK_SECRET)
@@ -693,8 +693,9 @@ async function postTrialCheckout(req, res, ctx) {
   }
 
   const trialId = crypto.randomBytes(12).toString('hex')
+  let pendingSignup
   try {
-    await ctx.store.createTrialSignup({
+    pendingSignup = await ctx.store.createTrialSignup({
       id: trialId,
       ...checked.value,
       createdAt: new Date().toISOString(),
@@ -702,6 +703,8 @@ async function postTrialCheckout(req, res, ctx) {
   } catch {
     return sendJson(res, 500, { error: ERRORS.save })
   }
+
+  await notifyTrialLead(ctx, pendingSignup || { id: trialId, ...checked.value })
 
   const params = new URLSearchParams()
   params.set('mode', 'subscription')
@@ -776,6 +779,31 @@ export function verifyStripeSignature(rawBody, signatureHeader, secret, options 
   return signatures.some((sig) => sameSecret(sig, expected))
 }
 
+async function sendTrialOwnerEmail(ctx, signup, stage) {
+  const to = validReportAddress(readSetting(ctx.readReportAddress))
+    || validReportAddress(readSetting(ctx.readQuestionAddress))
+  if (!to) {
+    console.error(`trial ${stage} mail not sent: REPORT_TO_ADDRESS / QUESTION_ALERT_ADDRESS is not set to a valid address`)
+    return false
+  }
+  try {
+    const result = await waitFor(ctx.mailWaitMs, ctx.sendTrialAlert({ ...signup, stage }, to, stage))
+    if (result && result.sent === false) {
+      console.error(`trial ${stage} mail not sent: the mail settings are missing or not usable`)
+      return false
+    }
+    return true
+  } catch (error) {
+    console.error(`trial ${stage} mail failed: ${mailReason(error)}`)
+    return false
+  }
+}
+
+async function notifyTrialLead(ctx, signup) {
+  if (!signup || !signup.id) return false
+  return sendTrialOwnerEmail(ctx, signup, 'lead')
+}
+
 async function notifyTrialOwner(ctx, signup) {
   if (!signup || !signup.id) return false
   let claimed = false
@@ -785,23 +813,7 @@ async function notifyTrialOwner(ctx, signup) {
     return false
   }
   if (!claimed) return false
-  const to = validReportAddress(readSetting(ctx.readReportAddress))
-    || validReportAddress(readSetting(ctx.readQuestionAddress))
-  if (!to) {
-    console.error('trial mail not sent: REPORT_TO_ADDRESS / QUESTION_ALERT_ADDRESS is not set to a valid address')
-    return false
-  }
-  try {
-    const result = await waitFor(ctx.mailWaitMs, ctx.sendTrialAlert(signup, to))
-    if (result && result.sent === false) {
-      console.error('trial mail not sent: the mail settings are missing or not usable')
-      return false
-    }
-    return true
-  } catch (error) {
-    console.error(`trial mail failed: ${mailReason(error)}`)
-    return false
-  }
+  return sendTrialOwnerEmail(ctx, signup, 'completed')
 }
 
 async function ensureTrialSchedule(ctx, signup) {
