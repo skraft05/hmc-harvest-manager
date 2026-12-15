@@ -265,6 +265,7 @@ function createFileStore(dataPath) {
           stripe_session_id: null,
           stripe_customer_id: null,
           stripe_subscription_id: null,
+          stripe_schedule_id: null,
           download_token: null,
           owner_notified_at: null,
           verified_at: null,
@@ -283,6 +284,16 @@ function createFileStore(dataPath) {
         const row = data.trialSignups.find((item) => item.id === id)
         if (!row) return null
         row.stripe_session_id = stripeSessionId
+        writeData(dataPath, data)
+        return toTrialSignup(row)
+      })
+    },
+    attachTrialSchedule(id, stripeScheduleId) {
+      return lock(async () => {
+        const data = load()
+        const row = data.trialSignups.find((item) => item.id === id)
+        if (!row) return null
+        if (!row.stripe_schedule_id) row.stripe_schedule_id = stripeScheduleId
         writeData(dataPath, data)
         return toTrialSignup(row)
       })
@@ -429,6 +440,15 @@ function createPostgresStore(injected) {
       const result = await db.query(
         'update trial_signups set stripe_session_id = $2 where id = $1 returning *',
         [id, stripeSessionId],
+      )
+      return result.rows[0] ? toTrialSignup(result.rows[0]) : null
+    },
+    async attachTrialSchedule(id, stripeScheduleId) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query(
+        'update trial_signups set stripe_schedule_id = coalesce(stripe_schedule_id, $2) where id = $1 returning *',
+        [id, stripeScheduleId],
       )
       return result.rows[0] ? toTrialSignup(result.rows[0]) : null
     },
@@ -809,6 +829,7 @@ function toTrialSignup(row) {
     stripe_session_id: row.stripe_session_id || null,
     stripe_customer_id: row.stripe_customer_id || null,
     stripe_subscription_id: row.stripe_subscription_id || null,
+    stripe_schedule_id: row.stripe_schedule_id || null,
     download_token: row.download_token || null,
     owner_notified_at: row.owner_notified_at ? asIso(row.owner_notified_at) : null,
     verified_at: row.verified_at ? asIso(row.verified_at) : null,

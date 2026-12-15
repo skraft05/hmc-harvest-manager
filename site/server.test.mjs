@@ -5506,3 +5506,162 @@ test('acceptWeb preserves query parameters for Vercel API routes', async () => {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('checkout completion idempotently creates Stripe Subscription Schedules for monthly and onetime plans with STRIPE_PRICE_RENEWAL', async () => {
+  const webhookSecret = 'whsec_test_schedule_secret_0123456789'
+  const scheduleCalls = []
+  let checkoutCount = 0
+
+  const ctx = await start({
+    stripeSecretKey: () => 'sk_test_schedule_key',
+    stripePriceOnetime: () => 'price_onetime_4000',
+    stripePriceMonthly: () => 'price_monthly_500',
+    stripePriceRenewal: () => 'price_renewal_1000',
+    stripeWebhookSecret: () => webhookSecret,
+    reportAddress: () => FAKE_ALERT_ADDRESS,
+    sendTrialMail: async () => ({ sent: true }),
+    fetch: async (url, init) => {
+      if (url === 'https://api.stripe.com/v1/checkout/sessions' && init.method === 'POST') {
+        checkoutCount += 1
+        return new Response(JSON.stringify({
+          id: `cs_test_sched_${checkoutCount}`,
+          url: `https://checkout.stripe.com/c/pay/cs_test_sched_${checkoutCount}`,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === 'https://api.stripe.com/v1/subscription_schedules' && init.method === 'POST') {
+        const params = new URLSearchParams(init.body)
+        const subId = params.get('from_subscription')
+        scheduleCalls.push({ kind: 'create', url, headers: init.headers, params })
+        return new Response(JSON.stringify({
+          id: `sub_sched_for_${subId}`,
+          phases: [{ start_date: 1700000000, trial_end: 1702592000 }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.startsWith('https://api.stripe.com/v1/subscription_schedules/') && init.method === 'POST') {
+        const params = new URLSearchParams(init.body)
+        scheduleCalls.push({ kind: 'update', url, headers: init.headers, params })
+        return new Response(JSON.stringify({ id: url.split('/').pop(), status: 'active' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url === 'https://api.stripe.com/v1/checkout/sessions/cs_test_sched_1') {
+        return new Response(JSON.stringify({
+          id: 'cs_test_sched_1',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_sched_1',
+          subscription: 'sub_monthly_1',
+          metadata: {},
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    },
+  })
+  try {
+    // 1. Monthly plan via webhook + subsequent status poll (idempotency check)
+    const monthlyCheckout = await (await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'monthly', platform: 'mac' }),
+    })).json()
+
+    const monthlyEvent = JSON.stringify({
+      id: 'evt_sched_monthly',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_sched_1',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_sched_1',
+          subscription: 'sub_monthly_1',
+          metadata: { trial_id: monthlyCheckout.trial_id, plan: 'monthly', platform: 'mac' },
+        },
+      },
+    })
+    const monthlySig = signStripePayload(monthlyEvent, webhookSecret)
+    const whMonthly = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': monthlySig },
+      body: monthlyEvent,
+    })
+    assert.equal(whMonthly.status, 200)
+
+    // Verify monthly Subscription Schedule create + update
+    assert.equal(scheduleCalls.length, 2)
+    assert.equal(scheduleCalls[0].kind, 'create')
+    assert.equal(scheduleCalls[0].params.get('from_subscription'), 'sub_monthly_1')
+    assert.equal(scheduleCalls[0].headers['Idempotency-Key'], 'trial-schedule-create-sub_monthly_1')
+    assert.equal(scheduleCalls[1].kind, 'update')
+    assert.equal(scheduleCalls[1].url, 'https://api.stripe.com/v1/subscription_schedules/sub_sched_for_sub_monthly_1')
+    assert.equal(scheduleCalls[1].headers['Idempotency-Key'], 'trial-schedule-update-sub_monthly_1')
+    assert.equal(scheduleCalls[1].params.get('end_behavior'), 'release')
+    assert.equal(scheduleCalls[1].params.get('phases[0][start_date]'), '1700000000')
+    assert.equal(scheduleCalls[1].params.get('phases[0][trial_end]'), '1702592000')
+    assert.equal(scheduleCalls[1].params.get('phases[0][items][0][price]'), 'price_monthly_500')
+    assert.equal(scheduleCalls[1].params.get('phases[0][iterations]'), '12')
+    assert.equal(scheduleCalls[1].params.get('phases[1][items][0][price]'), 'price_renewal_1000')
+    assert.equal(scheduleCalls[1].params.get('phases[1][iterations]'), '1')
+
+    // Replaying webhook AND polling /api/trial/status must NOT call subscription_schedules again
+    assert.equal((await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': monthlySig },
+      body: monthlyEvent,
+    })).status, 200)
+    assert.equal((await fetch(`${ctx.base}/api/trial/status?session_id=cs_test_sched_1`)).status, 200)
+    assert.equal(scheduleCalls.length, 2)
+
+    // 2. One-time plan via webhook
+    const onetimeCheckout = await (await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'onetime', platform: 'windows' }),
+    })).json()
+
+    const onetimeEvent = JSON.stringify({
+      id: 'evt_sched_onetime',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_sched_2',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_sched_2',
+          subscription: 'sub_onetime_1',
+          metadata: { trial_id: onetimeCheckout.trial_id, plan: 'onetime', platform: 'windows' },
+        },
+      },
+    })
+    const whOnetime = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': signStripePayload(onetimeEvent, webhookSecret) },
+      body: onetimeEvent,
+    })
+    assert.equal(whOnetime.status, 200)
+
+    assert.equal(scheduleCalls.length, 4)
+    assert.equal(scheduleCalls[2].params.get('from_subscription'), 'sub_onetime_1')
+    assert.equal(scheduleCalls[2].headers['Idempotency-Key'], 'trial-schedule-create-sub_onetime_1')
+    assert.equal(scheduleCalls[3].headers['Idempotency-Key'], 'trial-schedule-update-sub_onetime_1')
+    assert.equal(scheduleCalls[3].params.get('end_behavior'), 'release')
+    assert.equal(scheduleCalls[3].params.get('phases[0][start_date]'), '1700000000')
+    assert.equal(scheduleCalls[3].params.get('phases[0][trial_end]'), '1702592000')
+    assert.equal(scheduleCalls[3].params.get('phases[0][items][0][price]'), 'price_onetime_4000')
+    assert.equal(scheduleCalls[3].params.get('phases[0][iterations]'), '1')
+    assert.equal(scheduleCalls[3].params.get('phases[1][items][0][price]'), 'price_renewal_1000')
+    assert.equal(scheduleCalls[3].params.get('phases[1][iterations]'), '1')
+
+    const saved = JSON.parse(fs.readFileSync(ctx.dataPath, 'utf8')).trialSignups
+    assert.equal(saved[0].stripe_schedule_id, 'sub_sched_for_sub_monthly_1')
+    assert.equal(saved[1].stripe_schedule_id, 'sub_sched_for_sub_onetime_1')
+
+    // Verify trial.html copy clearly states the $1,000/yr renewal for both plans
+    const trialHtml = await (await fetch(`${ctx.base}/trial.html`)).text()
+    assert.match(trialHtml, /\$4,000 on day 30, then \$1,000\/yr renewal starting 12 months later/)
+    assert.match(trialHtml, /12 monthly payments starting day 30, then \$1,000\/yr renewal/)
+  } finally {
+    await stop(ctx)
+  }
+})

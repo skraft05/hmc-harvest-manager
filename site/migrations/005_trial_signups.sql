@@ -11,6 +11,7 @@ create table if not exists trial_signups (
   stripe_session_id text unique,
   stripe_customer_id text,
   stripe_subscription_id text,
+  stripe_schedule_id text,
   download_token text unique,
   owner_notified_at timestamptz,
   verified_at timestamptz,

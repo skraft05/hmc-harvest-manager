@@ -257,6 +257,7 @@ export function createHandler(options = {}) {
   const readStripeWebhookSecret = options.stripeWebhookSecret || (() => process.env.STRIPE_WEBHOOK_SECRET)
   const readStripePriceOnetime = options.stripePriceOnetime || (() => process.env.STRIPE_PRICE_ONETIME)
   const readStripePriceMonthly = options.stripePriceMonthly || (() => process.env.STRIPE_PRICE_MONTHLY)
+  const readStripePriceRenewal = options.stripePriceRenewal || (() => process.env.STRIPE_PRICE_RENEWAL)
   const readAdminReportToken = options.adminReportToken || (() => process.env.ADMIN_REPORT_TOKEN)
   const releaseCache = options.releaseCache || { fetchedAt: 0, assets: null }
   const releaseCacheMs = options.releaseCacheMs ?? GITHUB_RELEASE_CACHE_MS
@@ -278,7 +279,7 @@ export function createHandler(options = {}) {
     globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs, hintedHits, hintedMax,
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport, sendTrialAlert,
     addressHits, addressMax, readReportAddress, readQuestionAddress, readReportToken, addressOf, requireTagKey,
-    fetchFn, readStripeSecretKey, readStripeWebhookSecret, readStripePriceOnetime, readStripePriceMonthly,
+    fetchFn, readStripeSecretKey, readStripeWebhookSecret, readStripePriceOnetime, readStripePriceMonthly, readStripePriceRenewal,
     readAdminReportToken, releaseCache, releaseCacheMs, webhookToleranceS,
   }
   return (req, res) => {
@@ -647,15 +648,17 @@ function validateTrialFields(fields) {
 }
 
 // Stripe Checkout's subscription_data[trial_period_days]=30 only works in
-// mode=subscription and requires a recurring Price (a one-time Price is rejected
-// by Stripe in subscription mode). A Stripe Price alone cannot cap billing cycles,
-// so the owner enforces the end date on the created subscription in Stripe:
+// mode=subscription and requires recurring Prices:
 // - STRIPE_PRICE_MONTHLY: recurring $500 Price, interval=month (interval_count=1).
-//   Enforce the 12-month limit by setting cancel_at (trial end + 12 months) or a
-//   Subscription Schedule (iterations=12, end_behavior=cancel) on the subscription.
 // - STRIPE_PRICE_ONETIME: recurring $4,000 Price, interval=year (interval_count=1).
-//   Enforce a single charge by setting a Subscription Schedule (iterations=1,
-//   end_behavior=cancel) or canceling the subscription after the day-30 invoice pays.
+// - STRIPE_PRICE_RENEWAL: recurring $1,000 Price, interval=year (interval_count=1).
+// On checkout completion (webhook or status verification), ensureTrialSchedule
+// idempotently attaches a Stripe Subscription Schedule (end_behavior=release):
+// - monthly: 30-day trial -> Phase 1: 12 monthly payments of STRIPE_PRICE_MONTHLY
+//   -> Phase 2: STRIPE_PRICE_RENEWAL ($1,000/yr) renewing annually thereafter.
+// - onetime: 30-day trial -> Phase 1: 1 annual charge of STRIPE_PRICE_ONETIME ($4,000)
+//   at trial end -> Phase 2: STRIPE_PRICE_RENEWAL ($1,000/yr) 12 months later,
+//   renewing annually thereafter.
 // payment_method_collection=always collects the card up front with $0 due today.
 async function postTrialCheckout(req, res, ctx) {
   if (foreignOrigin(req)) {
@@ -801,6 +804,83 @@ async function notifyTrialOwner(ctx, signup) {
   }
 }
 
+async function ensureTrialSchedule(ctx, signup) {
+  if (!signup || !signup.id || !signup.stripe_subscription_id || signup.stripe_schedule_id) {
+    return signup
+  }
+  const stripeKey = readSetting(ctx.readStripeSecretKey)
+  const renewalPrice = readSetting(ctx.readStripePriceRenewal)
+  const initialPrice = signup.plan === 'monthly'
+    ? readSetting(ctx.readStripePriceMonthly)
+    : readSetting(ctx.readStripePriceOnetime)
+  if (!stripeKey || !renewalPrice || !initialPrice) {
+    console.error('trial schedule skipped: Stripe schedule price settings are missing')
+    return signup
+  }
+
+  const subId = signup.stripe_subscription_id
+  let schedule
+  try {
+    const createParams = new URLSearchParams()
+    createParams.set('from_subscription', subId)
+    const createRes = await ctx.fetchFn(`${STRIPE_API_BASE}/subscription_schedules`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Idempotency-Key': `trial-schedule-create-${subId}`,
+      },
+      body: createParams.toString(),
+    })
+    schedule = await createRes.json().catch(() => null)
+    if (!createRes.ok || !schedule || typeof schedule.id !== 'string') {
+      console.error(`trial schedule create failed: Stripe returned status ${createRes ? createRes.status : 'unknown'}`)
+      return signup
+    }
+  } catch {
+    console.error('trial schedule create failed: Stripe request error')
+    return signup
+  }
+
+  const phase0 = Array.isArray(schedule.phases) && schedule.phases[0] ? schedule.phases[0] : {}
+  const updateParams = new URLSearchParams()
+  updateParams.set('end_behavior', 'release')
+  if (phase0.start_date != null) updateParams.set('phases[0][start_date]', String(phase0.start_date))
+  if (phase0.trial_end != null) updateParams.set('phases[0][trial_end]', String(phase0.trial_end))
+  updateParams.set('phases[0][items][0][price]', initialPrice)
+  updateParams.set('phases[0][items][0][quantity]', '1')
+  updateParams.set('phases[0][iterations]', signup.plan === 'monthly' ? '12' : '1')
+  updateParams.set('phases[1][items][0][price]', renewalPrice)
+  updateParams.set('phases[1][items][0][quantity]', '1')
+  updateParams.set('phases[1][iterations]', '1')
+
+  try {
+    const updateRes = await ctx.fetchFn(`${STRIPE_API_BASE}/subscription_schedules/${encodeURIComponent(schedule.id)}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Idempotency-Key': `trial-schedule-update-${subId}`,
+      },
+      body: updateParams.toString(),
+    })
+    if (!updateRes.ok) {
+      console.error(`trial schedule update failed: Stripe returned status ${updateRes.status}`)
+      return signup
+    }
+  } catch {
+    console.error('trial schedule update failed: Stripe request error')
+    return signup
+  }
+
+  try {
+    const updated = await ctx.store.attachTrialSchedule(signup.id, schedule.id)
+    return updated || signup
+  } catch {
+    return signup
+  }
+}
+
 async function completeTrialFromSession(ctx, session) {
   if (!session || typeof session !== 'object') return null
   const paid = session.payment_status === 'paid' || session.payment_status === 'no_payment_required'
@@ -808,7 +888,7 @@ async function completeTrialFromSession(ctx, session) {
   const trialId = session.metadata && typeof session.metadata.trial_id === 'string' ? session.metadata.trial_id : null
   const sessionId = typeof session.id === 'string' ? session.id : null
   if (!trialId && !sessionId) return null
-  const verified = await ctx.store.verifyTrialSignup({
+  let verified = await ctx.store.verifyTrialSignup({
     id: trialId,
     stripeSessionId: sessionId,
     stripeCustomerId: typeof session.customer === 'string' ? session.customer : null,
@@ -817,6 +897,7 @@ async function completeTrialFromSession(ctx, session) {
     verifiedAt: new Date().toISOString(),
   })
   if (!verified) return null
+  verified = await ensureTrialSchedule(ctx, verified)
   await notifyTrialOwner(ctx, verified)
   return verified
 }
@@ -892,6 +973,9 @@ async function getTrialStatus(req, res, ctx, url) {
   }
 
   if (trial.status === 'verified' && trial.download_token) {
+    if (trial.stripe_subscription_id && !trial.stripe_schedule_id) {
+      trial = await ensureTrialSchedule(ctx, trial)
+    }
     return sendJson(res, 200, {
       verified: true,
       download_token: trial.download_token,
