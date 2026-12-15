@@ -75,8 +75,12 @@ export const DELETE_STALE_MAIL_VISITORS_SQL = 'delete from limit_mail_visitors w
 let pool
 const schemaReady = new WeakMap()
 
+function databaseUrl() {
+  return process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || ''
+}
+
 export function openStore(options = {}) {
-  const storage = options.storage || (process.env.DATABASE_URL?.trim() ? 'postgres' : 'file')
+  const storage = options.storage || (databaseUrl() ? 'postgres' : 'file')
   if (storage === 'postgres') return createPostgresStore(options.pool)
   return createFileStore(options.dataPath)
 }
@@ -313,7 +317,7 @@ function createPostgresStore(injected) {
 }
 
 function sharedPool() {
-  const connectionString = process.env.DATABASE_URL?.trim()
+  const connectionString = databaseUrl()
   if (!connectionString) throw new Error('database is not configured')
   pool ??= new pg.Pool({ connectionString, max: 5 })
   return pool

@@ -1,4 +1,10 @@
 {
+  "framework": null,
   "buildCommand": "node scripts/migrate.mjs && node scripts/build-public.mjs",
-  "outputDirectory": "public"
+  "outputDirectory": "public",
+  "functions": {
+    "api/*.mjs": {
+      "includeFiles": "migrations/*.sql"
+    }
+  }
 }

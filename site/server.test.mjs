@@ -2997,6 +2997,8 @@ test('migrate does nothing when the database setting is absent', () => {
   const env = { ...process.env }
   delete env.DATABASE_URL
   delete env.DATABASE_URL_UNPOOLED
+  delete env.POSTGRES_URL
+  delete env.POSTGRES_URL_NON_POOLING
   const child = spawnSync(process.execPath, ['scripts/migrate.mjs'], {
     cwd: ROOT,
     env,
@@ -3380,9 +3382,11 @@ test('the build writes a public directory and leaves private files out of it', (
     assert.equal(fs.existsSync(path.join(ROOT, name)), true, name)
   }
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
+  assert.equal(vercel.framework, null)
   assert.equal(vercel.outputDirectory, 'public')
   assert.match(vercel.buildCommand, /scripts\/migrate\.mjs/)
   assert.match(vercel.buildCommand, /scripts\/build-public\.mjs/)
+  assert.equal(vercel.functions['api/*.mjs'].includeFiles, 'migrations/*.sql')
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   assert.match(pkg.scripts.build, /scripts\/migrate\.mjs/)
   assert.match(pkg.scripts.build, /scripts\/build-public\.mjs/)
@@ -4898,5 +4902,35 @@ test('accepts POSTs from simpleharvestmanager.com and keeps simple-harvest.apps.
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('server.mjs exports a default request handler function and openStore falls back to POSTGRES_URL', async () => {
+  const mod = await import('./server.mjs')
+  assert.equal(typeof mod.default, 'function')
+  const server = http.createServer(mod.default)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = server.address()
+    const res = await fetch(`http://127.0.0.1:${port}/`)
+    assert.equal(res.status, 200)
+    assert.match(await res.text(), /Simple Harvest/)
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+
+  const prevDb = process.env.DATABASE_URL
+  const prevPg = process.env.POSTGRES_URL
+  try {
+    delete process.env.DATABASE_URL
+    delete process.env.POSTGRES_URL
+    assert.equal(openStore().mode, 'file')
+    process.env.POSTGRES_URL = 'postgresql://user:pass@localhost:5432/db'
+    assert.equal(openStore().mode, 'postgres')
+  } finally {
+    if (prevDb === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL = prevDb
+    if (prevPg === undefined) delete process.env.POSTGRES_URL
+    else process.env.POSTGRES_URL = prevPg
   }
 })
