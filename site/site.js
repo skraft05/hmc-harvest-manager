@@ -214,6 +214,18 @@ function initTrialPage(root) {
     if (radio instanceof HTMLInputElement) radio.checked = true
   }
 
+  const submitBtn = form.querySelector('#trial-submit-btn')
+  const updateSubmitLabel = () => {
+    if (!submitBtn) return
+    const skip = form.querySelector('input[name="skipTrial"]:checked')
+    const immediate = skip instanceof HTMLInputElement && skip.value === '1'
+    submitBtn.textContent = immediate ? 'Continue to paid checkout' : 'Continue to $0 trial checkout'
+  }
+  form.querySelectorAll('input[name="skipTrial"]').forEach((input) => {
+    input.addEventListener('change', updateSubmitLabel)
+  })
+  updateSubmitLabel()
+
   const notice = scope.querySelector('#trial-notice')
   if (notice && params.get('canceled') === '1') {
     notice.innerHTML = ''
@@ -244,6 +256,7 @@ async function submitTrialForm(form) {
     phone: String(data.get('phone') || ''),
     platform: String(data.get('platform') || ''),
     plan: String(data.get('plan') || ''),
+    skipTrial: String(data.get('skipTrial') || '') === '1',
   }
   try {
     const response = await fetch('/api/trial/checkout', {
@@ -289,9 +302,15 @@ async function verifyTrialSession(scope, sessionId) {
       if (retry) retry.hidden = false
       return
     }
-    if (heading) heading.textContent = 'Your 30-day free trial is ready'
+    if (heading) {
+      heading.textContent = result.skip_trial
+        ? 'Your Simple Harvest subscription is ready'
+        : 'Your 30-day free trial is ready'
+    }
     if (message) {
-      message.textContent = 'Download Simple Harvest below. Unzip and open the app to start your 30-day trial.'
+      message.textContent = result.skip_trial
+        ? 'Download Simple Harvest below. We also emailed your company license key and owner reset token.'
+        : 'Download Simple Harvest below. Unzip and open the app to start your 30-day trial, and check your email for your company license key.'
     }
     if (actions) {
       actions.innerHTML = ''

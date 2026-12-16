@@ -43,6 +43,7 @@ const LIMITS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/003_limit
 const MAIL_VISITORS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/004_mail_visitors.sql', import.meta.url)), 'utf8')
 const TRIAL_SIGNUPS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/005_trial_signups.sql', import.meta.url)), 'utf8')
 const COMPANY_LICENSING_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/006_company_licensing.sql', import.meta.url)), 'utf8')
+const LICENSE_DELIVERY_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/007_license_delivery.sql', import.meta.url)), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
@@ -360,6 +361,7 @@ function createFileStore(dataPath) {
           phone: row.phone,
           platform: row.platform,
           plan: row.plan,
+          skip_trial: Boolean(row.skipTrial),
           status: 'pending',
           stripe_session_id: null,
           stripe_customer_id: null,
@@ -471,12 +473,23 @@ function createFileStore(dataPath) {
           max_seats: clampCompanySeats(row.maxSeats),
           billing_status: validBillingStatus(row.billingStatus, 'trialing'),
           current_period_end: row.currentPeriodEnd || null,
+          credentials_emailed_at: null,
           created_at: now,
           updated_at: now,
         }
         data.companies.push(saved)
         writeData(dataPath, data)
         return toCompany(saved)
+      })
+    },
+    markCompanyCredentialsEmailed(id, emailedAt) {
+      return lock(async () => {
+        const data = load()
+        const row = data.companies.find((item) => item.id === id)
+        if (!row || row.credentials_emailed_at) return false
+        row.credentials_emailed_at = emailedAt || new Date().toISOString()
+        writeData(dataPath, data)
+        return true
       })
     },
     getCompanyById(id) {
@@ -738,10 +751,10 @@ function createPostgresStore(injected) {
       const createdAt = row.createdAt || new Date().toISOString()
       const result = await db.query(
         `insert into trial_signups
-          (id, full_name, company_name, address, email, phone, platform, plan, status, created_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9)
+          (id, full_name, company_name, address, email, phone, platform, plan, skip_trial, status, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10)
          returning *`,
-        [row.id, row.fullName, row.companyName, row.address, row.email, row.phone, row.platform, row.plan, createdAt],
+        [row.id, row.fullName, row.companyName, row.address, row.email, row.phone, row.platform, row.plan, Boolean(row.skipTrial), createdAt],
       )
       return result.rows[0] ? toTrialSignup(result.rows[0]) : null
     },
@@ -857,6 +870,16 @@ function createPostgresStore(injected) {
         ],
       )
       return result.rows[0] ? toCompany(result.rows[0]) : null
+    },
+    async markCompanyCredentialsEmailed(id, emailedAt) {
+      const db = getPool()
+      await ensureSchema(db)
+      const when = emailedAt || new Date().toISOString()
+      const result = await db.query(
+        'update companies set credentials_emailed_at = $2 where id = $1 and credentials_emailed_at is null returning id',
+        [id, when],
+      )
+      return result.rows.length > 0
     },
     async getCompanyById(id) {
       const db = getPool()
@@ -1031,7 +1054,7 @@ export function sqlStatements(sql) {
 }
 
 export async function prepareSchema(db) {
-  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL]
+  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL, LICENSE_DELIVERY_SQL]
   for (const sql of files) {
     const statements = sqlStatements(sql)
     for (const statement of statements) {
@@ -1323,6 +1346,7 @@ function toTrialSignup(row) {
     phone: row.phone,
     platform: row.platform,
     plan: row.plan,
+    skip_trial: Boolean(row.skip_trial),
     status: row.status,
     stripe_session_id: row.stripe_session_id || null,
     stripe_customer_id: row.stripe_customer_id || null,
@@ -1361,6 +1385,7 @@ function toCompany(row) {
     max_seats: clampCompanySeats(row.max_seats),
     billing_status: validBillingStatus(row.billing_status, 'trialing'),
     current_period_end: row.current_period_end ? asIso(row.current_period_end) : null,
+    credentials_emailed_at: row.credentials_emailed_at ? asIso(row.credentials_emailed_at) : null,
     created_at: asIso(row.created_at),
     updated_at: row.updated_at ? asIso(row.updated_at) : asIso(row.created_at),
   }

@@ -78,7 +78,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openStore, VISITOR_SHARE, savedVisitorTag, visitorKey, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS } from './store.mjs'
-import { sendQuestionMail, sendReportMail, sendTrialMail } from './mail.mjs'
+import { sendQuestionMail, sendReportMail, sendTrialMail, sendLicenseCredentialsMail } from './mail.mjs'
 import {
   DAY_MS as LICENSE_DAY_MS,
   MAX_EXTRA_STATIONS,
@@ -311,6 +311,7 @@ export function createHandler(options = {}) {
   const trialStatusWindowMs = options.trialStatusWindowMs ?? DEFAULT_TRIAL_STATUS_WINDOW_MS
   const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
   const sendTrialAlert = options.sendTrialMail || ((signup, to, stage) => sendTrialMail(signup, { to, stage }))
+  const sendLicenseCredentials = options.sendLicenseCredentials || ((details, to) => sendLicenseCredentialsMail(details, { to }))
   const fetchFn = options.fetch || globalThis.fetch
   const readStripeSecretKey = options.stripeSecretKey || (() => process.env.STRIPE_SECRET_KEY)
   const readStripeWebhookSecret = options.stripeWebhookSecret || (() => process.env.STRIPE_WEBHOOK_SECRET)
@@ -359,7 +360,7 @@ export function createHandler(options = {}) {
     ceilingWeekHits, ceilingWeekMax, ceilingWeekWindowMs,
     globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs,
     globalWeekHits, globalWeekMax, hintedHits, hintedMax,
-    reportHits, reportMax, reportCeiling, reportWindowMs, sendReport, sendTrialAlert,
+    reportHits, reportMax, reportCeiling, reportWindowMs, sendReport, sendTrialAlert, sendLicenseCredentials,
     trialCheckoutHits, trialCheckoutMax, trialCheckoutHintedMax, trialCheckoutCeiling, trialCheckoutWindowMs,
     trialStatusHits, trialStatusMax, trialStatusHintedMax, trialStatusCeiling, trialStatusWindowMs,
     addressHits, addressMax, readReportAddress, readQuestionAddress, readReportToken, addressOf, requireTagKey,
@@ -763,6 +764,10 @@ function validateTrialFields(fields) {
     extraStations = parsedExtra
   }
 
+  const rawSkip = fields.skipTrial ?? fields.skip_trial
+  const skipTrial = rawSkip === true
+    || (typeof rawSkip === 'string' && /^(?:1|true|on|yes)$/i.test(rawSkip.trim()))
+
   return {
     value: {
       fullName: fullName.value,
@@ -773,6 +778,7 @@ function validateTrialFields(fields) {
       platform,
       plan,
       extraStations,
+      skipTrial,
     },
   }
 }
@@ -858,13 +864,19 @@ async function postTrialCheckout(req, res, ctx) {
   params.set('payment_method_collection', 'always')
   params.set('line_items[0][price]', priceId)
   params.set('line_items[0][quantity]', '1')
-  params.set('subscription_data[trial_period_days]', '30')
+  if (!checked.value.skipTrial) {
+    params.set('subscription_data[trial_period_days]', '30')
+  }
   params.set('subscription_data[metadata][trial_id]', trialId)
   params.set('subscription_data[metadata][plan]', checked.value.plan)
   params.set('subscription_data[metadata][platform]', checked.value.platform)
   params.set('metadata[trial_id]', trialId)
   params.set('metadata[plan]', checked.value.plan)
   params.set('metadata[platform]', checked.value.platform)
+  if (checked.value.skipTrial) {
+    params.set('metadata[skip_trial]', '1')
+    params.set('subscription_data[metadata][skip_trial]', '1')
+  }
   if (checked.value.extraStations > 0) {
     params.set('metadata[extra_stations]', String(checked.value.extraStations))
     params.set('subscription_data[metadata][extra_stations]', String(checked.value.extraStations))
@@ -1010,7 +1022,7 @@ async function ensureTrialSchedule(ctx, signup) {
   const updateParams = new URLSearchParams()
   updateParams.set('end_behavior', 'release')
   if (phase0.start_date != null) updateParams.set('phases[0][start_date]', String(phase0.start_date))
-  if (phase0.trial_end != null) updateParams.set('phases[0][trial_end]', String(phase0.trial_end))
+  if (!signup.skip_trial && phase0.trial_end != null) updateParams.set('phases[0][trial_end]', String(phase0.trial_end))
   updateParams.set('phases[0][items][0][price]', initialPrice)
   updateParams.set('phases[0][items][0][quantity]', '1')
   updateParams.set('phases[0][iterations]', signup.plan === 'monthly' ? '12' : '1')
@@ -1128,10 +1140,51 @@ async function ensureExtraStationSubscription(ctx, company, extraStations, idemp
   }
 }
 
+async function notifyBuyerLicenseCredentials(ctx, company, signup, credentials) {
+  if (!company || !company.id || !signup || !credentials || !credentials.licenseKey || !credentials.ownerToken) {
+    return false
+  }
+  const to = validReportAddress(signup.email)
+  if (!to) return false
+  let claimed = false
+  try {
+    claimed = typeof ctx.store.markCompanyCredentialsEmailed === 'function'
+      ? await ctx.store.markCompanyCredentialsEmailed(company.id, new Date().toISOString())
+      : true
+  } catch {
+    return false
+  }
+  if (!claimed) return false
+  try {
+    const result = await waitFor(
+      ctx.mailWaitMs,
+      ctx.sendLicenseCredentials({
+        fullName: signup.full_name,
+        companyName: signup.company_name,
+        plan: signup.plan,
+        skipTrial: Boolean(signup.skip_trial),
+        maxSeats: company.max_seats,
+        licenseKey: credentials.licenseKey,
+        ownerToken: credentials.ownerToken,
+      }, to),
+    )
+    if (result && result.sent === false) {
+      console.error('buyer license credentials mail not sent: the mail settings are missing or not usable')
+      return false
+    }
+    return true
+  } catch (error) {
+    console.error(`buyer license credentials mail failed: ${mailReason(error)}`)
+    return false
+  }
+}
+
 async function ensureCompanyForTrial(ctx, verified, session) {
   if (!verified || !verified.stripe_customer_id) return null
   if (typeof ctx.store.getCompanyByStripeCustomerId !== 'function') return null
   let company = await ctx.store.getCompanyByStripeCustomerId(verified.stripe_customer_id)
+  let createdCredentials = null
+  const initialBilling = verified.skip_trial ? 'active' : 'trialing'
   if (!company) {
     const licenseKey = generateLicenseKey()
     const ownerToken = generateOwnerToken()
@@ -1144,9 +1197,10 @@ async function ensureCompanyForTrial(ctx, verified, session) {
       stripeCustomerId: verified.stripe_customer_id,
       baseSubscriptionId: verified.stripe_subscription_id || null,
       maxSeats: 1,
-      billingStatus: 'trialing',
+      billingStatus: initialBilling,
       createdAt: new Date().toISOString(),
     })
+    if (company) createdCredentials = { licenseKey, ownerToken }
   } else if (verified.stripe_subscription_id && !company.base_subscription_id) {
     company = await ctx.store.updateCompanyBilling({
       id: company.id,
@@ -1161,6 +1215,9 @@ async function ensureCompanyForTrial(ctx, verified, session) {
       rawExtra,
       `extra-station-sub-${company.stripe_customer_id}-${verified.id}`,
     )
+  }
+  if (company && createdCredentials) {
+    await notifyBuyerLicenseCredentials(ctx, company, verified, createdCredentials)
   }
   return company
 }
@@ -1436,6 +1493,7 @@ async function getTrialStatus(req, res, ctx, url) {
       download_token: trial.download_token,
       platform: trial.platform,
       plan: trial.plan,
+      skip_trial: Boolean(trial.skip_trial),
       full_name: trial.full_name,
       company_name: trial.company_name,
     })
