@@ -37,6 +37,7 @@ const legacyPins = require('./legacyPins.cjs')
 const labelPrint = require('./labelPrint.cjs')
 const demoLicense = require('./demoLicense.cjs')
 const companyMove = require('./companyMove.cjs')
+const syncEngine = require('./syncEngine.cjs')
 
 security.enableAppSandbox()
 
@@ -536,6 +537,18 @@ demoLicense.register({
   openExternal: (url) => shell.openExternal(url),
 })
 companyMove.register({ ipcMain, dialog, userDataDir: () => app.getPath('userData') })
+const companySync = syncEngine.register({
+  ipcMain,
+  userDataDir: () => app.getPath('userData'),
+  getWindows: () => BrowserWindow.getAllWindows(),
+})
+app.on('before-quit', () => {
+  try {
+    companySync.close()
+  } catch {
+    // ignore close error on quit
+  }
+})
 
 ipcMain.handle('hmc:security-status', () => security.securityStatus())
 reportSend.register({ ipcMain, getVersion: () => APP_VERSION })

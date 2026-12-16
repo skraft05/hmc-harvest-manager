@@ -973,6 +973,27 @@ function readDownloadProof(userDataDir, options = {}) {
   return { ok: false, unlocked: false, status }
 }
 
+function readSyncCredentials(userDataDir, options = {}) {
+  const status = readStatus(userDataDir, options)
+  if (!status || !status.unlocked) {
+    return { ok: false, reason: 'not_unlocked' }
+  }
+  const { current } = currentEntry(userDataDir, options)
+  const seatToken = current && typeof current.seatToken === 'string' ? current.seatToken.trim() : ''
+  if (!seatToken) {
+    return { ok: false, reason: 'no_seat_token' }
+  }
+  const apiBaseUrl = String(options.apiBaseUrl || process.env.SIMPLE_HARVEST_API_URL || LICENSE_API_BASE).replace(/\/+$/, '')
+  return {
+    ok: true,
+    seatToken,
+    companyId: status.companyId || (current && current.companyId) || '',
+    seatId: (current && current.seatId) || status.seatId || '',
+    machineCode: status.machineCode || '',
+    apiBaseUrl,
+  }
+}
+
 function register({ ipcMain, userDataDir, openExternal, fetchImpl, apiBaseUrl, publicKey }) {
   const runtimeOpts = () => ({ fetchImpl, apiBaseUrl, publicKey })
   ipcMain.handle('hmc:demo-license-status', () => readStatus(userDataDir(), runtimeOpts()))
@@ -1049,6 +1070,7 @@ module.exports = {
   parseLinuxMachineId,
   readStatus,
   readDownloadProof,
+  readSyncCredentials,
   unlock,
   activate,
   refreshLease,

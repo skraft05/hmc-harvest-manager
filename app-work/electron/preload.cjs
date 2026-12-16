@@ -11,6 +11,13 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   openPaymentLink: (url) => ipcRenderer.invoke('hmc:open-payment-link', url),
   companyExport: (stores) => ipcRenderer.invoke('hmc:company-export', stores),
   companyImport: () => ipcRenderer.invoke('hmc:company-import'),
+  syncStatus: () => ipcRenderer.invoke('hmc:sync-status'),
+  syncRemoteStatus: () => ipcRenderer.invoke('hmc:sync-remote-status'),
+  syncNow: () => ipcRenderer.invoke('hmc:sync-now'),
+  syncLocalSnapshot: (storeKey, snapshot) => ipcRenderer.invoke('hmc:sync-local-snapshot', storeKey, snapshot),
+  syncPullSnapshot: (storeKey, localState) => ipcRenderer.invoke('hmc:sync-pull-snapshot', storeKey, localState),
+  syncSeedWorkspace: (payload) => ipcRenderer.invoke('hmc:sync-seed-workspace', payload),
+  syncJoinWorkspace: (payload) => ipcRenderer.invoke('hmc:sync-join-workspace', payload),
   securityStatus: () => ipcRenderer.invoke('hmc:security-status'),
   sendReport: (report) => ipcRenderer.invoke('hmc:report-send', report),
   getFeedUrl: () => ipcRenderer.invoke('hmc:get-feed-url'),
@@ -86,6 +93,11 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
     const handler = (_e, data) => cb(data)
     ipcRenderer.on('hmc:update-progress', handler)
     return () => ipcRenderer.removeListener('hmc:update-progress', handler)
+  },
+  onSyncUpdated: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hmc:sync-updated', handler)
+    return () => ipcRenderer.removeListener('hmc:sync-updated', handler)
   },
 })
 

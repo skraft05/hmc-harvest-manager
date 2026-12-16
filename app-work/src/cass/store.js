@@ -143,10 +143,62 @@ function persist() {
   saveTimer = setTimeout(() => {
     try {
       localStorage.setItem(KEY, JSON.stringify(state))
+      if (typeof window !== 'undefined' && window.hmcDesktop && typeof window.hmcDesktop.syncLocalSnapshot === 'function') {
+        window.hmcDesktop.syncLocalSnapshot(KEY, state).catch(() => {})
+      }
     } catch (error) {
       console.error('[cass] could not save', error)
     }
   }, 120)
+}
+
+function applySyncedCassState(merged) {
+  if (!merged || typeof merged !== 'object') return
+  const base = blankState()
+  const next = { ...base, ...merged }
+  next.views = { ...base.views, ...(merged.views || {}) }
+  next.parts = F.normalizeParts(merged.parts || {})
+  for (const id of M.CASS_IDS) {
+    const savedHarvest = (merged.harvests || {})[id] || {}
+    next.harvests[id] = { ...blankHarvest(), ...savedHarvest, ...M.Moist.normalizeHarvestMoisture(savedHarvest) }
+    next.pricing[id] = M.normalizePricing(id, (merged.pricing || {})[id])
+  }
+  next.harvests.hmc = { ...blankHarvest(), ...((merged.harvests || {}).hmc || {}) }
+  next.pileScales = (merged.pileScales || []).map(normalizePlace)
+  next.fields = Array.isArray(merged.fields) ? merged.fields : []
+  next.homeLocation = normalizeHome(merged.homeLocation)
+  next.profileDismissals = Array.isArray(merged.profileDismissals) ? merged.profileDismissals : []
+  next.profileFocus = state.profileFocus
+  next.commodity = state.commodity
+  next.views = state.views
+  next.importHistory = normalizeHistory(merged.importHistory, merged.contracts)
+  next.rfv = Rfv.normalizeRfvState(merged.rfv)
+  next.cmeMarket = CmeSync.normalizeCmeMarket(merged.cmeMarket)
+  Object.assign(next, MathCheck.normalizeMathState(merged))
+  next.track = Track.normalizeTrack(merged.track)
+  next.seededDemo = !!merged.seededDemo
+  next.exampleTrucksApplied = !!merged.exampleTrucksApplied
+  state = next
+  Fx.setActive(state.mathOverrides)
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state))
+  } catch (error) {
+    console.error('[cass] could not save synced state', error)
+  }
+  for (const listener of listeners) listener()
+}
+
+if (
+  typeof window !== 'undefined'
+  && window.hmcDesktop
+  && typeof window.hmcDesktop.onSyncUpdated === 'function'
+  && typeof window.hmcDesktop.syncPullSnapshot === 'function'
+) {
+  window.hmcDesktop.onSyncUpdated(() => {
+    window.hmcDesktop.syncPullSnapshot(KEY, state)
+      .then((merged) => applySyncedCassState(merged))
+      .catch(() => {})
+  })
 }
 
 export function getCass() {
@@ -196,6 +248,9 @@ export function ensureProgram(draft, commodity) {
 
 let seq = Date.now() % 100000
 export function newId(prefix) {
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
+    return `${prefix}-${globalThis.crypto.randomUUID()}`
+  }
   seq += 1
   return `${prefix}-${Date.now().toString(36)}-${seq.toString(36)}`
 }

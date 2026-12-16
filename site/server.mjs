@@ -206,6 +206,46 @@ export const LICENSE_ACTIVATE_PATH = '/api/license/activate'
 export const LICENSE_REFRESH_PATH = '/api/license/refresh'
 export const LICENSE_DEACTIVATE_PATH = '/api/license/deactivate'
 export const LICENSE_OWNER_RESET_PATH = '/api/license/owner-reset'
+export const SYNC_PUSH_PATH = '/api/sync/push'
+export const SYNC_PULL_PATH = '/api/sync/pull'
+export const SYNC_STATUS_PATH = '/api/sync/status'
+export const SYNC_BODY_MAX = 512 * 1024
+export const SYNC_MAX_OPS_PER_PUSH = 200
+export const SYNC_COLLECTIONS = new Set([
+  'growers',
+  'hmc_contracts',
+  'hmc_loads',
+  'gac_readings',
+  'cass_contracts',
+  'cass_loads',
+  'cass_held_loads',
+  'cass_lab_samples',
+  'cass_inhouse_readings',
+  'fields',
+  'pile_scales',
+  'trucking_companies',
+  'truck_units',
+  'drivers',
+  'choppers',
+  'packers',
+  'track_samples',
+  'track_shipments',
+  'resell_customers',
+  'resell_deliveries',
+  'cass_sales',
+  'season_archives',
+  'company_settings',
+])
+const DEFAULT_SYNC_PUSH_MAX = 120
+const DEFAULT_SYNC_PUSH_HINTED_MAX = 240
+const DEFAULT_SYNC_PUSH_CEILING = 600
+const DEFAULT_SYNC_PULL_MAX = 180
+const DEFAULT_SYNC_PULL_HINTED_MAX = 360
+const DEFAULT_SYNC_PULL_CEILING = 900
+const DEFAULT_SYNC_STATUS_MAX = 60
+const DEFAULT_SYNC_STATUS_HINTED_MAX = 120
+const DEFAULT_SYNC_STATUS_CEILING = 300
+const DEFAULT_SYNC_WINDOW_MS = 60 * 1000
 export const LICENSE_LEASE_HEADER = 'x-simple-harvest-lease'
 export const LICENSE_MACHINE_HEADER = 'x-simple-harvest-machine'
 export const LICENSE_CODE_HEADER = 'x-simple-harvest-license'
@@ -371,6 +411,19 @@ export function createHandler(options = {}) {
   const ownerResetHintedMax = options.ownerResetHintedMax ?? DEFAULT_OWNER_RESET_HINTED_MAX
   const ownerResetCeiling = options.ownerResetCeiling ?? DEFAULT_OWNER_RESET_CEILING
   const ownerResetWindowMs = options.ownerResetWindowMs ?? DEFAULT_OWNER_RESET_WINDOW_MS
+  const syncPushHits = options.syncPushHits || new Map()
+  const syncPushMax = options.syncPushMax ?? DEFAULT_SYNC_PUSH_MAX
+  const syncPushHintedMax = options.syncPushHintedMax ?? DEFAULT_SYNC_PUSH_HINTED_MAX
+  const syncPushCeiling = options.syncPushCeiling ?? DEFAULT_SYNC_PUSH_CEILING
+  const syncPullHits = options.syncPullHits || new Map()
+  const syncPullMax = options.syncPullMax ?? DEFAULT_SYNC_PULL_MAX
+  const syncPullHintedMax = options.syncPullHintedMax ?? DEFAULT_SYNC_PULL_HINTED_MAX
+  const syncPullCeiling = options.syncPullCeiling ?? DEFAULT_SYNC_PULL_CEILING
+  const syncStatusHits = options.syncStatusHits || new Map()
+  const syncStatusMax = options.syncStatusMax ?? DEFAULT_SYNC_STATUS_MAX
+  const syncStatusHintedMax = options.syncStatusHintedMax ?? DEFAULT_SYNC_STATUS_HINTED_MAX
+  const syncStatusCeiling = options.syncStatusCeiling ?? DEFAULT_SYNC_STATUS_CEILING
+  const syncWindowMs = options.syncWindowMs ?? DEFAULT_SYNC_WINDOW_MS
   const readAdminReportToken = options.adminReportToken || (() => process.env.ADMIN_REPORT_TOKEN)
   const releaseCache = options.releaseCache || { fetchedAt: 0, assets: null }
   const releaseCacheMs = options.releaseCacheMs ?? GITHUB_RELEASE_CACHE_MS
@@ -405,6 +458,9 @@ export function createHandler(options = {}) {
     licenseRefreshHits, licenseRefreshMax, licenseRefreshHintedMax, licenseRefreshCeiling,
     licenseDeactivateHits, licenseDeactivateMax, licenseDeactivateHintedMax, licenseDeactivateCeiling,
     licenseWindowMs, ownerResetHits, ownerResetMax, ownerResetHintedMax, ownerResetCeiling, ownerResetWindowMs,
+    syncPushHits, syncPushMax, syncPushHintedMax, syncPushCeiling,
+    syncPullHits, syncPullMax, syncPullHintedMax, syncPullCeiling,
+    syncStatusHits, syncStatusMax, syncStatusHintedMax, syncStatusCeiling, syncWindowMs,
     readAdminReportToken, releaseCache, releaseCacheMs, webhookToleranceS,
   }
   return (req, res) => {
@@ -467,7 +523,9 @@ export async function acceptWeb(request, pathname, handler) {
     ? REPORT_BODY_MAX
     : pathname === STRIPE_WEBHOOK_PATH
       ? WEBHOOK_BODY_MAX
-      : BODY_MAX
+      : pathname === SYNC_PUSH_PATH
+        ? SYNC_BODY_MAX
+        : BODY_MAX
   const body = await webBody(request, bodyLimit)
   let bytes = Buffer.alloc(0)
   if (body.tooLarge) headers['content-length'] = String(bodyLimit + 1)
@@ -613,6 +671,21 @@ async function handle(req, res, ctx) {
     if (req.method === 'POST') return postLicenseOwnerReset(req, res, ctx)
     if (req.method === 'OPTIONS') return refuseReportPreflight(res)
     return reportReply(res, 405, { error: 'Use POST for owner seat reset.' }, { Allow: 'POST' })
+  }
+  if (url.pathname === SYNC_PUSH_PATH) {
+    if (req.method === 'POST') return postSyncPush(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Use POST to push sync operations.' }, { Allow: 'POST' })
+  }
+  if (url.pathname === SYNC_PULL_PATH) {
+    if (req.method === 'GET') return getSyncPull(req, res, ctx, url)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Use GET to pull sync entities.' }, { Allow: 'GET' })
+  }
+  if (url.pathname === SYNC_STATUS_PATH) {
+    if (req.method === 'GET') return getSyncStatus(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Use GET for sync status.' }, { Allow: 'GET' })
   }
   if (req.method === 'POST' && KINDS[url.pathname]) {
     return postSubmission(req, res, ctx, url.pathname)
@@ -2191,6 +2264,238 @@ async function postLicenseOwnerReset(req, res, ctx) {
     },
     activeSeats,
     maxSeats: company.max_seats,
+  })
+}
+
+const SYNC_ID_SHAPE = /^[A-Za-z0-9._:@-]{1,160}$/
+
+function syncRateRefused(ctx, req, now, kind) {
+  const configs = {
+    push: {
+      hits: ctx.syncPushHits,
+      max: ctx.syncPushMax,
+      hinted: ctx.syncPushHintedMax,
+      ceiling: ctx.syncPushCeiling,
+      windowMs: ctx.syncWindowMs,
+    },
+    pull: {
+      hits: ctx.syncPullHits,
+      max: ctx.syncPullMax,
+      hinted: ctx.syncPullHintedMax,
+      ceiling: ctx.syncPullCeiling,
+      windowMs: ctx.syncWindowMs,
+    },
+    status: {
+      hits: ctx.syncStatusHits,
+      max: ctx.syncStatusMax,
+      hinted: ctx.syncStatusHintedMax,
+      ceiling: ctx.syncStatusCeiling,
+      windowMs: ctx.syncWindowMs,
+    },
+  }
+  const cfg = configs[kind]
+  const window = { windowMs: cfg.windowMs, hitCap: ctx.hitCap }
+  const src = ctx.addressOf ? { id: ctx.addressOf(req), hinted: false } : ceilingSource(req)
+  if (rememberHit(cfg.hits, `sync:${kind}:${src.id}`, now, { ...window, maxHits: cfg.max })) return cfg.windowMs
+  if (src.hinted && rememberHit(cfg.hits, `sync:${kind}:hinted`, now, { ...window, maxHits: cfg.hinted })) return cfg.windowMs
+  if (rememberHit(cfg.hits, `sync:${kind}:ceiling`, now, { ...window, maxHits: cfg.ceiling })) return cfg.windowMs
+  return 0
+}
+
+async function authenticateSyncRequest(req, res, ctx) {
+  const token = bearerToken(req)
+  if (!token || token.length < 16 || token.length > 256) {
+    reportReply(res, 401, { error: 'Seat credentials are required.' }, { 'WWW-Authenticate': 'Bearer' })
+    return null
+  }
+  let auth
+  try {
+    auth = await ctx.store.authenticateSyncSeat({
+      seatTokenHash: hashSecret(token),
+      now: new Date().toISOString(),
+    })
+  } catch {
+    reportReply(res, 500, { error: ERRORS.save })
+    return null
+  }
+  if (!auth.ok) {
+    if (auth.reason === 'revoked') {
+      reportReply(res, 403, { error: 'This computer seat has been deactivated.', revoked: true })
+      return null
+    }
+    if (auth.reason === 'billing_inactive') {
+      reportReply(res, 403, {
+        error: 'This company subscription is not active.',
+        billing_status: auth.company ? auth.company.billing_status : 'canceled',
+      })
+      return null
+    }
+    reportReply(res, 403, { error: 'Invalid seat credentials.' })
+    return null
+  }
+  return auth
+}
+
+function parseSyncOp(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const opId = typeof raw.opId === 'string' ? raw.opId.trim() : ''
+  const collection = typeof raw.collection === 'string' ? raw.collection.trim() : ''
+  const entityId = typeof raw.entityId === 'string' ? raw.entityId.trim() : ''
+  if (!SYNC_ID_SHAPE.test(opId)) return null
+  if (!SYNC_COLLECTIONS.has(collection)) return null
+  if (!SYNC_ID_SHAPE.test(entityId)) return null
+  const deleted = Boolean(raw.deleted)
+  let payload = raw.payload
+  if (deleted && payload == null) payload = {}
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  let baseVersion = null
+  if (raw.baseVersion != null && raw.baseVersion !== '') {
+    const n = Math.floor(Number(raw.baseVersion))
+    if (!Number.isFinite(n) || n < 0) return null
+    baseVersion = n
+  }
+  const conflictPolicy = raw.conflictPolicy === 'reject' ? 'reject' : 'lww'
+  return { opId, collection, entityId, payload, deleted, baseVersion, conflictPolicy }
+}
+
+async function postSyncPush(req, res, ctx) {
+  if (foreignOrigin(req)) {
+    req.resume()
+    return reportReply(res, 403, { error: ERRORS.origin })
+  }
+  const refusedWindow = syncRateRefused(ctx, req, Date.now(), 'push')
+  if (refusedWindow) {
+    req.resume()
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(refusedWindow / 1000)) })
+  }
+  const auth = await authenticateSyncRequest(req, res, ctx)
+  if (!auth) {
+    req.resume()
+    return
+  }
+
+  let raw
+  try {
+    raw = await readBody(req, SYNC_BODY_MAX, ctx.bodyTimeoutMs)
+  } catch (error) {
+    req.resume()
+    if (error.status === 413) return reportReply(res, 413, { error: ERRORS.large })
+    if (error.status === 408) return reportReply(res, 408, { error: ERRORS.slow })
+    return reportReply(res, 400, { error: ERRORS.bad })
+  }
+
+  let body
+  try {
+    body = JSON.parse(raw)
+  } catch {
+    return reportReply(res, 400, { error: ERRORS.bad })
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.ops)) {
+    return reportReply(res, 400, { error: 'Expected an ops array.' })
+  }
+  if (body.ops.length > SYNC_MAX_OPS_PER_PUSH) {
+    return reportReply(res, 400, { error: `Too many operations in one push (max ${SYNC_MAX_OPS_PER_PUSH}).` })
+  }
+
+  const parsedOps = []
+  for (const item of body.ops) {
+    const op = parseSyncOp(item)
+    if (!op) {
+      return reportReply(res, 400, { error: 'Invalid sync operation in batch.' })
+    }
+    parsedOps.push(op)
+  }
+
+  let outcome
+  try {
+    outcome = await ctx.store.pushCompanySyncOps({
+      companyId: auth.company.id,
+      seatId: auth.seat.id,
+      ops: parsedOps,
+      now: new Date().toISOString(),
+    })
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  return reportReply(res, 200, {
+    ok: true,
+    companyId: auth.company.id,
+    seatId: auth.seat.id,
+    ...outcome,
+  })
+}
+
+async function getSyncPull(req, res, ctx, url) {
+  if (foreignOrigin(req)) {
+    req.resume()
+    return reportReply(res, 403, { error: ERRORS.origin })
+  }
+  const refusedWindow = syncRateRefused(ctx, req, Date.now(), 'pull')
+  if (refusedWindow) {
+    req.resume()
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(refusedWindow / 1000)) })
+  }
+  const auth = await authenticateSyncRequest(req, res, ctx)
+  if (!auth) return
+
+  const sinceRaw = url.searchParams.get('since_seq') ?? url.searchParams.get('sinceSeq') ?? '0'
+  const sinceSeq = Math.floor(Number(sinceRaw))
+  if (!Number.isFinite(sinceSeq) || sinceSeq < 0) {
+    return reportReply(res, 400, { error: 'Invalid since_seq parameter.' })
+  }
+  const limitRaw = url.searchParams.get('limit')
+  const limit = limitRaw == null ? 200 : Math.floor(Number(limitRaw))
+  if (!Number.isFinite(limit) || limit < 1) {
+    return reportReply(res, 400, { error: 'Invalid limit parameter.' })
+  }
+
+  let outcome
+  try {
+    outcome = await ctx.store.pullCompanySyncEntities({
+      companyId: auth.company.id,
+      sinceSeq,
+      limit,
+    })
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  return reportReply(res, 200, {
+    ok: true,
+    companyId: auth.company.id,
+    seatId: auth.seat.id,
+    ...outcome,
+  })
+}
+
+async function getSyncStatus(req, res, ctx) {
+  if (foreignOrigin(req)) {
+    req.resume()
+    return reportReply(res, 403, { error: ERRORS.origin })
+  }
+  const refusedWindow = syncRateRefused(ctx, req, Date.now(), 'status')
+  if (refusedWindow) {
+    req.resume()
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(refusedWindow / 1000)) })
+  }
+  const auth = await authenticateSyncRequest(req, res, ctx)
+  if (!auth) return
+
+  let status
+  try {
+    status = await ctx.store.getCompanySyncStatus(auth.company.id)
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  return reportReply(res, 200, {
+    ok: true,
+    seatId: auth.seat.id,
+    stationLabel: auth.seat.station_label,
+    maxSeats: auth.company.max_seats,
+    billingStatus: auth.company.billing_status,
+    ...status,
   })
 }
 
