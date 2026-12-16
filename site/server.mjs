@@ -159,8 +159,13 @@ const DEFAULT_REPORT_MAX = 2
 const DEFAULT_REPORT_CEILING = 6
 const DEFAULT_REPORT_WINDOW_MS = 60 * 60 * 1000
 const DEFAULT_TRIAL_CHECKOUT_MAX = 10
-const DEFAULT_TRIAL_CHECKOUT_CEILING = 40
+const DEFAULT_TRIAL_CHECKOUT_HINTED_MAX = 10
+const DEFAULT_TRIAL_CHECKOUT_CEILING = 15
 const DEFAULT_TRIAL_CHECKOUT_WINDOW_MS = 60 * 60 * 1000
+const DEFAULT_TRIAL_STATUS_MAX = 20
+const DEFAULT_TRIAL_STATUS_HINTED_MAX = 30
+const DEFAULT_TRIAL_STATUS_CEILING = 60
+const DEFAULT_TRIAL_STATUS_WINDOW_MS = 10 * 60 * 1000
 export const REPORT_PATH = '/api/report'
 export const REPORT_BODY_MAX = 64000
 export const TRIAL_CHECKOUT_PATH = '/api/trial/checkout'
@@ -263,8 +268,14 @@ export function createHandler(options = {}) {
   const reportWindowMs = options.reportWindowMs ?? DEFAULT_REPORT_WINDOW_MS
   const trialCheckoutHits = options.trialCheckoutHits || new Map()
   const trialCheckoutMax = options.trialCheckoutMax ?? DEFAULT_TRIAL_CHECKOUT_MAX
+  const trialCheckoutHintedMax = options.trialCheckoutHintedMax ?? DEFAULT_TRIAL_CHECKOUT_HINTED_MAX
   const trialCheckoutCeiling = options.trialCheckoutCeiling ?? DEFAULT_TRIAL_CHECKOUT_CEILING
   const trialCheckoutWindowMs = options.trialCheckoutWindowMs ?? DEFAULT_TRIAL_CHECKOUT_WINDOW_MS
+  const trialStatusHits = options.trialStatusHits || new Map()
+  const trialStatusMax = options.trialStatusMax ?? DEFAULT_TRIAL_STATUS_MAX
+  const trialStatusHintedMax = options.trialStatusHintedMax ?? DEFAULT_TRIAL_STATUS_HINTED_MAX
+  const trialStatusCeiling = options.trialStatusCeiling ?? DEFAULT_TRIAL_STATUS_CEILING
+  const trialStatusWindowMs = options.trialStatusWindowMs ?? DEFAULT_TRIAL_STATUS_WINDOW_MS
   const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
   const sendTrialAlert = options.sendTrialMail || ((signup, to, stage) => sendTrialMail(signup, { to, stage }))
   const fetchFn = options.fetch || globalThis.fetch
@@ -295,7 +306,8 @@ export function createHandler(options = {}) {
     globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs,
     globalWeekHits, globalWeekMax, hintedHits, hintedMax,
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport, sendTrialAlert,
-    trialCheckoutHits, trialCheckoutMax, trialCheckoutCeiling, trialCheckoutWindowMs,
+    trialCheckoutHits, trialCheckoutMax, trialCheckoutHintedMax, trialCheckoutCeiling, trialCheckoutWindowMs,
+    trialStatusHits, trialStatusMax, trialStatusHintedMax, trialStatusCeiling, trialStatusWindowMs,
     addressHits, addressMax, readReportAddress, readQuestionAddress, readReportToken, addressOf, requireTagKey,
     fetchFn, readStripeSecretKey, readStripeWebhookSecret, readStripePriceOnetime, readStripePriceMonthly, readStripePriceRenewal,
     readAdminReportToken, releaseCache, releaseCacheMs, webhookToleranceS,
@@ -690,8 +702,9 @@ function validateTrialFields(fields) {
 // payment_method_collection=always collects the card up front with $0 due today.
 function trialCheckoutRefused(ctx, req, now) {
   const window = { windowMs: ctx.trialCheckoutWindowMs, hitCap: ctx.hitCap }
-  const source = ctx.addressOf ? ctx.addressOf(req) : ceilingSource(req).id
-  if (rememberHit(ctx.trialCheckoutHits, `trial:${source}`, now, { ...window, maxHits: ctx.trialCheckoutMax })) return true
+  const src = ctx.addressOf ? { id: ctx.addressOf(req), hinted: false } : ceilingSource(req)
+  if (rememberHit(ctx.trialCheckoutHits, `trial:${src.id}`, now, { ...window, maxHits: ctx.trialCheckoutMax })) return true
+  if (src.hinted && rememberHit(ctx.trialCheckoutHits, 'trial:hinted', now, { ...window, maxHits: ctx.trialCheckoutHintedMax })) return true
   return rememberHit(ctx.trialCheckoutHits, 'trial:ceiling', now, { ...window, maxHits: ctx.trialCheckoutCeiling })
 }
 
@@ -996,7 +1009,23 @@ async function postStripeWebhook(req, res, ctx) {
   return sendJson(res, 200, { received: true })
 }
 
+function trialStatusRefused(ctx, req, now) {
+  const window = { windowMs: ctx.trialStatusWindowMs, hitCap: ctx.hitCap }
+  const src = ctx.addressOf ? { id: ctx.addressOf(req), hinted: false } : ceilingSource(req)
+  if (rememberHit(ctx.trialStatusHits, `status:${src.id}`, now, { ...window, maxHits: ctx.trialStatusMax })) return true
+  if (src.hinted && rememberHit(ctx.trialStatusHits, 'status:hinted', now, { ...window, maxHits: ctx.trialStatusHintedMax })) return true
+  return rememberHit(ctx.trialStatusHits, 'status:ceiling', now, { ...window, maxHits: ctx.trialStatusCeiling })
+}
+
 async function getTrialStatus(req, res, ctx, url) {
+  if (trialStatusRefused(ctx, req, Date.now())) {
+    res.writeHead(429, {
+      ...SECURITY,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Retry-After': String(Math.ceil(ctx.trialStatusWindowMs / 1000)),
+    })
+    return res.end(JSON.stringify({ error: ERRORS.rate }))
+  }
   const sessionId = (url.searchParams.get('session_id') || '').trim()
   if (!TRIAL_SESSION_ID_SHAPE.test(sessionId)) {
     return sendJson(res, 400, { error: 'A valid session_id is required.' })
