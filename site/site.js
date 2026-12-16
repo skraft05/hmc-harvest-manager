@@ -245,13 +245,7 @@ function initTrialPage(root) {
 
 async function submitTrialForm(form) {
   const button = form.querySelector('button[type="submit"]')
-  const consentInput = form.querySelector('input[name="consentAccepted"]')
   clearError()
-  if (!(consentInput instanceof HTMLInputElement) || !consentInput.checked) {
-    showError(form, 'Please agree to the Privacy Notice and Terms before starting checkout.')
-    consentInput?.focus()
-    return
-  }
   if (button) button.disabled = true
   const data = new FormData(form)
   const body = {
@@ -263,7 +257,6 @@ async function submitTrialForm(form) {
     platform: String(data.get('platform') || ''),
     plan: String(data.get('plan') || ''),
     skipTrial: String(data.get('skipTrial') || '') === '1',
-    consentAccepted: true,
   }
   try {
     const response = await fetch('/api/trial/checkout', {

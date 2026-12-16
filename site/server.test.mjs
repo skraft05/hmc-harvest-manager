@@ -5072,9 +5072,6 @@ test('trial checkout validates all required fields and rejects foreign origins o
       [{ ...VALID_TRIAL_PAYLOAD, phone: '123' }, /valid phone/i],
       [{ ...VALID_TRIAL_PAYLOAD, platform: 'linux' }, /Mac or Windows/i],
       [{ ...VALID_TRIAL_PAYLOAD, plan: 'free' }, /Choose a plan/i],
-      [{ ...VALID_TRIAL_PAYLOAD, consentAccepted: undefined }, /Privacy Notice and Terms/i],
-      [{ ...VALID_TRIAL_PAYLOAD, consentAccepted: false }, /Privacy Notice and Terms/i],
-      [{ ...VALID_TRIAL_PAYLOAD, consentAccepted: '0' }, /Privacy Notice and Terms/i],
     ]
     for (const [payload, pattern] of cases) {
       const res = await fetch(`${ctx.base}/api/trial/checkout`, {
@@ -5160,7 +5157,7 @@ test('trial checkout creates a Stripe Checkout Session with 30-day trial, card u
     const resMonthly = await fetch(`${ctx.base}/api/trial/checkout`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'monthly', platform: 'windows' }),
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'monthly', platform: 'windows', consentAccepted: undefined }),
     })
     assert.equal(resMonthly.status, 200)
     const paramsMonthly = new URLSearchParams(stripeCalls[1].init.body)
@@ -5175,6 +5172,8 @@ test('trial checkout creates a Stripe Checkout Session with 30-day trial, card u
     assert.equal(saved.trialSignups[0].consent_version, SIGNUP_CONSENT_VERSION)
     assert.ok(saved.trialSignups[0].consent_accepted_at)
     assert.ok(!Number.isNaN(Date.parse(saved.trialSignups[0].consent_accepted_at)))
+    assert.equal(saved.trialSignups[1].consent_version, null)
+    assert.equal(saved.trialSignups[1].consent_accepted_at, null)
   } finally {
     await stop(ctx)
   }
