@@ -11,7 +11,8 @@ import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, verifyStripeSignature, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
 import { sendQuestionMail, sendReportMail, sendTrialMail } from './mail.mjs'
-import { addSubmission, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
+import { addSubmission, activateCompanySeatTx, SELECT_COMPANY_FOR_UPDATE_SQL, COUNT_ACTIVE_SEATS_SQL, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
+import { hashSecret, normalizeLicenseKey, verifyLease, signLease, buildLeasePayload } from './license.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -3306,6 +3307,10 @@ const UPLOAD_KEPT = [
   '.vercelignore',
   'api/download.mjs',
   'api/feature.mjs',
+  'api/license/activate.mjs',
+  'api/license/deactivate.mjs',
+  'api/license/owner-reset.mjs',
+  'api/license/refresh.mjs',
   'api/question.mjs',
   'api/report-address.mjs',
   'api/report.mjs',
@@ -3317,6 +3322,7 @@ const UPLOAD_KEPT = [
   'cursor-app.json',
   'feature.html',
   'index.html',
+  'license.mjs',
   'mail.mjs',
   'media/demo-poster.jpg',
   'media/simple-harvest-demo.mp4',
@@ -3326,6 +3332,7 @@ const UPLOAD_KEPT = [
   'migrations/003_limits.sql',
   'migrations/004_mail_visitors.sql',
   'migrations/005_trial_signups.sql',
+  'migrations/006_company_licensing.sql',
   'package-lock.json',
   'package.json',
   'question.html',
@@ -6156,4 +6163,526 @@ test('vercel.json applies security headers to static and dynamic responses', () 
   assert.equal(byKey.get('X-Frame-Options'), 'DENY')
   assert.match(byKey.get('Content-Security-Policy') || '', /default-src 'self'/)
   assert.match(byKey.get('Content-Security-Policy') || '', /frame-ancestors 'none'/)
+})
+
+const TEST_EXTRA_STATION_PRICE = 'price_1UnLC4DmjzhKB8QBqKwenG6s'
+
+function makeEd25519Pair() {
+  const pair = crypto.generateKeyPairSync('ed25519')
+  return {
+    privatePem: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    publicPem: pair.publicKey.export({ type: 'spki', format: 'pem' }),
+  }
+}
+
+function fpHash(machineId) {
+  return crypto.createHash('sha256').update(machineId, 'utf8').digest('hex')
+}
+
+function signWebhookBody(rawBody, secret, nowS = Math.floor(Date.now() / 1000)) {
+  const sig = crypto.createHmac('sha256', secret).update(`${nowS}.${rawBody}`).digest('hex')
+  return `t=${nowS},v1=${sig}`
+}
+
+test('activateCompanySeatTx uses SELECT ... FOR UPDATE and enforces activeSeats < max_seats in Postgres', async () => {
+  const queries = []
+  const seats = []
+  const companyRow = {
+    id: 'co_pg_1',
+    name: 'Prairie Grain Co',
+    owner_email: 'owner@prairie.example',
+    license_key_hash: hashSecret('SH-AAAA-BBBB-CCCC-DDDD'),
+    owner_token_hash: hashSecret('sho_owner_token_1234567890abcdef'),
+    stripe_customer_id: 'cus_pg_1',
+    base_subscription_id: 'sub_base_1',
+    addon_subscription_id: null,
+    max_seats: 2,
+    billing_status: 'active',
+    current_period_end: null,
+    created_at: new Date('2026-01-01T00:00:00.000Z'),
+    updated_at: new Date('2026-01-01T00:00:00.000Z'),
+  }
+  const fakeClient = {
+    async query(sql, params = []) {
+      queries.push(sql)
+      if (sql === 'begin' || sql === 'commit' || sql === 'rollback') return { rows: [] }
+      if (sql === SELECT_COMPANY_FOR_UPDATE_SQL) {
+        return { rows: params[0] === companyRow.license_key_hash ? [companyRow] : [] }
+      }
+      if (sql === COUNT_ACTIVE_SEATS_SQL) {
+        return { rows: [{ n: seats.filter((s) => s.status === 'active').length }] }
+      }
+      if (sql.includes('from company_seats where company_id = $1 and machine_fingerprint_hash = $2')) {
+        const found = seats.find((s) => s.company_id === params[0] && s.machine_fingerprint_hash === params[1] && s.status === 'active')
+        return { rows: found ? [found] : [] }
+      }
+      if (sql.startsWith('insert into company_seats')) {
+        const row = {
+          id: params[0],
+          company_id: params[1],
+          machine_fingerprint_hash: params[2],
+          machine_code: params[3],
+          station_label: params[4],
+          status: 'active',
+          seat_token_hash: params[5],
+          activated_at: params[6],
+          last_seen_at: params[6],
+          lease_expires_at: params[7],
+          revoked_at: null,
+        }
+        seats.push(row)
+        return { rows: [row] }
+      }
+      if (sql.startsWith('update company_seats')) {
+        const row = seats.find((s) => s.id === params[0])
+        row.seat_token_hash = params[1]
+        row.last_seen_at = params[4]
+        row.lease_expires_at = params[5]
+        return { rows: [row] }
+      }
+      throw new Error(`unexpected SQL: ${sql}`)
+    },
+  }
+
+  const base = {
+    licenseKeyHash: companyRow.license_key_hash,
+    now: '2026-01-01T00:00:00.000Z',
+    leaseExpiresAt: '2026-01-22T00:00:00.000Z',
+  }
+  const first = await activateCompanySeatTx(fakeClient, {
+    ...base,
+    seatId: 'seat_1',
+    machineFingerprintHash: fpHash('win:PC-1'),
+    machineCode: 'AAAA-BBBB-CCCC',
+    stationLabel: 'Scale House',
+    seatTokenHash: hashSecret('tok_1'),
+  })
+  assert.equal(first.ok, true)
+  assert.equal(first.activeSeats, 1)
+  assert.ok(queries.includes(SELECT_COMPANY_FOR_UPDATE_SQL))
+  assert.ok(queries.includes(COUNT_ACTIVE_SEATS_SQL))
+
+  // Second computer fits under max_seats = 2
+  const second = await activateCompanySeatTx(fakeClient, {
+    ...base,
+    seatId: 'seat_2',
+    machineFingerprintHash: fpHash('mac:PC-2'),
+    machineCode: 'DDDD-EEEE-FFFF',
+    stationLabel: 'Office',
+    seatTokenHash: hashSecret('tok_2'),
+  })
+  assert.equal(second.ok, true)
+  assert.equal(second.activeSeats, 2)
+
+  // Re-activating an already active machine succeeds without consuming a 3rd slot
+  const repeat = await activateCompanySeatTx(fakeClient, {
+    ...base,
+    seatId: 'seat_ignored',
+    machineFingerprintHash: fpHash('win:PC-1'),
+    machineCode: 'AAAA-BBBB-CCCC',
+    stationLabel: 'Scale House',
+    seatTokenHash: hashSecret('tok_1_rotated'),
+  })
+  assert.equal(repeat.ok, true)
+  assert.equal(repeat.reactivated, true)
+  assert.equal(repeat.activeSeats, 2)
+
+  // Third distinct computer is refused at max_seats = 2
+  const third = await activateCompanySeatTx(fakeClient, {
+    ...base,
+    seatId: 'seat_3',
+    machineFingerprintHash: fpHash('win:PC-3'),
+    machineCode: 'GGGG-HHHH-JJJJ',
+    stationLabel: 'Lab',
+    seatTokenHash: hashSecret('tok_3'),
+  })
+  assert.equal(third.ok, false)
+  assert.equal(third.reason, 'seat_limit')
+  assert.equal(third.activeSeats, 2)
+  assert.equal(third.maxSeats, 2)
+})
+
+test('company license endpoints enforce seat limits, Ed25519 leases, refresh, deactivate, owner reset, and rate limits', async () => {
+  const { privatePem, publicPem } = makeEd25519Pair()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-license-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const store = openStore({ storage: 'file', dataPath })
+  const licenseKey = 'SH-FARM-1234-5678-9ABC'
+  const ownerToken = 'sho_owner_secret_0123456789abcdef0123456789abcdef'
+  await store.createCompany({
+    id: 'co_1',
+    name: 'Kraft Farms',
+    ownerEmail: 'owner@kraft.example',
+    licenseKeyHash: hashSecret(normalizeLicenseKey(licenseKey)),
+    ownerTokenHash: hashSecret(ownerToken),
+    stripeCustomerId: 'cus_kraft_1',
+    baseSubscriptionId: 'sub_base_kraft',
+    maxSeats: 2,
+    billingStatus: 'active',
+  })
+
+  const ctx = await start({
+    dataPath,
+    store,
+    licenseSigningPrivateKey: () => privatePem,
+    licenseLeaseDays: 21,
+    ownerResetMax: 2,
+  })
+  try {
+    // Preflight OPTIONS is refused with no CORS header
+    const preflight = await fetch(`${ctx.base}/api/license/activate`, { method: 'OPTIONS' })
+    assert.equal(preflight.status, 403)
+    assert.equal(preflight.headers.get('access-control-allow-origin'), null)
+    assert.equal(preflight.headers.get('cross-origin-resource-policy'), 'same-origin')
+    assert.equal(preflight.headers.get('x-content-type-options'), 'nosniff')
+
+    // Foreign Origin is refused
+    const foreign = await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ licenseKey, machineFingerprintHash: fpHash('win:PC-1'), machineCode: 'AAAA-BBBB-CCCC' }),
+    })
+    assert.equal(foreign.status, 403)
+
+    // Activate seat 1
+    const act1 = await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey,
+        machineFingerprintHash: fpHash('win:PC-1'),
+        machineCode: 'AAAA-BBBB-CCCC',
+        stationLabel: 'Scale House',
+      }),
+    })
+    assert.equal(act1.status, 200)
+    const body1 = await act1.json()
+    assert.equal(body1.ok, true)
+    assert.equal(body1.activeSeats, 1)
+    assert.equal(body1.maxSeats, 2)
+    const verified1 = verifyLease(body1.lease, publicPem, { expectedFingerprintHash: fpHash('win:PC-1') })
+    assert.equal(verified1.valid, true)
+    assert.equal(verified1.payload.companyId, 'co_1')
+
+    // Activate seat 2
+    const act2 = await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey,
+        machineFingerprintHash: fpHash('mac:PC-2'),
+        machineCode: 'DDDD-EEEE-FFFF',
+        stationLabel: 'Office Mac',
+      }),
+    })
+    assert.equal(act2.status, 200)
+    const body2 = await act2.json()
+    assert.equal(body2.activeSeats, 2)
+
+    // Seat 3 is rejected with 409 seat limit
+    const act3 = await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey,
+        machineFingerprintHash: fpHash('win:PC-3'),
+        machineCode: 'GGGG-HHHH-JJJJ',
+      }),
+    })
+    assert.equal(act3.status, 409)
+    const body3 = await act3.json()
+    assert.equal(body3.active_seats, 2)
+    assert.equal(body3.max_seats, 2)
+
+    // Refresh lease for seat 1 succeeds and rejects wrong machine
+    const refOk = await fetch(`${ctx.base}/api/license/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${body1.seatToken}` },
+      body: JSON.stringify({ machineFingerprintHash: fpHash('win:PC-1') }),
+    })
+    assert.equal(refOk.status, 200)
+    const refData = await refOk.json()
+    assert.equal(verifyLease(refData.lease, publicPem, { expectedFingerprintHash: fpHash('win:PC-1') }).valid, true)
+
+    const refWrongMachine = await fetch(`${ctx.base}/api/license/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${body1.seatToken}` },
+      body: JSON.stringify({ machineFingerprintHash: fpHash('mac:PC-2') }),
+    })
+    assert.equal(refWrongMachine.status, 403)
+
+    // Deactivate seat 1 frees the slot so PC-3 can activate
+    const deact1 = await fetch(`${ctx.base}/api/license/deactivate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${body1.seatToken}` },
+      body: JSON.stringify({ machineFingerprintHash: fpHash('win:PC-1') }),
+    })
+    assert.equal(deact1.status, 200)
+
+    // Refreshing revoked seat 1 returns 403 with revoked: true
+    const refRevoked = await fetch(`${ctx.base}/api/license/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${body1.seatToken}` },
+      body: JSON.stringify({ machineFingerprintHash: fpHash('win:PC-1') }),
+    })
+    assert.equal(refRevoked.status, 403)
+    assert.equal((await refRevoked.json()).revoked, true)
+
+    // Now PC-3 activates into the freed slot
+    const act3Now = await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey,
+        machineFingerprintHash: fpHash('win:PC-3'),
+        machineCode: 'GGGG-HHHH-JJJJ',
+      }),
+    })
+    assert.equal(act3Now.status, 200)
+
+    // Owner reset rejects missing/wrong owner credential with 401
+    const badOwner = await fetch(`${ctx.base}/api/license/owner-reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer sho_wrong_token_0000000000000000' },
+      body: JSON.stringify({ machineCode: 'DDDD-EEEE-FFFF' }),
+    })
+    assert.equal(badOwner.status, 401)
+
+    // Owner reset with valid owner credential revokes dead PC-2 so PC-4 can activate
+    const ownerReset = await fetch(`${ctx.base}/api/license/owner-reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ machineCode: 'DDDD-EEEE-FFFF' }),
+    })
+    assert.equal(ownerReset.status, 200)
+    const resetData = await ownerReset.json()
+    assert.equal(resetData.ok, true)
+    assert.equal(resetData.revokedSeat.machineCode, 'DDDD-EEEE-FFFF')
+    assert.equal(resetData.activeSeats, 1)
+
+    // Owner reset enforces rate limit (ownerResetMax: 2; 3rd request hits 429)
+    const thirdReset = await fetch(`${ctx.base}/api/license/owner-reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ machineCode: 'GGGG-HHHH-JJJJ' }),
+    })
+    assert.equal(thirdReset.status, 429)
+    assert.ok(Number(thirdReset.headers.get('retry-after')) > 0)
+
+    // Replacement PC-4 activates into the owner-revoked slot
+    const act4 = await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey,
+        machineFingerprintHash: fpHash('win:PC-4'),
+        machineCode: 'KKKK-MMMM-NNNN',
+      }),
+    })
+    assert.equal(act4.status, 200)
+    assert.equal((await act4.json()).activeSeats, 2)
+  } finally {
+    await stop(ctx)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Stripe extra-station add-on creates a separate annual subscription with Idempotency-Key and webhooks sync seat counts', async () => {
+  const webhookSecret = 'whsec_test_extra_station_0123456789'
+  const stripeCalls = []
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-stripe-seats-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const store = openStore({ storage: 'file', dataPath })
+
+  const ctx = await start({
+    dataPath,
+    store,
+    stripeSecretKey: () => 'sk_test_secret_abc',
+    stripeWebhookSecret: () => webhookSecret,
+    stripePriceMonthly: () => 'price_monthly_500',
+    stripePriceRenewal: () => 'price_renewal_1000',
+    stripePriceExtraStation: () => TEST_EXTRA_STATION_PRICE,
+    fetch: async (url, init) => {
+      stripeCalls.push({ url, init })
+      if (url === 'https://api.stripe.com/v1/checkout/sessions') {
+        return new Response(JSON.stringify({
+          id: 'cs_test_multi_1',
+          url: 'https://checkout.stripe.com/c/pay/cs_test_multi_1',
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === 'https://api.stripe.com/v1/subscription_schedules') {
+        return new Response(JSON.stringify({
+          id: 'sub_sched_1',
+          phases: [{ start_date: 1700000000, trial_end: 1702592000 }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url.startsWith('https://api.stripe.com/v1/subscription_schedules/')) {
+        return new Response(JSON.stringify({ id: 'sub_sched_1' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (url === 'https://api.stripe.com/v1/subscriptions') {
+        return new Response(JSON.stringify({ id: 'sub_addon_annual_1', status: 'active' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      throw new Error(`unexpected Stripe call ${url}`)
+    },
+  })
+
+  try {
+    // Reject extraStations > 3
+    const badExtra = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'monthly', extraStations: 4 }),
+    })
+    assert.equal(badExtra.status, 400)
+
+    // Start monthly checkout with 2 extra stations (3 total seats)
+    const checkout = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'monthly', extraStations: 2 }),
+    })
+    assert.equal(checkout.status, 200)
+    const { trial_id: trialId } = await checkout.json()
+    assert.equal(stripeCalls[0].init.headers['Idempotency-Key'], `trial-checkout-${trialId}`)
+    const checkoutParams = new URLSearchParams(stripeCalls[0].init.body)
+    assert.equal(checkoutParams.get('metadata[extra_stations]'), '2')
+
+    // Complete checkout via webhook -> creates base monthly schedule AND separate annual add-on subscription
+    const completeBody = JSON.stringify({
+      id: 'evt_checkout_done',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_multi_1',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_multi_1',
+          subscription: 'sub_base_monthly_1',
+          metadata: { trial_id: trialId, plan: 'monthly', platform: 'mac', extra_stations: '2' },
+        },
+      },
+    })
+    const wh1 = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': signWebhookBody(completeBody, webhookSecret) },
+      body: completeBody,
+    })
+    assert.equal(wh1.status, 200)
+
+    const addonCall = stripeCalls.find((c) => c.url === 'https://api.stripe.com/v1/subscriptions')
+    assert.ok(addonCall, 'separate annual add-on subscription was created')
+    assert.ok(addonCall.init.headers['Idempotency-Key'], 'Idempotency-Key header was sent')
+    const addonParams = new URLSearchParams(addonCall.init.body)
+    assert.equal(addonParams.get('customer'), 'cus_multi_1')
+    assert.equal(addonParams.get('items[0][price]'), TEST_EXTRA_STATION_PRICE)
+    assert.equal(addonParams.get('items[0][quantity]'), '2')
+
+    let company = await store.getCompanyByStripeCustomerId('cus_multi_1')
+    assert.ok(company)
+    assert.equal(company.max_seats, 3)
+    assert.equal(company.addon_subscription_id, 'sub_addon_annual_1')
+    assert.equal(company.base_subscription_id, 'sub_base_monthly_1')
+
+    // Webhook customer.subscription.updated expands extra stations to 3 (max 4 seats)
+    const subUpdBody = JSON.stringify({
+      id: 'evt_sub_upd',
+      type: 'customer.subscription.updated',
+      data: {
+        object: {
+          id: 'sub_addon_annual_1',
+          customer: 'cus_multi_1',
+          status: 'active',
+          items: { data: [{ price: { id: TEST_EXTRA_STATION_PRICE }, quantity: 3 }] },
+        },
+      },
+    })
+    const wh2 = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': signWebhookBody(subUpdBody, webhookSecret) },
+      body: subUpdBody,
+    })
+    assert.equal(wh2.status, 200)
+    company = await store.getCompanyByStripeCustomerId('cus_multi_1')
+    assert.equal(company.max_seats, 4)
+
+    // Webhook invoice.paid updates billing_status to active for base and syncs add-on seats
+    const invBaseBody = JSON.stringify({
+      id: 'evt_inv_base',
+      type: 'invoice.paid',
+      data: {
+        object: {
+          id: 'in_base_1',
+          customer: 'cus_multi_1',
+          subscription: 'sub_base_monthly_1',
+          amount_paid: 50000,
+          billing_reason: 'subscription_cycle',
+          lines: { data: [{ price: { id: 'price_monthly_500' }, quantity: 1, period: { end: 1790000000 } }] },
+        },
+      },
+    })
+    const wh3 = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': signWebhookBody(invBaseBody, webhookSecret) },
+      body: invBaseBody,
+    })
+    assert.equal(wh3.status, 200)
+    company = await store.getCompanyByStripeCustomerId('cus_multi_1')
+    assert.equal(company.billing_status, 'active')
+    assert.ok(company.current_period_end)
+
+    const invAddonBody = JSON.stringify({
+      id: 'evt_inv_addon',
+      type: 'invoice.paid',
+      data: {
+        object: {
+          id: 'in_addon_1',
+          customer: 'cus_multi_1',
+          subscription: 'sub_addon_annual_1',
+          amount_paid: 100000,
+          billing_reason: 'subscription_cycle',
+          lines: { data: [{ price: { id: TEST_EXTRA_STATION_PRICE }, quantity: 1, period: { end: 1800000000 } }] },
+        },
+      },
+    })
+    const wh4 = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': signWebhookBody(invAddonBody, webhookSecret) },
+      body: invAddonBody,
+    })
+    assert.equal(wh4.status, 200)
+    company = await store.getCompanyByStripeCustomerId('cus_multi_1')
+    assert.equal(company.max_seats, 2)
+
+    // Webhook customer.subscription.deleted on add-on drops max_seats back to 1
+    const subDelBody = JSON.stringify({
+      id: 'evt_sub_del',
+      type: 'customer.subscription.deleted',
+      data: {
+        object: {
+          id: 'sub_addon_annual_1',
+          customer: 'cus_multi_1',
+          status: 'canceled',
+          items: { data: [{ price: { id: TEST_EXTRA_STATION_PRICE }, quantity: 1 }] },
+        },
+      },
+    })
+    const wh5 = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': signWebhookBody(subDelBody, webhookSecret) },
+      body: subDelBody,
+    })
+    assert.equal(wh5.status, 200)
+    company = await store.getCompanyByStripeCustomerId('cus_multi_1')
+    assert.equal(company.max_seats, 1)
+    assert.equal(company.addon_subscription_id, null)
+  } finally {
+    await stop(ctx)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('license API routes stay off the public static path', () => {
+  const pubDir = path.join(ROOT, 'public')
+  assert.equal(fs.existsSync(path.join(pubDir, 'api')), false)
+  assert.equal(fs.existsSync(path.join(pubDir, 'license.mjs')), false)
 })

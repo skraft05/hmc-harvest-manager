@@ -18,6 +18,48 @@ const tls = require('node:tls')
 const license = require('./demoLicense.cjs')
 
 const TOLERANCE_MS = 5 * 60 * 1000
+const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+const MAX_RENEWAL_YEARS = 40
+
+function digestChars(text, count) {
+  const hash = crypto.createHash('sha256').update(String(text)).digest()
+  let acc = 0n
+  let bits = 0n
+  let out = ''
+  for (const byte of hash) {
+    acc = (acc << 8n) | BigInt(byte)
+    bits += 8n
+    while (bits >= 5n && out.length < count) {
+      bits -= 5n
+      out += ALPHABET[Number((acc >> bits) & 31n)]
+    }
+    if (out.length >= count) break
+  }
+  return out
+}
+
+function groupCode(raw) {
+  const parts = []
+  for (let i = 0; i < raw.length; i += 4) parts.push(raw.slice(i, i + 4))
+  return parts.join('-')
+}
+
+function legacyUnlockCode(machineCode, plan, n, codeSecret) {
+  const secret = String(codeSecret || process.env.LEGACY_UNLOCK_CODE_SECRET || '').trim()
+  const normalized = license.normalizeCode(machineCode)
+  if (!secret || !license.machineCodeOk(normalized)) return ''
+  if (plan === 'owner') return groupCode(digestChars(`${secret}:owner:${normalized}`, 16))
+  if (plan === 'onetime') return groupCode(digestChars(`${secret}:${normalized}`, 16))
+  if (plan === 'monthly') {
+    if (!Number.isInteger(n) || n < 1 || n > license.MONTHLY_MONTHS) return ''
+    return `M${n}-${groupCode(digestChars(`${secret}:monthly:${n}:${normalized}`, 16))}`
+  }
+  if (plan === 'renewal') {
+    if (!Number.isInteger(n) || n < 1 || n > MAX_RENEWAL_YEARS) return ''
+    return `Y${n}-${groupCode(digestChars(`${secret}:renewal:${n}:${normalized}`, 16))}`
+  }
+  return ''
+}
 
 function blankStore() {
   return { seen: {}, computers: {} }
@@ -48,7 +90,7 @@ function verifyStripeSignature(rawBody, header, secret, now = Date.now()) {
 
 function computerCode(raw) {
   const normalized = license.normalizeCode(raw)
-  if (!license.unlockCodeForMachine(normalized)) return ''
+  if (!license.machineCodeOk(normalized)) return ''
   return `${normalized.slice(0, 4)}-${normalized.slice(4, 8)}-${normalized.slice(8, 12)}`
 }
 
@@ -119,11 +161,8 @@ function countOnce(row, key) {
   return true
 }
 
-function unlockFor(code, plan, n) {
-  if (plan === 'onetime') return license.unlockCodeForMachine(code)
-  if (plan === 'monthly') return license.monthlyCodeForMachine(code, n)
-  if (plan === 'renewal') return license.renewalCodeForMachine(code, n)
-  return ''
+function unlockFor(code, plan, n, codeSecret) {
+  return legacyUnlockCode(code, plan, n, codeSecret)
 }
 
 function messageFor(code, unlock, plan, n) {
@@ -143,15 +182,15 @@ function messageFor(code, unlock, plan, n) {
   ].join('\n')
 }
 
-function grant(store, code, plan, object, countKey) {
+function grant(store, code, plan, object, countKey, codeSecret) {
   const row = ensure(store, code)
   const nextCount = plan === 'monthly'
     ? Math.min(license.MONTHLY_MONTHS, (row.paidMonths || 0) + 1)
     : plan === 'renewal'
       ? (row.renewalYears || 0) + 1
       : 0
-  const unlock = unlockFor(code, plan, nextCount)
-  if (!unlock || unlock === license.ownerCodeForMachine(code)) return { action: 'ignore' }
+  const unlock = unlockFor(code, plan, nextCount, codeSecret)
+  if (!unlock || unlock === legacyUnlockCode(code, 'owner', 0, codeSecret)) return { action: 'ignore' }
   if (!countOnce(row, countKey)) return { action: 'ignore' }
   const email = emailOf(object) || row.email || ''
   if (!email) return { action: 'retry', message: 'The payment has no customer email.' }
@@ -198,7 +237,7 @@ function countKeyFor(event, object, plan) {
   return `event:${event.id}`
 }
 
-function applyStripeEvent(event, store) {
+function applyStripeEvent(event, store, options = {}) {
   const base = store && typeof store === 'object' ? store : blankStore()
   const next = JSON.parse(JSON.stringify({ seen: {}, computers: {}, ...base }))
   next.seen = next.seen || {}
@@ -229,7 +268,7 @@ function applyStripeEvent(event, store) {
     next.seen[event.id] = true
     return { action: 'ignore', store: next, status: 200, reason: 'no plan' }
   }
-  const result = grant(next, code, plan, object, countKeyFor(event, object, plan))
+  const result = grant(next, code, plan, object, countKeyFor(event, object, plan), options.codeSecret)
   if (result.action === 'retry') return { ...result, store, status: 500 }
   next.seen[event.id] = true
   return { ...result, store: next, status: 200 }
@@ -368,6 +407,7 @@ function smtpSend({ host, port, user, pass, from, to, subject, text, secure, sta
 
 module.exports = {
   blankStore,
+  legacyUnlockCode,
   verifyStripeSignature,
   computerCode,
   applyStripeEvent,

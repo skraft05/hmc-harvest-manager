@@ -42,9 +42,13 @@ const VISITOR_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/002_visi
 const LIMITS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/003_limits.sql', import.meta.url)), 'utf8')
 const MAIL_VISITORS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/004_mail_visitors.sql', import.meta.url)), 'utf8')
 const TRIAL_SIGNUPS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/005_trial_signups.sql', import.meta.url)), 'utf8')
+const COMPANY_LICENSING_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/006_company_licensing.sql', import.meta.url)), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
+const MAX_COMPANY_SEATS = 4
+const BILLING_STATUSES = new Set(['trialing', 'active', 'past_due', 'canceled'])
+const ACTIVE_BILLING = new Set(['trialing', 'active'])
 const KNOWN_TAG_KEY = 'local-visitor-tag'
 export const TAG_SECRET_MIN = 32
 const TAG_KEY = /^[0-9a-f]{64}$/
@@ -72,6 +76,21 @@ export const DELETE_EXPIRED_SQL = 'delete from submissions where kind = $1 and c
 export const DELETE_STALE_HITS_SQL = 'delete from limit_hits where start_ms < $1'
 export const DELETE_STALE_QUOTAS_SQL = 'delete from limit_quotas where start_ms < $1'
 export const DELETE_STALE_MAIL_VISITORS_SQL = 'delete from limit_mail_visitors where sent_ms < $1'
+export const SELECT_COMPANY_FOR_UPDATE_SQL = 'select * from companies where license_key_hash = $1 for update'
+export const SELECT_ACTIVE_SEAT_FOR_MACHINE_SQL = "select * from company_seats where company_id = $1 and machine_fingerprint_hash = $2 and status = 'active' limit 1"
+export const COUNT_ACTIVE_SEATS_SQL = "select count(*)::int as n from company_seats where company_id = $1 and status = 'active'"
+export const INSERT_COMPANY_SEAT_SQL = `insert into company_seats
+  (id, company_id, machine_fingerprint_hash, machine_code, station_label, status, seat_token_hash, activated_at, last_seen_at, lease_expires_at)
+  values ($1, $2, $3, $4, $5, 'active', $6, $7, $7, $8)
+  returning *`
+export const REACTIVATE_COMPANY_SEAT_SQL = `update company_seats
+  set seat_token_hash = $2,
+      machine_code = $3,
+      station_label = case when $4 <> '' then $4 else station_label end,
+      last_seen_at = $5,
+      lease_expires_at = $6
+  where id = $1
+  returning *`
 
 let pool
 const schemaReady = new WeakMap()
@@ -141,6 +160,86 @@ export async function addSubmission(client, kind, row, listMax) {
     await client.query(INSERT_SQL, [row.id, kind, row.name, row.text, row.at, tag])
     await client.query('commit')
     return { full: false }
+  } catch (error) {
+    await client.query('rollback').catch(() => {})
+    throw error
+  }
+}
+
+export async function activateCompanySeatTx(client, {
+  licenseKeyHash,
+  seatId,
+  machineFingerprintHash,
+  machineCode,
+  stationLabel,
+  seatTokenHash,
+  now,
+  leaseExpiresAt,
+}) {
+  const when = now || new Date().toISOString()
+  const label = typeof stationLabel === 'string' ? stationLabel.trim() : ''
+  await client.query('begin')
+  try {
+    const companyRes = await client.query(SELECT_COMPANY_FOR_UPDATE_SQL, [licenseKeyHash])
+    const companyRow = companyRes.rows && companyRes.rows[0]
+    if (!companyRow) {
+      await client.query('commit')
+      return { ok: false, reason: 'not_found' }
+    }
+    const company = toCompany(companyRow)
+    if (!ACTIVE_BILLING.has(company.billing_status)) {
+      await client.query('commit')
+      return { ok: false, reason: 'billing_inactive', company }
+    }
+    const existingRes = await client.query(SELECT_ACTIVE_SEAT_FOR_MACHINE_SQL, [company.id, machineFingerprintHash])
+    const existingRow = existingRes.rows && existingRes.rows[0]
+    const activeCount = await countRows(client, COUNT_ACTIVE_SEATS_SQL, [company.id])
+    if (existingRow) {
+      const updatedRes = await client.query(REACTIVATE_COMPANY_SEAT_SQL, [
+        existingRow.id,
+        seatTokenHash,
+        machineCode,
+        label,
+        when,
+        leaseExpiresAt,
+      ])
+      await client.query('commit')
+      return {
+        ok: true,
+        reactivated: true,
+        company,
+        seat: toCompanySeat(updatedRes.rows[0]),
+        activeSeats: activeCount,
+      }
+    }
+    if (activeCount >= company.max_seats) {
+      await client.query('commit')
+      return {
+        ok: false,
+        reason: 'seat_limit',
+        company,
+        activeSeats: activeCount,
+        maxSeats: company.max_seats,
+      }
+    }
+    const insertedRes = await client.query(INSERT_COMPANY_SEAT_SQL, [
+      seatId,
+      company.id,
+      machineFingerprintHash,
+      machineCode,
+      label,
+      seatTokenHash,
+      when,
+      leaseExpiresAt,
+    ])
+    await client.query('commit')
+    return {
+      ok: true,
+      reactivated: false,
+      company,
+      seat: toCompanySeat(insertedRes.rows[0]),
+      activeSeats: activeCount + 1,
+    }
   } catch (error) {
     await client.query('rollback').catch(() => {})
     throw error
@@ -356,6 +455,218 @@ function createFileStore(dataPath) {
           .map(toTrialSignup)
       })
     },
+    createCompany(row) {
+      return lock(async () => {
+        const data = load()
+        const now = row.createdAt || new Date().toISOString()
+        const saved = {
+          id: row.id,
+          name: row.name,
+          owner_email: row.ownerEmail,
+          license_key_hash: row.licenseKeyHash,
+          owner_token_hash: row.ownerTokenHash || null,
+          stripe_customer_id: row.stripeCustomerId || null,
+          base_subscription_id: row.baseSubscriptionId || null,
+          addon_subscription_id: row.addonSubscriptionId || null,
+          max_seats: clampCompanySeats(row.maxSeats),
+          billing_status: validBillingStatus(row.billingStatus, 'trialing'),
+          current_period_end: row.currentPeriodEnd || null,
+          created_at: now,
+          updated_at: now,
+        }
+        data.companies.push(saved)
+        writeData(dataPath, data)
+        return toCompany(saved)
+      })
+    },
+    getCompanyById(id) {
+      return lock(async () => {
+        const row = load().companies.find((item) => item.id === id)
+        return row ? toCompany(row) : null
+      })
+    },
+    getCompanyByLicenseKeyHash(licenseKeyHash) {
+      return lock(async () => {
+        const row = load().companies.find((item) => item.license_key_hash === licenseKeyHash)
+        return row ? toCompany(row) : null
+      })
+    },
+    getCompanyByOwnerTokenHash(ownerTokenHash) {
+      return lock(async () => {
+        const row = load().companies.find((item) => item.owner_token_hash && item.owner_token_hash === ownerTokenHash)
+        return row ? toCompany(row) : null
+      })
+    },
+    getCompanyByStripeCustomerId(stripeCustomerId) {
+      return lock(async () => {
+        const row = load().companies.find((item) => item.stripe_customer_id && item.stripe_customer_id === stripeCustomerId)
+        return row ? toCompany(row) : null
+      })
+    },
+    getCompanyBySubscriptionId(subscriptionId) {
+      return lock(async () => {
+        const row = load().companies.find(
+          (item) => (item.base_subscription_id && item.base_subscription_id === subscriptionId)
+            || (item.addon_subscription_id && item.addon_subscription_id === subscriptionId),
+        )
+        return row ? toCompany(row) : null
+      })
+    },
+    updateCompanyBilling(patch) {
+      return lock(async () => {
+        const data = load()
+        const row = data.companies.find(
+          (item) => (patch.id && item.id === patch.id)
+            || (patch.stripeCustomerId && item.stripe_customer_id === patch.stripeCustomerId),
+        )
+        if (!row) return null
+        if (patch.stripeCustomerId !== undefined) row.stripe_customer_id = patch.stripeCustomerId || null
+        if (patch.baseSubscriptionId !== undefined) row.base_subscription_id = patch.baseSubscriptionId || null
+        if (patch.addonSubscriptionId !== undefined) row.addon_subscription_id = patch.addonSubscriptionId || null
+        if (patch.maxSeats !== undefined) row.max_seats = clampCompanySeats(patch.maxSeats)
+        if (patch.billingStatus !== undefined) row.billing_status = validBillingStatus(patch.billingStatus, row.billing_status)
+        if (patch.currentPeriodEnd !== undefined) row.current_period_end = patch.currentPeriodEnd || null
+        row.updated_at = patch.updatedAt || new Date().toISOString()
+        writeData(dataPath, data)
+        return toCompany(row)
+      })
+    },
+    activateCompanySeat({
+      licenseKeyHash,
+      seatId,
+      machineFingerprintHash,
+      machineCode,
+      stationLabel,
+      seatTokenHash,
+      now,
+      leaseExpiresAt,
+    }) {
+      return lock(async () => {
+        const data = load()
+        const when = now || new Date().toISOString()
+        const label = typeof stationLabel === 'string' ? stationLabel.trim() : ''
+        const companyRow = data.companies.find((item) => item.license_key_hash === licenseKeyHash)
+        if (!companyRow) return { ok: false, reason: 'not_found' }
+        const company = toCompany(companyRow)
+        if (!ACTIVE_BILLING.has(company.billing_status)) {
+          return { ok: false, reason: 'billing_inactive', company }
+        }
+        const activeSeats = data.companySeats.filter((s) => s.company_id === company.id && s.status === 'active')
+        const existing = activeSeats.find((s) => s.machine_fingerprint_hash === machineFingerprintHash)
+        if (existing) {
+          existing.seat_token_hash = seatTokenHash
+          existing.machine_code = machineCode
+          if (label) existing.station_label = label
+          existing.last_seen_at = when
+          existing.lease_expires_at = leaseExpiresAt
+          writeData(dataPath, data)
+          return {
+            ok: true,
+            reactivated: true,
+            company,
+            seat: toCompanySeat(existing),
+            activeSeats: activeSeats.length,
+          }
+        }
+        if (activeSeats.length >= company.max_seats) {
+          return {
+            ok: false,
+            reason: 'seat_limit',
+            company,
+            activeSeats: activeSeats.length,
+            maxSeats: company.max_seats,
+          }
+        }
+        const saved = {
+          id: seatId,
+          company_id: company.id,
+          machine_fingerprint_hash: machineFingerprintHash,
+          machine_code: machineCode,
+          station_label: label,
+          status: 'active',
+          seat_token_hash: seatTokenHash,
+          activated_at: when,
+          last_seen_at: when,
+          lease_expires_at: leaseExpiresAt,
+          revoked_at: null,
+        }
+        data.companySeats.push(saved)
+        writeData(dataPath, data)
+        return {
+          ok: true,
+          reactivated: false,
+          company,
+          seat: toCompanySeat(saved),
+          activeSeats: activeSeats.length + 1,
+        }
+      })
+    },
+    refreshCompanySeat({ seatTokenHash, machineFingerprintHash, now, leaseExpiresAt }) {
+      return lock(async () => {
+        const data = load()
+        const when = now || new Date().toISOString()
+        const seat = data.companySeats.find((s) => s.seat_token_hash === seatTokenHash)
+        if (!seat) return { ok: false, reason: 'not_found' }
+        if (seat.status !== 'active') return { ok: false, reason: 'revoked', seat: toCompanySeat(seat) }
+        if (seat.machine_fingerprint_hash !== machineFingerprintHash) {
+          return { ok: false, reason: 'machine_mismatch' }
+        }
+        const companyRow = data.companies.find((c) => c.id === seat.company_id)
+        if (!companyRow) return { ok: false, reason: 'not_found' }
+        const company = toCompany(companyRow)
+        if (!ACTIVE_BILLING.has(company.billing_status)) {
+          return { ok: false, reason: 'billing_inactive', company, seat: toCompanySeat(seat) }
+        }
+        seat.last_seen_at = when
+        seat.lease_expires_at = leaseExpiresAt
+        writeData(dataPath, data)
+        return { ok: true, company, seat: toCompanySeat(seat) }
+      })
+    },
+    deactivateCompanySeat({ seatTokenHash, machineFingerprintHash, now }) {
+      return lock(async () => {
+        const data = load()
+        const when = now || new Date().toISOString()
+        const seat = data.companySeats.find((s) => s.seat_token_hash === seatTokenHash)
+        if (!seat) return { ok: false, reason: 'not_found' }
+        if (seat.machine_fingerprint_hash !== machineFingerprintHash) {
+          return { ok: false, reason: 'machine_mismatch' }
+        }
+        if (seat.status === 'revoked') {
+          return { ok: true, alreadyRevoked: true, seat: toCompanySeat(seat) }
+        }
+        seat.status = 'revoked'
+        seat.revoked_at = when
+        seat.last_seen_at = when
+        writeData(dataPath, data)
+        return { ok: true, alreadyRevoked: false, seat: toCompanySeat(seat) }
+      })
+    },
+    listCompanySeats(companyId) {
+      return lock(async () => {
+        const data = load()
+        return data.companySeats
+          .filter((s) => s.company_id === companyId)
+          .sort((a, b) => Date.parse(b.activated_at) - Date.parse(a.activated_at))
+          .map(toCompanySeat)
+      })
+    },
+    revokeCompanySeatByOwner({ companyId, seatId, machineCode, now }) {
+      return lock(async () => {
+        const data = load()
+        const when = now || new Date().toISOString()
+        const seat = data.companySeats.find(
+          (s) => s.company_id === companyId
+            && s.status === 'active'
+            && ((seatId && s.id === seatId) || (machineCode && s.machine_code === machineCode)),
+        )
+        if (!seat) return { ok: false, reason: 'not_found' }
+        seat.status = 'revoked'
+        seat.revoked_at = when
+        writeData(dataPath, data)
+        return { ok: true, seat: toCompanySeat(seat) }
+      })
+    },
   }
 }
 
@@ -521,6 +832,187 @@ function createPostgresStore(injected) {
       )
       return result.rows.map(toTrialSignup)
     },
+    async createCompany(row) {
+      const db = getPool()
+      await ensureSchema(db)
+      const now = row.createdAt || new Date().toISOString()
+      const result = await db.query(
+        `insert into companies
+          (id, name, owner_email, license_key_hash, owner_token_hash, stripe_customer_id, base_subscription_id, addon_subscription_id, max_seats, billing_status, current_period_end, created_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+         returning *`,
+        [
+          row.id,
+          row.name,
+          row.ownerEmail,
+          row.licenseKeyHash,
+          row.ownerTokenHash || null,
+          row.stripeCustomerId || null,
+          row.baseSubscriptionId || null,
+          row.addonSubscriptionId || null,
+          clampCompanySeats(row.maxSeats),
+          validBillingStatus(row.billingStatus, 'trialing'),
+          row.currentPeriodEnd || null,
+          now,
+        ],
+      )
+      return result.rows[0] ? toCompany(result.rows[0]) : null
+    },
+    async getCompanyById(id) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query('select * from companies where id = $1', [id])
+      return result.rows[0] ? toCompany(result.rows[0]) : null
+    },
+    async getCompanyByLicenseKeyHash(licenseKeyHash) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query('select * from companies where license_key_hash = $1', [licenseKeyHash])
+      return result.rows[0] ? toCompany(result.rows[0]) : null
+    },
+    async getCompanyByOwnerTokenHash(ownerTokenHash) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query('select * from companies where owner_token_hash = $1', [ownerTokenHash])
+      return result.rows[0] ? toCompany(result.rows[0]) : null
+    },
+    async getCompanyByStripeCustomerId(stripeCustomerId) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query('select * from companies where stripe_customer_id = $1', [stripeCustomerId])
+      return result.rows[0] ? toCompany(result.rows[0]) : null
+    },
+    async getCompanyBySubscriptionId(subscriptionId) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query(
+        'select * from companies where base_subscription_id = $1 or addon_subscription_id = $1 limit 1',
+        [subscriptionId],
+      )
+      return result.rows[0] ? toCompany(result.rows[0]) : null
+    },
+    async updateCompanyBilling(patch) {
+      const db = getPool()
+      await ensureSchema(db)
+      const hasCustomer = patch.stripeCustomerId !== undefined
+      const hasBaseSub = patch.baseSubscriptionId !== undefined
+      const hasAddonSub = patch.addonSubscriptionId !== undefined
+      const hasMaxSeats = patch.maxSeats !== undefined
+      const hasBilling = patch.billingStatus !== undefined
+      const hasPeriodEnd = patch.currentPeriodEnd !== undefined
+      const updatedAt = patch.updatedAt || new Date().toISOString()
+      const params = [
+        patch.id || null,
+        patch.stripeCustomerId || null,
+        hasCustomer,
+        hasCustomer ? (patch.stripeCustomerId || null) : null,
+        hasBaseSub,
+        hasBaseSub ? (patch.baseSubscriptionId || null) : null,
+        hasAddonSub,
+        hasAddonSub ? (patch.addonSubscriptionId || null) : null,
+        hasMaxSeats,
+        hasMaxSeats ? clampCompanySeats(patch.maxSeats) : null,
+        hasBilling,
+        hasBilling ? validBillingStatus(patch.billingStatus, 'active') : null,
+        hasPeriodEnd,
+        hasPeriodEnd ? (patch.currentPeriodEnd || null) : null,
+        updatedAt,
+      ]
+      if (!patch.id && !patch.stripeCustomerId) return null
+      const result = await db.query(
+        `update companies
+         set stripe_customer_id = case when $3 then $4 else stripe_customer_id end,
+             base_subscription_id = case when $5 then $6 else base_subscription_id end,
+             addon_subscription_id = case when $7 then $8 else addon_subscription_id end,
+             max_seats = case when $9 then $10 else max_seats end,
+             billing_status = case when $11 then $12 else billing_status end,
+             current_period_end = case when $13 then $14 else current_period_end end,
+             updated_at = $15
+         where ($1::text is not null and id = $1)
+            or ($1::text is null and $2::text is not null and stripe_customer_id = $2)
+         returning *`,
+        params,
+      )
+      return result.rows[0] ? toCompany(result.rows[0]) : null
+    },
+    async activateCompanySeat(params) {
+      const db = getPool()
+      await ensureSchema(db)
+      const client = await db.connect()
+      try {
+        return await activateCompanySeatTx(client, params)
+      } finally {
+        client.release()
+      }
+    },
+    async refreshCompanySeat({ seatTokenHash, machineFingerprintHash, now, leaseExpiresAt }) {
+      const db = getPool()
+      await ensureSchema(db)
+      const when = now || new Date().toISOString()
+      const seatRes = await db.query('select * from company_seats where seat_token_hash = $1', [seatTokenHash])
+      const seatRow = seatRes.rows[0]
+      if (!seatRow) return { ok: false, reason: 'not_found' }
+      if (seatRow.status !== 'active') return { ok: false, reason: 'revoked', seat: toCompanySeat(seatRow) }
+      if (seatRow.machine_fingerprint_hash !== machineFingerprintHash) {
+        return { ok: false, reason: 'machine_mismatch' }
+      }
+      const companyRes = await db.query('select * from companies where id = $1', [seatRow.company_id])
+      const companyRow = companyRes.rows[0]
+      if (!companyRow) return { ok: false, reason: 'not_found' }
+      const company = toCompany(companyRow)
+      if (!ACTIVE_BILLING.has(company.billing_status)) {
+        return { ok: false, reason: 'billing_inactive', company, seat: toCompanySeat(seatRow) }
+      }
+      const updated = await db.query(
+        'update company_seats set last_seen_at = $2, lease_expires_at = $3 where id = $1 returning *',
+        [seatRow.id, when, leaseExpiresAt],
+      )
+      return { ok: true, company, seat: toCompanySeat(updated.rows[0]) }
+    },
+    async deactivateCompanySeat({ seatTokenHash, machineFingerprintHash, now }) {
+      const db = getPool()
+      await ensureSchema(db)
+      const when = now || new Date().toISOString()
+      const seatRes = await db.query('select * from company_seats where seat_token_hash = $1', [seatTokenHash])
+      const seatRow = seatRes.rows[0]
+      if (!seatRow) return { ok: false, reason: 'not_found' }
+      if (seatRow.machine_fingerprint_hash !== machineFingerprintHash) {
+        return { ok: false, reason: 'machine_mismatch' }
+      }
+      if (seatRow.status === 'revoked') {
+        return { ok: true, alreadyRevoked: true, seat: toCompanySeat(seatRow) }
+      }
+      const updated = await db.query(
+        "update company_seats set status = 'revoked', revoked_at = $2, last_seen_at = $2 where id = $1 returning *",
+        [seatRow.id, when],
+      )
+      return { ok: true, alreadyRevoked: false, seat: toCompanySeat(updated.rows[0]) }
+    },
+    async listCompanySeats(companyId) {
+      const db = getPool()
+      await ensureSchema(db)
+      const result = await db.query(
+        'select * from company_seats where company_id = $1 order by activated_at desc',
+        [companyId],
+      )
+      return result.rows.map(toCompanySeat)
+    },
+    async revokeCompanySeatByOwner({ companyId, seatId, machineCode, now }) {
+      const db = getPool()
+      await ensureSchema(db)
+      const when = now || new Date().toISOString()
+      const result = await db.query(
+        `update company_seats
+         set status = 'revoked', revoked_at = $4
+         where company_id = $1
+           and status = 'active'
+           and (($2::text is not null and id = $2) or ($3::text is not null and machine_code = $3))
+         returning *`,
+        [companyId, seatId || null, machineCode || null, when],
+      )
+      if (!result.rows[0]) return { ok: false, reason: 'not_found' }
+      return { ok: true, seat: toCompanySeat(result.rows[0]) }
+    },
   }
 }
 
@@ -539,7 +1031,7 @@ export function sqlStatements(sql) {
 }
 
 export async function prepareSchema(db) {
-  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL]
+  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL]
   for (const sql of files) {
     const statements = sqlStatements(sql)
     for (const statement of statements) {
@@ -704,6 +1196,8 @@ function readData(dataPath) {
     mail: mailState(data.mail),
     mailVisitors: asRecord(data.mailVisitors),
     trialSignups: Array.isArray(data.trialSignups) ? data.trialSignups : [],
+    companies: Array.isArray(data.companies) ? data.companies : [],
+    companySeats: Array.isArray(data.companySeats) ? data.companySeats : [],
   }
 }
 
@@ -718,6 +1212,8 @@ function writeData(dataPath, data) {
     mail: limits.mail,
     mailVisitors: limits.mailVisitors,
     trialSignups: Array.isArray(data.trialSignups) ? data.trialSignups : [],
+    companies: Array.isArray(data.companies) ? data.companies : [],
+    companySeats: Array.isArray(data.companySeats) ? data.companySeats : [],
   }
   fs.mkdirSync(path.dirname(dataPath), { recursive: true })
   const tmp = dataPath + '.' + String(process.pid) + '.tmp'
@@ -735,6 +1231,8 @@ function emptyData() {
     mail: mailState(null),
     mailVisitors: {},
     trialSignups: [],
+    companies: [],
+    companySeats: [],
   }
 }
 
@@ -836,6 +1334,51 @@ function toTrialSignup(row) {
     download_count: whole(row.download_count),
     last_downloaded_at: row.last_downloaded_at ? asIso(row.last_downloaded_at) : null,
     created_at: asIso(row.created_at),
+  }
+}
+
+function clampCompanySeats(value) {
+  const n = Math.floor(Number(value))
+  if (!Number.isFinite(n) || n < 1) return 1
+  if (n > MAX_COMPANY_SEATS) return MAX_COMPANY_SEATS
+  return n
+}
+
+function validBillingStatus(value, fallback = 'trialing') {
+  return typeof value === 'string' && BILLING_STATUSES.has(value) ? value : fallback
+}
+
+function toCompany(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    owner_email: row.owner_email,
+    license_key_hash: row.license_key_hash,
+    owner_token_hash: row.owner_token_hash || null,
+    stripe_customer_id: row.stripe_customer_id || null,
+    base_subscription_id: row.base_subscription_id || null,
+    addon_subscription_id: row.addon_subscription_id || null,
+    max_seats: clampCompanySeats(row.max_seats),
+    billing_status: validBillingStatus(row.billing_status, 'trialing'),
+    current_period_end: row.current_period_end ? asIso(row.current_period_end) : null,
+    created_at: asIso(row.created_at),
+    updated_at: row.updated_at ? asIso(row.updated_at) : asIso(row.created_at),
+  }
+}
+
+function toCompanySeat(row) {
+  return {
+    id: row.id,
+    company_id: row.company_id,
+    machine_fingerprint_hash: row.machine_fingerprint_hash,
+    machine_code: row.machine_code,
+    station_label: row.station_label || '',
+    status: row.status === 'revoked' ? 'revoked' : 'active',
+    seat_token_hash: row.seat_token_hash,
+    activated_at: asIso(row.activated_at),
+    last_seen_at: asIso(row.last_seen_at),
+    lease_expires_at: asIso(row.lease_expires_at),
+    revoked_at: row.revoked_at ? asIso(row.revoked_at) : null,
   }
 }
 

@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
+const crypto = require('node:crypto')
 const companyMove = require('./companyMove.cjs')
 const license = require('./demoLicense.cjs')
 const seasonArchive = require('./seasonArchive.cjs')
@@ -11,20 +12,46 @@ const seasonArchive = require('./seasonArchive.cjs')
 const START = new Date('2026-01-01T00:00:00.000Z')
 const OLD = 'mac:OLD-COMPUTER'
 const NEXT = 'win:NEW-COMPUTER'
+const TEST_KEYS = crypto.generateKeyPairSync('ed25519')
+const TEST_PRIVATE_PEM = TEST_KEYS.privateKey.export({ type: 'pkcs8', format: 'pem' })
+const TEST_PUBLIC_PEM = TEST_KEYS.publicKey.export({ type: 'spki', format: 'pem' })
 
 function freshDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hmc-move-'))
 }
 
 function opts(machineId) {
-  return { now: START, machineId, readPlatformId: () => { throw new Error('platform id should not be read') } }
+  return {
+    now: START,
+    machineId,
+    publicKey: TEST_PUBLIC_PEM,
+    readPlatformId: () => { throw new Error('platform id should not be read') },
+  }
+}
+
+function makeLease(machineId, now = START) {
+  const payload = {
+    v: 1,
+    companyId: 'co_test',
+    companyName: 'Kraft Harvest',
+    seatId: `seat_${machineId}`,
+    machineFingerprintHash: license.machineFingerprintHash(machineId),
+    machineCode: license.machineCodeFromId(machineId),
+    issuedAt: now.toISOString(),
+    leaseExpiresAt: new Date(now.getTime() + 21 * license.DAY_MS).toISOString(),
+    billingStatus: 'active',
+    maxSeats: 4,
+  }
+  const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+  const sig = crypto.sign(null, Buffer.from(`shl1.${b64}`, 'utf8'), crypto.createPrivateKey(TEST_PRIVATE_PEM)).toString('base64url')
+  return `shl1.${b64}.${sig}`
 }
 
 test('export keeps company data and leaves the license and token behind', () => {
   const dir = freshDir()
   license.readStatus(dir, opts(OLD))
-  const purchase = license.unlockCodeForMachine(license.machineCodeFromId(OLD))
-  assert.equal(license.unlock(dir, purchase, opts(OLD)).ok, true)
+  const lease = makeLease(OLD)
+  assert.equal(license.unlock(dir, lease, opts(OLD)).ok, true)
   fs.writeFileSync(path.join(dir, 'github-token.txt'), 'ghp_secret_token\n')
   fs.writeFileSync(path.join(dir, 'update-feed-url.txt'), 'https://example.invalid/feed\n')
   fs.writeFileSync(path.join(dir, 'cme-quote-settings.json'), JSON.stringify({ source: 'manual' }))
@@ -59,8 +86,8 @@ test('export keeps company data and leaves the license and token behind', () => 
 test('import restores company data and locks the new computer', () => {
   const source = freshDir()
   license.readStatus(source, opts(OLD))
-  const oldCode = license.unlockCodeForMachine(license.machineCodeFromId(OLD))
-  license.unlock(source, oldCode, opts(OLD))
+  const oldLease = makeLease(OLD)
+  license.unlock(source, oldLease, opts(OLD))
   fs.writeFileSync(path.join(source, 'progress-email-state.json'), JSON.stringify({ lastSent: { smith: '2026-10-01' } }))
   seasonArchive.createArchive(source, {
     id: 'sa-abcdef-1234',
@@ -92,11 +119,11 @@ test('import restores company data and locks the new computer', () => {
   assert.equal(seasonArchive.readArchive(dest, 'sa-abcdef-1234').data.hmc.growers[0].name, 'Smith')
   assert.equal(fs.readFileSync(path.join(dest, 'github-token.txt'), 'utf8'), 'dest-token\n')
   assert.equal(fs.readFileSync(path.join(source, license.LICENSE_FILE)).equals(sourceLicense), true)
-  assert.equal(license.unlock(dest, oldCode, opts(NEXT)).ok, false)
+  assert.equal(license.unlock(dest, oldLease, opts(NEXT)).ok, false)
   assert.equal(license.readStatus(dest, opts(NEXT)).locked, true)
 
-  const newCode = license.unlockCodeForMachine(license.machineCodeFromId(NEXT))
-  const opened = license.unlock(dest, newCode, opts(NEXT))
+  const newLease = makeLease(NEXT)
+  const opened = license.unlock(dest, newLease, opts(NEXT))
   assert.equal(opened.ok, true)
   assert.equal(opened.status.unlocked, true)
   assert.equal(seasonArchive.readArchive(dest, 'sa-abcdef-1234').data.hmc.loads[0].id, 'l1')
@@ -106,8 +133,8 @@ test('import restores company data and locks the new computer', () => {
 test('import onto a computer that already has its own unlock keeps that unlock', () => {
   const dest = freshDir()
   license.readStatus(dest, opts(NEXT))
-  const code = license.unlockCodeForMachine(license.machineCodeFromId(NEXT))
-  license.unlock(dest, code, opts(NEXT))
+  const lease = makeLease(NEXT)
+  license.unlock(dest, lease, opts(NEXT))
   const payload = companyMove.buildExport({
     stores: { 'hmc-harvest-manager-v1': { state: { growers: [{ name: 'Ada' }] }, version: 1 } },
     disk: { files: {}, archives: [] },
