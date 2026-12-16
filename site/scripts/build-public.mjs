@@ -18,7 +18,6 @@ const files = [
   'feature.html',
   'review.html',
   'trial.html',
-  'privacy.html',
   'owner.html',
   'robots.txt',
   'sitemap.xml',

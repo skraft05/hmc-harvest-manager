@@ -3349,7 +3349,6 @@ const UPLOAD_KEPT = [
   'ownerOverview.mjs',
   'package-lock.json',
   'package.json',
-  'privacy.html',
   'question.html',
   'review.html',
   'robots.txt',
@@ -3431,7 +3430,7 @@ test('the build writes a public directory and leaves private files out of it', (
   for (const name of ['index.html', 'question.html', 'feature.html', 'review.html', 'trial.html', 'robots.txt', 'sitemap.xml', 'styles.css', 'site.js', 'simple-harvest-icon.jpg', 'shots/season-board.png', 'media/simple-harvest-demo.mp4', 'media/simple-harvest-demo.vtt', 'media/demo-poster.jpg']) {
     assert.equal(fs.existsSync(path.join(dest, name)), true, name)
   }
-  for (const name of ['server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs', 'api/report.mjs']) {
+  for (const name of ['privacy.html', 'server.mjs', 'server.test.mjs', 'store.mjs', 'mail.mjs', 'package.json', 'package-lock.json', 'facebook.txt', 'cursor-app.json', 'vercel.json', 'data/submissions.json', 'migrations/001_submissions.sql', 'scripts/migrate.mjs', 'scripts/build-public.mjs', 'api/question.mjs', 'api/feature.mjs', 'api/review.mjs', 'api/report-address.mjs', 'api/report.mjs']) {
     assert.equal(fs.existsSync(path.join(dest, name)), false, name)
   }
   assert.equal(fs.existsSync(path.join(ROOT, 'facebook.txt')), false)
@@ -3446,7 +3445,6 @@ test('the build writes a public directory and leaves private files out of it', (
   walk(dest)
   const address = Buffer.from('@gmail.com')
   for (const file of served) {
-    if (path.basename(file) === 'privacy.html') continue
     assert.equal(fs.readFileSync(file).includes(address), false, file)
   }
   const packed = []
@@ -3468,7 +3466,6 @@ test('the build writes a public directory and leaves private files out of it', (
     assert.equal(packed.includes(name), true, name)
   }
   for (const rel of packed) {
-    if (rel === 'privacy.html') continue
     assert.equal(fs.readFileSync(path.join(ROOT, rel)).includes(address), false, rel)
   }
   const dataFile = path.join(ROOT, 'data', 'submissions.json')
@@ -4958,8 +4955,10 @@ test('serves robots.txt, sitemap.xml, and canonical links for simpleharvestmanag
     for (const loc of expectedUrls) {
       assert.ok(sitemapBody.includes(`<loc>${loc}</loc>`), `sitemap missing ${loc}`)
     }
+    assert.equal(sitemapBody.includes('privacy.html'), false)
 
     assert.equal((await fetch(`${ctx.base}/simple-harvest-demo-script.txt`)).status, 404)
+    assert.equal((await fetch(`${ctx.base}/privacy.html`)).status, 404)
 
     const pages = [
       ['/', 'https://simpleharvestmanager.com/'],
