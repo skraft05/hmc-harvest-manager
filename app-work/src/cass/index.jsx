@@ -28,6 +28,7 @@ import Formulas from './mathFormulas.cjs'
 import { RfvPricingScreen } from './rfvPricing.jsx'
 import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
 import { UpdateBanner } from './updateBanner.jsx'
+import { ConsentGate } from './consentGate.jsx'
 import rfvMath from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
 
@@ -63,6 +64,7 @@ function install(deps) {
     Facilities,
     CmeSettings: CmeSettingsPanel,
     UpdateBanner,
+    ConsentGate,
     cme: cmeApi,
   }
   return installed
@@ -71,6 +73,7 @@ function install(deps) {
 window.HmcCass = {
   install,
   UpdateBanner,
+  ConsentGate,
   getCass,
   updateCass,
   flushCass,

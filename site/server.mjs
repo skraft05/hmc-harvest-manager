@@ -206,6 +206,7 @@ export const DOWNLOAD_PATH = '/api/download'
 export const VERSION_PATH = '/api/version'
 export const LICENSE_ACTIVATE_PATH = '/api/license/activate'
 export const LICENSE_REFRESH_PATH = '/api/license/refresh'
+export const LICENSE_ACCEPT_CONSENT_PATH = '/api/license/accept-consent'
 export const LICENSE_DEACTIVATE_PATH = '/api/license/deactivate'
 export const LICENSE_OWNER_RESET_PATH = '/api/license/owner-reset'
 export const SYNC_PUSH_PATH = '/api/sync/push'
@@ -684,6 +685,11 @@ async function handle(req, res, ctx) {
     if (req.method === 'POST') return postLicenseRefresh(req, res, ctx)
     if (req.method === 'OPTIONS') return refuseReportPreflight(res)
     return reportReply(res, 405, { error: 'Use POST to refresh a license lease.' }, { Allow: 'POST' })
+  }
+  if (url.pathname === LICENSE_ACCEPT_CONSENT_PATH) {
+    if (req.method === 'POST') return postLicenseAcceptConsent(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Use POST to accept privacy notice and terms.' }, { Allow: 'POST' })
   }
   if (url.pathname === LICENSE_DEACTIVATE_PATH) {
     if (req.method === 'POST') return postLicenseDeactivate(req, res, ctx)
@@ -1358,6 +1364,8 @@ async function ensureCompanyForTrial(ctx, verified, session) {
       baseSubscriptionId: verified.stripe_subscription_id || null,
       maxSeats: 1,
       billingStatus: initialBilling,
+      consentVersion: verified.consent_version || null,
+      consentAcceptedAt: verified.consent_accepted_at || null,
       createdAt: new Date().toISOString(),
     })
     if (company) createdCredentials = { licenseKey, ownerToken }
@@ -1995,6 +2003,20 @@ async function readLicenseJson(req, res, ctx) {
   return body
 }
 
+export function companyConsentStatus(company) {
+  const acceptedVersion = company && typeof company.consent_version === 'string' && company.consent_version.trim()
+    ? company.consent_version.trim()
+    : null
+  const acceptedAt = company && company.consent_accepted_at ? company.consent_accepted_at : null
+  const accepted = Boolean(acceptedVersion && acceptedVersion === SIGNUP_CONSENT_VERSION && acceptedAt)
+  return {
+    consentRequired: !accepted,
+    consentVersion: SIGNUP_CONSENT_VERSION,
+    consentAcceptedVersion: acceptedVersion,
+    consentAcceptedAt: acceptedAt,
+  }
+}
+
 function issueSignedLease(ctx, company, seat, nowIso, leaseExpiresAt) {
   const privateKey = readSetting(ctx.readLicenseSigningPrivateKey)
   if (!privateKey) return null
@@ -2112,6 +2134,7 @@ async function postLicenseActivate(req, res, ctx) {
     activeSeats: outcome.activeSeats,
     leaseExpiresAt,
     billingStatus: outcome.company.billing_status,
+    ...companyConsentStatus(outcome.company),
   })
 }
 
@@ -2194,6 +2217,93 @@ async function postLicenseRefresh(req, res, ctx) {
     maxSeats: outcome.company.max_seats,
     leaseExpiresAt,
     billingStatus: outcome.company.billing_status,
+    ...companyConsentStatus(outcome.company),
+  })
+}
+
+async function postLicenseAcceptConsent(req, res, ctx) {
+  if (foreignOrigin(req)) {
+    req.resume()
+    return reportReply(res, 403, { error: ERRORS.origin })
+  }
+  const refusedWindow = licenseRateRefused(ctx, req, Date.now(), 'refresh')
+  if (refusedWindow) {
+    req.resume()
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(refusedWindow / 1000)) })
+  }
+  const body = await readLicenseJson(req, res, ctx)
+  if (!body) return
+
+  const token = bearerToken(req)
+  if (!token || token.length < 16 || token.length > 256) {
+    return reportReply(res, 401, { error: 'Seat credentials are required.' }, { 'WWW-Authenticate': 'Bearer' })
+  }
+
+  const requestedVersion = typeof (body.consentVersion ?? body.consent_version) === 'string'
+    ? String(body.consentVersion ?? body.consent_version).trim()
+    : ''
+  if (requestedVersion && requestedVersion !== SIGNUP_CONSENT_VERSION) {
+    return reportReply(res, 400, {
+      error: 'Please review and accept the current Privacy Notice & Terms version.',
+      consentVersion: SIGNUP_CONSENT_VERSION,
+    })
+  }
+
+  const rawFingerprint = body.machineFingerprintHash ?? body.machine_fingerprint_hash
+  const hasFingerprint = rawFingerprint !== undefined && rawFingerprint !== null && String(rawFingerprint).trim() !== ''
+  const fingerprintHash = hasFingerprint ? String(rawFingerprint).trim().toLowerCase() : ''
+  if (hasFingerprint && !isValidFingerprintHash(fingerprintHash)) {
+    return reportReply(res, 400, { error: 'A valid computer fingerprint is required.' })
+  }
+
+  const nowIso = new Date().toISOString()
+  let auth
+  try {
+    auth = await ctx.store.authenticateSyncSeat({
+      seatTokenHash: hashSecret(token),
+      now: nowIso,
+    })
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  if (!auth || !auth.ok) {
+    if (auth && auth.reason === 'revoked') {
+      return reportReply(res, 403, { error: 'This computer seat has been deactivated.', revoked: true })
+    }
+    if (auth && auth.reason === 'billing_inactive') {
+      return reportReply(res, 403, {
+        error: 'This company subscription is not active.',
+        billing_status: auth.company ? auth.company.billing_status : 'canceled',
+      })
+    }
+    return reportReply(res, 403, { error: 'Invalid seat credentials.' })
+  }
+
+  if (hasFingerprint && !sameSecret(fingerprintHash, auth.seat.machine_fingerprint_hash)) {
+    return reportReply(res, 403, { error: 'Invalid seat credentials.' })
+  }
+
+  let updated
+  try {
+    updated = await ctx.store.recordCompanyConsent({
+      companyId: auth.company.id,
+      consentVersion: SIGNUP_CONSENT_VERSION,
+      acceptedAt: nowIso,
+    })
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  if (!updated) {
+    return reportReply(res, 404, { error: 'Company not found.' })
+  }
+
+  return reportReply(res, 200, {
+    ok: true,
+    companyId: updated.id,
+    seatId: auth.seat.id,
+    ...companyConsentStatus(updated),
   })
 }
 
@@ -2543,6 +2653,7 @@ async function getSyncStatus(req, res, ctx) {
     stationLabel: auth.seat.station_label,
     maxSeats: auth.company.max_seats,
     billingStatus: auth.company.billing_status,
+    ...companyConsentStatus(auth.company),
     ...status,
   })
 }
@@ -2634,8 +2745,14 @@ async function getOwnerOverview(req, res, ctx) {
     list.push(s)
     seatsByCompany.set(s.company_id, list)
   }
+  const consentedCompanyIds = new Set(
+    companies
+      .filter((c) => !companyConsentStatus(c).consentRequired)
+      .map((c) => c.id),
+  )
   const entitiesByCompany = new Map()
   for (const e of entities) {
+    if (!consentedCompanyIds.has(e.companyId)) continue
     const list = entitiesByCompany.get(e.companyId) || []
     list.push(e)
     entitiesByCompany.set(e.companyId, list)
@@ -2646,6 +2763,7 @@ async function getOwnerOverview(req, res, ctx) {
     seatsByCompany,
     entitiesByCompany,
     signups,
+    requiredConsentVersion: SIGNUP_CONSENT_VERSION,
   })
   return reportReply(res, 200, { ok: true, ...overview }, { 'X-Robots-Tag': 'noindex, nofollow' })
 }
@@ -2668,9 +2786,10 @@ async function getOwnerCompany(req, res, ctx, url) {
     if (!company) {
       return reportReply(res, 404, { error: 'Company not found.' }, { 'X-Robots-Tag': 'noindex, nofollow' })
     }
+    const consentStatus = companyConsentStatus(company)
     ;[seats, entities, signups] = await Promise.all([
       ctx.store.listCompanySeats(companyId),
-      ctx.store.listCompanySyncEntities(companyId),
+      consentStatus.consentRequired ? Promise.resolve([]) : ctx.store.listCompanySyncEntities(companyId),
       ctx.store.listTrialSignups(),
     ])
     await ctx.store.recordOwnerReadAudit({
@@ -2683,7 +2802,13 @@ async function getOwnerCompany(req, res, ctx, url) {
     return reportReply(res, 500, { error: ERRORS.save })
   }
 
-  const detail = buildCompanyDetail({ company, seats, entities, signups })
+  const detail = buildCompanyDetail({
+    company,
+    seats,
+    entities,
+    signups,
+    requiredConsentVersion: SIGNUP_CONSENT_VERSION,
+  })
   return reportReply(res, 200, { ok: true, readOnly: true, company: detail }, { 'X-Robots-Tag': 'noindex, nofollow' })
 }
 

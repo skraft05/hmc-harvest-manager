@@ -47,6 +47,7 @@ const LICENSE_DELIVERY_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations
 const COMPANY_SYNC_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/008_company_sync.sql', import.meta.url)), 'utf8')
 const OWNER_READ_AUDIT_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/009_owner_read_audit.sql', import.meta.url)), 'utf8')
 const SIGNUP_CONSENT_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/010_signup_consent.sql', import.meta.url)), 'utf8')
+const COMPANY_CONSENT_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/011_company_consent.sql', import.meta.url)), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
@@ -498,12 +499,27 @@ function createFileStore(dataPath) {
           billing_status: validBillingStatus(row.billingStatus, 'trialing'),
           current_period_end: row.currentPeriodEnd || null,
           credentials_emailed_at: null,
+          consent_version: row.consentVersion || null,
+          consent_accepted_at: row.consentAcceptedAt || null,
           created_at: now,
           updated_at: now,
         }
         data.companies.push(saved)
         writeData(dataPath, data)
         return toCompany(saved)
+      })
+    },
+    recordCompanyConsent({ companyId, consentVersion, acceptedAt }) {
+      return lock(async () => {
+        const data = load()
+        const row = data.companies.find((item) => item.id === companyId)
+        if (!row) return null
+        const when = acceptedAt || new Date().toISOString()
+        row.consent_version = consentVersion
+        row.consent_accepted_at = when
+        row.updated_at = when
+        writeData(dataPath, data)
+        return toCompany(row)
       })
     },
     markCompanyCredentialsEmailed(id, emailedAt) {
@@ -1107,8 +1123,8 @@ function createPostgresStore(injected) {
       const now = row.createdAt || new Date().toISOString()
       const result = await db.query(
         `insert into companies
-          (id, name, owner_email, license_key_hash, owner_token_hash, stripe_customer_id, base_subscription_id, addon_subscription_id, max_seats, billing_status, current_period_end, created_at, updated_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+          (id, name, owner_email, license_key_hash, owner_token_hash, stripe_customer_id, base_subscription_id, addon_subscription_id, max_seats, billing_status, current_period_end, consent_version, consent_accepted_at, created_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)
          returning *`,
         [
           row.id,
@@ -1122,8 +1138,25 @@ function createPostgresStore(injected) {
           clampCompanySeats(row.maxSeats),
           validBillingStatus(row.billingStatus, 'trialing'),
           row.currentPeriodEnd || null,
+          row.consentVersion || null,
+          row.consentAcceptedAt || null,
           now,
         ],
+      )
+      return result.rows[0] ? toCompany(result.rows[0]) : null
+    },
+    async recordCompanyConsent({ companyId, consentVersion, acceptedAt }) {
+      const db = getPool()
+      await ensureSchema(db)
+      const when = acceptedAt || new Date().toISOString()
+      const result = await db.query(
+        `update companies
+         set consent_version = $2,
+             consent_accepted_at = $3,
+             updated_at = $3
+         where id = $1
+         returning *`,
+        [companyId, consentVersion, when],
       )
       return result.rows[0] ? toCompany(result.rows[0]) : null
     },
@@ -1434,7 +1467,7 @@ export function sqlStatements(sql) {
 }
 
 export async function prepareSchema(db) {
-  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL, LICENSE_DELIVERY_SQL, COMPANY_SYNC_SQL, OWNER_READ_AUDIT_SQL, SIGNUP_CONSENT_SQL]
+  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL, LICENSE_DELIVERY_SQL, COMPANY_SYNC_SQL, OWNER_READ_AUDIT_SQL, SIGNUP_CONSENT_SQL, COMPANY_CONSENT_SQL]
   for (const sql of files) {
     const statements = sqlStatements(sql)
     for (const statement of statements) {
@@ -1780,6 +1813,8 @@ function toCompany(row) {
     billing_status: validBillingStatus(row.billing_status, 'trialing'),
     current_period_end: row.current_period_end ? asIso(row.current_period_end) : null,
     credentials_emailed_at: row.credentials_emailed_at ? asIso(row.credentials_emailed_at) : null,
+    consent_version: row.consent_version || null,
+    consent_accepted_at: row.consent_accepted_at ? asIso(row.consent_accepted_at) : null,
     created_at: asIso(row.created_at),
     updated_at: row.updated_at ? asIso(row.updated_at) : asIso(row.created_at),
   }

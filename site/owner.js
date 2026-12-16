@@ -106,6 +106,7 @@
       [
         ['Companies', num(t.companyCount, 0)],
         ['Billing Breakdown', `Active: ${t.byBillingStatus?.active || 0} · Trialing: ${t.byBillingStatus?.trialing || 0} · Past due: ${t.byBillingStatus?.past_due || 0} · Canceled: ${t.byBillingStatus?.canceled || 0}`],
+        ['Privacy & Terms Consent', `Accepted: ${t.byConsentStatus?.accepted || 0} · Pending: ${t.byConsentStatus?.pending || 0}`],
         ['Seats Used / Max', `${t.seatsUsed || 0} / ${t.seatsMax || 0}`],
         ['Est. First-Year Subscription Charges', usd(t.estimatedFirstYearUsd)],
         ['Est. Annual Recurring Subscription Charges', usd(t.estimatedAnnualRecurringUsd)],
@@ -120,18 +121,22 @@
 
     companiesEl.textContent = ''
     companiesEl.appendChild(makeTable(
-      ['Company', 'Billing', 'Seats', 'Sub. Charges (Yr 1 / Renew)', 'Sales Charged / Paid', 'Purchases Charged / Paid', 'Services', 'Details'],
+      ['Company', 'Billing', 'Consent', 'Seats', 'Sub. Charges (Yr 1 / Renew)', 'Sales Charged / Paid', 'Purchases Charged / Paid', 'Services', 'Details'],
       (data.companies || []).map((c) => {
         const btn = el('button', 'Inspect', { type: 'button' })
         btn.addEventListener('click', () => loadCompanyDetail(c.id))
+        const consentLabel = c.consent?.accepted
+          ? `Accepted (${c.consent.acceptedVersion})`
+          : 'Pending consent'
         return [
           `${c.name} (${c.ownerEmail})`,
           `${c.billing.billingStatus} · ${c.billing.plan}`,
+          consentLabel,
           `${c.seats.active} / ${c.seats.max}`,
           `${usd(c.billing.estimatedFirstYearTotalUsd)} / ${usd(c.billing.estimatedAnnualRecurringUsd)}`,
-          `${usd(c.financials.salesChargedUsd)} / ${usd(c.financials.salesPaidUsd)}`,
-          `${usd(c.financials.purchasesChargedUsd)} / ${usd(c.financials.purchasesPaidUsd)}`,
-          usd(c.financials.servicesChargedUsd),
+          c.recordsHidden ? 'Hidden (pending consent)' : `${usd(c.financials.salesChargedUsd)} / ${usd(c.financials.salesPaidUsd)}`,
+          c.recordsHidden ? 'Hidden (pending consent)' : `${usd(c.financials.purchasesChargedUsd)} / ${usd(c.financials.purchasesPaidUsd)}`,
+          c.recordsHidden ? '—' : usd(c.financials.servicesChargedUsd),
           btn,
         ]
       }),
@@ -153,6 +158,7 @@
         [
           ['Company ID', c.id],
           ['Owner Email', c.ownerEmail],
+          ['Privacy & Terms Consent', c.consent?.accepted ? `Accepted (${c.consent.acceptedVersion} on ${c.consent.acceptedAt})` : 'Pending consent — synced records hidden'],
           ['Billing Status / Plan', `${c.billing.billingStatus} (${c.billing.plan})`],
           ['Seats Used / Max', `${c.seats.active} / ${c.seats.max} (${c.seats.available} available)`],
           ['Extra Stations', `${c.billing.extraStations} × $1,000/yr = ${usd(c.billing.extraStationAnnualUsd)}/yr`],
@@ -173,49 +179,53 @@
         ]),
       ))
 
-      detailEl.appendChild(el('h3', 'By Commodity'))
-      detailEl.appendChild(makeTable(
-        ['Commodity', 'Loads', 'Volume (Tons)', 'Sales Charged', 'Sales Paid', 'Purchases Charged', 'Purchases Paid', 'Service Fees'],
-        (c.byCommodity || []).map((m) => [
-          m.commodity,
-          num(m.loads, 0),
-          num(m.tons, 2),
-          usd(m.salesChargedUsd),
-          usd(m.salesPaidUsd),
-          usd(m.purchasesChargedUsd),
-          usd(m.purchasesPaidUsd),
-          usd(m.servicesChargedUsd),
-        ]),
-      ))
+      if (c.recordsHidden) {
+        detailEl.appendChild(el('p', 'Synced company records are hidden until this company accepts the current Privacy Notice & Terms in the app.'))
+      } else {
+        detailEl.appendChild(el('h3', 'By Commodity'))
+        detailEl.appendChild(makeTable(
+          ['Commodity', 'Loads', 'Volume (Tons)', 'Sales Charged', 'Sales Paid', 'Purchases Charged', 'Purchases Paid', 'Service Fees'],
+          (c.byCommodity || []).map((m) => [
+            m.commodity,
+            num(m.loads, 0),
+            num(m.tons, 2),
+            usd(m.salesChargedUsd),
+            usd(m.salesPaidUsd),
+            usd(m.purchasesChargedUsd),
+            usd(m.purchasesPaidUsd),
+            usd(m.servicesChargedUsd),
+          ]),
+        ))
 
-      detailEl.appendChild(el('h3', 'Monthly Trends'))
-      const trendsWrap = el('div')
-      renderTrends(trendsWrap, c.trends || [])
-      detailEl.appendChild(trendsWrap)
+        detailEl.appendChild(el('h3', 'Monthly Trends'))
+        const trendsWrap = el('div')
+        renderTrends(trendsWrap, c.trends || [])
+        detailEl.appendChild(trendsWrap)
 
-      detailEl.appendChild(el('h3', 'Sales & Quotes'))
-      detailEl.appendChild(makeTable(
-        ['Number', 'Buyer', 'Commodity', 'Status', 'Tons', 'Charged', 'Paid', 'Freight'],
-        (c.records?.sales || []).map((r) => [
-          r.number, r.buyer, r.commodity, r.status, num(r.tons, 2), usd(r.chargedUsd), usd(r.paidUsd), usd(r.freightUsd),
-        ]),
-      ))
+        detailEl.appendChild(el('h3', 'Sales & Quotes'))
+        detailEl.appendChild(makeTable(
+          ['Number', 'Buyer', 'Commodity', 'Status', 'Tons', 'Charged', 'Paid', 'Freight'],
+          (c.records?.sales || []).map((r) => [
+            r.number, r.buyer, r.commodity, r.status, num(r.tons, 2), usd(r.chargedUsd), usd(r.paidUsd), usd(r.freightUsd),
+          ]),
+        ))
 
-      detailEl.appendChild(el('h3', 'Invoices'))
-      detailEl.appendChild(makeTable(
-        ['Invoice', 'Sale', 'Buyer', 'Commodity', 'Status', 'Amount', 'Paid', 'Date'],
-        (c.records?.invoices || []).map((r) => [
-          r.invoiceNumber, r.saleNumber, r.buyer, r.commodity, r.status, usd(r.amountUsd), usd(r.paidUsd), r.date || '—',
-        ]),
-      ))
+        detailEl.appendChild(el('h3', 'Invoices'))
+        detailEl.appendChild(makeTable(
+          ['Invoice', 'Sale', 'Buyer', 'Commodity', 'Status', 'Amount', 'Paid', 'Date'],
+          (c.records?.invoices || []).map((r) => [
+            r.invoiceNumber, r.saleNumber, r.buyer, r.commodity, r.status, usd(r.amountUsd), usd(r.paidUsd), r.date || '—',
+          ]),
+        ))
 
-      detailEl.appendChild(el('h3', 'Purchases / Grower Loads'))
-      detailEl.appendChild(makeTable(
-        ['Ticket', 'Grower', 'Commodity', 'Tons', 'Charged', 'Paid', 'Service Fees', 'Status'],
-        (c.records?.purchases || []).map((r) => [
-          r.ticketNumber, r.grower, r.commodity, num(r.tons, 2), usd(r.chargedUsd), usd(r.paidUsd), usd(r.serviceFeesUsd), r.status,
-        ]),
-      ))
+        detailEl.appendChild(el('h3', 'Purchases / Grower Loads'))
+        detailEl.appendChild(makeTable(
+          ['Ticket', 'Grower', 'Commodity', 'Tons', 'Charged', 'Paid', 'Service Fees', 'Status'],
+          (c.records?.purchases || []).map((r) => [
+            r.ticketNumber, r.grower, r.commodity, num(r.tons, 2), usd(r.chargedUsd), usd(r.paidUsd), usd(r.serviceFeesUsd), r.status,
+          ]),
+        ))
+      }
 
       detailCard.hidden = false
       await loadAudit()
