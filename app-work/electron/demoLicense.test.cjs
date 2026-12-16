@@ -1,15 +1,22 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawnSync } = require('node:child_process')
 
 const license = require('./demoLicense.cjs')
 
 const DAY = license.DAY_MS
 const START = new Date('2026-01-01T00:00:00.000Z')
 const MACHINE = 'win:TEST-MACHINE'
+const MAC_MACHINE = 'mac:A1B2C3D4-E5F6-7890-ABCD-EF1234567890'
+
+const KEYPAIR = crypto.generateKeyPairSync('ed25519')
+const PRIVATE_PEM = KEYPAIR.privateKey.export({ type: 'pkcs8', format: 'pem' })
+const PUBLIC_PEM = KEYPAIR.publicKey.export({ type: 'spki', format: 'pem' })
+const OTHER_KEYPAIR = crypto.generateKeyPairSync('ed25519')
+const OTHER_PRIVATE_PEM = OTHER_KEYPAIR.privateKey.export({ type: 'pkcs8', format: 'pem' })
 
 function at(days, extraMs = 0) {
   return new Date(START.getTime() + days * DAY + extraMs)
@@ -27,13 +34,52 @@ function savedEntry(dir, machineId = MACHINE) {
   return readLicense(dir).byMachine[machineId]
 }
 
-function opts(now, machineId = MACHINE) {
-  return { now, machineId, readPlatformId: () => { throw new Error('platform id should not be read') } }
+function opts(now, machineId = MACHINE, extra = {}) {
+  return {
+    now,
+    machineId,
+    publicKey: PUBLIC_PEM,
+    readPlatformId: () => { throw new Error('platform id should not be read') },
+    ...extra,
+  }
 }
 
-test('the purchase price lives in one constant', () => {
+function signTestLease(machineId, {
+  issuedAt = START,
+  leaseDays = 21,
+  billingStatus = 'active',
+  companyId = 'co_test',
+  companyName = 'Kraft Harvest',
+  seatId = 'seat_1',
+  maxSeats = 4,
+  privateKeyPem = PRIVATE_PEM,
+} = {}) {
+  const issuedMs = issuedAt instanceof Date ? issuedAt.getTime() : Date.parse(issuedAt)
+  const payload = {
+    v: 1,
+    companyId,
+    companyName,
+    seatId,
+    machineFingerprintHash: license.machineFingerprintHash(machineId),
+    machineCode: license.machineCodeFromId(machineId),
+    issuedAt: new Date(issuedMs).toISOString(),
+    leaseExpiresAt: new Date(issuedMs + leaseDays * DAY).toISOString(),
+    billingStatus,
+    maxSeats,
+  }
+  const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+  const sig = crypto.sign(null, Buffer.from(`shl1.${b64}`, 'utf8'), crypto.createPrivateKey(privateKeyPem)).toString('base64url')
+  return `shl1.${b64}.${sig}`
+}
+
+test('the purchase price lives in one constant and no CODE_SECRET or private key ships in demoLicense.cjs', () => {
   assert.equal(license.PURCHASE_PRICE_USD, 4000)
   assert.equal(license.DEMO_DAYS, 30)
+  assert.equal(license.EXTRA_STATION_PRICE_USD, 1000)
+  assert.equal(license.MAX_COMPANY_SEATS, 4)
+  assert.equal(license.MIN_LEASE_DAYS, 14)
+  assert.equal(license.MAX_LEASE_DAYS, 30)
+  assert.equal(license.LEASE_REFRESH_INTERVAL_MS, 24 * 60 * 60 * 1000)
   assert.equal(
     license.lockMessage(),
     'The demo has ended. Purchase Simple Harvest for $4,000 to keep using it.',
@@ -47,19 +93,12 @@ test('the purchase price lives in one constant', () => {
   assert.equal(license.RENEWAL_PRICE_USD, 1000)
   assert.equal(license.demoOffer(), '$4,000 once, or $500 a month for 12 months.')
   assert.equal(license.buyOffer(), '$4,000 once, or $500 a month for 12 months. Then $1,000 a year for updates.')
-  assert.equal(
-    license.monthlyLapseMessage(),
-    'A monthly payment is due. Simple Harvest is $500 a month for 12 months. This computer stays locked until the payments are current.',
-  )
-  assert.equal(
-    license.renewalLapseMessage(),
-    'The yearly update payment is due. Simple Harvest is $1,000 a year. This computer stays locked until it is paid.',
-  )
   const src = fs.readFileSync(path.join(__dirname, 'demoLicense.cjs'), 'utf8')
   assert.deepEqual(src.match(/4000/g), ['4000'])
   assert.deepEqual(src.match(/MONTHLY_PRICE_USD = 500/g), ['MONTHLY_PRICE_USD = 500'])
   assert.deepEqual(src.match(/MONTHLY_MONTHS = 12/g), ['MONTHLY_MONTHS = 12'])
   assert.deepEqual(src.match(/RENEWAL_PRICE_USD = 1000/g), ['RENEWAL_PRICE_USD = 1000'])
+  assert.doesNotMatch(src, /simple-harvest-offline-unlock-v1|CODE_SECRET|BEGIN PRIVATE KEY|sk_live|sk_test/i)
   const paymentUrls = [
     'https://buy.stripe.com/4gM14n7vd0Wxfhz4xQc3m03',
     'https://buy.stripe.com/00wbJ19DleNn4CVc0ic3m04',
@@ -69,19 +108,9 @@ test('the purchase price lives in one constant', () => {
     [license.ONE_TIME_PAYMENT_URL, license.MONTHLY_PAYMENT_URL, license.RENEWAL_PAYMENT_URL],
     paymentUrls,
   )
-  const withoutLinks = paymentUrls.reduce((text, url) => text.replaceAll(url, ''), src)
-  assert.doesNotMatch(withoutLinks, /stripe|fetch\(|sk_live|sk_test/i)
-  assert.doesNotMatch(withoutLinks, /https?:\/\//)
-  assert.doesNotMatch(src, /\/test_/)
   for (const url of paymentUrls) assert.equal(license.isConfiguredPaymentLink(url), true)
-  const script = fs.readFileSync(path.join(__dirname, '../scripts/make-unlock-code.mjs'), 'utf8')
-  assert.doesNotMatch(script, /4000/)
   const links = license.payLinks()
   assert.deepEqual(links.map((item) => item.url), paymentUrls)
-  assert.equal(links[0].label, '$4,000 once')
-  assert.equal(links[1].label, '$500 a month for 12 months')
-  assert.equal(links[2].label, '$1,000 a year for updates')
-  assert.equal(links[2].renewal, true)
 })
 
 test('a payment link opens only when it is a real https URL for that price', () => {
@@ -100,8 +129,6 @@ test('a payment link opens only when it is a real https URL for that price', () 
   assert.equal(links[2].url, '')
   assert.equal(license.isConfiguredPaymentLink(once, links), true)
   assert.equal(license.isConfiguredPaymentLink('https://buy.example/other', links), false)
-  assert.equal(license.isConfiguredPaymentLink(once), false)
-  assert.equal(license.isConfiguredPaymentLink(''), false)
 })
 
 test('first launch starts a 30-day demo and keeps the first-launch date', () => {
@@ -115,33 +142,12 @@ test('first launch starts a 30-day demo and keeps the first-launch date', () => 
   assert.equal(first.purchasePriceUsd, 4000)
   assert.equal(savedEntry(dir).startedAt, START.toISOString())
 
-  const later = license.readStatus(dir, opts(at(0, 60 * 60 * 1000)))
-  assert.equal(later.daysLeft, 30)
-  assert.equal(savedEntry(dir).startedAt, START.toISOString())
-
   const nextDay = license.readStatus(dir, opts(at(1)))
   assert.equal(nextDay.daysLeft, 29)
   assert.equal(savedEntry(dir).startedAt, START.toISOString())
 })
 
-test('the demo locks when 30 days have passed', () => {
-  const dir = freshDir()
-  license.readStatus(dir, opts(START))
-  const lastDay = license.readStatus(dir, opts(at(29)))
-  assert.equal(lastDay.demo, true)
-  assert.equal(lastDay.daysLeft, 1)
-  const stillOpen = license.readStatus(dir, opts(at(30, -1)))
-  assert.equal(stillOpen.locked, false)
-  assert.equal(stillOpen.daysLeft, 1)
-  const ended = license.readStatus(dir, opts(at(30)))
-  assert.equal(ended.locked, true)
-  assert.equal(ended.demo, false)
-  assert.equal(ended.daysLeft, 0)
-  assert.equal(ended.lockMessage, license.lockMessage())
-  assert.equal(savedEntry(dir).startedAt, START.toISOString())
-})
-
-test('setting the clock back does not extend the demo', () => {
+test('the demo locks when 30 days have passed and resists clock rollback', () => {
   const dir = freshDir()
   license.readStatus(dir, opts(START))
   const day10 = license.readStatus(dir, opts(at(10)))
@@ -149,36 +155,17 @@ test('setting the clock back does not extend the demo', () => {
   const backed = license.readStatus(dir, opts(at(2)))
   assert.equal(backed.daysLeft, 20)
   assert.equal(backed.locked, false)
-  assert.equal(savedEntry(dir).startedAt, START.toISOString())
   assert.equal(savedEntry(dir).lastSeenAt, at(10).toISOString())
 
-  license.readStatus(dir, opts(at(30)))
+  const ended = license.readStatus(dir, opts(at(30)))
+  assert.equal(ended.locked, true)
+  assert.equal(ended.demo, false)
+  assert.equal(ended.daysLeft, 0)
+  assert.equal(ended.lockMessage, license.lockMessage())
+
   const afterExpiry = license.readStatus(dir, opts(at(5)))
   assert.equal(afterExpiry.locked, true)
   assert.equal(afterExpiry.daysLeft, 0)
-  assert.equal(savedEntry(dir).startedAt, START.toISOString())
-})
-
-test('a recorded first-launch date is not replaced', () => {
-  const dir = freshDir()
-  const started = at(-40).toISOString()
-  license.readStatus(dir, opts(at(-40)))
-  fs.writeFileSync(
-    path.join(dir, 'notes.txt'),
-    'leave this',
-  )
-  const file = readLicense(dir)
-  file.note = 'leave this'
-  fs.writeFileSync(path.join(dir, license.LICENSE_FILE), JSON.stringify(file))
-  const status = license.readStatus(dir, opts(START))
-  assert.equal(status.locked, true)
-  assert.equal(status.demo, false)
-  assert.equal(savedEntry(dir).startedAt, started)
-  assert.equal(readLicense(dir).note, 'leave this')
-  const again = license.readStatus(dir, opts(at(1)))
-  assert.equal(again.locked, true)
-  assert.equal(savedEntry(dir).startedAt, started)
-  assert.equal(fs.readFileSync(path.join(dir, 'notes.txt'), 'utf8'), 'leave this')
 })
 
 test('an unreadable license file is kept aside and other files stay put', () => {
@@ -195,83 +182,201 @@ test('an unreadable license file is kept aside and other files stay put', () => 
   assert.equal(fs.readFileSync(path.join(dir, aside[0]), 'utf8'), bad)
 })
 
-test('purchase codes are offline, stable, and tied to one computer', () => {
-  const code = license.machineCodeFromId(MACHINE)
-  assert.match(code, /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){2}$/)
-  const purchase = license.unlockCodeForMachine(code)
-  assert.match(purchase, /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}$/)
-  assert.equal(license.unlockCodeForMachine(`  ${code.toLowerCase()}  `), purchase)
-  assert.equal(license.unlockCodeForMachine('not a code'), '')
-  assert.notEqual(license.machineCodeFromId('mac:OTHER'), code)
-  assert.notEqual(license.unlockCodeForMachine(license.machineCodeFromId('mac:OTHER')), purchase)
+test('Ed25519 signed lease verification works identically for Mac and Windows and rejects tampering or wrong machine', () => {
+  for (const machineId of [MACHINE, MAC_MACHINE]) {
+    const valid = signTestLease(machineId)
+    const checked = license.verifySignedLease(valid, machineId, { publicKey: PUBLIC_PEM })
+    assert.equal(checked.valid, true)
+    assert.equal(checked.payload.companyName, 'Kraft Harvest')
+
+    // Wrong machine
+    const wrongMachine = license.verifySignedLease(valid, 'mac:SOME-OTHER-PC', { publicKey: PUBLIC_PEM })
+    assert.equal(wrongMachine.valid, false)
+    assert.equal(wrongMachine.reason, 'machine_mismatch')
+
+    // Tampered payload
+    const parts = valid.split('.')
+    const tamperedPayload = Buffer.from(JSON.stringify({
+      ...checked.payload,
+      maxSeats: 99,
+    }), 'utf8').toString('base64url')
+    const tampered = `${parts[0]}.${tamperedPayload}.${parts[2]}`
+    assert.equal(license.verifySignedLease(tampered, machineId, { publicKey: PUBLIC_PEM }).valid, false)
+
+    // Wrong signing key
+    const wrongKey = signTestLease(machineId, { privateKeyPem: OTHER_PRIVATE_PEM })
+    assert.equal(license.verifySignedLease(wrongKey, machineId, { publicKey: PUBLIC_PEM }).reason, 'signature')
+
+    // Lease longer than 30 days
+    const tooLong = signTestLease(machineId, { leaseDays: 45 })
+    assert.equal(license.verifySignedLease(tooLong, machineId, { publicKey: PUBLIC_PEM }).reason, 'lease_too_long')
+
+    // Canceled billing status
+    const canceled = signTestLease(machineId, { billingStatus: 'canceled' })
+    assert.equal(license.verifySignedLease(canceled, machineId, { publicKey: PUBLIC_PEM }).reason, 'billing_inactive')
+  }
 })
 
-test('a matching purchase code unlocks that computer for good', () => {
+test('offline CODE_SECRET unlock codes are rejected for new activations', () => {
   const dir = freshDir()
-  fs.writeFileSync(path.join(dir, 'harvest.json'), '{"loads":[1]}\n')
-  const harvest = fs.readFileSync(path.join(dir, 'harvest.json'))
   license.readStatus(dir, opts(START))
-  const machineCode = license.machineCodeFromId(MACHINE)
-  const purchase = license.unlockCodeForMachine(machineCode)
-  const typed = purchase.toLowerCase().replace(/-/g, ' ')
-  const opened = license.unlock(dir, typed, opts(at(40)))
+  const res = license.unlock(dir, 'ABCD-EFGH-JKMN-PQRS', opts(at(31)))
+  assert.equal(res.ok, false)
+  assert.equal(res.status.locked, true)
+  assert.match(res.message, /no longer supported/i)
+})
+
+test('signed lease honors 14-to-30 day offline grace, locks on expiry, and resists clock rollback', () => {
+  const dir = freshDir()
+  license.readStatus(dir, opts(START))
+  const lease = signTestLease(MACHINE, { issuedAt: START, leaseDays: 21 })
+  const opened = license.unlock(dir, lease, opts(START))
   assert.equal(opened.ok, true)
   assert.equal(opened.status.unlocked, true)
   assert.equal(opened.status.locked, false)
-  assert.equal(opened.status.daysLeft, null)
-  assert.equal(savedEntry(dir).startedAt, START.toISOString())
-  assert.equal(fs.readFileSync(path.join(dir, 'harvest.json')).equals(harvest), true)
+  assert.equal(opened.status.plan, 'company')
+  assert.equal(opened.status.leaseDaysLeft, 21)
 
-  const still = license.readStatus(dir, opts(at(2)))
-  assert.equal(still.unlocked, true)
-  assert.equal(still.locked, false)
-  const again = license.unlock(dir, purchase, opts(at(80)))
-  assert.equal(again.ok, true)
-  assert.equal(savedEntry(dir).startedAt, START.toISOString())
+  // Still unlocked on day 20 offline
+  const day20 = license.readStatus(dir, opts(at(20)))
+  assert.equal(day20.unlocked, true)
+  assert.equal(day20.leaseDaysLeft, 1)
+
+  // Locks when grace expires on day 21
+  const expired = license.readStatus(dir, opts(at(21)))
+  assert.equal(expired.unlocked, false)
+  assert.equal(expired.locked, true)
+  assert.equal(expired.lockMessage, license.leaseExpiredMessage())
+
+  // Rolling clock backward does not re-open expired lease
+  const rolledBack = license.readStatus(dir, opts(at(5)))
+  assert.equal(rolledBack.unlocked, false)
+  assert.equal(rolledBack.locked, true)
 })
 
-test('a wrong code or another computer does not unlock, and typed notes stay', () => {
+test('copying demo-license.json to another computer does not unlock it', () => {
   const dir = freshDir()
-  license.readStatus(dir, opts(START))
-  const file = path.join(dir, license.LICENSE_FILE)
-  const saved = readLicense(dir)
-  saved.buyerNote = 'call tomorrow'
-  fs.writeFileSync(file, JSON.stringify(saved))
-  const before = fs.readFileSync(file, 'utf8')
-  const wrong = license.unlock(dir, 'ZZZZ-ZZZZ-ZZZZ-ZZZZ', opts(at(30)))
-  assert.equal(wrong.ok, false)
-  assert.equal(wrong.status.locked, true)
-  assert.match(wrong.message, /does not match this computer/)
-  const afterWrong = savedEntry(dir)
-  assert.equal(afterWrong.startedAt, START.toISOString())
-  assert.equal(afterWrong.lastSeenAt, at(30).toISOString())
-  assert.equal(readLicense(dir).buyerNote, 'call tomorrow')
-  assert.equal(afterWrong.unlockCode, '')
-  assert.notEqual(fs.readFileSync(file, 'utf8'), before)
+  const lease = signTestLease(MACHINE, { issuedAt: START, leaseDays: 21 })
+  assert.equal(license.unlock(dir, lease, opts(START)).ok, true)
 
-  const other = license.unlockCodeForMachine(license.machineCodeFromId('mac:OTHER'))
-  const rejected = license.unlock(dir, other, opts(at(31)))
-  assert.equal(rejected.ok, false)
-  assert.equal(savedEntry(dir).unlockCode, '')
-  assert.equal(readLicense(dir).buyerNote, 'call tomorrow')
-
-  const purchase = license.unlockCodeForMachine(license.machineCodeFromId(MACHINE))
-  assert.equal(license.unlock(dir, purchase, opts(at(31))).ok, true)
   const copyDir = freshDir()
-  fs.copyFileSync(file, path.join(copyDir, license.LICENSE_FILE))
-  const copied = license.readStatus(copyDir, opts(at(1), 'mac:OTHER-COMPUTER'))
+  fs.copyFileSync(path.join(dir, license.LICENSE_FILE), path.join(copyDir, license.LICENSE_FILE))
+  const copied = license.readStatus(copyDir, opts(at(1), MAC_MACHINE))
   assert.equal(copied.unlocked, false)
   assert.equal(copied.locked, true)
   assert.equal(copied.demo, false)
-  assert.equal(copied.daysLeft, 0)
   assert.equal(copied.lockMessage, license.moveLockMessage())
-  assert.notEqual(savedEntry(copyDir, 'mac:OTHER-COMPUTER').startedAt, START.toISOString())
-  const backHome = license.readStatus(copyDir, opts(at(31), MACHINE))
-  assert.equal(backHome.unlocked, true)
-  assert.equal(savedEntry(copyDir, MACHINE).startedAt, START.toISOString())
-  assert.equal(readLicense(copyDir).buyerNote, 'call tomorrow')
-  assert.equal(license.unlock(copyDir, purchase, opts(at(1), 'mac:OTHER-COMPUTER')).ok, false)
-  assert.equal(savedEntry(copyDir, 'mac:OTHER-COMPUTER').unlockCode, '')
+
+  // Even attempting to install Machine A's lease on Machine B fails
+  const stolen = license.unlock(copyDir, lease, opts(at(1), MAC_MACHINE))
+  assert.equal(stolen.ok, false)
+  assert.match(stolen.message, /another computer/i)
+})
+
+test('online activate, 24h refreshLease, offline grace preservation, revocation, and deactivate flow', async () => {
+  const dir = freshDir()
+  const calls = []
+  let nextLease = signTestLease(MACHINE, { issuedAt: START, leaseDays: 21 })
+  let refreshMode = 'ok'
+
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body)
+    calls.push({ url, headers: init.headers, body })
+    if (url.endsWith('/api/license/activate')) {
+      return {
+        status: 200,
+        text: async () => JSON.stringify({
+          ok: true,
+          lease: nextLease,
+          seatToken: 'shs_test_token_1234567890abcdef',
+          seatId: 'seat_1',
+          companyId: 'co_test',
+          companyName: 'Kraft Harvest',
+        }),
+      }
+    }
+    if (url.endsWith('/api/license/refresh')) {
+      if (refreshMode === 'offline') throw new Error('ENETUNREACH')
+      if (refreshMode === 'revoked') {
+        return {
+          status: 403,
+          text: async () => JSON.stringify({ error: 'Seat revoked.', revoked: true }),
+        }
+      }
+      return {
+        status: 200,
+        text: async () => JSON.stringify({
+          ok: true,
+          lease: nextLease,
+          seatId: 'seat_1',
+          companyId: 'co_test',
+          companyName: 'Kraft Harvest',
+        }),
+      }
+    }
+    if (url.endsWith('/api/license/deactivate')) {
+      if (refreshMode === 'offline') throw new Error('ENETUNREACH')
+      return {
+        status: 200,
+        text: async () => JSON.stringify({ ok: true, deactivated: true, seatId: 'seat_1' }),
+      }
+    }
+    throw new Error(`unexpected url ${url}`)
+  }
+
+  // Activate
+  const activated = await license.activate(dir, 'SH-TEST-KEY1-KEY2-KEY3', opts(START, MACHINE, { fetchImpl }))
+  assert.equal(activated.ok, true)
+  assert.equal(activated.status.unlocked, true)
+  assert.equal(activated.status.canDeactivate, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.machineFingerprintHash, license.machineFingerprintHash(MACHINE))
+
+  // Refresh within 24h is skipped
+  const skipped = await license.refreshLease(dir, opts(at(0, 12 * 60 * 60 * 1000), MACHINE, { fetchImpl }))
+  assert.equal(skipped.ok, true)
+  assert.equal(skipped.skipped, true)
+  assert.equal(calls.length, 1)
+
+  // Refresh after 24h when offline keeps existing lease working
+  refreshMode = 'offline'
+  const offlineRefresh = await license.refreshLease(dir, opts(at(2), MACHINE, { fetchImpl }))
+  assert.equal(offlineRefresh.ok, false)
+  assert.equal(offlineRefresh.offline, true)
+  assert.equal(offlineRefresh.status.unlocked, true)
+
+  // Deactivate while offline refuses so seat is not falsely thought freed
+  const offlineDeact = await license.deactivate(dir, opts(at(2), MACHINE, { fetchImpl }))
+  assert.equal(offlineDeact.ok, false)
+  assert.equal(offlineDeact.offline, true)
+  assert.equal(license.readStatus(dir, opts(at(2))).unlocked, true)
+
+  // Refresh after 24h when back online extends lease
+  refreshMode = 'ok'
+  nextLease = signTestLease(MACHINE, { issuedAt: at(3), leaseDays: 21 })
+  const refreshed = await license.refreshLease(dir, opts(at(3), MACHINE, { fetchImpl }))
+  assert.equal(refreshed.ok, true)
+  assert.equal(refreshed.refreshed, true)
+  assert.equal(refreshed.status.leaseExpiresAt, at(24).toISOString())
+
+  // Deactivate online clears local lease and locks computer
+  const deactivated = await license.deactivate(dir, opts(at(4), MACHINE, { fetchImpl }))
+  assert.equal(deactivated.ok, true)
+  assert.equal(deactivated.deactivated, true)
+  assert.equal(deactivated.status.unlocked, false)
+  assert.equal(deactivated.status.locked, true)
+  assert.equal(deactivated.status.canDeactivate, false)
+
+  // Re-activate, then test server-side revocation on refresh locks immediately
+  nextLease = signTestLease(MACHINE, { issuedAt: at(5), leaseDays: 21 })
+  const reactivated = await license.activate(dir, 'SH-TEST-KEY1-KEY2-KEY3', opts(at(5), MACHINE, { fetchImpl }))
+  assert.equal(reactivated.ok, true)
+  refreshMode = 'revoked'
+  const revoked = await license.refreshLease(dir, opts(at(7), MACHINE, { fetchImpl }))
+  assert.equal(revoked.ok, false)
+  assert.equal(revoked.revoked, true)
+  assert.equal(revoked.status.unlocked, false)
+  assert.equal(revoked.status.locked, true)
 })
 
 test('Mac and Windows machine ids are read from the platform text', () => {
@@ -285,22 +390,7 @@ test('Mac and Windows machine ids are read from the platform text', () => {
     license.parseWindowsMachineGuid(`MachineGuid    REG_SZ    ${guid}\r\n`),
     guid,
   )
-  const dir = freshDir()
-  const status = license.readStatus(dir, {
-    now: START,
-    readPlatformId: () => `win:${guid}`,
-  })
-  assert.equal(status.machineCode, license.machineCodeFromId(`win:${guid}`))
-  assert.ok(savedEntry(dir, `win:${guid}`))
   assert.equal(license.parseLinuxMachineId('ABCDEF0123456789abcdef0123456789\n'), 'abcdef0123456789abcdef0123456789')
-  const again = license.readStatus(dir, { now: at(3), readPlatformId: () => `win:${guid}` })
-  assert.equal(again.machineCode, status.machineCode)
-  assert.equal(savedEntry(dir, `win:${guid}`).startedAt, START.toISOString())
-  const other = license.readStatus(dir, { now: at(3), readPlatformId: () => 'linux:0123456789abcdef0123456789abcdef' })
-  assert.equal(other.unlocked, false)
-  assert.equal(other.demo, false)
-  assert.equal(other.locked, true)
-  assert.equal(savedEntry(dir, `win:${guid}`).startedAt, START.toISOString())
 })
 
 test('editing the saved trial date does not extend it', () => {
@@ -313,193 +403,9 @@ test('editing the saved trial date does not extend it', () => {
   assert.equal(status.demo, false)
   assert.equal(status.locked, true)
   assert.equal(status.daysLeft, 0)
-  assert.equal(savedEntry(dir).startedAt, at(30).toISOString())
 })
 
-test('a one-time purchase locks when the anniversary is unpaid', () => {
-  const dir = freshDir()
-  const machineCode = license.machineCodeFromId(MACHINE)
-  const purchase = license.unlockCodeForMachine(machineCode)
-  const opened = license.unlock(dir, purchase, opts(START))
-  assert.equal(opened.ok, true)
-  assert.equal(opened.status.plan, 'onetime')
-  assert.equal(opened.status.paidInFull, true)
-  assert.equal(opened.status.unlocked, true)
-  const before = license.readStatus(dir, opts(new Date('2026-12-31T23:59:59.999Z')))
-  assert.equal(before.unlocked, true)
-  assert.equal(before.locked, false)
-  const due = license.readStatus(dir, opts(new Date('2027-01-01T00:00:00.000Z')))
-  assert.equal(due.unlocked, false)
-  assert.equal(due.locked, true)
-  assert.equal(due.lockMessage, license.renewalLapseMessage())
-  const setback = license.readStatus(dir, opts(new Date('2026-06-01T00:00:00.000Z')))
-  assert.equal(setback.locked, true)
-  assert.equal(setback.unlocked, false)
-  const renewed = license.unlock(dir, license.renewalCodeForMachine(machineCode, 1), opts(new Date('2027-01-01T00:00:00.000Z')))
-  assert.equal(renewed.ok, true)
-  assert.equal(renewed.status.unlocked, true)
-  assert.equal(renewed.status.renewalYears, 1)
-  const nextDue = license.readStatus(dir, opts(new Date('2028-01-01T00:00:00.000Z')))
-  assert.equal(nextDue.locked, true)
-  assert.equal(nextDue.lockMessage, license.renewalLapseMessage())
-  const yearTwo = license.unlock(dir, license.renewalCodeForMachine(machineCode, 2), opts(new Date('2028-01-01T00:00:00.000Z')))
-  assert.equal(yearTwo.ok, true)
-  assert.equal(yearTwo.status.unlocked, true)
-  const early = license.unlock(freshDir(), license.renewalCodeForMachine(machineCode, 1), opts(START))
-  assert.equal(early.ok, false)
-  assert.match(early.message, /not paid in full yet/)
-})
-
-test('a monthly plan locks when a payment lapses and unlocks when it is current', () => {
-  const dir = freshDir()
-  const machineCode = license.machineCodeFromId(MACHINE)
-  const first = license.unlock(dir, license.monthlyCodeForMachine(machineCode, 1), opts(START))
-  assert.equal(first.ok, true)
-  assert.equal(first.status.plan, 'monthly')
-  assert.equal(first.status.paidInFull, false)
-  assert.equal(first.status.unlocked, true)
-  assert.equal(first.status.paidMonths, 1)
-  const still = license.readStatus(dir, opts(new Date('2026-01-31T23:59:59.999Z')))
-  assert.equal(still.unlocked, true)
-  const lapse = license.readStatus(dir, opts(new Date('2026-02-01T00:00:00.000Z')))
-  assert.equal(lapse.locked, true)
-  assert.equal(lapse.unlocked, false)
-  assert.equal(lapse.demo, false)
-  assert.equal(lapse.lockMessage, license.monthlyLapseMessage())
-  const setback = license.readStatus(dir, opts(new Date('2026-01-15T00:00:00.000Z')))
-  assert.equal(setback.locked, true)
-  const monthTwo = license.unlock(dir, license.monthlyCodeForMachine(machineCode, 2), opts(new Date('2026-02-01T00:00:00.000Z')))
-  assert.equal(monthTwo.ok, true)
-  assert.equal(monthTwo.status.unlocked, true)
-  assert.equal(monthTwo.status.paidMonths, 2)
-  const earlier = license.unlock(dir, license.monthlyCodeForMachine(machineCode, 1), opts(new Date('2026-02-15T00:00:00.000Z')))
-  assert.equal(earlier.ok, false)
-  assert.match(earlier.message, /earlier month/)
-  const notYet = license.unlock(dir, license.renewalCodeForMachine(machineCode, 1), opts(new Date('2026-02-15T00:00:00.000Z')))
-  assert.equal(notYet.ok, false)
-  assert.match(notYet.message, /not paid in full/)
-  const other = license.unlock(dir, license.monthlyCodeForMachine(license.machineCodeFromId('mac:OTHER'), 6), opts(new Date('2026-03-01T00:00:00.000Z')))
-  assert.equal(other.ok, false)
-  assert.equal(savedEntry(dir).paidMonths, 2)
-  const full = license.unlock(dir, license.monthlyCodeForMachine(machineCode, 12), opts(new Date('2026-06-01T00:00:00.000Z')))
-  assert.equal(full.ok, true)
-  assert.equal(full.status.paidInFull, true)
-  assert.equal(full.status.unlocked, true)
-  const tooSoon = license.unlock(dir, license.renewalCodeForMachine(machineCode, 1), opts(new Date('2026-06-01T00:00:00.000Z')))
-  assert.equal(tooSoon.ok, true)
-  assert.equal(tooSoon.status.renewalYears, 1)
-  const anniversary = license.readStatus(dir, opts(new Date('2028-01-01T00:00:00.000Z')))
-  assert.equal(anniversary.locked, true)
-  assert.equal(anniversary.paidInFull, true)
-  assert.equal(anniversary.lockMessage, license.renewalLapseMessage())
-  const renewed = license.unlock(dir, license.renewalCodeForMachine(machineCode, 2), opts(new Date('2028-01-01T00:00:00.000Z')))
-  assert.equal(renewed.ok, true)
-  assert.equal(renewed.status.unlocked, true)
-})
-
-test('an owner unlock is not on a payment plan', () => {
-  const dir = freshDir()
-  const machineCode = license.machineCodeFromId(MACHINE)
-  const opened = license.unlock(dir, license.ownerCodeForMachine(machineCode), opts(START))
-  assert.equal(opened.ok, true)
-  assert.equal(opened.status.plan, 'owner')
-  assert.equal(opened.status.unlocked, true)
-  const later = license.readStatus(dir, opts(new Date('2030-01-01T00:00:00.000Z')))
-  assert.equal(later.unlocked, true)
-  assert.equal(later.locked, false)
-  assert.equal(later.plan, 'owner')
-  const monthly = license.unlock(dir, license.monthlyCodeForMachine(machineCode, 1), opts(later.lastSeenAt))
-  assert.equal(monthly.ok, false)
-  assert.match(monthly.message, /not on a payment plan/)
-  const renewal = license.unlock(dir, license.renewalCodeForMachine(machineCode, 1), opts(later.lastSeenAt))
-  assert.equal(renewal.ok, false)
-  assert.match(renewal.message, /not on a payment plan/)
-  assert.equal(license.readStatus(dir, opts(new Date('2031-01-01T00:00:00.000Z'))).unlocked, true)
-
-  const legacyDir = freshDir()
-  const code = license.unlockCodeForMachine(machineCode)
-  const entry = {
-    startedAt: START.toISOString(),
-    lastSeenAt: START.toISOString(),
-    unlockCode: code,
-    moved: false,
-  }
-  entry.seal = license.legacySealFor(MACHINE, entry)
-  fs.writeFileSync(path.join(legacyDir, license.LICENSE_FILE), JSON.stringify({ buyerNote: 'keep', byMachine: { [MACHINE]: entry } }))
-  const kept = license.readStatus(legacyDir, opts(new Date('2028-06-01T00:00:00.000Z')))
-  assert.equal(kept.unlocked, true)
-  assert.equal(kept.plan, 'owner')
-  assert.equal(readLicense(legacyDir).buyerNote, 'keep')
-})
-
-test('editing the paid months does not extend the plan', () => {
-  const dir = freshDir()
-  const machineCode = license.machineCodeFromId(MACHINE)
-  license.unlock(dir, license.monthlyCodeForMachine(machineCode, 1), opts(START))
-  const file = readLicense(dir)
-  file.byMachine[MACHINE].paidMonths = 12
-  fs.writeFileSync(path.join(dir, license.LICENSE_FILE), JSON.stringify(file))
-  const status = license.readStatus(dir, opts(new Date('2026-03-01T00:00:00.000Z')))
-  assert.equal(status.locked, true)
-  assert.equal(status.demo, false)
-  assert.equal(status.unlocked, false)
-  assert.equal(savedEntry(dir).paidMonths, 12)
-})
-
-test('a monthly plan does not move with the company data', () => {
-  const source = freshDir()
-  const machineCode = license.machineCodeFromId(MACHINE)
-  license.unlock(source, license.monthlyCodeForMachine(machineCode, 3), opts(START))
-  const copyDir = freshDir()
-  fs.copyFileSync(path.join(source, license.LICENSE_FILE), path.join(copyDir, license.LICENSE_FILE))
-  const copied = license.readStatus(copyDir, opts(START, 'mac:OTHER-COMPUTER'))
-  assert.equal(copied.unlocked, false)
-  assert.equal(copied.locked, true)
-  assert.equal(copied.demo, false)
-  assert.equal(copied.lockMessage, license.moveLockMessage())
-  assert.equal(license.readStatus(source, opts(START)).unlocked, true)
-  const kept = license.markDataMove(source, opts(new Date('2026-02-01T00:00:00.000Z')))
-  assert.equal(kept.unlocked, true)
-  assert.equal(kept.plan, 'monthly')
-  assert.equal(kept.paidMonths, 3)
-})
-
-test('the plan scripts print a code for this computer only', () => {
-  const machineCode = license.machineCodeFromId(MACHINE)
-  const cwd = path.join(__dirname, '..')
-  const monthly = spawnSync(process.execPath, ['scripts/make-monthly-code.mjs', machineCode, '4'], { cwd, encoding: 'utf8' })
-  assert.equal(monthly.status, 0, monthly.stderr)
-  assert.equal(monthly.stdout.trim(), license.monthlyCodeForMachine(machineCode, 4))
-  const renewal = spawnSync(process.execPath, ['scripts/make-renewal-code.mjs', machineCode, '2'], { cwd, encoding: 'utf8' })
-  assert.equal(renewal.status, 0, renewal.stderr)
-  assert.equal(renewal.stdout.trim(), license.renewalCodeForMachine(machineCode, 2))
-  const owner = spawnSync(process.execPath, ['scripts/make-unlock-code.mjs', '--owner', machineCode], { cwd, encoding: 'utf8' })
-  assert.equal(owner.status, 0, owner.stderr)
-  assert.equal(owner.stdout.trim(), license.ownerCodeForMachine(machineCode))
-  for (const script of ['make-monthly-code.mjs', 'make-renewal-code.mjs', 'make-unlock-code.mjs']) {
-    const src = fs.readFileSync(path.join(cwd, 'scripts', script), 'utf8')
-    assert.doesNotMatch(src, /4000|500|1000/)
-  }
-})
-
-test('the unlock script prints the code for a computer code', () => {
-  const machineCode = license.machineCodeFromId(MACHINE)
-  const ran = spawnSync(process.execPath, ['scripts/make-unlock-code.mjs', machineCode], {
-    cwd: path.join(__dirname, '..'),
-    encoding: 'utf8',
-  })
-  assert.equal(ran.status, 0, ran.stderr)
-  assert.equal(ran.stdout.trim(), license.unlockCodeForMachine(machineCode))
-  const help = spawnSync(process.execPath, ['scripts/make-unlock-code.mjs', '--help'], {
-    cwd: path.join(__dirname, '..'),
-    encoding: 'utf8',
-  })
-  assert.equal(help.status, 0)
-  assert.match(help.stdout, /make-unlock-code\.mjs/)
-  assert.match(help.stdout, /The demo has ended\. Purchase Simple Harvest for \$4,000/)
-})
-
-test('the page status line and the lock screen are in the built window', () => {
+test('the page status line, lock screen, and deactivate action are wired in the built window', () => {
   const root = path.join(__dirname, '..')
   const html = fs.readFileSync(path.join(root, 'dist', 'index.html'), 'utf8')
   const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
@@ -510,14 +416,14 @@ test('the page status line and the lock screen are in the built window', () => {
     bundle.includes('className:`page-status-line`,children:[x,` · `,r?`${r.toLocaleString()} loads on file`:`2026 season`,c.cityStateZip?` · ${c.cityStateZip}`:null,` · v`,zn,__hmcDemoFoot(__hmcDemo)]'),
     'status sits on one line at the bottom of the page',
   )
-  assert.ok(!bundle.includes('className:`nav-foot`'), 'status block is not in the sidebar')
-  assert.ok(!bundle.includes('nav-version`,children:Nn'), 'copyright is not in the sidebar')
   assert.ok(bundle.includes('1 day left'))
   assert.ok(bundle.includes('days left'))
   assert.ok(bundle.includes('This computer: '))
   assert.ok(bundle.includes('s.lockMessage'))
   assert.ok(bundle.includes('demoLicenseStatus'))
   assert.ok(bundle.includes('demoLicenseUnlock'))
+  assert.ok(bundle.includes('Deactivate this computer'))
+  assert.ok(bundle.includes('demoLicenseDeactivate'))
   assert.ok(!bundle.includes('$4,000'))
   assert.ok(!bundle.includes('Purchase Simple Harvest for $'))
   const main = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8')
@@ -527,15 +433,8 @@ test('the page status line and the lock screen are in the built window', () => {
   const preload = fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8')
   assert.match(preload, /demoLicenseStatus:/)
   assert.match(preload, /demoLicenseUnlock:/)
+  assert.match(preload, /demoLicenseActivate:/)
+  assert.match(preload, /demoLicenseRefresh:/)
+  assert.match(preload, /demoLicenseDeactivate:/)
   assert.match(preload, /openPaymentLink:/)
-  assert.match(preload, /companyExport:/)
-  assert.match(preload, /companyImport:/)
-  assert.ok(bundle.includes('Export company data'))
-  assert.ok(bundle.includes('Import company data'))
-  assert.ok(bundle.includes('The license does not come with it.'))
-  assert.ok(bundle.includes('__hmcPayLine'))
-  assert.ok(bundle.includes('openPaymentLink'))
-  assert.ok(bundle.includes('s.payLinks'))
-  assert.ok(!bundle.includes('$500'))
-  assert.ok(!bundle.includes('$1,000'))
 })

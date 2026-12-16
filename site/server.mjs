@@ -79,6 +79,21 @@ import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openStore, VISITOR_SHARE, savedVisitorTag, visitorKey, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS } from './store.mjs'
 import { sendQuestionMail, sendReportMail, sendTrialMail } from './mail.mjs'
+import {
+  DAY_MS as LICENSE_DAY_MS,
+  MAX_EXTRA_STATIONS,
+  buildLeasePayload,
+  clampLeaseDays,
+  clampSeats,
+  generateLicenseKey,
+  generateOwnerToken,
+  generateSeatToken,
+  hashSecret,
+  isValidFingerprintHash,
+  isValidMachineCode,
+  normalizeLicenseKey,
+  signLease,
+} from './license.mjs'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp', '.mp4', '.vtt', '.xml'])
@@ -173,7 +188,25 @@ export const TRIAL_STATUS_PATH = '/api/trial/status'
 export const TRIAL_REPORT_PATH = '/api/trial/report'
 export const STRIPE_WEBHOOK_PATH = '/api/stripe/webhook'
 export const DOWNLOAD_PATH = '/api/download'
+export const LICENSE_ACTIVATE_PATH = '/api/license/activate'
+export const LICENSE_REFRESH_PATH = '/api/license/refresh'
+export const LICENSE_DEACTIVATE_PATH = '/api/license/deactivate'
+export const LICENSE_OWNER_RESET_PATH = '/api/license/owner-reset'
 export const WEBHOOK_BODY_MAX = 256000
+const DEFAULT_LICENSE_ACTIVATE_MAX = 10
+const DEFAULT_LICENSE_ACTIVATE_HINTED_MAX = 20
+const DEFAULT_LICENSE_ACTIVATE_CEILING = 60
+const DEFAULT_LICENSE_REFRESH_MAX = 30
+const DEFAULT_LICENSE_REFRESH_HINTED_MAX = 60
+const DEFAULT_LICENSE_REFRESH_CEILING = 200
+const DEFAULT_LICENSE_DEACTIVATE_MAX = 10
+const DEFAULT_LICENSE_DEACTIVATE_HINTED_MAX = 20
+const DEFAULT_LICENSE_DEACTIVATE_CEILING = 60
+const DEFAULT_LICENSE_WINDOW_MS = 10 * 60 * 1000
+const DEFAULT_OWNER_RESET_MAX = 5
+const DEFAULT_OWNER_RESET_HINTED_MAX = 10
+const DEFAULT_OWNER_RESET_CEILING = 20
+const DEFAULT_OWNER_RESET_WINDOW_MS = 60 * 60 * 1000
 const STRIPE_API_BASE = 'https://api.stripe.com/v1'
 const STRIPE_WEBHOOK_TOLERANCE_S = 300
 const TRIAL_SUCCESS_URL = 'https://simpleharvestmanager.com/trial.html?session_id={CHECKOUT_SESSION_ID}'
@@ -284,6 +317,27 @@ export function createHandler(options = {}) {
   const readStripePriceOnetime = options.stripePriceOnetime || (() => process.env.STRIPE_PRICE_ONETIME)
   const readStripePriceMonthly = options.stripePriceMonthly || (() => process.env.STRIPE_PRICE_MONTHLY)
   const readStripePriceRenewal = options.stripePriceRenewal || (() => process.env.STRIPE_PRICE_RENEWAL)
+  const readStripePriceExtraStation = options.stripePriceExtraStation || (() => process.env.STRIPE_PRICE_EXTRA_STATION)
+  const readLicenseSigningPrivateKey = options.licenseSigningPrivateKey || (() => process.env.LICENSE_SIGNING_PRIVATE_KEY)
+  const licenseLeaseDays = clampLeaseDays(options.licenseLeaseDays)
+  const licenseActivateHits = options.licenseActivateHits || new Map()
+  const licenseActivateMax = options.licenseActivateMax ?? DEFAULT_LICENSE_ACTIVATE_MAX
+  const licenseActivateHintedMax = options.licenseActivateHintedMax ?? DEFAULT_LICENSE_ACTIVATE_HINTED_MAX
+  const licenseActivateCeiling = options.licenseActivateCeiling ?? DEFAULT_LICENSE_ACTIVATE_CEILING
+  const licenseRefreshHits = options.licenseRefreshHits || new Map()
+  const licenseRefreshMax = options.licenseRefreshMax ?? DEFAULT_LICENSE_REFRESH_MAX
+  const licenseRefreshHintedMax = options.licenseRefreshHintedMax ?? DEFAULT_LICENSE_REFRESH_HINTED_MAX
+  const licenseRefreshCeiling = options.licenseRefreshCeiling ?? DEFAULT_LICENSE_REFRESH_CEILING
+  const licenseDeactivateHits = options.licenseDeactivateHits || new Map()
+  const licenseDeactivateMax = options.licenseDeactivateMax ?? DEFAULT_LICENSE_DEACTIVATE_MAX
+  const licenseDeactivateHintedMax = options.licenseDeactivateHintedMax ?? DEFAULT_LICENSE_DEACTIVATE_HINTED_MAX
+  const licenseDeactivateCeiling = options.licenseDeactivateCeiling ?? DEFAULT_LICENSE_DEACTIVATE_CEILING
+  const licenseWindowMs = options.licenseWindowMs ?? DEFAULT_LICENSE_WINDOW_MS
+  const ownerResetHits = options.ownerResetHits || new Map()
+  const ownerResetMax = options.ownerResetMax ?? DEFAULT_OWNER_RESET_MAX
+  const ownerResetHintedMax = options.ownerResetHintedMax ?? DEFAULT_OWNER_RESET_HINTED_MAX
+  const ownerResetCeiling = options.ownerResetCeiling ?? DEFAULT_OWNER_RESET_CEILING
+  const ownerResetWindowMs = options.ownerResetWindowMs ?? DEFAULT_OWNER_RESET_WINDOW_MS
   const readAdminReportToken = options.adminReportToken || (() => process.env.ADMIN_REPORT_TOKEN)
   const releaseCache = options.releaseCache || { fetchedAt: 0, assets: null }
   const releaseCacheMs = options.releaseCacheMs ?? GITHUB_RELEASE_CACHE_MS
@@ -310,6 +364,11 @@ export function createHandler(options = {}) {
     trialStatusHits, trialStatusMax, trialStatusHintedMax, trialStatusCeiling, trialStatusWindowMs,
     addressHits, addressMax, readReportAddress, readQuestionAddress, readReportToken, addressOf, requireTagKey,
     fetchFn, readStripeSecretKey, readStripeWebhookSecret, readStripePriceOnetime, readStripePriceMonthly, readStripePriceRenewal,
+    readStripePriceExtraStation, readLicenseSigningPrivateKey, licenseLeaseDays,
+    licenseActivateHits, licenseActivateMax, licenseActivateHintedMax, licenseActivateCeiling,
+    licenseRefreshHits, licenseRefreshMax, licenseRefreshHintedMax, licenseRefreshCeiling,
+    licenseDeactivateHits, licenseDeactivateMax, licenseDeactivateHintedMax, licenseDeactivateCeiling,
+    licenseWindowMs, ownerResetHits, ownerResetMax, ownerResetHintedMax, ownerResetCeiling, ownerResetWindowMs,
     readAdminReportToken, releaseCache, releaseCacheMs, webhookToleranceS,
   }
   return (req, res) => {
@@ -495,6 +554,26 @@ async function handle(req, res, ctx) {
     if (req.method === 'GET') return getTrialReport(req, res, ctx, url)
     return sendJson(res, 405, { error: 'Use GET for trial reports.' })
   }
+  if (url.pathname === LICENSE_ACTIVATE_PATH) {
+    if (req.method === 'POST') return postLicenseActivate(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Use POST to activate a license.' }, { Allow: 'POST' })
+  }
+  if (url.pathname === LICENSE_REFRESH_PATH) {
+    if (req.method === 'POST') return postLicenseRefresh(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Use POST to refresh a license lease.' }, { Allow: 'POST' })
+  }
+  if (url.pathname === LICENSE_DEACTIVATE_PATH) {
+    if (req.method === 'POST') return postLicenseDeactivate(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Use POST to deactivate a license seat.' }, { Allow: 'POST' })
+  }
+  if (url.pathname === LICENSE_OWNER_RESET_PATH) {
+    if (req.method === 'POST') return postLicenseOwnerReset(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Use POST for owner seat reset.' }, { Allow: 'POST' })
+  }
   if (req.method === 'POST' && KINDS[url.pathname]) {
     return postSubmission(req, res, ctx, url.pathname)
   }
@@ -674,6 +753,16 @@ function validateTrialFields(fields) {
   if (!TRIAL_PLATFORMS.has(platform)) return { error: 'Choose Mac or Windows.' }
   if (!TRIAL_PLANS.has(plan)) return { error: 'Choose a plan for after the 30-day trial.' }
 
+  let extraStations = 0
+  const rawExtra = fields.extraStations ?? fields.extra_stations
+  if (rawExtra !== undefined && rawExtra !== null && rawExtra !== '') {
+    const parsedExtra = Number(rawExtra)
+    if (!Number.isInteger(parsedExtra) || parsedExtra < 0 || parsedExtra > MAX_EXTRA_STATIONS) {
+      return { error: `Choose between 0 and ${MAX_EXTRA_STATIONS} extra computer stations.` }
+    }
+    extraStations = parsedExtra
+  }
+
   return {
     value: {
       fullName: fullName.value,
@@ -683,6 +772,7 @@ function validateTrialFields(fields) {
       phone: phone.value,
       platform,
       plan,
+      extraStations,
     },
   }
 }
@@ -775,6 +865,10 @@ async function postTrialCheckout(req, res, ctx) {
   params.set('metadata[trial_id]', trialId)
   params.set('metadata[plan]', checked.value.plan)
   params.set('metadata[platform]', checked.value.platform)
+  if (checked.value.extraStations > 0) {
+    params.set('metadata[extra_stations]', String(checked.value.extraStations))
+    params.set('subscription_data[metadata][extra_stations]', String(checked.value.extraStations))
+  }
   params.set('customer_email', checked.value.email)
   params.set('success_url', TRIAL_SUCCESS_URL)
   params.set('cancel_url', TRIAL_CANCEL_URL)
@@ -787,6 +881,7 @@ async function postTrialCheckout(req, res, ctx) {
       headers: {
         Authorization: `Bearer ${stripeKey}`,
         'Content-Type': 'application/x-www-form-urlencoded',
+        'Idempotency-Key': `trial-checkout-${trialId}`,
       },
       body: params.toString(),
     })
@@ -950,6 +1045,261 @@ async function ensureTrialSchedule(ctx, signup) {
   }
 }
 
+async function ensureExtraStationSubscription(ctx, company, extraStations, idempotencyKey) {
+  const qty = Math.floor(Number(extraStations))
+  if (!company || !company.stripe_customer_id || !Number.isInteger(qty) || qty < 0 || qty > MAX_EXTRA_STATIONS) {
+    return company
+  }
+  const stripeKey = readSetting(ctx.readStripeSecretKey)
+  const extraPriceId = readSetting(ctx.readStripePriceExtraStation)
+  if (!stripeKey || !extraPriceId) {
+    if (qty > 0) console.error('extra station subscription skipped: Stripe settings are missing')
+    return company
+  }
+  const idemBase = idempotencyKey || `extra-station-${company.id}-${qty}`
+  if (qty === 0) {
+    if (!company.addon_subscription_id) return company
+    try {
+      const delRes = await ctx.fetchFn(
+        `${STRIPE_API_BASE}/subscriptions/${encodeURIComponent(company.addon_subscription_id)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${stripeKey}`,
+            'Idempotency-Key': `${idemBase}-cancel`,
+          },
+        },
+      )
+      if (!delRes.ok) {
+        console.error(`extra station cancel failed: Stripe returned status ${delRes.status}`)
+        return company
+      }
+      return (await ctx.store.updateCompanyBilling({
+        id: company.id,
+        addonSubscriptionId: null,
+        maxSeats: 1,
+      })) || company
+    } catch {
+      console.error('extra station cancel failed: Stripe request error')
+      return company
+    }
+  }
+
+  if (company.addon_subscription_id) {
+    return company
+  }
+
+  const subParams = new URLSearchParams()
+  subParams.set('customer', company.stripe_customer_id)
+  subParams.set('items[0][price]', extraPriceId)
+  subParams.set('items[0][quantity]', String(qty))
+  subParams.set('metadata[kind]', 'extra_station_addon')
+  subParams.set('metadata[company_id]', company.id)
+
+  let sub
+  try {
+    const createRes = await ctx.fetchFn(`${STRIPE_API_BASE}/subscriptions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Idempotency-Key': idemBase,
+      },
+      body: subParams.toString(),
+    })
+    sub = await createRes.json().catch(() => null)
+    if (!createRes.ok || !sub || typeof sub.id !== 'string') {
+      console.error(`extra station subscription create failed: Stripe returned status ${createRes ? createRes.status : 'unknown'}`)
+      return company
+    }
+  } catch {
+    console.error('extra station subscription create failed: Stripe request error')
+    return company
+  }
+
+  try {
+    return (await ctx.store.updateCompanyBilling({
+      id: company.id,
+      addonSubscriptionId: sub.id,
+      maxSeats: clampSeats(1 + qty),
+    })) || company
+  } catch {
+    return company
+  }
+}
+
+async function ensureCompanyForTrial(ctx, verified, session) {
+  if (!verified || !verified.stripe_customer_id) return null
+  if (typeof ctx.store.getCompanyByStripeCustomerId !== 'function') return null
+  let company = await ctx.store.getCompanyByStripeCustomerId(verified.stripe_customer_id)
+  if (!company) {
+    const licenseKey = generateLicenseKey()
+    const ownerToken = generateOwnerToken()
+    company = await ctx.store.createCompany({
+      id: `co_${crypto.randomBytes(12).toString('hex')}`,
+      name: verified.company_name,
+      ownerEmail: verified.email,
+      licenseKeyHash: hashSecret(normalizeLicenseKey(licenseKey)),
+      ownerTokenHash: hashSecret(ownerToken),
+      stripeCustomerId: verified.stripe_customer_id,
+      baseSubscriptionId: verified.stripe_subscription_id || null,
+      maxSeats: 1,
+      billingStatus: 'trialing',
+      createdAt: new Date().toISOString(),
+    })
+  } else if (verified.stripe_subscription_id && !company.base_subscription_id) {
+    company = await ctx.store.updateCompanyBilling({
+      id: company.id,
+      baseSubscriptionId: verified.stripe_subscription_id,
+    }) || company
+  }
+  const rawExtra = session && session.metadata ? Number(session.metadata.extra_stations) : 0
+  if (company && Number.isInteger(rawExtra) && rawExtra >= 1 && rawExtra <= MAX_EXTRA_STATIONS) {
+    company = await ensureExtraStationSubscription(
+      ctx,
+      company,
+      rawExtra,
+      `extra-station-sub-${company.stripe_customer_id}-${verified.id}`,
+    )
+  }
+  return company
+}
+
+function mapStripeBillingStatus(stripeStatus) {
+  if (stripeStatus === 'trialing') return 'trialing'
+  if (stripeStatus === 'active') return 'active'
+  if (stripeStatus === 'past_due' || stripeStatus === 'unpaid' || stripeStatus === 'incomplete') return 'past_due'
+  if (stripeStatus === 'canceled' || stripeStatus === 'incomplete_expired') return 'canceled'
+  return null
+}
+
+function unixToIso(seconds) {
+  const n = Number(seconds)
+  if (!Number.isFinite(n) || n <= 0) return null
+  return new Date(n * 1000).toISOString()
+}
+
+function extraStationQuantityFromItems(items, extraPriceId) {
+  if (!Array.isArray(items)) return null
+  for (const item of items) {
+    const priceId = item && item.price && typeof item.price === 'object'
+      ? item.price.id
+      : (typeof item?.price === 'string' ? item.price : null)
+    if (extraPriceId && priceId === extraPriceId) {
+      const qty = Math.floor(Number(item.quantity))
+      return Number.isFinite(qty) && qty >= 0 ? Math.min(MAX_EXTRA_STATIONS, qty) : 0
+    }
+  }
+  return null
+}
+
+async function syncCompanyFromSubscriptionEvent(ctx, eventType, subscription) {
+  if (!subscription || typeof subscription !== 'object') return null
+  if (typeof ctx.store.getCompanyByStripeCustomerId !== 'function') return null
+  const customerId = typeof subscription.customer === 'string'
+    ? subscription.customer
+    : (subscription.customer && typeof subscription.customer.id === 'string' ? subscription.customer.id : null)
+  const subId = typeof subscription.id === 'string' ? subscription.id : null
+  let company = subId ? await ctx.store.getCompanyBySubscriptionId(subId) : null
+  if (!company && customerId) company = await ctx.store.getCompanyByStripeCustomerId(customerId)
+  if (!company) return null
+
+  const extraPriceId = readSetting(ctx.readStripePriceExtraStation)
+  const items = subscription.items && Array.isArray(subscription.items.data) ? subscription.items.data : []
+  const extraQty = extraStationQuantityFromItems(items, extraPriceId)
+  const isAddon = (subId && company.addon_subscription_id === subId)
+    || (subscription.metadata && subscription.metadata.kind === 'extra_station_addon')
+    || extraQty !== null
+
+  if (isAddon) {
+    const deleted = eventType === 'customer.subscription.deleted'
+      || subscription.status === 'canceled'
+      || subscription.status === 'incomplete_expired'
+      || subscription.status === 'unpaid'
+    if (deleted) {
+      return ctx.store.updateCompanyBilling({
+        id: company.id,
+        addonSubscriptionId: null,
+        maxSeats: 1,
+      })
+    }
+    if (subscription.status === 'active' || subscription.status === 'trialing') {
+      let qty = extraQty
+      if (qty === null && items[0] && items[0].quantity != null) {
+        const fallbackQty = Math.floor(Number(items[0].quantity))
+        qty = Number.isFinite(fallbackQty) && fallbackQty >= 0 ? Math.min(MAX_EXTRA_STATIONS, fallbackQty) : 0
+      }
+      return ctx.store.updateCompanyBilling({
+        id: company.id,
+        addonSubscriptionId: subId || company.addon_subscription_id,
+        maxSeats: clampSeats(1 + (qty || 0)),
+      })
+    }
+    return company
+  }
+
+  const mapped = eventType === 'customer.subscription.deleted'
+    ? 'canceled'
+    : mapStripeBillingStatus(subscription.status)
+  const patch = { id: company.id }
+  if (subId && !company.base_subscription_id) patch.baseSubscriptionId = subId
+  if (mapped) patch.billingStatus = mapped
+  const periodEnd = unixToIso(subscription.current_period_end)
+  if (periodEnd) patch.currentPeriodEnd = periodEnd
+  return ctx.store.updateCompanyBilling(patch)
+}
+
+async function syncCompanyFromInvoiceEvent(ctx, eventType, invoice) {
+  if (!invoice || typeof invoice !== 'object') return null
+  if (typeof ctx.store.getCompanyByStripeCustomerId !== 'function') return null
+  const customerId = typeof invoice.customer === 'string'
+    ? invoice.customer
+    : (invoice.customer && typeof invoice.customer.id === 'string' ? invoice.customer.id : null)
+  const subId = typeof invoice.subscription === 'string'
+    ? invoice.subscription
+    : (invoice.subscription && typeof invoice.subscription.id === 'string' ? invoice.subscription.id : null)
+  let company = subId ? await ctx.store.getCompanyBySubscriptionId(subId) : null
+  if (!company && customerId) company = await ctx.store.getCompanyByStripeCustomerId(customerId)
+  if (!company) return null
+
+  if (eventType === 'invoice.payment_failed') {
+    if (subId && company.addon_subscription_id && subId === company.addon_subscription_id) {
+      return company
+    }
+    return ctx.store.updateCompanyBilling({
+      id: company.id,
+      billingStatus: 'past_due',
+    })
+  }
+
+  const extraPriceId = readSetting(ctx.readStripePriceExtraStation)
+  const lines = invoice.lines && Array.isArray(invoice.lines.data) ? invoice.lines.data : []
+  const extraQty = extraStationQuantityFromItems(lines, extraPriceId)
+  const isAddon = (subId && company.addon_subscription_id === subId) || extraQty !== null
+
+  const patch = { id: company.id }
+  if (isAddon) {
+    let qty = extraQty
+    if (qty === null && lines[0] && lines[0].quantity != null) {
+      const fallbackQty = Math.floor(Number(lines[0].quantity))
+      qty = Number.isFinite(fallbackQty) && fallbackQty >= 0 ? Math.min(MAX_EXTRA_STATIONS, fallbackQty) : 0
+    }
+    if (subId) patch.addonSubscriptionId = subId
+    patch.maxSeats = clampSeats(1 + (qty || 0))
+  } else {
+    if (subId && !company.base_subscription_id) patch.baseSubscriptionId = subId
+    const isZeroTrialStart = invoice.amount_paid === 0 && invoice.billing_reason === 'subscription_create'
+    patch.billingStatus = isZeroTrialStart ? (company.billing_status || 'trialing') : 'active'
+  }
+  let maxEnd = 0
+  for (const line of lines) {
+    const end = Number(line && line.period && line.period.end)
+    if (Number.isFinite(end) && end > maxEnd) maxEnd = end
+  }
+  if (maxEnd > 0) patch.currentPeriodEnd = unixToIso(maxEnd)
+  return ctx.store.updateCompanyBilling(patch)
+}
+
 async function completeTrialFromSession(ctx, session) {
   if (!session || typeof session !== 'object') return null
   const paid = session.payment_status === 'paid' || session.payment_status === 'no_payment_required'
@@ -967,6 +1317,7 @@ async function completeTrialFromSession(ctx, session) {
   })
   if (!verified) return null
   verified = await ensureTrialSchedule(ctx, verified)
+  await ensureCompanyForTrial(ctx, verified, session)
   await notifyTrialOwner(ctx, verified)
   return verified
 }
@@ -1002,6 +1353,25 @@ async function postStripeWebhook(req, res, ctx) {
     const session = event.data && event.data.object
     try {
       await completeTrialFromSession(ctx, session)
+    } catch {
+      return sendJson(res, 500, { error: ERRORS.save })
+    }
+  } else if (
+    event
+    && (event.type === 'customer.subscription.created'
+      || event.type === 'customer.subscription.updated'
+      || event.type === 'customer.subscription.deleted')
+  ) {
+    const subscription = event.data && event.data.object
+    try {
+      await syncCompanyFromSubscriptionEvent(ctx, event.type, subscription)
+    } catch {
+      return sendJson(res, 500, { error: ERRORS.save })
+    }
+  } else if (event && (event.type === 'invoice.paid' || event.type === 'invoice.payment_failed')) {
+    const invoice = event.data && event.data.object
+    try {
+      await syncCompanyFromInvoiceEvent(ctx, event.type, invoice)
     } catch {
       return sendJson(res, 500, { error: ERRORS.save })
     }
@@ -1230,6 +1600,403 @@ async function getTrialReport(req, res, ctx, url) {
     return res.end(signupsToCsv(signups))
   }
   return sendJson(res, 200, { signups })
+}
+
+function bearerToken(req) {
+  const auth = headerToken((req.headers || {}).authorization)
+  const match = typeof auth === 'string' ? /^Bearer\s+(.+)$/i.exec(auth) : null
+  return match ? match[1].trim() : ''
+}
+
+function licenseRateRefused(ctx, req, now, kind) {
+  const configs = {
+    activate: {
+      hits: ctx.licenseActivateHits,
+      max: ctx.licenseActivateMax,
+      hinted: ctx.licenseActivateHintedMax,
+      ceiling: ctx.licenseActivateCeiling,
+      windowMs: ctx.licenseWindowMs,
+    },
+    refresh: {
+      hits: ctx.licenseRefreshHits,
+      max: ctx.licenseRefreshMax,
+      hinted: ctx.licenseRefreshHintedMax,
+      ceiling: ctx.licenseRefreshCeiling,
+      windowMs: ctx.licenseWindowMs,
+    },
+    deactivate: {
+      hits: ctx.licenseDeactivateHits,
+      max: ctx.licenseDeactivateMax,
+      hinted: ctx.licenseDeactivateHintedMax,
+      ceiling: ctx.licenseDeactivateCeiling,
+      windowMs: ctx.licenseWindowMs,
+    },
+    ownerReset: {
+      hits: ctx.ownerResetHits,
+      max: ctx.ownerResetMax,
+      hinted: ctx.ownerResetHintedMax,
+      ceiling: ctx.ownerResetCeiling,
+      windowMs: ctx.ownerResetWindowMs,
+    },
+  }
+  const cfg = configs[kind]
+  const window = { windowMs: cfg.windowMs, hitCap: ctx.hitCap }
+  const src = ctx.addressOf ? { id: ctx.addressOf(req), hinted: false } : ceilingSource(req)
+  if (rememberHit(cfg.hits, `${kind}:${src.id}`, now, { ...window, maxHits: cfg.max })) return cfg.windowMs
+  if (src.hinted && rememberHit(cfg.hits, `${kind}:hinted`, now, { ...window, maxHits: cfg.hinted })) return cfg.windowMs
+  if (rememberHit(cfg.hits, `${kind}:ceiling`, now, { ...window, maxHits: cfg.ceiling })) return cfg.windowMs
+  return 0
+}
+
+async function readLicenseJson(req, res, ctx) {
+  let raw
+  try {
+    raw = await readBody(req, BODY_MAX, ctx.bodyTimeoutMs)
+  } catch (error) {
+    req.resume()
+    if (error.status === 413) {
+      reportReply(res, 413, { error: ERRORS.large })
+      return null
+    }
+    if (error.status === 408) {
+      closeAfter(res, req, 408, ERRORS.timeout)
+      return null
+    }
+    reportReply(res, 400, { error: ERRORS.bad })
+    return null
+  }
+  let body
+  try {
+    body = JSON.parse(raw)
+  } catch {
+    reportReply(res, 400, { error: ERRORS.bad })
+    return null
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    reportReply(res, 400, { error: ERRORS.bad })
+    return null
+  }
+  return body
+}
+
+function issueSignedLease(ctx, company, seat, nowIso, leaseExpiresAt) {
+  const privateKey = readSetting(ctx.readLicenseSigningPrivateKey)
+  if (!privateKey) return null
+  const payload = buildLeasePayload({
+    company,
+    seat,
+    issuedAt: nowIso,
+    leaseExpiresAt,
+  })
+  return signLease(payload, privateKey)
+}
+
+async function postLicenseActivate(req, res, ctx) {
+  if (foreignOrigin(req)) {
+    req.resume()
+    return reportReply(res, 403, { error: ERRORS.origin })
+  }
+  const refusedWindow = licenseRateRefused(ctx, req, Date.now(), 'activate')
+  if (refusedWindow) {
+    req.resume()
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(refusedWindow / 1000)) })
+  }
+  const body = await readLicenseJson(req, res, ctx)
+  if (!body) return
+
+  const privateKey = readSetting(ctx.readLicenseSigningPrivateKey)
+  if (!privateKey) {
+    console.error('license activate unavailable: LICENSE_SIGNING_PRIVATE_KEY is not set')
+    return reportReply(res, 503, { error: 'License activation is not available right now.' })
+  }
+
+  const licenseKey = normalizeLicenseKey(body.licenseKey ?? body.license_key ?? '')
+  const fingerprintHash = typeof (body.machineFingerprintHash ?? body.machine_fingerprint_hash) === 'string'
+    ? String(body.machineFingerprintHash ?? body.machine_fingerprint_hash).trim().toLowerCase()
+    : ''
+  const machineCode = typeof (body.machineCode ?? body.machine_code) === 'string'
+    ? String(body.machineCode ?? body.machine_code).trim().toUpperCase()
+    : ''
+  const stationLabel = reportField(body.stationLabel ?? body.station_label ?? '', 80)
+
+  if (!licenseKey || licenseKey.length < 8 || licenseKey.length > 128) {
+    return reportReply(res, 400, { error: 'Enter a valid company license key.' })
+  }
+  if (!isValidFingerprintHash(fingerprintHash)) {
+    return reportReply(res, 400, { error: 'A valid computer fingerprint is required.' })
+  }
+  if (!isValidMachineCode(machineCode)) {
+    return reportReply(res, 400, { error: 'A valid computer code is required.' })
+  }
+  if (stationLabel === null) {
+    return reportReply(res, 400, { error: 'Keep the station label under 80 characters.' })
+  }
+
+  const nowMs = Date.now()
+  const nowIso = new Date(nowMs).toISOString()
+  const leaseExpiresAt = new Date(nowMs + ctx.licenseLeaseDays * LICENSE_DAY_MS).toISOString()
+  const seatId = `seat_${crypto.randomBytes(12).toString('hex')}`
+  const seatToken = generateSeatToken()
+
+  let outcome
+  try {
+    outcome = await ctx.store.activateCompanySeat({
+      licenseKeyHash: hashSecret(licenseKey),
+      seatId,
+      machineFingerprintHash: fingerprintHash,
+      machineCode,
+      stationLabel,
+      seatTokenHash: hashSecret(seatToken),
+      now: nowIso,
+      leaseExpiresAt,
+    })
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  if (!outcome.ok) {
+    if (outcome.reason === 'not_found') {
+      return reportReply(res, 403, { error: 'That license key was not recognized.' })
+    }
+    if (outcome.reason === 'billing_inactive') {
+      return reportReply(res, 403, {
+        error: 'This company subscription is not active.',
+        billing_status: outcome.company ? outcome.company.billing_status : 'canceled',
+      })
+    }
+    if (outcome.reason === 'seat_limit') {
+      return reportReply(res, 409, {
+        error: 'All company computer seats are already in use. Deactivate another computer or add a station.',
+        active_seats: outcome.activeSeats,
+        max_seats: outcome.maxSeats,
+      })
+    }
+    return reportReply(res, 403, { error: 'Could not activate this computer.' })
+  }
+
+  let lease
+  try {
+    lease = issueSignedLease(ctx, outcome.company, outcome.seat, nowIso, leaseExpiresAt)
+  } catch {
+    console.error('license activate failed: invalid signing key')
+    return reportReply(res, 503, { error: 'License activation is not available right now.' })
+  }
+  if (!lease) {
+    return reportReply(res, 503, { error: 'License activation is not available right now.' })
+  }
+
+  return reportReply(res, 200, {
+    ok: true,
+    lease,
+    seatToken,
+    seatId: outcome.seat.id,
+    companyId: outcome.company.id,
+    companyName: outcome.company.name,
+    maxSeats: outcome.company.max_seats,
+    activeSeats: outcome.activeSeats,
+    leaseExpiresAt,
+    billingStatus: outcome.company.billing_status,
+  })
+}
+
+async function postLicenseRefresh(req, res, ctx) {
+  if (foreignOrigin(req)) {
+    req.resume()
+    return reportReply(res, 403, { error: ERRORS.origin })
+  }
+  const refusedWindow = licenseRateRefused(ctx, req, Date.now(), 'refresh')
+  if (refusedWindow) {
+    req.resume()
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(refusedWindow / 1000)) })
+  }
+  const body = await readLicenseJson(req, res, ctx)
+  if (!body) return
+
+  const privateKey = readSetting(ctx.readLicenseSigningPrivateKey)
+  if (!privateKey) {
+    console.error('license refresh unavailable: LICENSE_SIGNING_PRIVATE_KEY is not set')
+    return reportReply(res, 503, { error: 'License refresh is not available right now.' })
+  }
+
+  const token = bearerToken(req)
+  const fingerprintHash = typeof (body.machineFingerprintHash ?? body.machine_fingerprint_hash) === 'string'
+    ? String(body.machineFingerprintHash ?? body.machine_fingerprint_hash).trim().toLowerCase()
+    : ''
+  if (!token || token.length < 16 || token.length > 256) {
+    return reportReply(res, 401, { error: 'Seat credentials are required.' }, { 'WWW-Authenticate': 'Bearer' })
+  }
+  if (!isValidFingerprintHash(fingerprintHash)) {
+    return reportReply(res, 400, { error: 'A valid computer fingerprint is required.' })
+  }
+
+  const nowMs = Date.now()
+  const nowIso = new Date(nowMs).toISOString()
+  const leaseExpiresAt = new Date(nowMs + ctx.licenseLeaseDays * LICENSE_DAY_MS).toISOString()
+
+  let outcome
+  try {
+    outcome = await ctx.store.refreshCompanySeat({
+      seatTokenHash: hashSecret(token),
+      machineFingerprintHash: fingerprintHash,
+      now: nowIso,
+      leaseExpiresAt,
+    })
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  if (!outcome.ok) {
+    if (outcome.reason === 'revoked') {
+      return reportReply(res, 403, { error: 'This computer seat has been deactivated.', revoked: true })
+    }
+    if (outcome.reason === 'billing_inactive') {
+      return reportReply(res, 403, {
+        error: 'This company subscription is not active.',
+        billing_status: outcome.company ? outcome.company.billing_status : 'canceled',
+      })
+    }
+    return reportReply(res, 403, { error: 'Invalid seat credentials.' })
+  }
+
+  let lease
+  try {
+    lease = issueSignedLease(ctx, outcome.company, outcome.seat, nowIso, leaseExpiresAt)
+  } catch {
+    console.error('license refresh failed: invalid signing key')
+    return reportReply(res, 503, { error: 'License refresh is not available right now.' })
+  }
+  if (!lease) {
+    return reportReply(res, 503, { error: 'License refresh is not available right now.' })
+  }
+
+  return reportReply(res, 200, {
+    ok: true,
+    lease,
+    seatId: outcome.seat.id,
+    companyId: outcome.company.id,
+    companyName: outcome.company.name,
+    maxSeats: outcome.company.max_seats,
+    leaseExpiresAt,
+    billingStatus: outcome.company.billing_status,
+  })
+}
+
+async function postLicenseDeactivate(req, res, ctx) {
+  if (foreignOrigin(req)) {
+    req.resume()
+    return reportReply(res, 403, { error: ERRORS.origin })
+  }
+  const refusedWindow = licenseRateRefused(ctx, req, Date.now(), 'deactivate')
+  if (refusedWindow) {
+    req.resume()
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(refusedWindow / 1000)) })
+  }
+  const body = await readLicenseJson(req, res, ctx)
+  if (!body) return
+
+  const token = bearerToken(req)
+  const fingerprintHash = typeof (body.machineFingerprintHash ?? body.machine_fingerprint_hash) === 'string'
+    ? String(body.machineFingerprintHash ?? body.machine_fingerprint_hash).trim().toLowerCase()
+    : ''
+  if (!token || token.length < 16 || token.length > 256) {
+    return reportReply(res, 401, { error: 'Seat credentials are required.' }, { 'WWW-Authenticate': 'Bearer' })
+  }
+  if (!isValidFingerprintHash(fingerprintHash)) {
+    return reportReply(res, 400, { error: 'A valid computer fingerprint is required.' })
+  }
+
+  let outcome
+  try {
+    outcome = await ctx.store.deactivateCompanySeat({
+      seatTokenHash: hashSecret(token),
+      machineFingerprintHash: fingerprintHash,
+      now: new Date().toISOString(),
+    })
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  if (!outcome.ok) {
+    return reportReply(res, 403, { error: 'Invalid seat credentials.' })
+  }
+
+  return reportReply(res, 200, {
+    ok: true,
+    deactivated: true,
+    seatId: outcome.seat.id,
+  })
+}
+
+async function postLicenseOwnerReset(req, res, ctx) {
+  if (foreignOrigin(req)) {
+    req.resume()
+    return reportReply(res, 403, { error: ERRORS.origin })
+  }
+  const refusedWindow = licenseRateRefused(ctx, req, Date.now(), 'ownerReset')
+  if (refusedWindow) {
+    req.resume()
+    return reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(refusedWindow / 1000)) })
+  }
+  const token = bearerToken(req)
+  if (!token || token.length < 16 || token.length > 256) {
+    req.resume()
+    return reportReply(res, 401, { error: 'Company owner credential is required.' }, { 'WWW-Authenticate': 'Bearer' })
+  }
+
+  const body = await readLicenseJson(req, res, ctx)
+  if (!body) return
+
+  let company
+  try {
+    company = await ctx.store.getCompanyByOwnerTokenHash(hashSecret(token))
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+  if (!company) {
+    return reportReply(res, 401, { error: 'Invalid company owner credential.' }, { 'WWW-Authenticate': 'Bearer' })
+  }
+
+  const seatId = typeof (body.seatId ?? body.seat_id) === 'string' ? String(body.seatId ?? body.seat_id).trim() : ''
+  const machineCode = typeof (body.machineCode ?? body.machine_code) === 'string'
+    ? String(body.machineCode ?? body.machine_code).trim().toUpperCase()
+    : ''
+  if (!seatId && !machineCode) {
+    return reportReply(res, 400, { error: 'Provide seatId or machineCode to revoke.' })
+  }
+  if (machineCode && !isValidMachineCode(machineCode)) {
+    return reportReply(res, 400, { error: 'A valid computer code is required.' })
+  }
+
+  let outcome
+  let seats
+  try {
+    outcome = await ctx.store.revokeCompanySeatByOwner({
+      companyId: company.id,
+      seatId: seatId || null,
+      machineCode: machineCode || null,
+      now: new Date().toISOString(),
+    })
+    seats = await ctx.store.listCompanySeats(company.id)
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  if (!outcome.ok) {
+    return reportReply(res, 404, { error: 'Active computer seat not found for this company.' })
+  }
+
+  const activeSeats = seats.filter((s) => s.status === 'active').length
+  return reportReply(res, 200, {
+    ok: true,
+    revokedSeat: {
+      id: outcome.seat.id,
+      machineCode: outcome.seat.machine_code,
+      stationLabel: outcome.seat.station_label,
+      revokedAt: outcome.seat.revoked_at,
+    },
+    activeSeats,
+    maxSeats: company.max_seats,
+  })
 }
 
 async function postSubmission(req, res, ctx, pathname) {

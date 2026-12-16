@@ -1,25 +1,22 @@
 /**
- * 30-day offline demo, and purchase codes that unlock one computer.
+ * 30-day offline demo and Ed25519 signed company seat leases.
  *
- * Nothing here contacts a server. Prices live in the constants below.
  * The license file is demo-license.json inside the existing userData folder
  * (hmc-harvest-manager). It does not rewrite harvest data.
  *
- * The trial, the unlock, and any payment plan are sealed to this computer's
- * machine id. A copied app or a copied userData folder does not carry them.
- * Company data is a separate export. Importing it on a new computer leaves
- * that computer locked until a code is made for its own id.
+ * The trial and any active company seat lease are bound to this computer's
+ * machine id (IOPlatformUUID on macOS, MachineGuid on Windows, machine-id on
+ * Linux). A copied app zip or a copied userData folder does not unlock another
+ * computer because the Ed25519 lease payload carries the SHA-256 hash of the
+ * activated machine id, verified against the embedded public key.
  *
- * A buyer reads the computer code in the sidebar. From app-work:
- *   node scripts/make-unlock-code.mjs XXXX-XXXX-XXXX
- *   node scripts/make-unlock-code.mjs --owner XXXX-XXXX-XXXX
- *   node scripts/make-monthly-code.mjs XXXX-XXXX-XXXX <months paid>
- *   node scripts/make-renewal-code.mjs XXXX-XXXX-XXXX <year>
+ * Online seat activation, 24-hour lease refresh, and computer deactivation talk
+ * to the Simple Harvest license API over HTTPS. Signed leases carry a 14-to-30
+ * day offline grace period so scale houses keep running through harvest outages,
+ * protected by the monotonic lastSeenAt anti-rollback clock.
  *
- * The $4,000 code is the one-time purchase. It unlocks this computer, then
- * a yearly update payment comes due each anniversary. --owner is the same
- * kind of code with no payment plan, for Stratton's own copy. A license
- * that was already unlocked before payment plans existed stays that way.
+ * Prices live in the constants below. Never put a private signing key or Stripe
+ * secret key in this file.
  */
 'use strict'
 
@@ -35,6 +32,8 @@ const PURCHASE_PRICE_USD = 4000
 const MONTHLY_PRICE_USD = 500
 const MONTHLY_MONTHS = 12
 const RENEWAL_PRICE_USD = 1000
+const EXTRA_STATION_PRICE_USD = RENEWAL_PRICE_USD
+const MAX_COMPANY_SEATS = 4
 /**
  * Public payment-link URLs. These are the live links.
  * Never put a secret key here.
@@ -42,11 +41,26 @@ const RENEWAL_PRICE_USD = 1000
 const ONE_TIME_PAYMENT_URL = 'https://buy.stripe.com/4gM14n7vd0Wxfhz4xQc3m03'
 const MONTHLY_PAYMENT_URL = 'https://buy.stripe.com/00wbJ19DleNn4CVc0ic3m04'
 const RENEWAL_PAYMENT_URL = 'https://buy.stripe.com/cNi14n3eX34Ffhze8qc3m05'
+const LICENSE_API_BASE = 'https://simpleharvestmanager.com'
 const LICENSE_FILE = 'demo-license.json'
-const CODE_SECRET = 'simple-harvest-offline-unlock-v1'
+const LOCAL_SEAL_TAG = 'hmc-local-state-v2'
+const LEASE_PREFIX = 'shl1'
+const MIN_LEASE_DAYS = 14
+const MAX_LEASE_DAYS = 30
+const LEASE_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000
+const DEFAULT_REQUEST_TIMEOUT_MS = 15000
+const ACTIVE_BILLING_STATUSES = new Set(['trialing', 'active'])
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 const CODE_CHARS = new RegExp(`^[${ALPHABET}]{12}$`)
-const MAX_RENEWAL_YEARS = 40
+const HASH_HEX = /^[0-9a-f]{64}$/
+
+/**
+ * Embedded Ed25519 public key (PEM) for verifying server-signed seat leases.
+ * Operators supply LICENSE_PUBLIC_KEY via electron/licensePublicKey.cjs at
+ * build time or via process.env.LICENSE_PUBLIC_KEY. Never put the private key
+ * in the desktop app.
+ */
+const EMBEDDED_LICENSE_PUBLIC_KEY = ''
 
 function priceText(price = PURCHASE_PRICE_USD) {
   return Math.round(Number(price)).toLocaleString('en-US')
@@ -66,6 +80,10 @@ function monthlyLapseMessage() {
 
 function renewalLapseMessage() {
   return `The yearly update payment is due. Simple Harvest is $${priceText(RENEWAL_PRICE_USD)} a year. This computer stays locked until it is paid.`
+}
+
+function leaseExpiredMessage() {
+  return 'This computer needs to connect to the internet to refresh its company license lease.'
 }
 
 function demoOffer() {
@@ -118,6 +136,8 @@ function priceFields() {
     monthlyPriceUsd: MONTHLY_PRICE_USD,
     monthlyMonths: MONTHLY_MONTHS,
     renewalPriceUsd: RENEWAL_PRICE_USD,
+    extraStationPriceUsd: EXTRA_STATION_PRICE_USD,
+    maxCompanySeats: MAX_COMPANY_SEATS,
     demoOffer: demoOffer(),
     buyOffer: buyOffer(),
     payLinks: payLinks(),
@@ -162,66 +182,14 @@ function machineCodeFromId(machineId) {
   return groupCode(digestChars(`machine:${id}`, 12))
 }
 
+function machineFingerprintHash(machineId) {
+  const id = String(machineId || '').trim()
+  if (!id) return ''
+  return crypto.createHash('sha256').update(id, 'utf8').digest('hex')
+}
+
 function machineCodeOk(machineCode) {
   return CODE_CHARS.test(normalizeCode(machineCode))
-}
-
-function unlockCodeForMachine(machineCode) {
-  const normalized = normalizeCode(machineCode)
-  if (!CODE_CHARS.test(normalized)) return ''
-  return groupCode(digestChars(`${CODE_SECRET}:${normalized}`, 16))
-}
-
-function ownerCodeForMachine(machineCode) {
-  const normalized = normalizeCode(machineCode)
-  if (!CODE_CHARS.test(normalized)) return ''
-  return groupCode(digestChars(`${CODE_SECRET}:owner:${normalized}`, 16))
-}
-
-function monthlyCodeForMachine(machineCode, monthsPaid) {
-  const n = Number(monthsPaid)
-  const normalized = normalizeCode(machineCode)
-  if (!CODE_CHARS.test(normalized) || !Number.isInteger(n) || n < 1 || n > MONTHLY_MONTHS) return ''
-  const body = groupCode(digestChars(`${CODE_SECRET}:monthly:${n}:${normalized}`, 16))
-  return `M${n}-${body}`
-}
-
-function renewalCodeForMachine(machineCode, year) {
-  const n = Number(year)
-  const normalized = normalizeCode(machineCode)
-  if (!CODE_CHARS.test(normalized) || !Number.isInteger(n) || n < 1 || n > MAX_RENEWAL_YEARS) return ''
-  const body = groupCode(digestChars(`${CODE_SECRET}:renewal:${n}:${normalized}`, 16))
-  return `Y${n}-${body}`
-}
-
-function parseTaggedCode(input) {
-  const raw = String(input || '').toUpperCase().replace(/\s+/g, '')
-  const match = raw.match(/^([MY])(\d{1,2})-([0-9A-Z-]{19})$/)
-  if (!match) return null
-  const body = groupCode(normalizeCode(match[3]))
-  if (normalizeCode(body).length !== 16) return null
-  return { kind: match[1] === 'M' ? 'monthly' : 'renewal', n: Number(match[2]), body }
-}
-
-function addMonths(ms, count) {
-  const d = new Date(ms)
-  const day = d.getUTCDate()
-  const shifted = new Date(Date.UTC(
-    d.getUTCFullYear(),
-    d.getUTCMonth() + count,
-    1,
-    d.getUTCHours(),
-    d.getUTCMinutes(),
-    d.getUTCSeconds(),
-    d.getUTCMilliseconds(),
-  ))
-  const lastDay = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, 0)).getUTCDate()
-  shifted.setUTCDate(Math.min(day, lastDay))
-  return shifted.getTime()
-}
-
-function addYears(ms, count) {
-  return addMonths(ms, count * MONTHLY_MONTHS)
 }
 
 function codesMatch(entered, expected) {
@@ -231,9 +199,93 @@ function codesMatch(entered, expected) {
   return crypto.timingSafeEqual(left, right)
 }
 
+function normalizePem(raw) {
+  if (typeof raw !== 'string') return ''
+  return raw.replace(/\\n/g, '\n').trim()
+}
+
+function packedPublicKey() {
+  try {
+    const value = require('./licensePublicKey.cjs')
+    return typeof value === 'string' ? normalizePem(value) : ''
+  } catch {
+    return ''
+  }
+}
+
+function resolvePublicKey(options = {}) {
+  if (typeof options.publicKey === 'string' && options.publicKey.trim()) {
+    return normalizePem(options.publicKey)
+  }
+  if (typeof process.env.LICENSE_PUBLIC_KEY === 'string' && process.env.LICENSE_PUBLIC_KEY.trim()) {
+    return normalizePem(process.env.LICENSE_PUBLIC_KEY)
+  }
+  const packed = packedPublicKey()
+  if (packed) return packed
+  return normalizePem(EMBEDDED_LICENSE_PUBLIC_KEY)
+}
+
 function parseTime(value) {
   const ms = Date.parse(value)
   return Number.isFinite(ms) ? ms : null
+}
+
+function verifySignedLease(leaseToken, machineId, options = {}) {
+  if (typeof leaseToken !== 'string') return { valid: false, reason: 'format' }
+  const parts = leaseToken.trim().split('.')
+  if (parts.length !== 3 || parts[0] !== LEASE_PREFIX || !parts[1] || !parts[2]) {
+    return { valid: false, reason: 'format' }
+  }
+  const pem = resolvePublicKey(options)
+  if (!pem) return { valid: false, reason: 'no_public_key' }
+  let key
+  try {
+    key = crypto.createPublicKey(pem)
+    if (key.asymmetricKeyType !== 'ed25519') return { valid: false, reason: 'bad_key' }
+  } catch {
+    return { valid: false, reason: 'bad_key' }
+  }
+  const signingInput = Buffer.from(`${LEASE_PREFIX}.${parts[1]}`, 'utf8')
+  let sigBytes
+  try {
+    sigBytes = Buffer.from(parts[2], 'base64url')
+  } catch {
+    return { valid: false, reason: 'signature' }
+  }
+  if (sigBytes.length !== 64 || !crypto.verify(null, signingInput, key, sigBytes)) {
+    return { valid: false, reason: 'signature' }
+  }
+  let payload
+  try {
+    payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+  } catch {
+    return { valid: false, reason: 'payload' }
+  }
+  if (!payload || typeof payload !== 'object' || payload.v !== 1) {
+    return { valid: false, reason: 'payload' }
+  }
+  if (typeof payload.machineFingerprintHash !== 'string' || !HASH_HEX.test(payload.machineFingerprintHash)) {
+    return { valid: false, reason: 'payload' }
+  }
+  const expectedHash = machineFingerprintHash(machineId)
+  if (!expectedHash) return { valid: false, reason: 'machine_mismatch' }
+  const left = Buffer.from(payload.machineFingerprintHash, 'utf8')
+  const right = Buffer.from(expectedHash, 'utf8')
+  if (left.length !== right.length || !crypto.timingSafeEqual(left, right)) {
+    return { valid: false, reason: 'machine_mismatch', payload }
+  }
+  if (!ACTIVE_BILLING_STATUSES.has(payload.billingStatus)) {
+    return { valid: false, reason: 'billing_inactive', payload }
+  }
+  const issuedMs = parseTime(payload.issuedAt)
+  const expiresMs = parseTime(payload.leaseExpiresAt)
+  if (issuedMs == null || expiresMs == null || expiresMs <= issuedMs) {
+    return { valid: false, reason: 'dates', payload }
+  }
+  if (expiresMs - issuedMs > MAX_LEASE_DAYS * DAY_MS) {
+    return { valid: false, reason: 'lease_too_long', payload }
+  }
+  return { valid: true, payload, issuedMs, expiresMs }
 }
 
 function parseDarwinPlatformUuid(text) {
@@ -350,32 +402,24 @@ function writeLicense(file, extras, byMachine) {
   fs.renameSync(tmp, file)
 }
 
-function sealBody(machineId, entry, withPlan) {
-  const lines = [
-    CODE_SECRET,
+function sealBody(machineId, entry) {
+  return [
+    LOCAL_SEAL_TAG,
     machineId,
     entry.startedAt || '',
     entry.lastSeenAt || '',
-    entry.unlockCode || '',
     entry.moved ? '1' : '0',
-  ]
-  if (withPlan) {
-    lines.push(
-      entry.plan || '',
-      entry.planStartedAt || '',
-      String(Number(entry.paidMonths) || 0),
-      String(Number(entry.renewalYears) || 0),
-    )
-  }
-  return lines.join('\n')
+    entry.lease || '',
+    entry.seatToken || '',
+    entry.seatId || '',
+    entry.companyId || '',
+    entry.companyName || '',
+    entry.lastLeaseRefreshAt || '',
+  ].join('\n')
 }
 
 function sealFor(machineId, entry) {
-  return crypto.createHash('sha256').update(sealBody(machineId, entry, true)).digest('hex')
-}
-
-function legacySealFor(machineId, entry) {
-  return crypto.createHash('sha256').update(sealBody(machineId, entry, false)).digest('hex')
+  return crypto.createHash('sha256').update(sealBody(machineId, entry)).digest('hex')
 }
 
 function sealMatch(left, right) {
@@ -389,12 +433,13 @@ function signedEntry(machineId, fields) {
   const entry = {
     startedAt: fields.startedAt || '',
     lastSeenAt: fields.lastSeenAt || '',
-    unlockCode: fields.unlockCode || '',
     moved: Boolean(fields.moved),
-    plan: fields.plan || '',
-    planStartedAt: fields.planStartedAt || '',
-    paidMonths: Number(fields.paidMonths) || 0,
-    renewalYears: Number(fields.renewalYears) || 0,
+    lease: fields.lease || '',
+    seatToken: fields.seatToken || '',
+    seatId: fields.seatId || '',
+    companyId: fields.companyId || '',
+    companyName: fields.companyName || '',
+    lastLeaseRefreshAt: fields.lastLeaseRefreshAt || '',
   }
   entry.seal = sealFor(machineId, entry)
   return entry
@@ -402,9 +447,7 @@ function signedEntry(machineId, fields) {
 
 function entryValid(machineId, entry) {
   if (!entry || typeof entry !== 'object') return false
-  if (sealMatch(entry.seal, sealFor(machineId, entry))) return true
-  if (entry.plan || entry.planStartedAt || entry.paidMonths || entry.renewalYears) return false
-  return sealMatch(entry.seal, legacySealFor(machineId, entry))
+  return sealMatch(entry.seal, sealFor(machineId, entry))
 }
 
 function blankStatus(machineId, extra = {}) {
@@ -415,6 +458,15 @@ function blankStatus(machineId, extra = {}) {
     demo: false,
     daysLeft: 0,
     moved: false,
+    plan: '',
+    companyId: null,
+    companyName: null,
+    seatId: null,
+    maxSeats: null,
+    leaseExpiresAt: null,
+    leaseDaysLeft: null,
+    needsRefresh: false,
+    canDeactivate: false,
     startedAt: null,
     lastSeenAt: null,
     expiresAt: null,
@@ -425,70 +477,72 @@ function blankStatus(machineId, extra = {}) {
   }
 }
 
-function resolvedPlan(entry, machineCode) {
-  const code = typeof entry.unlockCode === 'string' ? entry.unlockCode : ''
-  if (entry.plan === 'owner' || (code && codesMatch(code, ownerCodeForMachine(machineCode)))) return 'owner'
-  if (!entry.plan && code && codesMatch(code, unlockCodeForMachine(machineCode))) return 'owner'
-  if (entry.plan === 'onetime' || entry.plan === 'monthly') return entry.plan
-  return ''
-}
-
-function coverageEnd(plan, planStartedAt, paidMonths, renewalYears) {
-  const start = parseTime(planStartedAt)
-  if (plan === 'owner' || start == null) return null
-  const years = Number(renewalYears) || 0
-  if (plan === 'onetime') return addYears(start, 1 + years)
-  if (plan === 'monthly') {
-    const months = Number(paidMonths) || 0
-    if (months >= MONTHLY_MONTHS) return addYears(addMonths(start, MONTHLY_MONTHS), years)
-    return addMonths(start, months)
-  }
-  return null
-}
-
-function assessEntry(entry, machineId, nowMs) {
+function assessEntry(entry, machineId, nowMs, options = {}) {
   const machineCode = machineCodeFromId(machineId)
-  const storedCode = typeof entry.unlockCode === 'string' ? entry.unlockCode : ''
   const moved = Boolean(entry.moved)
   const startedMs = parseTime(entry.startedAt)
   const lastSeenMs = parseTime(entry.lastSeenAt)
   const anchor = startedMs == null ? nowMs : startedMs
   const seen = lastSeenMs == null ? anchor : lastSeenMs
-  const effective = Math.max(nowMs, seen, anchor)
-  const plan = resolvedPlan(entry, machineCode)
-  const planStartedAt = entry.planStartedAt || ''
-  const paidMonths = Number(entry.paidMonths) || 0
-  const renewalYears = Number(entry.renewalYears) || 0
+  let effective = Math.max(nowMs, seen, anchor)
+  const lease = typeof entry.lease === 'string' ? entry.lease.trim() : ''
+  const seatToken = typeof entry.seatToken === 'string' ? entry.seatToken.trim() : ''
+  const lastLeaseRefreshAt = entry.lastLeaseRefreshAt || ''
+
   let unlocked = false
   let locked = false
   let demo = false
   let daysLeft = 0
-  let lapse = ''
-  if (plan === 'owner') {
-    unlocked = true
-  } else if (plan === 'onetime' || plan === 'monthly') {
-    const end = coverageEnd(plan, planStartedAt, paidMonths, renewalYears)
-    if (end != null && effective < end) unlocked = true
-    else {
+  let plan = ''
+  let companyId = entry.companyId || null
+  let companyName = entry.companyName || null
+  let seatId = entry.seatId || null
+  let maxSeats = null
+  let leaseExpiresAt = null
+  let leaseDaysLeft = null
+  let needsRefresh = false
+  let message = lockMessage()
+
+  if (lease) {
+    const verified = verifySignedLease(lease, machineId, options)
+    if (verified.valid) {
+      effective = Math.max(effective, verified.issuedMs)
+      plan = 'company'
+      companyId = verified.payload.companyId || companyId
+      companyName = verified.payload.companyName || companyName
+      seatId = verified.payload.seatId || seatId
+      maxSeats = Number(verified.payload.maxSeats) || 1
+      leaseExpiresAt = verified.payload.leaseExpiresAt
+      const remaining = verified.expiresMs - effective
+      const refreshMs = parseTime(lastLeaseRefreshAt)
+      needsRefresh = Boolean(seatToken) && (refreshMs == null || nowMs - refreshMs >= LEASE_REFRESH_INTERVAL_MS || remaining <= 0)
+      if (remaining > 0) {
+        unlocked = true
+        leaseDaysLeft = Math.ceil(remaining / DAY_MS)
+      } else {
+        locked = true
+        leaseDaysLeft = 0
+        message = leaseExpiredMessage()
+      }
+    } else {
       locked = true
-      lapse = plan === 'monthly' && paidMonths < MONTHLY_MONTHS ? 'monthly' : 'renewal'
+      message = moveLockMessage()
     }
   } else if (moved || startedMs == null) {
     locked = true
+    message = moveLockMessage()
   } else {
     const remaining = DEMO_DAYS * DAY_MS - (effective - anchor)
-    if (remaining <= 0) locked = true
-    else {
+    if (remaining <= 0) {
+      locked = true
+    } else {
       demo = true
+      plan = 'demo'
       daysLeft = Math.ceil(remaining / DAY_MS)
     }
   }
+
   const startedAt = startedMs == null ? entry.startedAt || new Date(nowMs).toISOString() : new Date(startedMs).toISOString()
-  const paidInFull = plan === 'owner' || plan === 'onetime' || (plan === 'monthly' && paidMonths >= MONTHLY_MONTHS)
-  let message = lockMessage()
-  if (moved && !unlocked) message = moveLockMessage()
-  else if (lapse === 'monthly') message = monthlyLapseMessage()
-  else if (lapse === 'renewal') message = renewalLapseMessage()
   return {
     status: {
       pending: false,
@@ -496,14 +550,18 @@ function assessEntry(entry, machineId, nowMs) {
       locked,
       demo,
       moved,
-      plan: plan || (demo ? 'demo' : ''),
-      paidInFull,
-      paidMonths,
-      renewalYears,
-      daysLeft: unlocked || plan ? null : daysLeft,
+      plan,
+      companyId,
+      companyName,
+      seatId,
+      maxSeats,
+      leaseExpiresAt,
+      leaseDaysLeft,
+      needsRefresh,
+      canDeactivate: Boolean(seatToken || lease),
+      daysLeft: unlocked || plan === 'company' ? null : daysLeft,
       startedAt,
       lastSeenAt: new Date(effective).toISOString(),
-      planStartedAt: planStartedAt || null,
       expiresAt: startedMs == null ? null : new Date(startedMs + DEMO_DAYS * DAY_MS).toISOString(),
       machineCode,
       ...priceFields(),
@@ -512,12 +570,13 @@ function assessEntry(entry, machineId, nowMs) {
     persisted: signedEntry(machineId, {
       startedAt,
       lastSeenAt: new Date(effective).toISOString(),
-      unlockCode: storedCode,
       moved,
-      plan,
-      planStartedAt,
-      paidMonths,
-      renewalYears,
+      lease,
+      seatToken,
+      seatId: seatId || '',
+      companyId: companyId || '',
+      companyName: companyName || '',
+      lastLeaseRefreshAt,
     }),
   }
 }
@@ -545,25 +604,23 @@ function readStatus(userDataDir, options = {}) {
       const moved = signedEntry(machineId, {
         startedAt: new Date(nowMs).toISOString(),
         lastSeenAt: new Date(nowMs).toISOString(),
-        unlockCode: '',
         moved: true,
       })
       byMachine[machineId] = moved
       writeLicense(file, extras, byMachine)
-      return assessEntry(moved, machineId, nowMs).status
+      return assessEntry(moved, machineId, nowMs, options).status
     }
     const fresh = signedEntry(machineId, {
       startedAt: new Date(nowMs).toISOString(),
       lastSeenAt: new Date(nowMs).toISOString(),
-      unlockCode: '',
       moved: false,
     })
     byMachine[machineId] = fresh
     writeLicense(file, extras, byMachine)
-    return assessEntry(fresh, machineId, nowMs).status
+    return assessEntry(fresh, machineId, nowMs, options).status
   }
   if (!entryValid(machineId, entry)) return blankStatus(machineId)
-  const { status, persisted } = assessEntry(entry, machineId, nowMs)
+  const { status, persisted } = assessEntry(entry, machineId, nowMs, options)
   byMachine[machineId] = persisted
   writeLicense(file, extras, byMachine)
   return status
@@ -577,106 +634,285 @@ function currentEntry(userDataDir, options) {
   return { file, loaded, machineId, current: current && entryValid(machineId, current) ? current : null }
 }
 
-function writePlan(userDataDir, options, fields) {
+function writeLeaseEntry(userDataDir, options, fields) {
   const nowMs = nowMsFrom(options)
   const { file, loaded, machineId, current } = currentEntry(userDataDir, options)
+  if (!machineId) return
   const startedAt = current && parseTime(current.startedAt) != null
     ? new Date(parseTime(current.startedAt)).toISOString()
     : new Date(nowMs).toISOString()
-  const lastSeenAt = new Date(Math.max(nowMs, parseTime(current && current.lastSeenAt) || 0, parseTime(startedAt) || 0)).toISOString()
+  const lastSeenAt = new Date(
+    Math.max(nowMs, parseTime(current && current.lastSeenAt) || 0, parseTime(startedAt) || 0),
+  ).toISOString()
   loaded.byMachine[machineId] = signedEntry(machineId, {
     startedAt,
     lastSeenAt,
-    unlockCode: fields.unlockCode || '',
-    moved: false,
-    plan: fields.plan || '',
-    planStartedAt: fields.planStartedAt || '',
-    paidMonths: fields.paidMonths || 0,
-    renewalYears: fields.renewalYears || 0,
+    moved: Boolean(fields.moved),
+    lease: fields.lease || '',
+    seatToken: fields.seatToken || '',
+    seatId: fields.seatId || '',
+    companyId: fields.companyId || '',
+    companyName: fields.companyName || '',
+    lastLeaseRefreshAt: fields.lastLeaseRefreshAt || '',
   })
   writeLicense(file, loaded.extras, loaded.byMachine)
 }
 
-function refuse(status, message) {
-  return { ok: false, message, status }
+function refuse(status, message, extra = {}) {
+  return { ok: false, message, status, ...extra }
 }
 
-function unlock(userDataDir, purchaseCode, options = {}) {
-  const status = readStatus(userDataDir, options)
-  const { current } = currentEntry(userDataDir, options)
-  const machineCode = status.machineCode
-  const plan = current ? resolvedPlan(current, machineCode) : ''
-  const nowMs = nowMsFrom(options)
-  const ownerCode = ownerCodeForMachine(machineCode)
-  const onceCode = unlockCodeForMachine(machineCode)
-  if (ownerCode && codesMatch(purchaseCode, ownerCode)) {
-    writePlan(userDataDir, options, { plan: 'owner', unlockCode: ownerCode })
-    return { ok: true, status: readStatus(userDataDir, options) }
+function apiEndpoint(pathname, options = {}) {
+  const base = typeof options.apiBaseUrl === 'string' && options.apiBaseUrl.trim()
+    ? options.apiBaseUrl.trim().replace(/\/+$/, '')
+    : LICENSE_API_BASE
+  const url = new URL(pathname, `${base}/`)
+  const isLocalTest = options.allowHttpLocalhost && (url.hostname === '127.0.0.1' || url.hostname === 'localhost')
+  if (url.protocol !== 'https:' && !isLocalTest) {
+    throw new Error('License API requires HTTPS')
   }
-  if (onceCode && codesMatch(purchaseCode, onceCode)) {
-    if (plan === 'owner') return { ok: true, status }
-    const planStartedAt = plan === 'onetime' && current && current.planStartedAt
-      ? current.planStartedAt
-      : new Date(nowMs).toISOString()
-    writePlan(userDataDir, options, {
-      plan: 'onetime',
-      unlockCode: onceCode,
-      planStartedAt,
-      renewalYears: plan === 'onetime' ? current.renewalYears : 0,
+  return url.href
+}
+
+async function postLicenseApi(pathname, body, options = {}) {
+  const fetchImpl = options.fetchImpl || globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    return { ok: false, offline: true, status: 0, data: null }
+  }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  let url
+  try {
+    url = apiEndpoint(pathname, options)
+  } catch {
+    return { ok: false, offline: true, status: 0, data: null }
+  }
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'X-Simple-Harvest-Client': 'hmc-desktop',
+  }
+  if (options.bearerToken) {
+    headers.Authorization = `Bearer ${options.bearerToken}`
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null
+  let timer
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      if (controller) controller.abort()
+      resolve({ ok: false, offline: true, status: 0, data: null })
+    }, timeoutMs)
+  })
+  const work = (async () => {
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      redirect: 'error',
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: controller ? controller.signal : undefined,
     })
-    return { ok: true, status: readStatus(userDataDir, options) }
-  }
-  const tagged = parseTaggedCode(purchaseCode)
-  if (tagged && tagged.kind === 'monthly' && machineCodeOk(machineCode)) {
-    const expected = monthlyCodeForMachine(machineCode, tagged.n)
-    if (!expected || !codesMatch(tagged.body, expected.slice(expected.indexOf('-') + 1))) {
-      return refuse(status, 'That code does not match this computer.')
+    let data = null
+    try {
+      data = JSON.parse(await res.text())
+    } catch {
+      data = null
     }
-    if (plan === 'owner') return refuse(status, 'This computer is not on a payment plan.')
-    if (plan === 'onetime') return refuse(status, 'This computer is already paid up front.')
-    const paidMonths = plan === 'monthly' ? Number(current.paidMonths) || 0 : 0
-    if (tagged.n < paidMonths) return refuse(status, 'That code is for an earlier month.')
-    const planStartedAt = plan === 'monthly' && current.planStartedAt
-      ? current.planStartedAt
-      : new Date(nowMs).toISOString()
-    writePlan(userDataDir, options, {
-      plan: 'monthly',
-      unlockCode: expected,
-      planStartedAt,
-      paidMonths: tagged.n,
-      renewalYears: plan === 'monthly' ? current.renewalYears : 0,
-    })
-    return { ok: true, status: readStatus(userDataDir, options) }
+    return { ok: res.status === 200, offline: false, status: res.status, data }
+  })().catch(() => ({ ok: false, offline: true, status: 0, data: null }))
+  try {
+    return await Promise.race([work, timeout])
+  } finally {
+    clearTimeout(timer)
   }
-  if (tagged && tagged.kind === 'renewal' && machineCodeOk(machineCode)) {
-    const expected = renewalCodeForMachine(machineCode, tagged.n)
-    if (!expected || !codesMatch(tagged.body, expected.slice(expected.indexOf('-') + 1))) {
-      return refuse(status, 'That code does not match this computer.')
-    }
-    if (plan === 'owner') return refuse(status, 'This computer is not on a payment plan.')
-    const paidMonths = current ? Number(current.paidMonths) || 0 : 0
-    if (plan !== 'onetime' && !(plan === 'monthly' && paidMonths >= MONTHLY_MONTHS)) {
-      return refuse(status, 'The monthly plan is not paid in full yet.')
-    }
-    const renewalYears = current ? Number(current.renewalYears) || 0 : 0
-    if (tagged.n <= renewalYears) return { ok: true, status }
-    writePlan(userDataDir, options, {
-      plan,
-      unlockCode: current.unlockCode,
-      planStartedAt: current.planStartedAt,
-      paidMonths,
-      renewalYears: tagged.n,
-    })
-    return { ok: true, status: readStatus(userDataDir, options) }
-  }
-  return refuse(status, 'That code does not match this computer.')
 }
 
 /**
- * Company data was imported onto this computer. The trial and any unlock
+ * Installs a pre-signed Ed25519 lease token (shl1.<payload>.<sig>) for this
+ * computer. Hardcoded offline unlock codes are no longer accepted.
+ */
+function unlock(userDataDir, input, options = {}) {
+  const status = readStatus(userDataDir, options)
+  const machineId = resolveMachineId(options)
+  if (!machineId) return refuse(status, 'Could not read this computer id.')
+  const raw = String(input || '').trim()
+  if (!raw.startsWith(`${LEASE_PREFIX}.`)) {
+    return refuse(status, 'Offline unlock codes are no longer supported. Activate this computer online with your company license key.')
+  }
+  const verified = verifySignedLease(raw, machineId, options)
+  if (!verified.valid) {
+    const msg = verified.reason === 'machine_mismatch'
+      ? 'That license lease belongs to another computer.'
+      : verified.reason === 'no_public_key'
+        ? 'License verification is not configured in this build.'
+        : 'That license lease is not valid for this computer.'
+    return refuse(status, msg)
+  }
+  const nowMs = nowMsFrom(options)
+  if (nowMs >= verified.expiresMs) {
+    return refuse(status, leaseExpiredMessage())
+  }
+  const { current } = currentEntry(userDataDir, options)
+  writeLeaseEntry(userDataDir, options, {
+    moved: false,
+    lease: raw,
+    seatToken: (current && current.seatToken) || '',
+    seatId: verified.payload.seatId || '',
+    companyId: verified.payload.companyId || '',
+    companyName: verified.payload.companyName || '',
+    lastLeaseRefreshAt: new Date(nowMs).toISOString(),
+  })
+  return { ok: true, status: readStatus(userDataDir, options) }
+}
+
+/**
+ * Activates this computer online against the company license server and stores
+ * the returned Ed25519 signed lease + seat token.
+ */
+async function activate(userDataDir, licenseKey, options = {}) {
+  const status = readStatus(userDataDir, options)
+  const machineId = resolveMachineId(options)
+  if (!machineId) return refuse(status, 'Could not read this computer id.')
+  const key = String(licenseKey || '').trim()
+  if (!key) return refuse(status, 'Enter your company license key.')
+  const fingerprintHash = machineFingerprintHash(machineId)
+  const machineCode = machineCodeFromId(machineId)
+  const stationLabel = typeof options.stationLabel === 'string' ? options.stationLabel.trim() : ''
+
+  const reply = await postLicenseApi('/api/license/activate', {
+    licenseKey: key,
+    machineFingerprintHash: fingerprintHash,
+    machineCode,
+    stationLabel,
+  }, options)
+
+  if (reply.offline) {
+    return refuse(status, 'Could not reach the license server. Check your internet connection and try again.', { offline: true })
+  }
+  if (!reply.ok || !reply.data || !reply.data.lease || !reply.data.seatToken) {
+    const msg = (reply.data && reply.data.error) || 'Could not activate this computer.'
+    return refuse(status, msg, { httpStatus: reply.status })
+  }
+
+  const verified = verifySignedLease(reply.data.lease, machineId, options)
+  if (!verified.valid) {
+    return refuse(status, 'The license server returned an invalid lease signature.')
+  }
+  const nowMs = nowMsFrom(options)
+  writeLeaseEntry(userDataDir, options, {
+    moved: false,
+    lease: reply.data.lease,
+    seatToken: reply.data.seatToken,
+    seatId: reply.data.seatId || verified.payload.seatId || '',
+    companyId: reply.data.companyId || verified.payload.companyId || '',
+    companyName: reply.data.companyName || verified.payload.companyName || '',
+    lastLeaseRefreshAt: new Date(nowMs).toISOString(),
+  })
+  return { ok: true, status: readStatus(userDataDir, options) }
+}
+
+/**
+ * Silently refreshes the Ed25519 signed lease every 24 hours when online.
+ * If offline, keeps the existing lease so the 14-to-30 day grace period works
+ * uninterrupted. If the server reports the seat was revoked or billing lapsed,
+ * clears the local lease immediately.
+ */
+async function refreshLease(userDataDir, options = {}) {
+  const status = readStatus(userDataDir, options)
+  const { machineId, current } = currentEntry(userDataDir, options)
+  if (!machineId || !current || !current.seatToken) {
+    return { ok: false, skipped: true, status }
+  }
+  const nowMs = nowMsFrom(options)
+  const lastRefreshMs = parseTime(current.lastLeaseRefreshAt)
+  if (!options.force && status.unlocked && lastRefreshMs != null && nowMs - lastRefreshMs < LEASE_REFRESH_INTERVAL_MS) {
+    return { ok: true, skipped: true, status }
+  }
+
+  const reply = await postLicenseApi('/api/license/refresh', {
+    machineFingerprintHash: machineFingerprintHash(machineId),
+  }, { ...options, bearerToken: current.seatToken })
+
+  if (reply.offline) {
+    return { ok: false, offline: true, status }
+  }
+  if (reply.status === 403 && reply.data && (reply.data.revoked || reply.data.billing_status)) {
+    writeLeaseEntry(userDataDir, options, {
+      moved: true,
+      lease: '',
+      seatToken: '',
+      seatId: '',
+      companyId: '',
+      companyName: '',
+      lastLeaseRefreshAt: '',
+    })
+    return {
+      ok: false,
+      revoked: Boolean(reply.data.revoked),
+      billingStatus: reply.data.billing_status || null,
+      message: reply.data.error || 'This computer seat is no longer active.',
+      status: readStatus(userDataDir, options),
+    }
+  }
+  if (!reply.ok || !reply.data || !reply.data.lease) {
+    return { ok: false, httpStatus: reply.status, status }
+  }
+
+  const verified = verifySignedLease(reply.data.lease, machineId, options)
+  if (!verified.valid) {
+    return { ok: false, reason: verified.reason, status }
+  }
+  writeLeaseEntry(userDataDir, options, {
+    moved: false,
+    lease: reply.data.lease,
+    seatToken: current.seatToken,
+    seatId: reply.data.seatId || verified.payload.seatId || current.seatId || '',
+    companyId: reply.data.companyId || verified.payload.companyId || current.companyId || '',
+    companyName: reply.data.companyName || verified.payload.companyName || current.companyName || '',
+    lastLeaseRefreshAt: new Date(nowMs).toISOString(),
+  })
+  return { ok: true, refreshed: true, status: readStatus(userDataDir, options) }
+}
+
+/**
+ * Deactivates this computer's seat on the server so another computer can use
+ * the company seat slot, and clears the local signed lease.
+ */
+async function deactivate(userDataDir, options = {}) {
+  const status = readStatus(userDataDir, options)
+  const { machineId, current } = currentEntry(userDataDir, options)
+  if (!machineId || !current || (!current.seatToken && !current.lease)) {
+    return refuse(status, 'This computer is not activated with a company license.')
+  }
+  if (current.seatToken) {
+    const reply = await postLicenseApi('/api/license/deactivate', {
+      machineFingerprintHash: machineFingerprintHash(machineId),
+    }, { ...options, bearerToken: current.seatToken })
+    if (reply.offline) {
+      return refuse(status, 'Connect to the internet to deactivate this computer and free the seat.', { offline: true })
+    }
+    if (!reply.ok && reply.status !== 403) {
+      const msg = (reply.data && reply.data.error) || 'Could not deactivate this computer.'
+      return refuse(status, msg, { httpStatus: reply.status })
+    }
+  }
+  writeLeaseEntry(userDataDir, options, {
+    moved: true,
+    lease: '',
+    seatToken: '',
+    seatId: '',
+    companyId: '',
+    companyName: '',
+    lastLeaseRefreshAt: '',
+  })
+  return { ok: true, deactivated: true, status: readStatus(userDataDir, options) }
+}
+
+/**
+ * Company data was imported onto this computer. The trial and any lease
  * from another computer are not accepted. This computer stays locked until
- * a purchase code is issued for its own id. An unlock that already belongs
- * to this computer is left in place.
+ * activated for its own id. A valid lease that already belongs to this
+ * computer is left in place.
  */
 function markDataMove(userDataDir, options = {}) {
   const nowMs = nowMsFrom(options)
@@ -689,7 +925,7 @@ function markDataMove(userDataDir, options = {}) {
   const machineId = resolveMachineId(options)
   if (!machineId) return blankStatus('')
   const current = byMachine[machineId]
-  if (current && entryValid(machineId, current) && assessEntry(current, machineId, nowMs).status.unlocked) {
+  if (current && entryValid(machineId, current) && assessEntry(current, machineId, nowMs, options).status.unlocked) {
     return readStatus(userDataDir, options)
   }
   const startedAt = current && entryValid(machineId, current) && parseTime(current.startedAt) != null
@@ -698,16 +934,28 @@ function markDataMove(userDataDir, options = {}) {
   byMachine[machineId] = signedEntry(machineId, {
     startedAt,
     lastSeenAt: new Date(nowMs).toISOString(),
-    unlockCode: '',
     moved: true,
   })
   writeLicense(file, extras, byMachine)
   return readStatus(userDataDir, options)
 }
 
-function register({ ipcMain, userDataDir, openExternal }) {
-  ipcMain.handle('hmc:demo-license-status', () => readStatus(userDataDir()))
-  ipcMain.handle('hmc:demo-license-unlock', (_event, code) => unlock(userDataDir(), code))
+function register({ ipcMain, userDataDir, openExternal, fetchImpl, apiBaseUrl, publicKey }) {
+  const runtimeOpts = () => ({ fetchImpl, apiBaseUrl, publicKey })
+  ipcMain.handle('hmc:demo-license-status', () => readStatus(userDataDir(), runtimeOpts()))
+  ipcMain.handle('hmc:demo-license-unlock', (_event, code) => {
+    const raw = String(code || '').trim()
+    if (raw.startsWith(`${LEASE_PREFIX}.`)) {
+      return unlock(userDataDir(), raw, runtimeOpts())
+    }
+    return activate(userDataDir(), raw, runtimeOpts())
+  })
+  ipcMain.handle('hmc:demo-license-activate', (_event, licenseKey, stationLabel) =>
+    activate(userDataDir(), licenseKey, { ...runtimeOpts(), stationLabel }))
+  ipcMain.handle('hmc:demo-license-refresh', (_event, force) =>
+    refreshLease(userDataDir(), { ...runtimeOpts(), force: Boolean(force) }))
+  ipcMain.handle('hmc:demo-license-deactivate', () =>
+    deactivate(userDataDir(), runtimeOpts()))
   ipcMain.handle('hmc:open-payment-link', async (_event, url) => {
     const clean = paymentLinkUrl(url)
     if (!clean || !isConfiguredPaymentLink(clean) || typeof openExternal !== 'function') {
@@ -716,6 +964,17 @@ function register({ ipcMain, userDataDir, openExternal }) {
     await openExternal(clean)
     return { ok: true }
   })
+
+  // Background 24-hour lease refresh (identical on Mac and Windows).
+  const runRefresh = () => {
+    Promise.resolve()
+      .then(() => refreshLease(userDataDir(), runtimeOpts()))
+      .catch(() => {})
+  }
+  const startupTimer = setTimeout(runRefresh, 15000)
+  if (typeof startupTimer.unref === 'function') startupTimer.unref()
+  const intervalTimer = setInterval(runRefresh, LEASE_REFRESH_INTERVAL_MS)
+  if (typeof intervalTimer.unref === 'function') intervalTimer.unref()
 }
 
 module.exports = {
@@ -725,14 +984,22 @@ module.exports = {
   MONTHLY_PRICE_USD,
   MONTHLY_MONTHS,
   RENEWAL_PRICE_USD,
+  EXTRA_STATION_PRICE_USD,
+  MAX_COMPANY_SEATS,
   ONE_TIME_PAYMENT_URL,
   MONTHLY_PAYMENT_URL,
   RENEWAL_PAYMENT_URL,
+  LICENSE_API_BASE,
   LICENSE_FILE,
+  LEASE_PREFIX,
+  MIN_LEASE_DAYS,
+  MAX_LEASE_DAYS,
+  LEASE_REFRESH_INTERVAL_MS,
   lockMessage,
   moveLockMessage,
   monthlyLapseMessage,
   renewalLapseMessage,
+  leaseExpiredMessage,
   demoOffer,
   buyOffer,
   paymentLinkUrl,
@@ -740,17 +1007,18 @@ module.exports = {
   isConfiguredPaymentLink,
   normalizeCode,
   machineCodeFromId,
-  unlockCodeForMachine,
-  ownerCodeForMachine,
-  monthlyCodeForMachine,
-  renewalCodeForMachine,
-  legacySealFor,
+  machineFingerprintHash,
+  machineCodeOk,
   codesMatch,
+  verifySignedLease,
   parseDarwinPlatformUuid,
   parseWindowsMachineGuid,
   parseLinuxMachineId,
   readStatus,
   unlock,
+  activate,
+  refreshLease,
+  deactivate,
   markDataMove,
   register,
 }

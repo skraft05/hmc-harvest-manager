@@ -10,6 +10,7 @@ const license = require('./demoLicense.cjs')
 const hook = require('./stripeWebhook.cjs')
 
 const SECRET = 'whsec_test_only'
+const TEST_CODE_SECRET = 'test-legacy-code-secret'
 const COMPUTER = license.machineCodeFromId('linux:webhook-test')
 const OTHER = license.machineCodeFromId('win:another-computer')
 
@@ -37,7 +38,7 @@ function event(type, object, id = 'evt_1') {
 }
 
 function paid(store, ev) {
-  return hook.applyStripeEvent(ev, store || hook.blankStore())
+  return hook.applyStripeEvent(ev, store || hook.blankStore(), { codeSecret: TEST_CODE_SECRET })
 }
 
 test('a webhook signature must match and must be recent', () => {
@@ -55,8 +56,8 @@ test('a successful one-time payment emails that computer only, and not an owner 
   const result = paid(null, event('checkout.session.completed', session()))
   assert.equal(result.action, 'email')
   assert.equal(result.email.to, 'buyer@example.com')
-  assert.equal(result.email.code, license.unlockCodeForMachine(COMPUTER))
-  assert.notEqual(result.email.code, license.ownerCodeForMachine(COMPUTER))
+  assert.equal(result.email.code, hook.legacyUnlockCode(COMPUTER, 'onetime', 0, TEST_CODE_SECRET))
+  assert.notEqual(result.email.code, hook.legacyUnlockCode(COMPUTER, 'owner', 0, TEST_CODE_SECRET))
   assert.match(result.email.text, new RegExp(result.email.code))
   assert.equal(result.store.computers[COMPUTER].locked, false)
   assert.equal(result.store.computers[COMPUTER].plan, 'onetime')
@@ -73,7 +74,7 @@ test('a monthly payment emails the next month, and a failed payment locks withou
     customer: 'cus_1',
   })
   const opened = paid(null, event('checkout.session.completed', first, 'evt_open'))
-  assert.equal(opened.email.code, license.monthlyCodeForMachine(COMPUTER, 1))
+  assert.equal(opened.email.code, hook.legacyUnlockCode(COMPUTER, 'monthly', 1, TEST_CODE_SECRET))
   const sameStart = paid(opened.store, event('invoice.paid', {
     id: 'in_1',
     billing_reason: 'subscription_create',
@@ -103,8 +104,8 @@ test('a monthly payment emails the next month, and a failed payment locks withou
     amount_paid: license.MONTHLY_PRICE_USD * 100,
   }, 'evt_cycle'))
   assert.equal(next.action, 'email')
-  assert.equal(next.email.code, license.monthlyCodeForMachine(COMPUTER, 2))
-  assert.notEqual(next.email.code, license.monthlyCodeForMachine(OTHER, 2))
+  assert.equal(next.email.code, hook.legacyUnlockCode(COMPUTER, 'monthly', 2, TEST_CODE_SECRET))
+  assert.notEqual(next.email.code, hook.legacyUnlockCode(OTHER, 'monthly', 2, TEST_CODE_SECRET))
   assert.equal(next.store.computers[COMPUTER].locked, false)
 })
 
@@ -114,7 +115,7 @@ test('a renewal payment emails a year code and a decline does not', () => {
     metadata: { plan: 'renewal' },
     subscription: 'sub_year',
   }), 'evt_year'))
-  assert.equal(opened.email.code, license.renewalCodeForMachine(COMPUTER, 1))
+  assert.equal(opened.email.code, hook.legacyUnlockCode(COMPUTER, 'renewal', 1, TEST_CODE_SECRET))
   const declined = paid(opened.store, event('checkout.session.async_payment_failed', {
     id: 'cs_declined',
     client_reference_id: OTHER,
@@ -134,7 +135,7 @@ test('a payment with no computer code does not email, and the source has no secr
     client_reference_id: '',
     custom_fields: [{ key: 'computercode', label: { custom: 'Computer code' }, text: { value: COMPUTER } }],
   }), 'evt_custom'))
-  assert.equal(custom.email.code, license.unlockCodeForMachine(COMPUTER))
+  assert.equal(custom.email.code, hook.legacyUnlockCode(COMPUTER, 'onetime', 0, TEST_CODE_SECRET))
   const src = fs.readFileSync(path.join(__dirname, 'stripeWebhook.cjs'), 'utf8')
   assert.doesNotMatch(src, /sk_live|sk_test|whsec_[A-Za-z0-9]{8,}/)
   const script = fs.readFileSync(path.join(__dirname, '../scripts/stripe-webhook.mjs'), 'utf8')
