@@ -5978,3 +5978,105 @@ test('site.js tellHost does not broadcast full href with wildcard target origin'
   assert.doesNotMatch(js, /postMessage\([^)]*window\.location\.href/)
   assert.doesNotMatch(js, /postMessage\([^)]*['"]\*['"]/)
 })
+
+test('POST /api/trial/checkout enforces per-source rate limit without a socket address', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-trial-nosock-'))
+  const handler = createHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    trialCheckoutMax: 2,
+    trialCheckoutCeiling: 10,
+    stripeSecretKey: () => '',
+    stripePriceOnetime: () => '',
+    stripePriceMonthly: () => '',
+  })
+  const send = (forwardedIp) => acceptWeb(new Request('https://simpleharvestmanager.com/api/trial/checkout', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(forwardedIp ? { 'x-vercel-forwarded-for': forwardedIp } : {}),
+    },
+    body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+  }), '/api/trial/checkout', handler)
+  try {
+    // Forwarded IP 203.0.113.5 hits its own per-source cap of 2
+    assert.equal((await send('203.0.113.5')).status, 503)
+    assert.equal((await send('203.0.113.5')).status, 503)
+    assert.equal((await send('203.0.113.5')).status, 429)
+
+    // A different forwarded IP still gets its own allowance
+    assert.equal((await send('203.0.113.6')).status, 503)
+
+    // Requests with no socket and no forwarding header share the fallback bucket and are still limited
+    assert.equal((await send('')).status, 503)
+    assert.equal((await send('')).status, 503)
+    assert.equal((await send('')).status, 429)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('7-day new-visitor cap blocks fresh anonymous visitors while returning cookie visitors still post', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-week-cap-'))
+  const handler = createRealHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    tagSecret: COOKIE_KEY,
+    ceilingMax: 10,
+    ceilingHourMax: 10,
+    ceilingDayMax: 10,
+    ceilingWeekMax: 10,
+    globalHourMax: 10,
+    globalDayMax: 10,
+    globalWeekMax: 2,
+    hintedMax: 10,
+    mailMax: 100,
+    mail: async () => ({ sent: true }),
+  })
+  const postFromIp = (ip, text, extra = {}) => acceptWeb(new Request('https://simpleharvestmanager.com/api/feature', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Origin: 'https://simpleharvestmanager.com',
+      'x-vercel-forwarded-for': ip,
+      ...extra,
+    },
+    body: JSON.stringify({ text }),
+  }), '/api/feature', handler)
+  try {
+    // First visitor gets a signed cookie
+    const first = await postFromIp('203.0.113.10', 'first anonymous visitor')
+    assert.equal(first.status, 200)
+    const cookie = (first.headers.get('set-cookie') || '').split(';')[0]
+    assert.ok(cookie.startsWith(`${VISITOR_COOKIE}=`))
+
+    // Second distinct new visitor succeeds (hits globalWeekMax = 2)
+    const second = await postFromIp('203.0.113.11', 'second anonymous visitor')
+    assert.equal(second.status, 200)
+
+    // Third distinct new visitor is refused by the 7-day cap
+    const third = await postFromIp('203.0.113.12', 'third anonymous visitor')
+    assert.equal(third.status, 429)
+
+    // Returning visitor with a valid signed cookie can still post
+    const returning = await postFromIp('203.0.113.10', 'returning visitor note', { Cookie: cookie })
+    assert.equal(returning.status, 200)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/trial/report rejects admin tokens shorter than 32 characters with 503', async () => {
+  const shortToken = 'too-short-admin-token'
+  const ctx = await start({ adminReportToken: () => shortToken })
+  try {
+    const res = await fetch(`${ctx.base}/api/trial/report`, {
+      headers: { Authorization: `Bearer ${shortToken}` },
+    })
+    assert.equal(res.status, 503)
+  } finally {
+    await stop(ctx)
+  }
+})

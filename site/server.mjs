@@ -139,12 +139,15 @@ const SOCKET_SCALE = 10
 const DEFAULT_CEILING_MAX = 5
 const DEFAULT_CEILING_HOUR_MAX = 10
 const DEFAULT_CEILING_DAY_MAX = 30
+const DEFAULT_CEILING_WEEK_MAX = 40
 const DEFAULT_GLOBAL_NEW_VISITOR_HOUR_MAX = 40
 const DEFAULT_GLOBAL_NEW_VISITOR_DAY_MAX = 150
+const DEFAULT_GLOBAL_NEW_VISITOR_WEEK_MAX = 80
 const DEFAULT_HINTED_MAX = 20
 const DEFAULT_CEILING_WINDOW_MS = 60 * 1000
 const DEFAULT_CEILING_HOUR_WINDOW_MS = 60 * 60 * 1000
 const DEFAULT_CEILING_DAY_WINDOW_MS = 24 * 60 * 60 * 1000
+const DEFAULT_CEILING_WEEK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 const DEFAULT_GLOBAL_NEW_VISITOR_DAY_WINDOW_MS = 24 * 60 * 60 * 1000
 const DEFAULT_VISITOR_CAP = 1000
 const DEFAULT_HITS = 5
@@ -241,9 +244,14 @@ export function createHandler(options = {}) {
   const ceilingHourWindowMs = options.ceilingHourWindowMs ?? DEFAULT_CEILING_HOUR_WINDOW_MS
   const ceilingDayMax = options.ceilingDayMax ?? Math.max(DEFAULT_CEILING_DAY_MAX, ceilingHourMax)
   const ceilingDayWindowMs = options.ceilingDayWindowMs ?? DEFAULT_CEILING_DAY_WINDOW_MS
+  const ceilingWeekHits = options.ceilingWeekHits || new Map()
+  const ceilingWeekMax = options.ceilingWeekMax ?? Math.max(DEFAULT_CEILING_WEEK_MAX, ceilingDayMax)
+  const ceilingWeekWindowMs = options.ceilingWeekWindowMs ?? DEFAULT_CEILING_WEEK_WINDOW_MS
   const globalHourMax = options.globalHourMax ?? Math.max(DEFAULT_GLOBAL_NEW_VISITOR_HOUR_MAX, ceilingHourMax, hintedMax)
   const globalDayMax = options.globalDayMax ?? Math.max(DEFAULT_GLOBAL_NEW_VISITOR_DAY_MAX, globalHourMax, ceilingDayMax)
   const globalDayWindowMs = options.globalDayWindowMs ?? DEFAULT_GLOBAL_NEW_VISITOR_DAY_WINDOW_MS
+  const globalWeekHits = options.globalWeekHits || new Map()
+  const globalWeekMax = options.globalWeekMax ?? DEFAULT_GLOBAL_NEW_VISITOR_WEEK_MAX
   const tagSecret = options.tagSecret
   const addressHits = options.addressHits || new Map()
   const addressMax = options.addressMax ?? DEFAULT_ADDRESS_HITS
@@ -283,7 +291,9 @@ export function createHandler(options = {}) {
     mailMax, mailWindowMs, mailVisitorGapMs, mailWaitMs, bodyTimeoutMs, listMax, noteMaxAgeMs, fullNoteMaxAgeMs, persistLimits, tagSecret,
     ceilingHits, ceilingMax, ceilingWindowMs, ceilingHourHits, ceilingHourMax, ceilingHourWindowMs,
     ceilingDayHits, ceilingDayMax, ceilingDayWindowMs,
-    globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs, hintedHits, hintedMax,
+    ceilingWeekHits, ceilingWeekMax, ceilingWeekWindowMs,
+    globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs,
+    globalWeekHits, globalWeekMax, hintedHits, hintedMax,
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport, sendTrialAlert,
     trialCheckoutHits, trialCheckoutMax, trialCheckoutCeiling, trialCheckoutWindowMs,
     addressHits, addressMax, readReportAddress, readQuestionAddress, readReportToken, addressOf, requireTagKey,
@@ -679,9 +689,9 @@ function validateTrialFields(fields) {
 //   renewing annually thereafter.
 // payment_method_collection=always collects the card up front with $0 due today.
 function trialCheckoutRefused(ctx, req, now) {
-  const visitor = (ctx.addressOf || socketVisitor)(req)
   const window = { windowMs: ctx.trialCheckoutWindowMs, hitCap: ctx.hitCap }
-  if (visitor !== NO_ADDRESS && rememberHit(ctx.trialCheckoutHits, `trial:${visitor}`, now, { ...window, maxHits: ctx.trialCheckoutMax })) return true
+  const source = ctx.addressOf ? ctx.addressOf(req) : ceilingSource(req).id
+  if (rememberHit(ctx.trialCheckoutHits, `trial:${source}`, now, { ...window, maxHits: ctx.trialCheckoutMax })) return true
   return rememberHit(ctx.trialCheckoutHits, 'trial:ceiling', now, { ...window, maxHits: ctx.trialCheckoutCeiling })
 }
 
@@ -1145,7 +1155,7 @@ function signupsToCsv(signups) {
 
 async function getTrialReport(req, res, ctx, url) {
   const expected = readSetting(ctx.readAdminReportToken)
-  if (!expected) {
+  if (!expected || expected.length < REPORT_TOKEN_MIN) {
     console.error('trial report unavailable: admin report setting is not configured')
     return sendJson(res, 503, { error: 'Trial report is not available right now.' })
   }
@@ -1897,8 +1907,11 @@ function ceilingRefused(ctx, source, now) {
   if (rememberHit(ctx.ceilingHourHits, source.id, now, hourly)) return true
   const daily = { windowMs: ctx.ceilingDayWindowMs, maxHits: ctx.ceilingDayMax, hitCap: ctx.hitCap }
   if (rememberHit(ctx.ceilingDayHits, source.id, now, daily)) return true
+  const weekly = { windowMs: ctx.ceilingWeekWindowMs, maxHits: ctx.ceilingWeekMax, hitCap: ctx.hitCap }
+  if (rememberHit(ctx.ceilingWeekHits, source.id, now, weekly)) return true
   if (rememberHit(ctx.globalHourHits, 'ceiling:global:hour', now, { windowMs: ctx.ceilingHourWindowMs, maxHits: ctx.globalHourMax, hitCap: ctx.hitCap })) return true
   if (rememberHit(ctx.globalDayHits, 'ceiling:global:day', now, { windowMs: ctx.globalDayWindowMs, maxHits: ctx.globalDayMax, hitCap: ctx.hitCap })) return true
+  if (rememberHit(ctx.globalWeekHits, 'ceiling:global:week', now, { windowMs: ctx.ceilingWeekWindowMs, maxHits: ctx.globalWeekMax, hitCap: ctx.hitCap })) return true
   if (!source.hinted) return false
   return rememberHit(ctx.hintedHits, 'ceiling:hinted', now, { windowMs: ctx.ceilingWindowMs, maxHits: ctx.hintedMax, hitCap: ctx.hitCap })
 }
