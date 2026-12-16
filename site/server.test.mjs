@@ -6080,3 +6080,80 @@ test('GET /api/trial/report rejects admin tokens shorter than 32 characters with
     await stop(ctx)
   }
 })
+
+test('POST /api/trial/checkout enforces shared hinted-source backstop when forwarded headers rotate', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-trial-hinted-'))
+  const handler = createRealHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    trialCheckoutMax: 5,
+    trialCheckoutHintedMax: 3,
+    trialCheckoutCeiling: 10,
+    stripeSecretKey: () => '',
+    stripePriceOnetime: () => '',
+    stripePriceMonthly: () => '',
+  })
+  const send = (ip) => acceptWeb(new Request('https://simpleharvestmanager.com/api/trial/checkout', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Origin: 'https://simpleharvestmanager.com',
+      'x-vercel-forwarded-for': ip,
+    },
+    body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+  }), '/api/trial/checkout', handler)
+  try {
+    assert.equal((await send('203.0.113.1')).status, 503)
+    assert.equal((await send('203.0.113.2')).status, 503)
+    assert.equal((await send('203.0.113.3')).status, 503)
+    const blocked = await send('203.0.113.4')
+    assert.equal(blocked.status, 429)
+    assert.ok(Number(blocked.headers.get('retry-after')) > 0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/trial/status enforces per-source and global rate limits with 429 and Retry-After', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-status-rate-'))
+  const handler = createRealHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    trialStatusMax: 2,
+    trialStatusHintedMax: 3,
+    trialStatusCeiling: 4,
+  })
+  const check = (ip) => acceptWeb(new Request('https://simpleharvestmanager.com/api/trial/status?session_id=cs_test_1234567890', {
+    method: 'GET',
+    headers: ip ? { 'x-vercel-forwarded-for': ip } : {},
+  }), '/api/trial/status', handler)
+  try {
+    assert.equal((await check('203.0.113.20')).status, 404)
+    assert.equal((await check('203.0.113.20')).status, 404)
+    const perSource = await check('203.0.113.20')
+    assert.equal(perSource.status, 429)
+    assert.ok(Number(perSource.headers.get('retry-after')) > 0)
+
+    // Another forwarded IP gets 1 more before hinted backstop (3) trips
+    assert.equal((await check('203.0.113.21')).status, 404)
+    assert.equal((await check('203.0.113.22')).status, 429)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('vercel.json applies security headers to static and dynamic responses', () => {
+  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
+  assert.ok(Array.isArray(cfg.headers) && cfg.headers.length >= 1)
+  const catchAll = cfg.headers.find((entry) => entry.source === '/(.*)')
+  assert.ok(catchAll)
+  const byKey = new Map(catchAll.headers.map((h) => [h.key, h.value]))
+  assert.equal(byKey.get('X-Content-Type-Options'), 'nosniff')
+  assert.equal(byKey.get('Referrer-Policy'), 'no-referrer')
+  assert.equal(byKey.get('X-Frame-Options'), 'DENY')
+  assert.match(byKey.get('Content-Security-Policy') || '', /default-src 'self'/)
+  assert.match(byKey.get('Content-Security-Policy') || '', /frame-ancestors 'none'/)
+})
