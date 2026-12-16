@@ -46,6 +46,7 @@ const COMPANY_LICENSING_SQL = fs.readFileSync(fileURLToPath(new URL('./migration
 const LICENSE_DELIVERY_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/007_license_delivery.sql', import.meta.url)), 'utf8')
 const COMPANY_SYNC_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/008_company_sync.sql', import.meta.url)), 'utf8')
 const OWNER_READ_AUDIT_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/009_owner_read_audit.sql', import.meta.url)), 'utf8')
+const SIGNUP_CONSENT_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/010_signup_consent.sql', import.meta.url)), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
@@ -383,6 +384,8 @@ function createFileStore(dataPath) {
           platform: row.platform,
           plan: row.plan,
           skip_trial: Boolean(row.skipTrial),
+          consent_version: row.consentVersion || null,
+          consent_accepted_at: row.consentAcceptedAt || null,
           status: 'pending',
           stripe_session_id: null,
           stripe_customer_id: null,
@@ -991,10 +994,23 @@ function createPostgresStore(injected) {
       const createdAt = row.createdAt || new Date().toISOString()
       const result = await db.query(
         `insert into trial_signups
-          (id, full_name, company_name, address, email, phone, platform, plan, skip_trial, status, created_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10)
+          (id, full_name, company_name, address, email, phone, platform, plan, skip_trial, consent_version, consent_accepted_at, status, created_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12)
          returning *`,
-        [row.id, row.fullName, row.companyName, row.address, row.email, row.phone, row.platform, row.plan, Boolean(row.skipTrial), createdAt],
+        [
+          row.id,
+          row.fullName,
+          row.companyName,
+          row.address,
+          row.email,
+          row.phone,
+          row.platform,
+          row.plan,
+          Boolean(row.skipTrial),
+          row.consentVersion || null,
+          row.consentAcceptedAt || null,
+          createdAt,
+        ],
       )
       return result.rows[0] ? toTrialSignup(result.rows[0]) : null
     },
@@ -1418,7 +1434,7 @@ export function sqlStatements(sql) {
 }
 
 export async function prepareSchema(db) {
-  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL, LICENSE_DELIVERY_SQL, COMPANY_SYNC_SQL, OWNER_READ_AUDIT_SQL]
+  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL, LICENSE_DELIVERY_SQL, COMPANY_SYNC_SQL, OWNER_READ_AUDIT_SQL, SIGNUP_CONSENT_SQL]
   for (const sql of files) {
     const statements = sqlStatements(sql)
     for (const statement of statements) {
@@ -1723,6 +1739,8 @@ function toTrialSignup(row) {
     platform: row.platform,
     plan: row.plan,
     skip_trial: Boolean(row.skip_trial),
+    consent_version: row.consent_version || null,
+    consent_accepted_at: row.consent_accepted_at ? asIso(row.consent_accepted_at) : null,
     status: row.status,
     stripe_session_id: row.stripe_session_id || null,
     stripe_customer_id: row.stripe_customer_id || null,

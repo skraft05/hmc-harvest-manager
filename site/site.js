@@ -1,6 +1,6 @@
 // Stay on this document when moving between our pages. A full load drops the
 // host frame, and Back then reports that the pages are not talking.
-const PAGE_NAME = /^(?:index|question|feature|review|trial)\.html$/
+const PAGE_NAME = /^(?:index|question|feature|review|trial|privacy)\.html$/
 
 function sameSitePath(href) {
   let url
@@ -245,8 +245,14 @@ function initTrialPage(root) {
 
 async function submitTrialForm(form) {
   const button = form.querySelector('button[type="submit"]')
-  if (button) button.disabled = true
+  const consentInput = form.querySelector('input[name="consentAccepted"]')
   clearError()
+  if (!(consentInput instanceof HTMLInputElement) || !consentInput.checked) {
+    showError(form, 'Please agree to the Privacy Notice and Terms before starting checkout.')
+    consentInput?.focus()
+    return
+  }
+  if (button) button.disabled = true
   const data = new FormData(form)
   const body = {
     fullName: String(data.get('fullName') || ''),
@@ -257,6 +263,7 @@ async function submitTrialForm(form) {
     platform: String(data.get('platform') || ''),
     plan: String(data.get('plan') || ''),
     skipTrial: String(data.get('skipTrial') || '') === '1',
+    consentAccepted: true,
   }
   try {
     const response = await fetch('/api/trial/checkout', {

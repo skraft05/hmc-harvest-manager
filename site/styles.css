@@ -614,6 +614,33 @@ section.sheet {
   font-weight: 500;
 }
 
+.consent-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  margin: 1rem 0 0;
+  padding: 0.8rem 0.9rem;
+  background: #fff;
+  border: 1px solid #ddd2c0;
+  border-radius: 0.65rem;
+  font-size: 0.92rem;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.consent-box:has(input:checked) {
+  background: var(--note);
+  border-color: var(--field);
+}
+
+.consent-box input[type="checkbox"] {
+  width: auto;
+  margin: 0.2rem 0 0;
+  padding: 0;
+  accent-color: var(--field);
+  flex: none;
+}
+
 footer {
   text-align: center;
   color: var(--muted);
