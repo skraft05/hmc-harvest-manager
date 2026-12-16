@@ -1,6 +1,6 @@
 // Stay on this document when moving between our pages. A full load drops the
 // host frame, and Back then reports that the pages are not talking.
-const PAGE_NAME = /^(?:index|question|feature|review|trial|privacy)\.html$/
+const PAGE_NAME = /^(?:index|question|feature|review|trial)\.html$/
 
 function sameSitePath(href) {
   let url
