@@ -44,6 +44,7 @@ const MAIL_VISITORS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/00
 const TRIAL_SIGNUPS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/005_trial_signups.sql', import.meta.url)), 'utf8')
 const COMPANY_LICENSING_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/006_company_licensing.sql', import.meta.url)), 'utf8')
 const LICENSE_DELIVERY_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/007_license_delivery.sql', import.meta.url)), 'utf8')
+const COMPANY_SYNC_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/008_company_sync.sql', import.meta.url)), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
@@ -92,6 +93,25 @@ export const REACTIVATE_COMPANY_SEAT_SQL = `update company_seats
       lease_expires_at = $6
   where id = $1
   returning *`
+export const ENSURE_COMPANY_SYNC_STATE_SQL = 'insert into company_sync_state (company_id, last_seq, workspace_version, updated_at) values ($1, 0, 0, $2) on conflict (company_id) do nothing'
+export const SELECT_COMPANY_SYNC_STATE_FOR_UPDATE_SQL = 'select company_id, last_seq, workspace_version, updated_at from company_sync_state where company_id = $1 for update'
+export const SELECT_SYNC_OP_SQL = 'select op_id, sync_seq, collection, entity_id from sync_ops where company_id = $1 and op_id = $2'
+export const SELECT_SYNC_ENTITY_SQL = 'select company_id, collection, entity_id, version, sync_seq, payload, updated_at, updated_by_seat_id, deleted_at from sync_entities where company_id = $1 and collection = $2 and entity_id = $3'
+export const UPSERT_SYNC_ENTITY_SQL = `insert into sync_entities
+  (company_id, collection, entity_id, version, sync_seq, payload, updated_at, updated_by_seat_id, deleted_at)
+  values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+  on conflict (company_id, collection, entity_id)
+  do update set
+    version = excluded.version,
+    sync_seq = excluded.sync_seq,
+    payload = excluded.payload,
+    updated_at = excluded.updated_at,
+    updated_by_seat_id = excluded.updated_by_seat_id,
+    deleted_at = excluded.deleted_at
+  returning company_id, collection, entity_id, version, sync_seq, payload, updated_at, updated_by_seat_id, deleted_at`
+export const INSERT_SYNC_OP_SQL = 'insert into sync_ops (company_id, op_id, seat_id, collection, entity_id, sync_seq, applied_at) values ($1, $2, $3, $4, $5, $6, $7)'
+export const UPDATE_COMPANY_SYNC_STATE_SQL = 'update company_sync_state set last_seq = $2, workspace_version = $3, updated_at = $4 where company_id = $1'
+export const PULL_SYNC_ENTITIES_SQL = 'select company_id, collection, entity_id, version, sync_seq, payload, updated_at, updated_by_seat_id, deleted_at from sync_entities where company_id = $1 and sync_seq > $2 order by sync_seq asc limit $3'
 
 let pool
 const schemaReady = new WeakMap()
@@ -680,6 +700,162 @@ function createFileStore(dataPath) {
         return { ok: true, seat: toCompanySeat(seat) }
       })
     },
+    authenticateSyncSeat({ seatTokenHash, now }) {
+      return lock(async () => {
+        const data = load()
+        const when = now || new Date().toISOString()
+        const seat = data.companySeats.find((s) => s.seat_token_hash === seatTokenHash)
+        if (!seat) return { ok: false, reason: 'not_found' }
+        if (seat.status !== 'active') return { ok: false, reason: 'revoked', seat: toCompanySeat(seat) }
+        const companyRow = data.companies.find((c) => c.id === seat.company_id)
+        if (!companyRow) return { ok: false, reason: 'not_found' }
+        const company = toCompany(companyRow)
+        if (!ACTIVE_BILLING.has(company.billing_status)) {
+          return { ok: false, reason: 'billing_inactive', company, seat: toCompanySeat(seat) }
+        }
+        seat.last_seen_at = when
+        writeData(dataPath, data)
+        return { ok: true, company, seat: toCompanySeat(seat) }
+      })
+    },
+    getCompanySyncStatus(companyId) {
+      return lock(async () => {
+        const data = load()
+        const st = data.syncStates[companyId] || { last_seq: 0, workspace_version: 0 }
+        const entityCount = data.syncEntities.filter((e) => e.company_id === companyId && !e.deleted_at).length
+        const activeSeats = data.companySeats.filter((s) => s.company_id === companyId && s.status === 'active').length
+        return {
+          companyId,
+          lastSeq: Math.max(0, Number(st.last_seq) || 0),
+          workspaceVersion: Math.max(0, Number(st.workspace_version) || 0),
+          entityCount,
+          activeSeats,
+        }
+      })
+    },
+    pushCompanySyncOps({ companyId, seatId, ops, now }) {
+      return lock(async () => {
+        const data = load()
+        const when = now || new Date().toISOString()
+        const st = data.syncStates[companyId] || { last_seq: 0, workspace_version: 0, updated_at: when }
+        let lastSeq = Math.max(0, Number(st.last_seq) || 0)
+        let workspaceVersion = Math.max(0, Number(st.workspace_version) || 0)
+        const results = []
+        let appliedCount = 0
+        let duplicateCount = 0
+        let conflictCount = 0
+
+        for (const op of ops) {
+          const existingOp = data.syncOps.find((row) => row.company_id === companyId && row.op_id === op.opId)
+          if (existingOp) {
+            duplicateCount += 1
+            results.push({
+              opId: op.opId,
+              status: 'duplicate',
+              collection: op.collection,
+              entityId: op.entityId,
+              syncSeq: Number(existingOp.sync_seq) || 0,
+            })
+            continue
+          }
+          const idx = data.syncEntities.findIndex(
+            (row) => row.company_id === companyId && row.collection === op.collection && row.entity_id === op.entityId,
+          )
+          const existing = idx >= 0 ? data.syncEntities[idx] : null
+          const currentVersion = existing ? Number(existing.version) || 0 : 0
+          if (
+            op.conflictPolicy === 'reject'
+            && op.baseVersion != null
+            && existing
+            && currentVersion !== op.baseVersion
+          ) {
+            conflictCount += 1
+            results.push({
+              opId: op.opId,
+              status: 'conflict',
+              collection: op.collection,
+              entityId: op.entityId,
+              serverVersion: currentVersion,
+              serverSyncSeq: Number(existing.sync_seq) || 0,
+              serverPayload: existing.payload,
+              serverDeletedAt: existing.deleted_at || null,
+            })
+            continue
+          }
+          lastSeq += 1
+          if (workspaceVersion < 1) workspaceVersion = 1
+          const nextVersion = currentVersion + 1
+          const saved = {
+            company_id: companyId,
+            collection: op.collection,
+            entity_id: op.entityId,
+            version: nextVersion,
+            sync_seq: lastSeq,
+            payload: op.payload,
+            updated_at: when,
+            updated_by_seat_id: seatId,
+            deleted_at: op.deleted ? when : null,
+          }
+          if (idx >= 0) data.syncEntities[idx] = saved
+          else data.syncEntities.push(saved)
+          data.syncOps.push({
+            company_id: companyId,
+            op_id: op.opId,
+            seat_id: seatId,
+            collection: op.collection,
+            entity_id: op.entityId,
+            sync_seq: lastSeq,
+            applied_at: when,
+          })
+          appliedCount += 1
+          results.push({
+            opId: op.opId,
+            status: 'applied',
+            collection: op.collection,
+            entityId: op.entityId,
+            version: nextVersion,
+            syncSeq: lastSeq,
+            deletedAt: saved.deleted_at,
+          })
+        }
+
+        data.syncStates[companyId] = {
+          last_seq: lastSeq,
+          workspace_version: workspaceVersion,
+          updated_at: when,
+        }
+        writeData(dataPath, data)
+        return {
+          results,
+          appliedCount,
+          duplicateCount,
+          conflictCount,
+          lastSeq,
+          workspaceVersion,
+        }
+      })
+    },
+    pullCompanySyncEntities({ companyId, sinceSeq, limit }) {
+      return lock(async () => {
+        const data = load()
+        const st = data.syncStates[companyId] || { last_seq: 0, workspace_version: 0 }
+        const after = Math.max(0, Math.floor(Number(sinceSeq) || 0))
+        const cap = clampSyncLimit(limit)
+        const matching = data.syncEntities
+          .filter((row) => row.company_id === companyId && Number(row.sync_seq) > after)
+          .sort((a, b) => Number(a.sync_seq) - Number(b.sync_seq))
+        const page = matching.slice(0, cap).map(toSyncEntity)
+        const hasMore = matching.length > cap
+        const nextSeq = page.length ? page[page.length - 1].syncSeq : after
+        return {
+          entities: page,
+          nextSeq,
+          hasMore,
+          lastSeq: Math.max(0, Number(st.last_seq) || 0),
+          workspaceVersion: Math.max(0, Number(st.workspace_version) || 0),
+        }
+      })
+    },
   }
 }
 
@@ -1036,6 +1212,80 @@ function createPostgresStore(injected) {
       if (!result.rows[0]) return { ok: false, reason: 'not_found' }
       return { ok: true, seat: toCompanySeat(result.rows[0]) }
     },
+    async authenticateSyncSeat({ seatTokenHash, now }) {
+      const db = getPool()
+      await ensureSchema(db)
+      const when = now || new Date().toISOString()
+      const seatRes = await db.query('select * from company_seats where seat_token_hash = $1', [seatTokenHash])
+      const seatRow = seatRes.rows[0]
+      if (!seatRow) return { ok: false, reason: 'not_found' }
+      if (seatRow.status !== 'active') return { ok: false, reason: 'revoked', seat: toCompanySeat(seatRow) }
+      const companyRes = await db.query('select * from companies where id = $1', [seatRow.company_id])
+      const companyRow = companyRes.rows[0]
+      if (!companyRow) return { ok: false, reason: 'not_found' }
+      const company = toCompany(companyRow)
+      if (!ACTIVE_BILLING.has(company.billing_status)) {
+        return { ok: false, reason: 'billing_inactive', company, seat: toCompanySeat(seatRow) }
+      }
+      const updated = await db.query(
+        'update company_seats set last_seen_at = $2 where id = $1 returning *',
+        [seatRow.id, when],
+      )
+      return { ok: true, company, seat: toCompanySeat(updated.rows[0]) }
+    },
+    async getCompanySyncStatus(companyId) {
+      const db = getPool()
+      await ensureSchema(db)
+      const stRes = await db.query(
+        'select last_seq, workspace_version from company_sync_state where company_id = $1',
+        [companyId],
+      )
+      const cntRes = await db.query(
+        'select count(*)::int as n from sync_entities where company_id = $1 and deleted_at is null',
+        [companyId],
+      )
+      const seatsRes = await db.query(COUNT_ACTIVE_SEATS_SQL, [companyId])
+      const st = stRes.rows[0] || { last_seq: 0, workspace_version: 0 }
+      return {
+        companyId,
+        lastSeq: Math.max(0, Number(st.last_seq) || 0),
+        workspaceVersion: Math.max(0, Number(st.workspace_version) || 0),
+        entityCount: Number(cntRes.rows[0]?.n) || 0,
+        activeSeats: Number(seatsRes.rows[0]?.n) || 0,
+      }
+    },
+    async pushCompanySyncOps({ companyId, seatId, ops, now }) {
+      const db = getPool()
+      await ensureSchema(db)
+      const client = await db.connect()
+      try {
+        return await pushCompanySyncOpsTx(client, { companyId, seatId, ops, now })
+      } finally {
+        client.release()
+      }
+    },
+    async pullCompanySyncEntities({ companyId, sinceSeq, limit }) {
+      const db = getPool()
+      await ensureSchema(db)
+      const after = Math.max(0, Math.floor(Number(sinceSeq) || 0))
+      const cap = clampSyncLimit(limit)
+      const stRes = await db.query(
+        'select last_seq, workspace_version from company_sync_state where company_id = $1',
+        [companyId],
+      )
+      const rowsRes = await db.query(PULL_SYNC_ENTITIES_SQL, [companyId, after, cap + 1])
+      const hasMore = rowsRes.rows.length > cap
+      const page = rowsRes.rows.slice(0, cap).map(toSyncEntity)
+      const nextSeq = page.length ? page[page.length - 1].syncSeq : after
+      const st = stRes.rows[0] || { last_seq: 0, workspace_version: 0 }
+      return {
+        entities: page,
+        nextSeq,
+        hasMore,
+        lastSeq: Math.max(0, Number(st.last_seq) || 0),
+        workspaceVersion: Math.max(0, Number(st.workspace_version) || 0),
+      }
+    },
   }
 }
 
@@ -1054,7 +1304,7 @@ export function sqlStatements(sql) {
 }
 
 export async function prepareSchema(db) {
-  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL, LICENSE_DELIVERY_SQL]
+  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL, LICENSE_DELIVERY_SQL, COMPANY_SYNC_SQL]
   for (const sql of files) {
     const statements = sqlStatements(sql)
     for (const statement of statements) {
@@ -1221,6 +1471,9 @@ function readData(dataPath) {
     trialSignups: Array.isArray(data.trialSignups) ? data.trialSignups : [],
     companies: Array.isArray(data.companies) ? data.companies : [],
     companySeats: Array.isArray(data.companySeats) ? data.companySeats : [],
+    syncStates: asRecord(data.syncStates),
+    syncEntities: Array.isArray(data.syncEntities) ? data.syncEntities : [],
+    syncOps: Array.isArray(data.syncOps) ? data.syncOps : [],
   }
 }
 
@@ -1237,6 +1490,9 @@ function writeData(dataPath, data) {
     trialSignups: Array.isArray(data.trialSignups) ? data.trialSignups : [],
     companies: Array.isArray(data.companies) ? data.companies : [],
     companySeats: Array.isArray(data.companySeats) ? data.companySeats : [],
+    syncStates: asRecord(data.syncStates),
+    syncEntities: Array.isArray(data.syncEntities) ? data.syncEntities : [],
+    syncOps: Array.isArray(data.syncOps) ? data.syncOps : [],
   }
   fs.mkdirSync(path.dirname(dataPath), { recursive: true })
   const tmp = dataPath + '.' + String(process.pid) + '.tmp'
@@ -1256,6 +1512,9 @@ function emptyData() {
     trialSignups: [],
     companies: [],
     companySeats: [],
+    syncStates: {},
+    syncEntities: [],
+    syncOps: [],
   }
 }
 
@@ -1405,6 +1664,127 @@ function toCompanySeat(row) {
     lease_expires_at: asIso(row.lease_expires_at),
     revoked_at: row.revoked_at ? asIso(row.revoked_at) : null,
   }
+}
+
+export async function pushCompanySyncOpsTx(client, { companyId, seatId, ops, now }) {
+  const when = now || new Date().toISOString()
+  await client.query('begin')
+  try {
+    await client.query(ENSURE_COMPANY_SYNC_STATE_SQL, [companyId, when])
+    const stRes = await client.query(SELECT_COMPANY_SYNC_STATE_FOR_UPDATE_SQL, [companyId])
+    const stRow = stRes.rows[0] || { last_seq: 0, workspace_version: 0 }
+    let lastSeq = Math.max(0, Number(stRow.last_seq) || 0)
+    let workspaceVersion = Math.max(0, Number(stRow.workspace_version) || 0)
+    const results = []
+    let appliedCount = 0
+    let duplicateCount = 0
+    let conflictCount = 0
+
+    for (const op of ops) {
+      const dupRes = await client.query(SELECT_SYNC_OP_SQL, [companyId, op.opId])
+      if (dupRes.rows[0]) {
+        duplicateCount += 1
+        results.push({
+          opId: op.opId,
+          status: 'duplicate',
+          collection: op.collection,
+          entityId: op.entityId,
+          syncSeq: Number(dupRes.rows[0].sync_seq) || 0,
+        })
+        continue
+      }
+      const existingRes = await client.query(SELECT_SYNC_ENTITY_SQL, [companyId, op.collection, op.entityId])
+      const existing = existingRes.rows[0] || null
+      const currentVersion = existing ? Number(existing.version) || 0 : 0
+      if (
+        op.conflictPolicy === 'reject'
+        && op.baseVersion != null
+        && existing
+        && currentVersion !== op.baseVersion
+      ) {
+        conflictCount += 1
+        results.push({
+          opId: op.opId,
+          status: 'conflict',
+          collection: op.collection,
+          entityId: op.entityId,
+          serverVersion: currentVersion,
+          serverSyncSeq: Number(existing.sync_seq) || 0,
+          serverPayload: existing.payload,
+          serverDeletedAt: existing.deleted_at ? asIso(existing.deleted_at) : null,
+        })
+        continue
+      }
+      lastSeq += 1
+      if (workspaceVersion < 1) workspaceVersion = 1
+      const nextVersion = currentVersion + 1
+      const deletedAt = op.deleted ? when : null
+      const upserted = await client.query(UPSERT_SYNC_ENTITY_SQL, [
+        companyId,
+        op.collection,
+        op.entityId,
+        nextVersion,
+        lastSeq,
+        JSON.stringify(op.payload),
+        when,
+        seatId,
+        deletedAt,
+      ])
+      await client.query(INSERT_SYNC_OP_SQL, [
+        companyId,
+        op.opId,
+        seatId,
+        op.collection,
+        op.entityId,
+        lastSeq,
+        when,
+      ])
+      appliedCount += 1
+      results.push({
+        opId: op.opId,
+        status: 'applied',
+        collection: op.collection,
+        entityId: op.entityId,
+        version: Number(upserted.rows[0].version) || nextVersion,
+        syncSeq: Number(upserted.rows[0].sync_seq) || lastSeq,
+        deletedAt: upserted.rows[0].deleted_at ? asIso(upserted.rows[0].deleted_at) : null,
+      })
+    }
+
+    await client.query(UPDATE_COMPANY_SYNC_STATE_SQL, [companyId, lastSeq, workspaceVersion, when])
+    await client.query('commit')
+    return {
+      results,
+      appliedCount,
+      duplicateCount,
+      conflictCount,
+      lastSeq,
+      workspaceVersion,
+    }
+  } catch (error) {
+    await client.query('rollback').catch(() => {})
+    throw error
+  }
+}
+
+function toSyncEntity(row) {
+  return {
+    collection: row.collection,
+    entityId: row.entity_id,
+    version: Math.max(1, Number(row.version) || 1),
+    syncSeq: Math.max(0, Number(row.sync_seq) || 0),
+    payload: row.payload,
+    updatedAt: asIso(row.updated_at),
+    updatedBySeatId: row.updated_by_seat_id || null,
+    deletedAt: row.deleted_at ? asIso(row.deleted_at) : null,
+  }
+}
+
+function clampSyncLimit(limit) {
+  const n = Math.floor(Number(limit))
+  if (!Number.isFinite(n) || n < 1) return 200
+  if (n > 500) return 500
+  return n
 }
 
 function asIso(value) {

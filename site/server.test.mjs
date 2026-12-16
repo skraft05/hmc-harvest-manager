@@ -3316,6 +3316,9 @@ const UPLOAD_KEPT = [
   'api/report.mjs',
   'api/review.mjs',
   'api/stripe/webhook.mjs',
+  'api/sync/pull.mjs',
+  'api/sync/push.mjs',
+  'api/sync/status.mjs',
   'api/trial/checkout.mjs',
   'api/trial/report.mjs',
   'api/trial/status.mjs',
@@ -3335,6 +3338,7 @@ const UPLOAD_KEPT = [
   'migrations/005_trial_signups.sql',
   'migrations/006_company_licensing.sql',
   'migrations/007_license_delivery.sql',
+  'migrations/008_company_sync.sql',
   'package-lock.json',
   'package.json',
   'question.html',
@@ -7215,6 +7219,261 @@ test('GET /api/download accepts valid Ed25519 signed leases and legacy unlock co
       assert.match(winRes.headers.get('location') || '', /1\.20\.85-windows\.zip$/)
     }
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('company sync API enforces multi-tenant isolation, idempotency, conflict detection, pagination, and seat revocation', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'site-sync-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  })
+  const store = openStore({ storage: 'file', dataPath })
+  const licenseKeyA = 'SHM-SYNC-AAAA-1111'
+  const licenseKeyB = 'SHM-SYNC-BBBB-2222'
+  const ownerTokenA = 'owner-token-sync-company-a-000001'
+  const fpA1 = crypto.createHash('sha256').update('mac:sync-a1').digest('hex')
+  const fpA2 = crypto.createHash('sha256').update('win:sync-a2').digest('hex')
+  const fpB1 = crypto.createHash('sha256').update('mac:sync-b1').digest('hex')
+
+  await store.createCompany({
+    id: 'co-sync-a',
+    name: 'Alpha Dairy',
+    ownerEmail: 'alpha@example.com',
+    licenseKeyHash: hashSecret(licenseKeyA),
+    ownerTokenHash: hashSecret(ownerTokenA),
+    maxSeats: 3,
+    billingStatus: 'active',
+  })
+  await store.createCompany({
+    id: 'co-sync-b',
+    name: 'Beta Farms',
+    ownerEmail: 'beta@example.com',
+    licenseKeyHash: hashSecret(licenseKeyB),
+    maxSeats: 2,
+    billingStatus: 'active',
+  })
+
+  const ctx = await start({
+    store,
+    licenseSigningPrivateKey: () => privateKey,
+    licenseSigningPublicKey: () => publicKey,
+  })
+
+  try {
+    const activate = async (licenseKey, fp, code, label) => {
+      const res = await fetch(`${ctx.base}/api/license/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          licenseKey,
+          machineFingerprintHash: fp,
+          machineCode: code,
+          stationLabel: label,
+        }),
+      })
+      assert.equal(res.status, 200)
+      return res.json()
+    }
+
+    const seatA1 = await activate(licenseKeyA, fpA1, 'AAAA-1111-2222', 'Scale House')
+    const seatA2 = await activate(licenseKeyA, fpA2, 'AAAA-3333-4444', 'Office PC')
+    const seatB1 = await activate(licenseKeyB, fpB1, 'BBBB-1111-2222', 'Beta Scale')
+
+    // Missing or invalid Bearer token is rejected
+    assert.equal((await fetch(`${ctx.base}/api/sync/status`)).status, 401)
+    assert.equal((await fetch(`${ctx.base}/api/sync/status`, {
+      headers: { Authorization: 'Bearer not-a-real-seat-token-123456' },
+    })).status, 403)
+
+    // Initial workspace status is empty
+    const status0 = await (await fetch(`${ctx.base}/api/sync/status`, {
+      headers: { Authorization: `Bearer ${seatA1.seatToken}` },
+    })).json()
+    assert.equal(status0.ok, true)
+    assert.equal(status0.companyId, 'co-sync-a')
+    assert.equal(status0.lastSeq, 0)
+    assert.equal(status0.workspaceVersion, 0)
+    assert.equal(status0.entityCount, 0)
+    assert.equal(status0.activeSeats, 2)
+
+    // Station A1 pushes 3 entities (including a rogue companyId in body that must be ignored)
+    const push1Res = await fetch(`${ctx.base}/api/sync/push`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seatA1.seatToken}`,
+      },
+      body: JSON.stringify({
+        companyId: 'co-sync-b',
+        ops: [
+          { opId: 'op-1', collection: 'growers', entityId: 'g-1', payload: { id: 'g-1', name: 'Smith Farms' } },
+          { opId: 'op-2', collection: 'hmc_loads', entityId: 'load-1', payload: { id: 'load-1', ticket: '1042', netLbs: 52000 } },
+          { opId: 'op-3', collection: 'cass_contracts', entityId: 'c-1', payload: { id: 'c-1', pricePerTon: 48 } },
+        ],
+      }),
+    })
+    assert.equal(push1Res.status, 200)
+    assert.equal(push1Res.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(push1Res.headers.get('cache-control'), 'no-store')
+    const push1 = await push1Res.json()
+    assert.equal(push1.companyId, 'co-sync-a')
+    assert.equal(push1.appliedCount, 3)
+    assert.equal(push1.duplicateCount, 0)
+    assert.equal(push1.lastSeq, 3)
+    assert.equal(push1.workspaceVersion, 1)
+
+    // Replaying the same opId is idempotent and does not advance sync_seq
+    const replay = await (await fetch(`${ctx.base}/api/sync/push`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seatA1.seatToken}`,
+      },
+      body: JSON.stringify({
+        ops: [
+          { opId: 'op-1', collection: 'growers', entityId: 'g-1', payload: { id: 'g-1', name: 'Smith Farms' } },
+        ],
+      }),
+    })).json()
+    assert.equal(replay.appliedCount, 0)
+    assert.equal(replay.duplicateCount, 1)
+    assert.equal(replay.lastSeq, 3)
+    assert.equal(replay.results[0].status, 'duplicate')
+    assert.equal(replay.results[0].syncSeq, 1)
+
+    // Multi-tenant isolation: Company B pulls 0 entities
+    const pullB = await (await fetch(`${ctx.base}/api/sync/pull?since_seq=0`, {
+      headers: { Authorization: `Bearer ${seatB1.seatToken}` },
+    })).json()
+    assert.equal(pullB.companyId, 'co-sync-b')
+    assert.equal(pullB.entities.length, 0)
+    assert.equal(pullB.lastSeq, 0)
+
+    // Station A2 pulls with pagination (limit=2)
+    const pullA2Page1 = await (await fetch(`${ctx.base}/api/sync/pull?since_seq=0&limit=2`, {
+      headers: { Authorization: `Bearer ${seatA2.seatToken}` },
+    })).json()
+    assert.equal(pullA2Page1.entities.length, 2)
+    assert.equal(pullA2Page1.hasMore, true)
+    assert.equal(pullA2Page1.nextSeq, 2)
+
+    const pullA2Page2 = await (await fetch(`${ctx.base}/api/sync/pull?since_seq=${pullA2Page1.nextSeq}&limit=2`, {
+      headers: { Authorization: `Bearer ${seatA2.seatToken}` },
+    })).json()
+    assert.equal(pullA2Page2.entities.length, 1)
+    assert.equal(pullA2Page2.hasMore, false)
+    assert.equal(pullA2Page2.nextSeq, 3)
+    assert.equal(pullA2Page2.entities[0].entityId, 'c-1')
+
+    // Optimistic version conflict detection with conflictPolicy: 'reject'
+    const updateC1 = await (await fetch(`${ctx.base}/api/sync/push`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seatA1.seatToken}`,
+      },
+      body: JSON.stringify({
+        ops: [
+          {
+            opId: 'op-4',
+            collection: 'cass_contracts',
+            entityId: 'c-1',
+            baseVersion: 1,
+            conflictPolicy: 'reject',
+            payload: { id: 'c-1', pricePerTon: 50 },
+          },
+        ],
+      }),
+    })).json()
+    assert.equal(updateC1.appliedCount, 1)
+    assert.equal(updateC1.results[0].version, 2)
+
+    const staleUpdateC1 = await (await fetch(`${ctx.base}/api/sync/push`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seatA2.seatToken}`,
+      },
+      body: JSON.stringify({
+        ops: [
+          {
+            opId: 'op-5',
+            collection: 'cass_contracts',
+            entityId: 'c-1',
+            baseVersion: 1,
+            conflictPolicy: 'reject',
+            payload: { id: 'c-1', pricePerTon: 52 },
+          },
+        ],
+      }),
+    })).json()
+    assert.equal(staleUpdateC1.appliedCount, 0)
+    assert.equal(staleUpdateC1.conflictCount, 1)
+    assert.equal(staleUpdateC1.results[0].status, 'conflict')
+    assert.equal(staleUpdateC1.results[0].serverVersion, 2)
+    assert.equal(staleUpdateC1.results[0].serverPayload.pricePerTon, 50)
+
+    // Soft delete propagates deletedAt
+    const deleteLoad = await (await fetch(`${ctx.base}/api/sync/push`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seatA2.seatToken}`,
+      },
+      body: JSON.stringify({
+        ops: [
+          { opId: 'op-6', collection: 'hmc_loads', entityId: 'load-1', deleted: true, payload: {} },
+        ],
+      }),
+    })).json()
+    assert.equal(deleteLoad.appliedCount, 1)
+    assert.ok(deleteLoad.results[0].deletedAt)
+
+    // Invalid collection name is rejected with 400
+    const badCol = await fetch(`${ctx.base}/api/sync/push`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${seatA1.seatToken}`,
+      },
+      body: JSON.stringify({
+        ops: [
+          { opId: 'op-bad', collection: 'not_a_collection', entityId: 'x-1', payload: {} },
+        ],
+      }),
+    })
+    assert.equal(badCol.status, 400)
+
+    // Revoking seat A2 immediately revokes its sync access
+    const revokeRes = await fetch(`${ctx.base}/api/license/owner-reset`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${ownerTokenA}`,
+      },
+      body: JSON.stringify({ seatId: seatA2.seatId }),
+    })
+    assert.equal(revokeRes.status, 200)
+
+    const revokedPull = await fetch(`${ctx.base}/api/sync/pull?since_seq=0`, {
+      headers: { Authorization: `Bearer ${seatA2.seatToken}` },
+    })
+    assert.equal(revokedPull.status, 403)
+    const revokedJson = await revokedPull.json()
+    assert.equal(revokedJson.revoked, true)
+
+    // Station A1 still works normally
+    const a1Pull = await fetch(`${ctx.base}/api/sync/pull?since_seq=3`, {
+      headers: { Authorization: `Bearer ${seatA1.seatToken}` },
+    })
+    assert.equal(a1Pull.status, 200)
+    const a1Data = await a1Pull.json()
+    assert.equal(a1Data.entities.length, 2)
+  } finally {
+    await stop(ctx)
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

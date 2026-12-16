@@ -37,6 +37,7 @@ const legacyPins = require('./legacyPins.cjs')
 const labelPrint = require('./labelPrint.cjs')
 const demoLicense = require('./demoLicense.cjs')
 const companyMove = require('./companyMove.cjs')
+const syncEngine = require('./syncEngine.cjs')
 
 security.enableAppSandbox()
 
@@ -536,6 +537,19 @@ demoLicense.register({
   openExternal: (url) => shell.openExternal(url),
 })
 companyMove.register({ ipcMain, dialog, userDataDir: () => app.getPath('userData') })
+const companySync = syncEngine.register({
+  ipcMain,
+  userDataDir: () => app.getPath('userData'),
+  getWindows: () => BrowserWindow.getAllWindows(),
+  onDisableEmailSender: () => progressEmailSchedule.setProgressEmailSchedule('off', '17:00'),
+})
+app.on('before-quit', () => {
+  try {
+    companySync.close()
+  } catch {
+    // ignore close error on quit
+  }
+})
 
 ipcMain.handle('hmc:security-status', () => security.securityStatus())
 reportSend.register({ ipcMain, getVersion: () => APP_VERSION })
@@ -1848,6 +1862,13 @@ function localIsoDate(d = new Date()) {
 }
 
 async function runProgressEmailWorker() {
+  if (companySync && !companySync.getEmailSenderEnabled()) {
+    return {
+      ok: true,
+      skipped: true,
+      message: 'This computer is not set to send scheduled emails.',
+    }
+  }
   const state = progressEmailSchedule.readState()
   if (!state || state.mode !== 'always') {
     return { ok: true, message: 'No always-mode schedule active.' }
@@ -1894,6 +1915,13 @@ ipcMain.handle('hmc:set-progress-email-schedule', async (_e, payload) => {
   try {
     const mode = String(payload?.mode || 'when_open')
     const sendTime = String(payload?.sendTime || '17:00')
+    if (mode === 'always' && companySync && !companySync.getEmailSenderEnabled()) {
+      await progressEmailSchedule.setProgressEmailSchedule('off', sendTime)
+      return {
+        ok: false,
+        message: 'Enable "This computer sends scheduled emails" first so only one station sends grower emails.',
+      }
+    }
     return await progressEmailSchedule.setProgressEmailSchedule(mode, sendTime)
   } catch (e) {
     return {
