@@ -18,10 +18,12 @@ const files = [
   'feature.html',
   'review.html',
   'trial.html',
+  'owner.html',
   'robots.txt',
   'sitemap.xml',
   'styles.css',
   'site.js',
+  'owner.js',
   'simple-harvest-icon.jpg',
 ]
 

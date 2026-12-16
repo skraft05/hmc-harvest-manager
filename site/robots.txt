@@ -1,4 +1,6 @@
 User-agent: *
 Allow: /
+Disallow: /owner.html
+Disallow: /api/owner/
 
 Sitemap: https://simpleharvestmanager.com/sitemap.xml

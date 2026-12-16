@@ -3311,6 +3311,9 @@ const UPLOAD_KEPT = [
   'api/license/deactivate.mjs',
   'api/license/owner-reset.mjs',
   'api/license/refresh.mjs',
+  'api/owner/audit.mjs',
+  'api/owner/company.mjs',
+  'api/owner/overview.mjs',
   'api/question.mjs',
   'api/report-address.mjs',
   'api/report.mjs',
@@ -3339,6 +3342,10 @@ const UPLOAD_KEPT = [
   'migrations/006_company_licensing.sql',
   'migrations/007_license_delivery.sql',
   'migrations/008_company_sync.sql',
+  'migrations/009_owner_read_audit.sql',
+  'owner.html',
+  'owner.js',
+  'ownerOverview.mjs',
   'package-lock.json',
   'package.json',
   'question.html',
@@ -7472,6 +7479,255 @@ test('company sync API enforces multi-tenant isolation, idempotency, conflict de
     assert.equal(a1Pull.status, 200)
     const a1Data = await a1Pull.json()
     assert.equal(a1Data.entities.length, 2)
+  } finally {
+    await stop(ctx)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('owner read-only overview enforces >=32-char secret, rejects all write routes, aggregates billing/charges/trends, and audit-logs reads without record contents', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'site-owner-overview-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  })
+  const store = openStore({ storage: 'file', dataPath })
+
+  // 1. Short (<32 char) OWNER_OVERVIEW_TOKEN returns 503
+  const shortCtx = await start({
+    store,
+    ownerOverviewToken: () => 'too-short-owner-secret',
+  })
+  try {
+    const res = await fetch(`${shortCtx.base}/api/owner/overview`, {
+      headers: { Authorization: 'Bearer too-short-owner-secret' },
+    })
+    assert.equal(res.status, 503)
+  } finally {
+    await stop(shortCtx)
+  }
+
+  // 2. Full test with valid 32+ char owner token
+  const ownerOverviewSecret = 'owner-overview-secret-token-0123456789abcdef'
+  const licenseKeyA = 'SHM-OWNR-AAAA-1111'
+  const licenseKeyB = 'SHM-OWNR-BBBB-2222'
+  const fpA1 = crypto.createHash('sha256').update('mac:owner-a1').digest('hex')
+  const fpB1 = crypto.createHash('sha256').update('win:owner-b1').digest('hex')
+
+  await store.createCompany({
+    id: 'co-owner-a',
+    name: 'Prairie Gold Dairy',
+    ownerEmail: 'billing@prairiegold.test',
+    licenseKeyHash: hashSecret(licenseKeyA),
+    ownerTokenHash: hashSecret('company-owner-token-a-0000000000001'),
+    stripeCustomerId: 'cus_owner_a',
+    maxSeats: 3,
+    billingStatus: 'active',
+  })
+  await store.createCompany({
+    id: 'co-owner-b',
+    name: 'Ridgeway Feeders',
+    ownerEmail: 'office@ridgeway.test',
+    licenseKeyHash: hashSecret(licenseKeyB),
+    ownerTokenHash: hashSecret('company-owner-token-b-0000000000002'),
+    stripeCustomerId: 'cus_owner_b',
+    maxSeats: 1,
+    billingStatus: 'trialing',
+  })
+
+  const ctx = await start({
+    store,
+    ownerOverviewToken: () => ownerOverviewSecret,
+    licenseSigningPrivateKey: () => privateKey,
+    licenseSigningPublicKey: () => publicKey,
+  })
+
+  try {
+    // Activate 1 seat per company and push real commodity/service records
+    const actA = await (await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey: licenseKeyA,
+        machineFingerprintHash: fpA1,
+        machineCode: 'AAAA-1111-2222',
+        stationLabel: 'Scale House A',
+      }),
+    })).json()
+    const actB = await (await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey: licenseKeyB,
+        machineFingerprintHash: fpB1,
+        machineCode: 'BBBB-1111-2222',
+        stationLabel: 'Office PC B',
+      }),
+    })).json()
+
+    // Company A pushes sales (with invoice), resell delivery, and HMC load with PGCIL service fees
+    const pushA = await fetch(`${ctx.base}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${actA.seatToken}` },
+      body: JSON.stringify({
+        ops: [
+          {
+            opId: 'own-op-1',
+            collection: 'cass_sales',
+            entityId: 'sale-1',
+            payload: {
+              id: 'sale-1',
+              saleNumber: 'S-1001',
+              buyerName: 'West Dairy Secret Buyer',
+              commodity: 'corn_silage',
+              status: 'confirmed',
+              tons: 200,
+              pricePerTon: 55,
+              freightMode: 'per_ton',
+              freightRate: 5,
+              confirmedAt: '2026-10-05T12:00:00.000Z',
+              invoices: [
+                { id: 'inv-1', invoiceNumber: 'INV-9001', totalAmount: 12000, paidAmount: 8000, status: 'partial', date: '2026-10-06' },
+              ],
+            },
+          },
+          {
+            opId: 'own-op-2',
+            collection: 'resell_deliveries',
+            entityId: 'del-1',
+            payload: {
+              id: 'del-1',
+              bolNumber: 'BOL-501',
+              invoiceNumber: 'INV-9002',
+              customerName: 'East Feedlot',
+              commodity: 'hmc',
+              deliveredTons: 25,
+              pricePerTon: 180,
+              freightAmount: 300,
+              paid: true,
+              date: '2026-11-02',
+            },
+          },
+          {
+            opId: 'own-op-3',
+            collection: 'hmc_loads',
+            entityId: 'hl-1',
+            payload: {
+              id: 'hl-1',
+              ticketNumber: 'T-777',
+              growerName: 'Johnson Acres',
+              deliveredTons: 30,
+              netPayout: 4200,
+              paid: true,
+              pgcil: { chopping: 210, hauling: 190 },
+              date: '2026-10-12',
+            },
+          },
+        ],
+      }),
+    })
+    assert.equal(pushA.status, 200)
+
+    // Company seat token cannot access /api/owner/*
+    assert.equal((await fetch(`${ctx.base}/api/owner/overview`, {
+      headers: { Authorization: `Bearer ${actA.seatToken}` },
+    })).status, 401)
+
+    // Missing / wrong owner token returns 401
+    assert.equal((await fetch(`${ctx.base}/api/owner/overview`)).status, 401)
+    assert.equal((await fetch(`${ctx.base}/api/owner/overview`, {
+      headers: { Authorization: 'Bearer wrong-token-012345678901234567890123456789' },
+    })).status, 401)
+
+    // Server-side read-only enforcement: EVERY write route rejects owner token with 403
+    const writeRoutes = [
+      ['/api/sync/push', 'POST', { ops: [] }],
+      ['/api/license/activate', 'POST', { licenseKey: licenseKeyA }],
+      ['/api/license/deactivate', 'POST', {}],
+      ['/api/license/owner-reset', 'POST', { seatId: actA.seatId }],
+      ['/api/owner/overview', 'POST', {}],
+      ['/api/owner/company?id=co-owner-a', 'DELETE', null],
+      ['/api/question', 'POST', { text: 'should not write' }],
+      ['/api/feature', 'POST', { text: 'should not write' }],
+      ['/api/review', 'POST', { text: 'should not write' }],
+    ]
+    for (const [pathname, method, body] of writeRoutes) {
+      const res = await fetch(`${ctx.base}${pathname}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${ownerOverviewSecret}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      assert.equal(res.status, 403, `${method} ${pathname} must reject owner token with 403`)
+    }
+
+    // GET /api/owner/overview returns billing, seats, charges/payments, and trends
+    const overviewRes = await fetch(`${ctx.base}/api/owner/overview`, {
+      headers: {
+        Authorization: `Bearer ${ownerOverviewSecret}`,
+        'X-Owner-Actor': 'stratton@simpleharvest',
+      },
+    })
+    assert.equal(overviewRes.status, 200)
+    assert.equal(overviewRes.headers.get('x-robots-tag'), 'noindex, nofollow')
+    const overview = await overviewRes.json()
+    assert.equal(overview.ok, true)
+    assert.equal(overview.readOnly, true)
+    assert.equal(overview.totals.companyCount, 2)
+    assert.equal(overview.totals.seatsUsed, 2)
+    assert.equal(overview.totals.seatsMax, 4)
+    // Company A: 1 base ($4000 yr1 / $1000 renew) + 2 extra ($2000/yr) = $6000 yr1 / $3000 renew
+    // Company B: 1 base ($4000 yr1 / $1000 renew) + 0 extra = $4000 yr1 / $1000 renew
+    assert.equal(overview.totals.estimatedFirstYearUsd, 10000)
+    assert.equal(overview.totals.estimatedAnnualRecurringUsd, 4000)
+    // Sales charged: 12000 (invoice) + 4800 (25*180 + 300 delivery) = 16800; Paid: 8000 + 4800 = 12800
+    assert.equal(overview.totals.salesChargedUsd, 16800)
+    assert.equal(overview.totals.salesPaidUsd, 12800)
+    // Purchases: 4200 charged & paid; Services: 1000 (sale freight) + 300 (delivery freight) + 400 (pgcil) = 1700
+    assert.equal(overview.totals.purchasesChargedUsd, 4200)
+    assert.equal(overview.totals.purchasesPaidUsd, 4200)
+    assert.equal(overview.totals.servicesChargedUsd, 1700)
+    assert.equal(overview.trends.length, 2)
+    assert.equal(overview.trends[0].month, '2026-10')
+    assert.equal(overview.trends[1].month, '2026-11')
+
+    // GET /api/owner/company?id=co-owner-a returns detailed company breakdown without leaking seat secrets
+    const detailRes = await fetch(`${ctx.base}/api/owner/company?id=co-owner-a`, {
+      headers: {
+        Authorization: `Bearer ${ownerOverviewSecret}`,
+        'X-Owner-Actor': 'stratton@simpleharvest',
+      },
+    })
+    assert.equal(detailRes.status, 200)
+    const detail = await detailRes.json()
+    assert.equal(detail.company.id, 'co-owner-a')
+    assert.equal(detail.company.seats.active, 1)
+    assert.equal(detail.company.seats.max, 3)
+    assert.equal(detail.company.seats.list[0].seat_token_hash, undefined)
+    assert.equal(detail.company.seats.list[0].machine_fingerprint_hash, undefined)
+    assert.equal(detail.company.records.sales.length, 1)
+    assert.equal(detail.company.records.invoices.length, 1)
+    assert.equal(detail.company.records.deliveries.length, 1)
+    assert.equal(detail.company.records.purchases.length, 1)
+
+    // GET /api/owner/audit logs who, which company, and when — never record contents or raw secret
+    const auditRes = await fetch(`${ctx.base}/api/owner/audit?limit=10`, {
+      headers: {
+        Authorization: `Bearer ${ownerOverviewSecret}`,
+        'X-Owner-Actor': 'stratton@simpleharvest',
+      },
+    })
+    assert.equal(auditRes.status, 200)
+    const audit = await auditRes.json()
+    assert.ok(audit.entries.length >= 3)
+    assert.ok(audit.entries.some((e) => e.companyId === 'co-owner-a' && e.endpoint === '/api/owner/company'))
+    assert.ok(audit.entries.some((e) => e.companyId === '*' && e.endpoint === '/api/owner/overview'))
+    const serializedAudit = JSON.stringify(audit.entries)
+    assert.doesNotMatch(serializedAudit, /West Dairy Secret Buyer|INV-9001|Johnson Acres/)
+    assert.equal(serializedAudit.includes(ownerOverviewSecret), false)
   } finally {
     await stop(ctx)
     fs.rmSync(dir, { recursive: true, force: true })
