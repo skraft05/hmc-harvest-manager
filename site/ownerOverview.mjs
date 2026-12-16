@@ -13,6 +13,20 @@ const ANNUAL_RENEWAL_USD = 1000
 const EXTRA_STATION_ANNUAL_USD = 1000
 
 const MAX_DETAIL_ROWS = 200
+export const DEFAULT_CONSENT_VERSION = '2026-12-16-draft'
+
+function resolveCompanyConsent(company, requiredConsentVersion = DEFAULT_CONSENT_VERSION) {
+  const acceptedVersion = text(company?.consent_version) || null
+  const acceptedAt = company?.consent_accepted_at || null
+  const accepted = Boolean(acceptedVersion && acceptedVersion === requiredConsentVersion && acceptedAt)
+  return {
+    accepted,
+    status: accepted ? 'accepted' : 'pending',
+    requiredVersion: requiredConsentVersion,
+    acceptedVersion,
+    acceptedAt,
+  }
+}
 
 function num(value) {
   const n = Number(value)
@@ -456,12 +470,19 @@ function findMatchingSignup(company, signups) {
   return null
 }
 
-export function buildCompanyDetail({ company, seats = [], entities = [], signups = [] }) {
+export function buildCompanyDetail({
+  company,
+  seats = [],
+  entities = [],
+  signups = [],
+  requiredConsentVersion = DEFAULT_CONSENT_VERSION,
+}) {
   const signup = findMatchingSignup(company, signups)
   const billing = inferCompanyBilling(company, signup)
+  const consent = resolveCompanyConsent(company, requiredConsentVersion)
   const sanitizedSeats = seats.map(sanitizeSeat)
   const activeSeats = sanitizedSeats.filter((s) => s.status === 'active').length
-  const summary = summarizeCompanyEntities(entities)
+  const summary = summarizeCompanyEntities(consent.accepted ? entities : [])
 
   return {
     id: company.id,
@@ -469,6 +490,9 @@ export function buildCompanyDetail({ company, seats = [], entities = [], signups
     ownerEmail: company.owner_email,
     createdAt: company.created_at,
     updatedAt: company.updated_at,
+    consent,
+    recordsHidden: !consent.accepted,
+    recordsHiddenReason: consent.accepted ? null : 'consent_pending',
     seats: {
       active: activeSeats,
       max: company.max_seats,
@@ -484,9 +508,16 @@ export function buildCompanyDetail({ company, seats = [], entities = [], signups
   }
 }
 
-export function buildOwnerOverview({ companies = [], seatsByCompany = new Map(), entitiesByCompany = new Map(), signups = [] }) {
+export function buildOwnerOverview({
+  companies = [],
+  seatsByCompany = new Map(),
+  entitiesByCompany = new Map(),
+  signups = [],
+  requiredConsentVersion = DEFAULT_CONSENT_VERSION,
+}) {
   const companySummaries = []
   const byBillingStatus = { trialing: 0, active: 0, past_due: 0, canceled: 0 }
+  const byConsentStatus = { accepted: 0, pending: 0 }
   const globalTrends = new Map()
 
   let totalSeatsUsed = 0
@@ -503,10 +534,12 @@ export function buildOwnerOverview({ companies = [], seatsByCompany = new Map(),
   for (const company of companies) {
     const seats = seatsByCompany.get(company.id) || []
     const entities = entitiesByCompany.get(company.id) || []
-    const detail = buildCompanyDetail({ company, seats, entities, signups })
+    const detail = buildCompanyDetail({ company, seats, entities, signups, requiredConsentVersion })
 
     const statusKey = detail.billing.billingStatus
     if (statusKey in byBillingStatus) byBillingStatus[statusKey] += 1
+    if (detail.consent.accepted) byConsentStatus.accepted += 1
+    else byConsentStatus.pending += 1
 
     totalSeatsUsed += detail.seats.active
     totalSeatsMax += detail.seats.max
@@ -547,6 +580,9 @@ export function buildOwnerOverview({ companies = [], seatsByCompany = new Map(),
       name: detail.name,
       ownerEmail: detail.ownerEmail,
       createdAt: detail.createdAt,
+      consent: detail.consent,
+      recordsHidden: detail.recordsHidden,
+      recordsHiddenReason: detail.recordsHiddenReason,
       seats: {
         active: detail.seats.active,
         max: detail.seats.max,
@@ -565,6 +601,7 @@ export function buildOwnerOverview({ companies = [], seatsByCompany = new Map(),
     totals: {
       companyCount: companySummaries.length,
       byBillingStatus,
+      byConsentStatus,
       seatsUsed: totalSeatsUsed,
       seatsMax: totalSeatsMax,
       estimatedFirstYearUsd: totalEstimatedFirstYearUsd,

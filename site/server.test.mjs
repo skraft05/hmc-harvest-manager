@@ -3307,6 +3307,7 @@ const UPLOAD_KEPT = [
   '.vercelignore',
   'api/download.mjs',
   'api/feature.mjs',
+  'api/license/accept-consent.mjs',
   'api/license/activate.mjs',
   'api/license/deactivate.mjs',
   'api/license/owner-reset.mjs',
@@ -3344,6 +3345,7 @@ const UPLOAD_KEPT = [
   'migrations/008_company_sync.sql',
   'migrations/009_owner_read_audit.sql',
   'migrations/010_signup_consent.sql',
+  'migrations/011_company_consent.sql',
   'owner.html',
   'owner.js',
   'ownerOverview.mjs',
@@ -7655,6 +7657,7 @@ test('owner read-only overview enforces >=32-char secret, rejects all write rout
     const writeRoutes = [
       ['/api/sync/push', 'POST', { ops: [] }],
       ['/api/license/activate', 'POST', { licenseKey: licenseKeyA }],
+      ['/api/license/accept-consent', 'POST', {}],
       ['/api/license/deactivate', 'POST', {}],
       ['/api/license/owner-reset', 'POST', { seatId: actA.seatId }],
       ['/api/owner/overview', 'POST', {}],
@@ -7675,7 +7678,62 @@ test('owner read-only overview enforces >=32-char secret, rejects all write rout
       assert.equal(res.status, 403, `${method} ${pathname} must reject owner token with 403`)
     }
 
-    // GET /api/owner/overview returns billing, seats, charges/payments, and trends
+    // Before Company A accepts consent, owner overview & company detail MUST withhold its synced records
+    assert.equal(actA.consentRequired, true)
+    assert.equal(actA.consentVersion, '2026-12-16-draft')
+    const unconsentedOverviewRes = await fetch(`${ctx.base}/api/owner/overview`, {
+      headers: {
+        Authorization: `Bearer ${ownerOverviewSecret}`,
+        'X-Owner-Actor': 'stratton@simpleharvest',
+      },
+    })
+    assert.equal(unconsentedOverviewRes.status, 200)
+    const unconsentedOverview = await unconsentedOverviewRes.json()
+    assert.equal(unconsentedOverview.totals.companyCount, 2)
+    assert.equal(unconsentedOverview.totals.byConsentStatus.accepted, 0)
+    assert.equal(unconsentedOverview.totals.byConsentStatus.pending, 2)
+    assert.equal(unconsentedOverview.totals.salesChargedUsd, 0)
+    assert.equal(unconsentedOverview.totals.purchasesChargedUsd, 0)
+    assert.equal(unconsentedOverview.totals.servicesChargedUsd, 0)
+    assert.equal(unconsentedOverview.trends.length, 0)
+    const unconsentedCompanyA = unconsentedOverview.companies.find((c) => c.id === 'co-owner-a')
+    assert.equal(unconsentedCompanyA.consent.accepted, false)
+    assert.equal(unconsentedCompanyA.consent.status, 'pending')
+    assert.equal(unconsentedCompanyA.recordsHidden, true)
+    assert.equal(unconsentedCompanyA.recordsHiddenReason, 'consent_pending')
+    assert.equal(unconsentedCompanyA.financials.salesChargedUsd, 0)
+
+    const unconsentedDetailRes = await fetch(`${ctx.base}/api/owner/company?id=co-owner-a`, {
+      headers: {
+        Authorization: `Bearer ${ownerOverviewSecret}`,
+        'X-Owner-Actor': 'stratton@simpleharvest',
+      },
+    })
+    assert.equal(unconsentedDetailRes.status, 200)
+    const unconsentedDetail = await unconsentedDetailRes.json()
+    assert.equal(unconsentedDetail.company.consent.accepted, false)
+    assert.equal(unconsentedDetail.company.recordsHidden, true)
+    assert.equal(unconsentedDetail.company.records.sales.length, 0)
+    assert.equal(unconsentedDetail.company.records.invoices.length, 0)
+    assert.equal(unconsentedDetail.company.records.deliveries.length, 0)
+    assert.equal(unconsentedDetail.company.records.purchases.length, 0)
+    assert.doesNotMatch(JSON.stringify(unconsentedDetail), /West Dairy Secret Buyer|INV-9001|Johnson Acres/)
+
+    // Company A accepts consent via POST /api/license/accept-consent
+    const acceptRes = await fetch(`${ctx.base}/api/license/accept-consent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${actA.seatToken}` },
+      body: JSON.stringify({ consentVersion: '2026-12-16-draft', machineFingerprintHash: fpA1 }),
+    })
+    assert.equal(acceptRes.status, 200)
+    const acceptData = await acceptRes.json()
+    assert.equal(acceptData.ok, true)
+    assert.equal(acceptData.consentRequired, false)
+    assert.equal(acceptData.consentVersion, '2026-12-16-draft')
+    assert.equal(acceptData.consentAcceptedVersion, '2026-12-16-draft')
+    assert.ok(acceptData.consentAcceptedAt)
+
+    // GET /api/owner/overview now shows Company A's records while Company B remains pending/hidden
     const overviewRes = await fetch(`${ctx.base}/api/owner/overview`, {
       headers: {
         Authorization: `Bearer ${ownerOverviewSecret}`,
@@ -7688,6 +7746,8 @@ test('owner read-only overview enforces >=32-char secret, rejects all write rout
     assert.equal(overview.ok, true)
     assert.equal(overview.readOnly, true)
     assert.equal(overview.totals.companyCount, 2)
+    assert.equal(overview.totals.byConsentStatus.accepted, 1)
+    assert.equal(overview.totals.byConsentStatus.pending, 1)
     assert.equal(overview.totals.seatsUsed, 2)
     assert.equal(overview.totals.seatsMax, 4)
     // Company A: 1 base ($4000 yr1 / $1000 renew) + 2 extra ($2000/yr) = $6000 yr1 / $3000 renew
@@ -7715,6 +7775,8 @@ test('owner read-only overview enforces >=32-char secret, rejects all write rout
     assert.equal(detailRes.status, 200)
     const detail = await detailRes.json()
     assert.equal(detail.company.id, 'co-owner-a')
+    assert.equal(detail.company.consent.accepted, true)
+    assert.equal(detail.company.recordsHidden, false)
     assert.equal(detail.company.seats.active, 1)
     assert.equal(detail.company.seats.max, 3)
     assert.equal(detail.company.seats.list[0].seat_token_hash, undefined)
@@ -7739,6 +7801,157 @@ test('owner read-only overview enforces >=32-char secret, rejects all write rout
     const serializedAudit = JSON.stringify(audit.entries)
     assert.doesNotMatch(serializedAudit, /West Dairy Secret Buyer|INV-9001|Johnson Acres/)
     assert.equal(serializedAudit.includes(ownerOverviewSecret), false)
+  } finally {
+    await stop(ctx)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('company consent gating: activate/refresh/sync status report consentRequired and accept-consent records acceptance', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sh-consent-gate-'))
+  const store = openStore({ storage: 'file', dataPath: path.join(dir, 'data.json') })
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519', {
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  const legacyKey = 'SHM-CONS-AAAA-1111'
+  const consentedKey = 'SHM-CONS-BBBB-2222'
+  const fpLegacy = crypto.createHash('sha256').update('mac:consent-legacy').digest('hex')
+  const fpOther = crypto.createHash('sha256').update('mac:consent-other').digest('hex')
+  const fpConsented = crypto.createHash('sha256').update('win:consent-new').digest('hex')
+
+  await store.createCompany({
+    id: 'co-legacy',
+    name: 'Legacy Farms',
+    ownerEmail: 'legacy@farms.test',
+    licenseKeyHash: hashSecret(legacyKey),
+    ownerTokenHash: hashSecret('owner-tok-legacy-0000000000000001'),
+    maxSeats: 2,
+    billingStatus: 'active',
+  })
+  await store.createCompany({
+    id: 'co-consented',
+    name: 'New Signup Farms',
+    ownerEmail: 'new@farms.test',
+    licenseKeyHash: hashSecret(consentedKey),
+    ownerTokenHash: hashSecret('owner-tok-new-000000000000000002'),
+    maxSeats: 1,
+    billingStatus: 'trialing',
+    consentVersion: '2026-12-16-draft',
+    consentAcceptedAt: '2026-12-16T18:00:00.000Z',
+  })
+
+  const ctx = await start({
+    store,
+    licenseSigningPrivateKey: () => privateKey,
+    licenseSigningPublicKey: () => publicKey,
+  })
+
+  try {
+    // Legacy company activates -> consentRequired: true
+    const actLegacyRes = await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey: legacyKey,
+        machineFingerprintHash: fpLegacy,
+        machineCode: 'C0NS-1111-2222',
+        stationLabel: 'Scale PC',
+      }),
+    })
+    assert.equal(actLegacyRes.status, 200)
+    const actLegacy = await actLegacyRes.json()
+    assert.equal(actLegacy.consentRequired, true)
+    assert.equal(actLegacy.consentVersion, '2026-12-16-draft')
+    assert.equal(actLegacy.consentAcceptedVersion, null)
+    assert.equal(actLegacy.consentAcceptedAt, null)
+
+    // Refresh & sync status also report consentRequired: true
+    const refBeforeRes = await fetch(`${ctx.base}/api/license/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${actLegacy.seatToken}` },
+      body: JSON.stringify({ machineFingerprintHash: fpLegacy }),
+    })
+    assert.equal(refBeforeRes.status, 200)
+    const refBefore = await refBeforeRes.json()
+    assert.equal(refBefore.consentRequired, true)
+    assert.equal(refBefore.consentVersion, '2026-12-16-draft')
+
+    const syncBeforeRes = await fetch(`${ctx.base}/api/sync/status`, {
+      headers: { Authorization: `Bearer ${actLegacy.seatToken}` },
+    })
+    assert.equal(syncBeforeRes.status, 200)
+    const syncBefore = await syncBeforeRes.json()
+    assert.equal(syncBefore.consentRequired, true)
+    assert.equal(syncBefore.consentVersion, '2026-12-16-draft')
+
+    // Validation & auth checks on /api/license/accept-consent
+    assert.equal((await fetch(`${ctx.base}/api/license/accept-consent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })).status, 401)
+    assert.equal((await fetch(`${ctx.base}/api/license/accept-consent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer shs_invalid_token_value_0000000000' },
+      body: JSON.stringify({}),
+    })).status, 403)
+    assert.equal((await fetch(`${ctx.base}/api/license/accept-consent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${actLegacy.seatToken}` },
+      body: JSON.stringify({ consentVersion: 'old-version' }),
+    })).status, 400)
+    assert.equal((await fetch(`${ctx.base}/api/license/accept-consent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${actLegacy.seatToken}` },
+      body: JSON.stringify({ machineFingerprintHash: fpOther }),
+    })).status, 403)
+
+    // Valid accept-consent with Bearer seat token
+    const acceptRes = await fetch(`${ctx.base}/api/license/accept-consent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${actLegacy.seatToken}` },
+      body: JSON.stringify({}),
+    })
+    assert.equal(acceptRes.status, 200)
+    const accepted = await acceptRes.json()
+    assert.equal(accepted.ok, true)
+    assert.equal(accepted.companyId, 'co-legacy')
+    assert.equal(accepted.consentRequired, false)
+    assert.equal(accepted.consentVersion, '2026-12-16-draft')
+    assert.equal(accepted.consentAcceptedVersion, '2026-12-16-draft')
+    assert.ok(accepted.consentAcceptedAt)
+
+    // Refresh & sync status now report consentRequired: false
+    const refAfter = await (await fetch(`${ctx.base}/api/license/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${actLegacy.seatToken}` },
+      body: JSON.stringify({ machineFingerprintHash: fpLegacy }),
+    })).json()
+    assert.equal(refAfter.consentRequired, false)
+    assert.equal(refAfter.consentAcceptedVersion, '2026-12-16-draft')
+    assert.equal(refAfter.consentAcceptedAt, accepted.consentAcceptedAt)
+
+    const syncAfter = await (await fetch(`${ctx.base}/api/sync/status`, {
+      headers: { Authorization: `Bearer ${actLegacy.seatToken}` },
+    })).json()
+    assert.equal(syncAfter.consentRequired, false)
+
+    // Company that already consented at signup gets consentRequired: false immediately on activate
+    const actNew = await (await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey: consentedKey,
+        machineFingerprintHash: fpConsented,
+        machineCode: 'C0NS-3333-4444',
+        stationLabel: 'Office PC',
+      }),
+    })).json()
+    assert.equal(actNew.ok, true)
+    assert.equal(actNew.consentRequired, false)
+    assert.equal(actNew.consentAcceptedVersion, '2026-12-16-draft')
+    assert.equal(actNew.consentAcceptedAt, '2026-12-16T18:00:00.000Z')
   } finally {
     await stop(ctx)
     fs.rmSync(dir, { recursive: true, force: true })

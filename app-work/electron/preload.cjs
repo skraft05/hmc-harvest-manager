@@ -7,8 +7,10 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   demoLicenseUnlock: (code) => ipcRenderer.invoke('hmc:demo-license-unlock', code),
   demoLicenseActivate: (licenseKey, stationLabel) => ipcRenderer.invoke('hmc:demo-license-activate', licenseKey, stationLabel),
   demoLicenseRefresh: (force) => ipcRenderer.invoke('hmc:demo-license-refresh', force),
+  demoLicenseAcceptConsent: () => ipcRenderer.invoke('hmc:demo-license-accept-consent'),
   demoLicenseDeactivate: () => ipcRenderer.invoke('hmc:demo-license-deactivate'),
   openPaymentLink: (url) => ipcRenderer.invoke('hmc:open-payment-link', url),
+  openPrivacyPage: () => ipcRenderer.invoke('hmc:open-privacy-page'),
   companyExport: (stores) => ipcRenderer.invoke('hmc:company-export', stores),
   companyImport: () => ipcRenderer.invoke('hmc:company-import'),
   syncStatus: () => ipcRenderer.invoke('hmc:sync-status'),
@@ -99,6 +101,11 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
     const handler = (_e, data) => cb(data)
     ipcRenderer.on('hmc:sync-updated', handler)
     return () => ipcRenderer.removeListener('hmc:sync-updated', handler)
+  },
+  onLicenseUpdated: (cb) => {
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hmc:license-updated', handler)
+    return () => ipcRenderer.removeListener('hmc:license-updated', handler)
   },
 })
 

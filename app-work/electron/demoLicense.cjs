@@ -42,8 +42,11 @@ const ONE_TIME_PAYMENT_URL = 'https://buy.stripe.com/4gM14n7vd0Wxfhz4xQc3m03'
 const MONTHLY_PAYMENT_URL = 'https://buy.stripe.com/00wbJ19DleNn4CVc0ic3m04'
 const RENEWAL_PAYMENT_URL = 'https://buy.stripe.com/cNi14n3eX34Ffhze8qc3m05'
 const LICENSE_API_BASE = 'https://simpleharvestmanager.com'
+const PRIVACY_URL = 'https://simpleharvestmanager.com/privacy.html'
+const CURRENT_CONSENT_VERSION = '2026-12-16-draft'
 const LICENSE_FILE = 'demo-license.json'
 const LOCAL_SEAL_TAG = 'hmc-local-state-v2'
+const LOCAL_SEAL_V3_TAG = 'hmc-local-state-v3'
 const LEASE_PREFIX = 'shl1'
 const MIN_LEASE_DAYS = 14
 const MAX_LEASE_DAYS = 30
@@ -402,7 +405,7 @@ function writeLicense(file, extras, byMachine) {
   fs.renameSync(tmp, file)
 }
 
-function sealBody(machineId, entry) {
+function sealBodyV2(machineId, entry) {
   return [
     LOCAL_SEAL_TAG,
     machineId,
@@ -418,8 +421,41 @@ function sealBody(machineId, entry) {
   ].join('\n')
 }
 
+function sealBodyV3(machineId, entry) {
+  return [
+    LOCAL_SEAL_V3_TAG,
+    machineId,
+    entry.startedAt || '',
+    entry.lastSeenAt || '',
+    entry.moved ? '1' : '0',
+    entry.lease || '',
+    entry.seatToken || '',
+    entry.seatId || '',
+    entry.companyId || '',
+    entry.companyName || '',
+    entry.lastLeaseRefreshAt || '',
+    entry.consentRequired ? '1' : '0',
+    entry.consentVersion || '',
+    entry.consentAcceptedVersion || '',
+    entry.consentAcceptedAt || '',
+  ].join('\n')
+}
+
+function hasConsentFields(entry) {
+  return (
+    entry.consentRequired !== undefined ||
+    entry.consentVersion !== undefined ||
+    entry.consentAcceptedVersion !== undefined ||
+    entry.consentAcceptedAt !== undefined
+  )
+}
+
+function sealForV2(machineId, entry) {
+  return crypto.createHash('sha256').update(sealBodyV2(machineId, entry)).digest('hex')
+}
+
 function sealFor(machineId, entry) {
-  return crypto.createHash('sha256').update(sealBody(machineId, entry)).digest('hex')
+  return crypto.createHash('sha256').update(sealBodyV3(machineId, entry)).digest('hex')
 }
 
 function sealMatch(left, right) {
@@ -440,6 +476,10 @@ function signedEntry(machineId, fields) {
     companyId: fields.companyId || '',
     companyName: fields.companyName || '',
     lastLeaseRefreshAt: fields.lastLeaseRefreshAt || '',
+    consentRequired: Boolean(fields.consentRequired),
+    consentVersion: fields.consentVersion || '',
+    consentAcceptedVersion: fields.consentAcceptedVersion || '',
+    consentAcceptedAt: fields.consentAcceptedAt || '',
   }
   entry.seal = sealFor(machineId, entry)
   return entry
@@ -447,7 +487,9 @@ function signedEntry(machineId, fields) {
 
 function entryValid(machineId, entry) {
   if (!entry || typeof entry !== 'object') return false
-  return sealMatch(entry.seal, sealFor(machineId, entry))
+  if (sealMatch(entry.seal, sealFor(machineId, entry))) return true
+  if (!hasConsentFields(entry) && sealMatch(entry.seal, sealForV2(machineId, entry))) return true
+  return false
 }
 
 function blankStatus(machineId, extra = {}) {
@@ -467,6 +509,11 @@ function blankStatus(machineId, extra = {}) {
     leaseDaysLeft: null,
     needsRefresh: false,
     canDeactivate: false,
+    consentRequired: false,
+    consentVersion: CURRENT_CONSENT_VERSION,
+    consentAcceptedVersion: null,
+    consentAcceptedAt: null,
+    consentNeedsCheck: false,
     startedAt: null,
     lastSeenAt: null,
     expiresAt: null,
@@ -542,6 +589,21 @@ function assessEntry(entry, machineId, nowMs, options = {}) {
     }
   }
 
+  const rawConsentVersion = (typeof entry.consentVersion === 'string' && entry.consentVersion.trim())
+    ? entry.consentVersion.trim()
+    : ''
+  const consentVersion = rawConsentVersion || CURRENT_CONSENT_VERSION
+  const consentAcceptedVersion = (typeof entry.consentAcceptedVersion === 'string' && entry.consentAcceptedVersion.trim())
+    ? entry.consentAcceptedVersion.trim()
+    : null
+  const consentAcceptedAt = (typeof entry.consentAcceptedAt === 'string' && entry.consentAcceptedAt.trim())
+    ? entry.consentAcceptedAt.trim()
+    : null
+  const hasCurrentConsent = Boolean(consentAcceptedVersion && consentAcceptedVersion === CURRENT_CONSENT_VERSION && consentAcceptedAt)
+  const isActiveCompanySeat = unlocked && plan === 'company' && Boolean(seatToken)
+  const consentRequired = isActiveCompanySeat && !hasCurrentConsent && Boolean(entry.consentRequired)
+  const consentNeedsCheck = isActiveCompanySeat && !hasCurrentConsent && !consentRequired && !rawConsentVersion
+
   const startedAt = startedMs == null ? entry.startedAt || new Date(nowMs).toISOString() : new Date(startedMs).toISOString()
   return {
     status: {
@@ -559,6 +621,11 @@ function assessEntry(entry, machineId, nowMs, options = {}) {
       leaseDaysLeft,
       needsRefresh,
       canDeactivate: Boolean(seatToken || lease),
+      consentRequired,
+      consentVersion,
+      consentAcceptedVersion,
+      consentAcceptedAt,
+      consentNeedsCheck,
       daysLeft: unlocked || plan === 'company' ? null : daysLeft,
       startedAt,
       lastSeenAt: new Date(effective).toISOString(),
@@ -577,6 +644,10 @@ function assessEntry(entry, machineId, nowMs, options = {}) {
       companyId: companyId || '',
       companyName: companyName || '',
       lastLeaseRefreshAt,
+      consentRequired: isActiveCompanySeat ? consentRequired : false,
+      consentVersion: rawConsentVersion,
+      consentAcceptedVersion: consentAcceptedVersion || '',
+      consentAcceptedAt: consentAcceptedAt || '',
     }),
   }
 }
@@ -634,6 +705,33 @@ function currentEntry(userDataDir, options) {
   return { file, loaded, machineId, current: current && entryValid(machineId, current) ? current : null }
 }
 
+function extractConsentFields(data, fallback = {}) {
+  const version = (data && typeof data.consentVersion === 'string' && data.consentVersion.trim())
+    ? data.consentVersion.trim()
+    : (fallback.consentVersion || CURRENT_CONSENT_VERSION)
+  const acceptedVersion = (data && typeof data.consentAcceptedVersion === 'string' && data.consentAcceptedVersion.trim())
+    ? data.consentAcceptedVersion.trim()
+    : (data && data.consentAcceptedVersion === null ? '' : (fallback.consentAcceptedVersion || ''))
+  const acceptedAt = (data && typeof data.consentAcceptedAt === 'string' && data.consentAcceptedAt.trim())
+    ? data.consentAcceptedAt.trim()
+    : (data && data.consentAcceptedAt === null ? '' : (fallback.consentAcceptedAt || ''))
+  const acceptedCurrent = Boolean(acceptedVersion && acceptedVersion === CURRENT_CONSENT_VERSION && acceptedAt)
+  let required
+  if (acceptedCurrent) {
+    required = false
+  } else if (data && typeof data.consentRequired === 'boolean') {
+    required = data.consentRequired
+  } else {
+    required = Boolean(fallback.consentRequired)
+  }
+  return {
+    consentRequired: required,
+    consentVersion: version,
+    consentAcceptedVersion: acceptedVersion,
+    consentAcceptedAt: acceptedAt,
+  }
+}
+
 function writeLeaseEntry(userDataDir, options, fields) {
   const nowMs = nowMsFrom(options)
   const { file, loaded, machineId, current } = currentEntry(userDataDir, options)
@@ -654,6 +752,10 @@ function writeLeaseEntry(userDataDir, options, fields) {
     companyId: fields.companyId || '',
     companyName: fields.companyName || '',
     lastLeaseRefreshAt: fields.lastLeaseRefreshAt || '',
+    consentRequired: Boolean(fields.consentRequired),
+    consentVersion: fields.consentVersion || '',
+    consentAcceptedVersion: fields.consentAcceptedVersion || '',
+    consentAcceptedAt: fields.consentAcceptedAt || '',
   })
   writeLicense(file, loaded.extras, loaded.byMachine)
 }
@@ -799,6 +901,7 @@ async function activate(userDataDir, licenseKey, options = {}) {
     return refuse(status, 'The license server returned an invalid lease signature.')
   }
   const nowMs = nowMsFrom(options)
+  const consentFields = extractConsentFields(reply.data)
   writeLeaseEntry(userDataDir, options, {
     moved: false,
     lease: reply.data.lease,
@@ -807,6 +910,7 @@ async function activate(userDataDir, licenseKey, options = {}) {
     companyId: reply.data.companyId || verified.payload.companyId || '',
     companyName: reply.data.companyName || verified.payload.companyName || '',
     lastLeaseRefreshAt: new Date(nowMs).toISOString(),
+    ...consentFields,
   })
   return { ok: true, status: readStatus(userDataDir, options) }
 }
@@ -825,7 +929,13 @@ async function refreshLease(userDataDir, options = {}) {
   }
   const nowMs = nowMsFrom(options)
   const lastRefreshMs = parseTime(current.lastLeaseRefreshAt)
-  if (!options.force && status.unlocked && lastRefreshMs != null && nowMs - lastRefreshMs < LEASE_REFRESH_INTERVAL_MS) {
+  if (
+    !options.force &&
+    status.unlocked &&
+    !status.consentNeedsCheck &&
+    lastRefreshMs != null &&
+    nowMs - lastRefreshMs < LEASE_REFRESH_INTERVAL_MS
+  ) {
     return { ok: true, skipped: true, status }
   }
 
@@ -845,6 +955,10 @@ async function refreshLease(userDataDir, options = {}) {
       companyId: '',
       companyName: '',
       lastLeaseRefreshAt: '',
+      consentRequired: false,
+      consentVersion: '',
+      consentAcceptedVersion: '',
+      consentAcceptedAt: '',
     })
     return {
       ok: false,
@@ -862,6 +976,7 @@ async function refreshLease(userDataDir, options = {}) {
   if (!verified.valid) {
     return { ok: false, reason: verified.reason, status }
   }
+  const consentFields = extractConsentFields(reply.data, current)
   writeLeaseEntry(userDataDir, options, {
     moved: false,
     lease: reply.data.lease,
@@ -870,8 +985,75 @@ async function refreshLease(userDataDir, options = {}) {
     companyId: reply.data.companyId || verified.payload.companyId || current.companyId || '',
     companyName: reply.data.companyName || verified.payload.companyName || current.companyName || '',
     lastLeaseRefreshAt: new Date(nowMs).toISOString(),
+    ...consentFields,
   })
   return { ok: true, refreshed: true, status: readStatus(userDataDir, options) }
+}
+
+/**
+ * Records company agreement to the current Privacy Notice & Terms on the server
+ * and caches the accepted version locally so offline grace continues to work.
+ */
+async function acceptConsent(userDataDir, options = {}) {
+  const status = readStatus(userDataDir, options)
+  const { machineId, current } = currentEntry(userDataDir, options)
+  if (!machineId || !current || !current.seatToken) {
+    return refuse(status, 'This computer is not activated with a company license.')
+  }
+  const nowMs = nowMsFrom(options)
+  const reply = await postLicenseApi('/api/license/accept-consent', {
+    consentVersion: CURRENT_CONSENT_VERSION,
+    machineFingerprintHash: machineFingerprintHash(machineId),
+  }, { ...options, bearerToken: current.seatToken })
+
+  if (reply.offline) {
+    return refuse(status, 'Connect to the internet to record your Privacy Notice & Terms agreement.', { offline: true })
+  }
+  if (reply.status === 403 && reply.data && (reply.data.revoked || reply.data.billing_status)) {
+    writeLeaseEntry(userDataDir, options, {
+      moved: true,
+      lease: '',
+      seatToken: '',
+      seatId: '',
+      companyId: '',
+      companyName: '',
+      lastLeaseRefreshAt: '',
+      consentRequired: false,
+      consentVersion: '',
+      consentAcceptedVersion: '',
+      consentAcceptedAt: '',
+    })
+    return refuse(readStatus(userDataDir, options), reply.data.error || 'This computer seat is no longer active.', {
+      httpStatus: reply.status,
+      revoked: Boolean(reply.data.revoked),
+    })
+  }
+  if (!reply.ok || !reply.data || reply.data.ok !== true) {
+    const msg = (reply.data && reply.data.error) || 'Could not record consent right now. Please try again.'
+    return refuse(status, msg, { httpStatus: reply.status })
+  }
+
+  const acceptedVersion = (typeof reply.data.consentAcceptedVersion === 'string' && reply.data.consentAcceptedVersion.trim())
+    ? reply.data.consentAcceptedVersion.trim()
+    : CURRENT_CONSENT_VERSION
+  const acceptedAt = (typeof reply.data.consentAcceptedAt === 'string' && reply.data.consentAcceptedAt.trim())
+    ? reply.data.consentAcceptedAt.trim()
+    : new Date(nowMs).toISOString()
+
+  writeLeaseEntry(userDataDir, options, {
+    moved: false,
+    lease: current.lease || '',
+    seatToken: current.seatToken,
+    seatId: current.seatId || '',
+    companyId: current.companyId || '',
+    companyName: current.companyName || '',
+    lastLeaseRefreshAt: current.lastLeaseRefreshAt || new Date(nowMs).toISOString(),
+    consentRequired: false,
+    consentVersion: reply.data.consentVersion || CURRENT_CONSENT_VERSION,
+    consentAcceptedVersion: acceptedVersion,
+    consentAcceptedAt: acceptedAt,
+  })
+  return { ok: true, status: readStatus(userDataDir, options) }
 }
 
 /**
@@ -978,6 +1160,9 @@ function readSyncCredentials(userDataDir, options = {}) {
   if (!status || !status.unlocked) {
     return { ok: false, reason: 'not_unlocked' }
   }
+  if (status.consentRequired) {
+    return { ok: false, reason: 'consent_required' }
+  }
   const { current } = currentEntry(userDataDir, options)
   const seatToken = current && typeof current.seatToken === 'string' ? current.seatToken.trim() : ''
   if (!seatToken) {
@@ -994,8 +1179,20 @@ function readSyncCredentials(userDataDir, options = {}) {
   }
 }
 
-function register({ ipcMain, userDataDir, openExternal, fetchImpl, apiBaseUrl, publicKey }) {
+function register({ ipcMain, userDataDir, openExternal, fetchImpl, apiBaseUrl, publicKey, getWindows, onConsentAccepted }) {
   const runtimeOpts = () => ({ fetchImpl, apiBaseUrl, publicKey })
+  const notifyWindows = (status) => {
+    if (!status || typeof getWindows !== 'function') return
+    for (const win of getWindows()) {
+      try {
+        if (win && !win.isDestroyed() && win.webContents) {
+          win.webContents.send('hmc:license-updated', status)
+        }
+      } catch {
+        // ignore closed window
+      }
+    }
+  }
   ipcMain.handle('hmc:demo-license-status', () => readStatus(userDataDir(), runtimeOpts()))
   ipcMain.handle('hmc:demo-license-unlock', (_event, code) => {
     const raw = String(code || '').trim()
@@ -1006,8 +1203,23 @@ function register({ ipcMain, userDataDir, openExternal, fetchImpl, apiBaseUrl, p
   })
   ipcMain.handle('hmc:demo-license-activate', (_event, licenseKey, stationLabel) =>
     activate(userDataDir(), licenseKey, { ...runtimeOpts(), stationLabel }))
-  ipcMain.handle('hmc:demo-license-refresh', (_event, force) =>
-    refreshLease(userDataDir(), { ...runtimeOpts(), force: Boolean(force) }))
+  ipcMain.handle('hmc:demo-license-refresh', async (_event, force) => {
+    const res = await refreshLease(userDataDir(), { ...runtimeOpts(), force: Boolean(force) })
+    if (res && res.status) notifyWindows(res.status)
+    return res
+  })
+  ipcMain.handle('hmc:demo-license-accept-consent', async () => {
+    const res = await acceptConsent(userDataDir(), runtimeOpts())
+    if (res && res.status) notifyWindows(res.status)
+    if (res && res.ok && typeof onConsentAccepted === 'function') {
+      try {
+        onConsentAccepted()
+      } catch {
+        // ignore listener errors
+      }
+    }
+    return res
+  })
   ipcMain.handle('hmc:demo-license-deactivate', () =>
     deactivate(userDataDir(), runtimeOpts()))
   ipcMain.handle('hmc:open-payment-link', async (_event, url) => {
@@ -1020,12 +1232,25 @@ function register({ ipcMain, userDataDir, openExternal, fetchImpl, apiBaseUrl, p
   })
 
   // Background 24-hour lease refresh (identical on Mac and Windows).
+  // Runs quickly on startup if consent has not yet been checked for this seat.
   const runRefresh = () => {
     Promise.resolve()
       .then(() => refreshLease(userDataDir(), runtimeOpts()))
+      .then((res) => {
+        if (res && res.refreshed && res.status) notifyWindows(res.status)
+      })
       .catch(() => {})
   }
-  const startupTimer = setTimeout(runRefresh, 15000)
+  let initialDelayMs = 15000
+  try {
+    const initial = readStatus(userDataDir(), runtimeOpts())
+    if (initial && (initial.consentNeedsCheck || initial.consentRequired)) {
+      initialDelayMs = 1000
+    }
+  } catch {
+    // keep default delay
+  }
+  const startupTimer = setTimeout(runRefresh, initialDelayMs)
   if (typeof startupTimer.unref === 'function') startupTimer.unref()
   const intervalTimer = setInterval(runRefresh, LEASE_REFRESH_INTERVAL_MS)
   if (typeof intervalTimer.unref === 'function') intervalTimer.unref()
@@ -1044,6 +1269,8 @@ module.exports = {
   MONTHLY_PAYMENT_URL,
   RENEWAL_PAYMENT_URL,
   LICENSE_API_BASE,
+  PRIVACY_URL,
+  CURRENT_CONSENT_VERSION,
   LICENSE_FILE,
   LEASE_PREFIX,
   MIN_LEASE_DAYS,
@@ -1074,6 +1301,7 @@ module.exports = {
   unlock,
   activate,
   refreshLease,
+  acceptConsent,
   deactivate,
   markDataMove,
   register,

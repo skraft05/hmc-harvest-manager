@@ -110,6 +110,7 @@ function writeGithubToken(token) {
  */
 const SITE_UPDATE_FEED_URL = 'https://simpleharvestmanager.com/api/version'
 const SITE_TRIAL_URL = 'https://simpleharvestmanager.com/trial.html'
+const SITE_PRIVACY_URL = 'https://simpleharvestmanager.com/privacy.html'
 const DEFAULT_FEED_URL = SITE_UPDATE_FEED_URL
 
 function shouldMigrateFeed(saved) {
@@ -531,13 +532,20 @@ ipcMain.handle('hmc:get-version', () => APP_VERSION)
 
 seasonIpc.register({ app, ipcMain, dialog, getWindow: () => mainWindow })
 legacyPins.register({ ipcMain, getWindow: () => mainWindow })
+let companySync = null
 demoLicense.register({
   ipcMain,
   userDataDir: () => app.getPath('userData'),
   openExternal: (url) => shell.openExternal(url),
+  getWindows: () => BrowserWindow.getAllWindows(),
+  onConsentAccepted: () => {
+    if (companySync && typeof companySync.syncNow === 'function') {
+      companySync.syncNow().catch(() => {})
+    }
+  },
 })
 companyMove.register({ ipcMain, dialog, userDataDir: () => app.getPath('userData') })
-const companySync = syncEngine.register({
+companySync = syncEngine.register({
   ipcMain,
   userDataDir: () => app.getPath('userData'),
   getWindows: () => BrowserWindow.getAllWindows(),
@@ -683,6 +691,10 @@ ipcMain.handle('hmc:set-feed-url', (_e, url) => {
 
 ipcMain.handle('hmc:open-trial-page', async () => {
   return security.openExternalSafe(SITE_TRIAL_URL)
+})
+
+ipcMain.handle('hmc:open-privacy-page', async () => {
+  return security.openExternalSafe(SITE_PRIVACY_URL)
 })
 
 ipcMain.handle('hmc:github-token-status', () => ({
