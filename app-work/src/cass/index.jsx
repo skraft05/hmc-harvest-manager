@@ -27,6 +27,7 @@ import { useHarvestDayEntry } from './harvestDayEntry.jsx'
 import Formulas from './mathFormulas.cjs'
 import { RfvPricingScreen } from './rfvPricing.jsx'
 import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
+import { UpdateBanner } from './updateBanner.jsx'
 import rfvMath from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
 
@@ -61,6 +62,7 @@ function install(deps) {
     HarvestDay: HarvestDayScreen,
     Facilities,
     CmeSettings: CmeSettingsPanel,
+    UpdateBanner,
     cme: cmeApi,
   }
   return installed
@@ -68,6 +70,7 @@ function install(deps) {
 
 window.HmcCass = {
   install,
+  UpdateBanner,
   getCass,
   updateCass,
   flushCass,

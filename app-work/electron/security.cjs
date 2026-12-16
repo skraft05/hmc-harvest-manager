@@ -14,6 +14,7 @@ const { fileURLToPath } = require('url')
  * update from them could be anyone's code.
  */
 const UPDATE_HOSTS = new Set([
+  'simpleharvestmanager.com',
   'api.github.com',
   'github.com',
   'objects.githubusercontent.com',
@@ -40,7 +41,7 @@ const DESKTOP_CSP = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://server.arcgisonline.com https://services.arcgisonline.com https://*.arcgisonline.com",
-  "connect-src 'self' https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com https://*.githubusercontent.com https://nominatim.openstreetmap.org https://photon.komoot.io https://router.project-osrm.org http://127.0.0.1:5173 http://localhost:5173",
+  "connect-src 'self' https://simpleharvestmanager.com https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com https://*.githubusercontent.com https://nominatim.openstreetmap.org https://photon.komoot.io https://router.project-osrm.org http://127.0.0.1:5173 http://localhost:5173",
   "worker-src 'self' blob:",
   "child-src 'self' blob:",
   "object-src 'none'",
@@ -219,13 +220,23 @@ function isSafeRedirect(fromUrl, toUrl) {
   return !to.username && !to.password
 }
 
-/** Drop Authorization when a redirect leaves the host it was meant for. */
+/** Drop Authorization and Simple Harvest auth/license headers when a redirect leaves the host it was meant for. */
+const REDIRECT_SENSITIVE_HEADERS = new Set([
+  'authorization',
+  'x-simple-harvest-lease',
+  'x-simple-harvest-license',
+  'x-simple-harvest-machine',
+  'x-simple-harvest-token',
+])
+
 function headersForRedirect(headers, fromUrl, toUrl) {
   const from = parseUrlSafe(fromUrl)
   const to = parseUrlSafe(toUrl)
   const out = { ...headers }
   if (!from || !to || from.host !== to.host) {
-    for (const k of Object.keys(out)) if (k.toLowerCase() === 'authorization') delete out[k]
+    for (const k of Object.keys(out)) {
+      if (REDIRECT_SENSITIVE_HEADERS.has(k.toLowerCase())) delete out[k]
+    }
   }
   return out
 }

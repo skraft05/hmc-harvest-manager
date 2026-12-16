@@ -166,3 +166,96 @@ export function verifyLease(token, publicKeyPem, options = {}) {
   }
   return { valid: true, payload }
 }
+
+export const DEFAULT_LICENSE_CODE_SECRET = 'simple-harvest-offline-unlock-v1'
+const LICENSE_MACHINE_SHAPE = new RegExp(`^[${ALPHABET}]{12}$`)
+const LICENSE_MONTHLY_MAX = 12
+const LICENSE_RENEWAL_MAX = 40
+
+export function derivePublicKeyPem(privateKeyPem) {
+  const pem = normalizePem(privateKeyPem)
+  if (!pem) return ''
+  try {
+    const priv = crypto.createPrivateKey(pem)
+    if (priv.asymmetricKeyType !== 'ed25519') return ''
+    return crypto.createPublicKey(priv).export({ type: 'spki', format: 'pem' }).toString()
+  } catch {
+    return ''
+  }
+}
+
+export function verifyDownloadLease(leaseToken, publicKeyPem, options = {}) {
+  const checked = verifyLease(leaseToken, publicKeyPem, { nowMs: options.nowMs ?? Date.now() })
+  if (!checked.valid) return checked
+  const expectedMachine = typeof options.machineCode === 'string' ? options.machineCode.trim().toUpperCase() : ''
+  if (expectedMachine && checked.payload && checked.payload.machineCode) {
+    const actualMachine = String(checked.payload.machineCode).trim().toUpperCase()
+    if (actualMachine && actualMachine !== expectedMachine) {
+      return { valid: false, reason: 'machine_mismatch', payload: checked.payload }
+    }
+  }
+  return checked
+}
+
+function normalizeLegacyCode(input) {
+  return String(input || '')
+    .toUpperCase()
+    .replace(/[^0-9A-Z]/g, '')
+    .replace(/O/g, '0')
+    .replace(/[IL]/g, '1')
+    .replace(/U/g, 'V')
+}
+
+function legacyDigestChars(text, count) {
+  const hash = crypto.createHash('sha256').update(String(text)).digest()
+  let acc = 0n
+  let bits = 0n
+  let out = ''
+  for (const byte of hash) {
+    acc = (acc << 8n) | BigInt(byte)
+    bits += 8n
+    while (bits >= 5n && out.length < count) {
+      bits -= 5n
+      out += ALPHABET[Number((acc >> bits) & 31n)]
+    }
+    if (out.length >= count) break
+  }
+  return out
+}
+
+function legacyCodesMatch(entered, expected) {
+  const left = Buffer.from(normalizeLegacyCode(entered))
+  const right = Buffer.from(normalizeLegacyCode(expected))
+  if (left.length === 0 || left.length !== right.length) return false
+  return crypto.timingSafeEqual(left, right)
+}
+
+/**
+ * Verifies a legacy offline (machineCode, unlockCode) pair so previously
+ * unlocked installs can still download updates without re-entering Stripe trial.
+ */
+export function verifyDesktopLicenseProof(machineCode, licenseCode, secret = DEFAULT_LICENSE_CODE_SECRET) {
+  const normalizedMachine = normalizeLegacyCode(machineCode)
+  if (!LICENSE_MACHINE_SHAPE.test(normalizedMachine)) return false
+  const rawLicense = String(licenseCode || '').trim()
+  if (!rawLicense || rawLicense.length > 64) return false
+  const key = String(secret || DEFAULT_LICENSE_CODE_SECRET).trim()
+  if (!key) return false
+
+  const tagged = rawLicense.toUpperCase().replace(/\s+/g, '').match(/^([MY])(\d{1,2})-([0-9A-Z-]{19})$/)
+  if (tagged) {
+    const kind = tagged[1] === 'M' ? 'monthly' : 'renewal'
+    const n = Number(tagged[2])
+    const max = kind === 'monthly' ? LICENSE_MONTHLY_MAX : LICENSE_RENEWAL_MAX
+    if (!Number.isInteger(n) || n < 1 || n > max) return false
+    const expected = legacyDigestChars(`${key}:${kind}:${n}:${normalizedMachine}`, 16)
+    return legacyCodesMatch(tagged[3], expected)
+  }
+
+  const normalizedLicense = normalizeLegacyCode(rawLicense)
+  if (normalizedLicense.length !== 16) return false
+  const onceExpected = legacyDigestChars(`${key}:${normalizedMachine}`, 16)
+  if (legacyCodesMatch(normalizedLicense, onceExpected)) return true
+  const ownerExpected = legacyDigestChars(`${key}:owner:${normalizedMachine}`, 16)
+  return legacyCodesMatch(normalizedLicense, ownerExpected)
+}

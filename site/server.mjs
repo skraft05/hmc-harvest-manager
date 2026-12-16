@@ -81,10 +81,12 @@ import { openStore, VISITOR_SHARE, savedVisitorTag, visitorKey, quotaExpired, NO
 import { sendQuestionMail, sendReportMail, sendTrialMail, sendLicenseCredentialsMail } from './mail.mjs'
 import {
   DAY_MS as LICENSE_DAY_MS,
+  DEFAULT_LICENSE_CODE_SECRET,
   MAX_EXTRA_STATIONS,
   buildLeasePayload,
   clampLeaseDays,
   clampSeats,
+  derivePublicKeyPem,
   generateLicenseKey,
   generateOwnerToken,
   generateSeatToken,
@@ -93,7 +95,10 @@ import {
   isValidMachineCode,
   normalizeLicenseKey,
   signLease,
+  verifyDesktopLicenseProof,
+  verifyDownloadLease,
 } from './license.mjs'
+export { verifyDesktopLicenseProof, verifyDownloadLease }
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
 const ALLOWED = new Set(['.html', '.css', '.js', '.jpg', '.jpeg', '.png', '.svg', '.ico', '.webp', '.mp4', '.vtt', '.xml'])
@@ -181,6 +186,14 @@ const DEFAULT_TRIAL_STATUS_MAX = 20
 const DEFAULT_TRIAL_STATUS_HINTED_MAX = 30
 const DEFAULT_TRIAL_STATUS_CEILING = 60
 const DEFAULT_TRIAL_STATUS_WINDOW_MS = 10 * 60 * 1000
+const DEFAULT_VERSION_MAX = 30
+const DEFAULT_VERSION_HINTED_MAX = 40
+const DEFAULT_VERSION_CEILING = 120
+const DEFAULT_VERSION_WINDOW_MS = 10 * 60 * 1000
+const DEFAULT_DOWNLOAD_MAX = 20
+const DEFAULT_DOWNLOAD_HINTED_MAX = 30
+const DEFAULT_DOWNLOAD_CEILING = 60
+const DEFAULT_DOWNLOAD_WINDOW_MS = 10 * 60 * 1000
 export const REPORT_PATH = '/api/report'
 export const REPORT_BODY_MAX = 64000
 export const TRIAL_CHECKOUT_PATH = '/api/trial/checkout'
@@ -188,10 +201,16 @@ export const TRIAL_STATUS_PATH = '/api/trial/status'
 export const TRIAL_REPORT_PATH = '/api/trial/report'
 export const STRIPE_WEBHOOK_PATH = '/api/stripe/webhook'
 export const DOWNLOAD_PATH = '/api/download'
+export const VERSION_PATH = '/api/version'
 export const LICENSE_ACTIVATE_PATH = '/api/license/activate'
 export const LICENSE_REFRESH_PATH = '/api/license/refresh'
 export const LICENSE_DEACTIVATE_PATH = '/api/license/deactivate'
 export const LICENSE_OWNER_RESET_PATH = '/api/license/owner-reset'
+export const LICENSE_LEASE_HEADER = 'x-simple-harvest-lease'
+export const LICENSE_MACHINE_HEADER = 'x-simple-harvest-machine'
+export const LICENSE_CODE_HEADER = 'x-simple-harvest-license'
+const RELEASE_VERSION_SHAPE = /^v?(\d+\.\d+\.\d+)(?:[-+].*)?$/i
+const RELEASE_NOTES_MAX = 2000
 export const WEBHOOK_BODY_MAX = 256000
 const DEFAULT_LICENSE_ACTIVATE_MAX = 10
 const DEFAULT_LICENSE_ACTIVATE_HINTED_MAX = 20
@@ -309,6 +328,18 @@ export function createHandler(options = {}) {
   const trialStatusHintedMax = options.trialStatusHintedMax ?? DEFAULT_TRIAL_STATUS_HINTED_MAX
   const trialStatusCeiling = options.trialStatusCeiling ?? DEFAULT_TRIAL_STATUS_CEILING
   const trialStatusWindowMs = options.trialStatusWindowMs ?? DEFAULT_TRIAL_STATUS_WINDOW_MS
+  const versionHits = options.versionHits || new Map()
+  const versionMax = options.versionMax ?? DEFAULT_VERSION_MAX
+  const versionHintedMax = options.versionHintedMax ?? DEFAULT_VERSION_HINTED_MAX
+  const versionCeiling = options.versionCeiling ?? DEFAULT_VERSION_CEILING
+  const versionWindowMs = options.versionWindowMs ?? DEFAULT_VERSION_WINDOW_MS
+  const downloadHits = options.downloadHits || new Map()
+  const downloadMax = options.downloadMax ?? DEFAULT_DOWNLOAD_MAX
+  const downloadHintedMax = options.downloadHintedMax ?? DEFAULT_DOWNLOAD_HINTED_MAX
+  const downloadCeiling = options.downloadCeiling ?? DEFAULT_DOWNLOAD_CEILING
+  const downloadWindowMs = options.downloadWindowMs ?? DEFAULT_DOWNLOAD_WINDOW_MS
+  const readLicenseCodeSecret = options.licenseCodeSecret || (() => process.env.LICENSE_CODE_SECRET || DEFAULT_LICENSE_CODE_SECRET)
+  const readGithubToken = options.githubToken || (() => process.env.GITHUB_TOKEN)
   const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
   const sendTrialAlert = options.sendTrialMail || ((signup, to, stage) => sendTrialMail(signup, { to, stage }))
   const sendLicenseCredentials = options.sendLicenseCredentials || ((details, to) => sendLicenseCredentialsMail(details, { to }))
@@ -320,6 +351,7 @@ export function createHandler(options = {}) {
   const readStripePriceRenewal = options.stripePriceRenewal || (() => process.env.STRIPE_PRICE_RENEWAL)
   const readStripePriceExtraStation = options.stripePriceExtraStation || (() => process.env.STRIPE_PRICE_EXTRA_STATION)
   const readLicenseSigningPrivateKey = options.licenseSigningPrivateKey || (() => process.env.LICENSE_SIGNING_PRIVATE_KEY)
+  const readLicenseSigningPublicKey = options.licenseSigningPublicKey || (() => process.env.LICENSE_SIGNING_PUBLIC_KEY)
   const licenseLeaseDays = clampLeaseDays(options.licenseLeaseDays)
   const licenseActivateHits = options.licenseActivateHits || new Map()
   const licenseActivateMax = options.licenseActivateMax ?? DEFAULT_LICENSE_ACTIVATE_MAX
@@ -363,9 +395,12 @@ export function createHandler(options = {}) {
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport, sendTrialAlert, sendLicenseCredentials,
     trialCheckoutHits, trialCheckoutMax, trialCheckoutHintedMax, trialCheckoutCeiling, trialCheckoutWindowMs,
     trialStatusHits, trialStatusMax, trialStatusHintedMax, trialStatusCeiling, trialStatusWindowMs,
+    versionHits, versionMax, versionHintedMax, versionCeiling, versionWindowMs,
+    downloadHits, downloadMax, downloadHintedMax, downloadCeiling, downloadWindowMs,
+    readLicenseCodeSecret, readGithubToken,
     addressHits, addressMax, readReportAddress, readQuestionAddress, readReportToken, addressOf, requireTagKey,
     fetchFn, readStripeSecretKey, readStripeWebhookSecret, readStripePriceOnetime, readStripePriceMonthly, readStripePriceRenewal,
-    readStripePriceExtraStation, readLicenseSigningPrivateKey, licenseLeaseDays,
+    readStripePriceExtraStation, readLicenseSigningPrivateKey, readLicenseSigningPublicKey, licenseLeaseDays,
     licenseActivateHits, licenseActivateMax, licenseActivateHintedMax, licenseActivateCeiling,
     licenseRefreshHits, licenseRefreshMax, licenseRefreshHintedMax, licenseRefreshCeiling,
     licenseDeactivateHits, licenseDeactivateMax, licenseDeactivateHintedMax, licenseDeactivateCeiling,
@@ -550,6 +585,10 @@ async function handle(req, res, ctx) {
   if (url.pathname === DOWNLOAD_PATH) {
     if (req.method === 'GET') return getDownload(req, res, ctx, url)
     return sendJson(res, 405, { error: 'Use GET for downloads.' })
+  }
+  if (url.pathname === VERSION_PATH) {
+    if (req.method === 'GET') return getVersion(req, res, ctx)
+    return sendJson(res, 405, { error: 'Use GET for version checks.' })
   }
   if (url.pathname === TRIAL_REPORT_PATH) {
     if (req.method === 'GET') return getTrialReport(req, res, ctx, url)
@@ -1504,18 +1543,24 @@ async function getTrialStatus(req, res, ctx, url) {
   })
 }
 
-async function resolveLatestDownloadUrl(ctx, platform) {
+function parseReleaseVersion(tagName) {
+  const match = String(tagName || '').trim().match(RELEASE_VERSION_SHAPE)
+  return match ? match[1] : ''
+}
+
+async function resolveLatestRelease(ctx) {
   const now = Date.now()
-  if (ctx.releaseCache.assets && now - ctx.releaseCache.fetchedAt < ctx.releaseCacheMs && ctx.releaseCache.assets[platform]) {
-    return ctx.releaseCache.assets[platform]
+  if (ctx.releaseCache.fetchedAt && now - ctx.releaseCache.fetchedAt < ctx.releaseCacheMs && (ctx.releaseCache.version || ctx.releaseCache.assets)) {
+    return ctx.releaseCache
   }
   try {
-    const ghRes = await ctx.fetchFn(GITHUB_RELEASES_LATEST_URL, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'simple-harvest-site',
-      },
-    })
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'simple-harvest-site',
+    }
+    const ghToken = readSetting(ctx.readGithubToken)
+    if (ghToken) headers.Authorization = `Bearer ${ghToken}`
+    const ghRes = await ctx.fetchFn(GITHUB_RELEASES_LATEST_URL, { headers })
     if (ghRes.ok) {
       const release = await ghRes.json().catch(() => null)
       const list = Array.isArray(release && release.assets) ? release.assets : []
@@ -1526,38 +1571,130 @@ async function resolveLatestDownloadUrl(ctx, platform) {
         if (asset.name.endsWith('-mac.zip')) assets.mac = asset.browser_download_url
         if (asset.name.endsWith('-windows.zip')) assets.windows = asset.browser_download_url
       }
-      if (assets.mac || assets.windows) {
+      const version = parseReleaseVersion(release && release.tag_name)
+      const notes = typeof (release && release.body) === 'string'
+        ? release.body.trim().slice(0, RELEASE_NOTES_MAX)
+        : ''
+      const publishedAt = typeof (release && release.published_at) === 'string' ? release.published_at : ''
+      const releaseUrl = typeof (release && release.html_url) === 'string' ? release.html_url : ''
+      if (version || assets.mac || assets.windows) {
         ctx.releaseCache.fetchedAt = now
-        ctx.releaseCache.assets = assets
-        if (assets[platform]) return assets[platform]
+        if (version) ctx.releaseCache.version = version
+        ctx.releaseCache.notes = notes
+        ctx.releaseCache.publishedAt = publishedAt
+        ctx.releaseCache.releaseUrl = releaseUrl
+        if (assets.mac || assets.windows) ctx.releaseCache.assets = assets
+        return ctx.releaseCache
       }
     }
   } catch {
-    // Fall back to the last known cached asset or GitHub's latest release page.
+    // Fall back to the last known cached release.
   }
-  if (ctx.releaseCache.assets && ctx.releaseCache.assets[platform]) {
-    return ctx.releaseCache.assets[platform]
+  return ctx.releaseCache
+}
+
+async function resolveLatestDownloadUrl(ctx, platform) {
+  const release = await resolveLatestRelease(ctx)
+  if (release && release.assets && release.assets[platform]) {
+    return release.assets[platform]
   }
   return GITHUB_RELEASE_FALLBACK[platform]
 }
 
+function versionRefused(ctx, req, now) {
+  const window = { windowMs: ctx.versionWindowMs, hitCap: ctx.hitCap }
+  const src = ctx.addressOf ? { id: ctx.addressOf(req), hinted: false } : ceilingSource(req)
+  if (rememberHit(ctx.versionHits, `version:${src.id}`, now, { ...window, maxHits: ctx.versionMax })) return true
+  if (src.hinted && rememberHit(ctx.versionHits, 'version:hinted', now, { ...window, maxHits: ctx.versionHintedMax })) return true
+  return rememberHit(ctx.versionHits, 'version:ceiling', now, { ...window, maxHits: ctx.versionCeiling })
+}
+
+function downloadRefused(ctx, req, now) {
+  const window = { windowMs: ctx.downloadWindowMs, hitCap: ctx.hitCap }
+  const src = ctx.addressOf ? { id: ctx.addressOf(req), hinted: false } : ceilingSource(req)
+  if (rememberHit(ctx.downloadHits, `download:${src.id}`, now, { ...window, maxHits: ctx.downloadMax })) return true
+  if (src.hinted && rememberHit(ctx.downloadHits, 'download:hinted', now, { ...window, maxHits: ctx.downloadHintedMax })) return true
+  return rememberHit(ctx.downloadHits, 'download:ceiling', now, { ...window, maxHits: ctx.downloadCeiling })
+}
+
+async function getVersion(req, res, ctx) {
+  if (versionRefused(ctx, req, Date.now())) {
+    res.writeHead(429, {
+      ...SECURITY,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Retry-After': String(Math.ceil(ctx.versionWindowMs / 1000)),
+    })
+    return res.end(JSON.stringify({ error: ERRORS.rate }))
+  }
+  const release = await resolveLatestRelease(ctx)
+  if (!release || !release.version) {
+    return sendJson(res, 503, { error: 'Release information is temporarily unavailable.' })
+  }
+  return sendJson(res, 200, {
+    version: release.version,
+    notes: release.notes || '',
+    publishedAt: release.publishedAt || '',
+    url: `https://${PUBLIC_HOST}${DOWNLOAD_PATH}?platform=mac`,
+    urls: {
+      darwin: `https://${PUBLIC_HOST}${DOWNLOAD_PATH}?platform=mac`,
+      win32: `https://${PUBLIC_HOST}${DOWNLOAD_PATH}?platform=windows`,
+    },
+    trialUrl: `https://${PUBLIC_HOST}/trial.html`,
+    feed: 'simple-harvest-site',
+  })
+}
+
 async function getDownload(req, res, ctx, url) {
+  if (downloadRefused(ctx, req, Date.now())) {
+    res.writeHead(429, {
+      ...SECURITY,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Retry-After': String(Math.ceil(ctx.downloadWindowMs / 1000)),
+    })
+    return res.end(JSON.stringify({ error: ERRORS.rate }))
+  }
   const platform = (url.searchParams.get('platform') || '').trim().toLowerCase()
   const token = (url.searchParams.get('token') || '').trim()
   if (!TRIAL_PLATFORMS.has(platform)) {
     return sendJson(res, 400, { error: 'Choose mac or windows.' })
   }
-  if (!DOWNLOAD_TOKEN_SHAPE.test(token)) {
-    return sendJson(res, 403, { error: 'A valid trial download token is required.' })
+
+  let authorized = false
+  if (token) {
+    if (!DOWNLOAD_TOKEN_SHAPE.test(token)) {
+      return sendJson(res, 403, { error: 'A valid trial download token is required.' })
+    }
+    let trial
+    try {
+      trial = await ctx.store.recordTrialDownload(token, new Date().toISOString())
+    } catch {
+      return sendJson(res, 500, { error: ERRORS.save })
+    }
+    if (!trial) {
+      return sendJson(res, 403, { error: 'A valid trial download token is required.' })
+    }
+    authorized = true
+  } else {
+    const headers = req.headers || {}
+    const client = headerToken(headers[REPORT_ADDRESS_HEADER])
+    const machineCode = headerToken(headers[LICENSE_MACHINE_HEADER])
+    const leaseToken = headerToken(headers[LICENSE_LEASE_HEADER])
+    const licenseCode = headerToken(headers[LICENSE_CODE_HEADER])
+    if (client === REPORT_ADDRESS_CLIENT) {
+      if (leaseToken) {
+        const publicKey = readSetting(ctx.readLicenseSigningPublicKey)
+          || derivePublicKeyPem(readSetting(ctx.readLicenseSigningPrivateKey))
+        if (publicKey && verifyDownloadLease(leaseToken, publicKey, { machineCode, nowMs: Date.now() }).valid) {
+          authorized = true
+        }
+      } else if (verifyDesktopLicenseProof(machineCode, licenseCode, readSetting(ctx.readLicenseCodeSecret))) {
+        authorized = true
+      }
+    }
   }
-  let trial
-  try {
-    trial = await ctx.store.recordTrialDownload(token, new Date().toISOString())
-  } catch {
-    return sendJson(res, 500, { error: ERRORS.save })
-  }
-  if (!trial) {
-    return sendJson(res, 403, { error: 'A valid trial download token is required.' })
+
+  if (!authorized) {
+    return sendJson(res, 403, { error: 'A valid trial download token or active Simple Harvest license is required.' })
   }
   const target = await resolveLatestDownloadUrl(ctx, platform)
   res.writeHead(302, {

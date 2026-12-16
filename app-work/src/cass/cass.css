@@ -475,3 +475,67 @@
   margin-top: 4px;
 }
 
+.sh-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #c7d9c2;
+  background: #edf5ea;
+  color: #1c3520;
+  font-size: 0.88rem;
+  line-height: 1.35;
+}
+
+.sh-update-banner-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sh-update-banner-notes {
+  color: #36503a;
+}
+
+.sh-update-banner-sub {
+  margin: 3px 0 0;
+  font-size: 0.8rem;
+  color: #485947;
+}
+
+.sh-update-banner-status {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: #1d4d2a;
+}
+
+.sh-update-banner-status.is-error {
+  color: #841e1e;
+}
+
+.sh-update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sh-update-banner-dismiss {
+  background: transparent;
+  border: 0;
+  color: #485947;
+  font-size: 1.15rem;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.sh-update-banner-dismiss:hover {
+  background: rgba(28, 53, 32, 0.08);
+  color: #1c3520;
+}
+
+
