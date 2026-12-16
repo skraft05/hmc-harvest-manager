@@ -92,15 +92,17 @@ function dayKey(now) {
  * only go up (they are kept in track.seq), so the ID of a removed sample is not
  * handed out again.
  */
-function nextSampleId(track, now = new Date()) {
+function nextSampleId(track, now = new Date(), stationCode = '') {
   const used = new Set(((track && track.samples) || []).map((row) => row.sampleId))
   const key = dayKey(now)
   const seq = (track && track.seq) || {}
+  const rawCode = String(stationCode || (track && track.stationCode) || '').trim().toUpperCase()
+  const code = /^[A-Z]$/.test(rawCode) ? rawCode : ''
   let n = Math.max(0, Math.floor(Number(seq[key]) || 0))
   let id
   do {
     n += 1
-    id = `${ID_PREFIX}-${key}-${pad(n, 3)}`
+    id = `${ID_PREFIX}-${key}-${code}${pad(n, 3)}`
   } while (used.has(id))
   return { sampleId: id, key, n }
 }

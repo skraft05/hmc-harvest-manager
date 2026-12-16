@@ -283,6 +283,9 @@ test('end-to-end two-station sync engine seeds, joins (replace & merge), syncs d
     })
     assert.equal(seedRes.ok, true)
     assert.ok(fs.existsSync(seedRes.backupPath))
+    // Primary seeded station sends scheduled emails by default
+    assert.equal(engineA.getEmailSenderEnabled(), true)
+    assert.equal(engineA.getStatus().sendsScheduledEmails, true)
 
     // 2. Station B joins workspace in `replace` mode
     const joinB = await engineB.joinWorkspace({
@@ -299,6 +302,14 @@ test('end-to-end two-station sync engine seeds, joins (replace & merge), syncs d
     })
     assert.equal(joinB.ok, true)
     assert.ok(fs.existsSync(joinB.backupPath))
+    // Joined station defaults to NOT sending scheduled emails
+    assert.equal(engineB.getEmailSenderEnabled(), false)
+    assert.equal(engineB.getStatus().sendsScheduledEmails, false)
+    // Can be explicitly toggled on/off locally
+    engineB.setEmailSenderEnabled(true)
+    assert.equal(engineB.getEmailSenderEnabled(), true)
+    engineB.setEmailSenderEnabled(false)
+    assert.equal(engineB.getEmailSenderEnabled(), false)
     assert.equal(joinB.rehydratedStores['hmc-cass-v1'].contracts[0].grower, 'River Valley')
     assert.equal(joinB.rehydratedStores['hmc-cass-v1'].harvests.corn_silage.loads[0].ticketNumber, '100')
     assert.equal(joinB.rehydratedStores['hmc-harvest-manager-v1'].state.growers[0].name, 'River Valley')

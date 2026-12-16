@@ -329,6 +329,10 @@ function createSyncEngine({
   async function seedWorkspace({ stores = {} } = {}) {
     const dir = resolveDir()
     const backupPath = writeLocalBackup(dir, 'pre-seed', stores)
+    const s = ensureStore()
+    if (s.getMeta('sends_scheduled_emails') == null) {
+      s.setMeta('sends_scheduled_emails', 'true')
+    }
     let queued = 0
     if (stores[decompose.CASS_STORE_KEY]) {
       const r = ingestLocalSnapshot(decompose.CASS_STORE_KEY, stores[decompose.CASS_STORE_KEY], { triggerSync: false })
@@ -358,6 +362,8 @@ function createSyncEngine({
     const dir = resolveDir()
     const backupPath = writeLocalBackup(dir, `pre-join-${joinMode}`, stores)
     const s = ensureStore()
+    // Joined computers default to NOT sending scheduled grower emails so only one station sends them.
+    s.setMeta('sends_scheduled_emails', 'false')
 
     s.clearAllEntitiesAndOutbox()
     const pullResult = await syncNow()
@@ -444,14 +450,39 @@ function createSyncEngine({
     debounceTimer = null
   }
 
+  function getEmailSenderEnabled() {
+    const val = ensureStore().getMeta('sends_scheduled_emails')
+    // Default true for standalone / primary stations; explicitly set to 'false' on joined computers.
+    return val !== 'false'
+  }
+
+  function setEmailSenderEnabled(enabled) {
+    const flag = Boolean(enabled)
+    ensureStore().setMeta('sends_scheduled_emails', flag ? 'true' : 'false')
+    return { ok: true, sendsScheduledEmails: flag }
+  }
+
   function getStatus() {
     const creds = readCreds()
-    const stats = ensureStore().getStats()
+    const s = ensureStore()
+    const stats = s.getStats()
+    let lastConflicts = []
+    try {
+      const raw = s.getMeta('last_conflicts')
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) lastConflicts = parsed
+      }
+    } catch {
+      lastConflicts = []
+    }
     return {
       enabled: Boolean(creds && creds.ok),
       running,
       syncing,
       pausedReason,
+      sendsScheduledEmails: getEmailSenderEnabled(),
+      lastConflicts,
       ...stats,
     }
   }
@@ -472,6 +503,8 @@ function createSyncEngine({
     syncNow,
     seedWorkspace,
     joinWorkspace,
+    getEmailSenderEnabled,
+    setEmailSenderEnabled,
     getStatus,
     start,
     stop,
@@ -479,7 +512,7 @@ function createSyncEngine({
   }
 }
 
-function register({ ipcMain, userDataDir, getWindows, fetchImpl, apiBaseUrl, publicKey }) {
+function register({ ipcMain, userDataDir, getWindows, fetchImpl, apiBaseUrl, publicKey, onDisableEmailSender }) {
   const engine = createSyncEngine({
     userDataDir,
     fetchImpl,
@@ -510,6 +543,17 @@ function register({ ipcMain, userDataDir, getWindows, fetchImpl, apiBaseUrl, pub
     engine.seedWorkspace(payload || {}))
   ipcMain.handle('hmc:sync-join-workspace', (_event, payload) =>
     engine.joinWorkspace(payload || {}))
+  ipcMain.handle('hmc:sync-set-email-sender', async (_event, enabled) => {
+    const result = engine.setEmailSenderEnabled(enabled)
+    if (!result.sendsScheduledEmails && typeof onDisableEmailSender === 'function') {
+      try {
+        await onDisableEmailSender()
+      } catch {
+        // ignore OS schedule cleanup errors
+      }
+    }
+    return result
+  })
 
   engine.start()
   return engine
