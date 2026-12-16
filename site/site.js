@@ -59,7 +59,8 @@ async function visit(path, push) {
 function tellHost() {
   if (window.parent === window) return
   try {
-    window.parent.postMessage({ source: 'cursor-app', href: window.location.href }, '*')
+    const safeHref = `${window.location.origin}${window.location.pathname}`
+    window.parent.postMessage({ source: 'cursor-app', href: safeHref }, window.location.origin)
   } catch {
     // The host frame is gone. This page still works on its own.
   }

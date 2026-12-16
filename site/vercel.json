@@ -2,6 +2,71 @@
   "framework": null,
   "buildCommand": "node scripts/migrate.mjs && node scripts/build-public.mjs",
   "outputDirectory": "public",
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "https://simpleharvestmanager.com/",
+      "statusCode": 301,
+      "missing": [
+        { "type": "host", "value": "simpleharvestmanager.com" },
+        { "type": "host", "value": "www.simpleharvestmanager.com" }
+      ]
+    },
+    {
+      "source": "/index.html",
+      "destination": "https://simpleharvestmanager.com/index.html",
+      "statusCode": 301,
+      "missing": [
+        { "type": "host", "value": "simpleharvestmanager.com" },
+        { "type": "host", "value": "www.simpleharvestmanager.com" }
+      ]
+    },
+    {
+      "source": "/trial.html",
+      "destination": "https://simpleharvestmanager.com/trial.html",
+      "statusCode": 301,
+      "missing": [
+        { "type": "host", "value": "simpleharvestmanager.com" },
+        { "type": "host", "value": "www.simpleharvestmanager.com" }
+      ]
+    },
+    {
+      "source": "/question.html",
+      "destination": "https://simpleharvestmanager.com/question.html",
+      "statusCode": 301,
+      "missing": [
+        { "type": "host", "value": "simpleharvestmanager.com" },
+        { "type": "host", "value": "www.simpleharvestmanager.com" }
+      ]
+    },
+    {
+      "source": "/feature.html",
+      "destination": "https://simpleharvestmanager.com/feature.html",
+      "statusCode": 301,
+      "missing": [
+        { "type": "host", "value": "simpleharvestmanager.com" },
+        { "type": "host", "value": "www.simpleharvestmanager.com" }
+      ]
+    },
+    {
+      "source": "/review.html",
+      "destination": "https://simpleharvestmanager.com/review.html",
+      "statusCode": 301,
+      "missing": [
+        { "type": "host", "value": "simpleharvestmanager.com" },
+        { "type": "host", "value": "www.simpleharvestmanager.com" }
+      ]
+    },
+    {
+      "source": "/((?!api/report(?:/|$)).+)",
+      "destination": "https://simpleharvestmanager.com/",
+      "statusCode": 301,
+      "missing": [
+        { "type": "host", "value": "simpleharvestmanager.com" },
+        { "type": "host", "value": "www.simpleharvestmanager.com" }
+      ]
+    }
+  ],
   "functions": {
     "api/*.mjs": {
       "includeFiles": "migrations/*.sql"
