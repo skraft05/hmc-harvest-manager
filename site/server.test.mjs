@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, verifyStripeSignature, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
-import { sendQuestionMail, sendReportMail, sendTrialMail } from './mail.mjs'
+import { sendQuestionMail, sendReportMail, sendTrialMail, sendLicenseCredentialsMail } from './mail.mjs'
 import { addSubmission, activateCompanySeatTx, SELECT_COMPANY_FOR_UPDATE_SQL, COUNT_ACTIVE_SEATS_SQL, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 import { hashSecret, normalizeLicenseKey, verifyLease, signLease, buildLeasePayload } from './license.mjs'
 
@@ -3333,6 +3333,7 @@ const UPLOAD_KEPT = [
   'migrations/004_mail_visitors.sql',
   'migrations/005_trial_signups.sql',
   'migrations/006_company_licensing.sql',
+  'migrations/007_license_delivery.sql',
   'package-lock.json',
   'package.json',
   'question.html',
@@ -6576,6 +6577,8 @@ test('Stripe extra-station add-on creates a separate annual subscription with Id
     assert.equal(addonParams.get('customer'), 'cus_multi_1')
     assert.equal(addonParams.get('items[0][price]'), TEST_EXTRA_STATION_PRICE)
     assert.equal(addonParams.get('items[0][quantity]'), '2')
+    assert.equal(addonParams.get('trial_period_days'), null, 'extra-station add-on never includes a 30-day trial')
+    assert.equal(addonParams.get('trial_end'), null, 'extra-station add-on charges immediately')
 
     let company = await store.getCompanyByStripeCustomerId('cus_multi_1')
     assert.ok(company)
@@ -6685,4 +6688,319 @@ test('license API routes stay off the public static path', () => {
   const pubDir = path.join(ROOT, 'public')
   assert.equal(fs.existsSync(path.join(pubDir, 'api')), false)
   assert.equal(fs.existsSync(path.join(pubDir, 'license.mjs')), false)
+})
+
+test('verified signup emails buyer licenseKey and ownerToken once (idempotent) while keeping owner alert intact', async () => {
+  const { privatePem } = makeEd25519Pair()
+  const webhookSecret = 'whsec_test_buyer_creds_0123456789'
+  const buyerEmails = []
+  const ownerEmails = []
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-buyer-mail-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const store = openStore({ storage: 'file', dataPath })
+
+  const ctx = await start({
+    dataPath,
+    store,
+    stripeSecretKey: () => 'sk_test_secret_abc',
+    stripeWebhookSecret: () => webhookSecret,
+    stripePriceOnetime: () => 'price_onetime_4000',
+    stripePriceRenewal: () => 'price_renewal_1000',
+    stripePriceExtraStation: () => TEST_EXTRA_STATION_PRICE,
+    licenseSigningPrivateKey: () => privatePem,
+    reportAddress: () => FAKE_ALERT_ADDRESS,
+    sendTrialMail: async (signup, to, stage) => {
+      ownerEmails.push({ signup, to, stage })
+      return { sent: true }
+    },
+    sendLicenseCredentials: async (details, to) => {
+      buyerEmails.push({ details, to })
+      return { sent: true }
+    },
+    fetch: async (url) => {
+      if (url === 'https://api.stripe.com/v1/checkout/sessions') {
+        return new Response(JSON.stringify({ id: 'cs_creds_1', url: 'https://checkout.stripe.com/c/pay/cs_creds_1' }), { status: 200 })
+      }
+      if (url === 'https://api.stripe.com/v1/subscription_schedules') {
+        return new Response(JSON.stringify({ id: 'sched_creds_1', phases: [{ start_date: 1700000000, trial_end: 1702592000 }] }), { status: 200 })
+      }
+      if (url.startsWith('https://api.stripe.com/v1/subscription_schedules/')) {
+        return new Response(JSON.stringify({ id: 'sched_creds_1' }), { status: 200 })
+      }
+      if (url === 'https://api.stripe.com/v1/subscriptions') {
+        return new Response(JSON.stringify({ id: 'sub_addon_creds_1', status: 'active' }), { status: 200 })
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    },
+  })
+
+  try {
+    const checkout = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, extraStations: 1 }),
+    })
+    assert.equal(checkout.status, 200)
+    const { trial_id: trialId } = await checkout.json()
+
+    const payload = JSON.stringify({
+      id: 'evt_creds_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_creds_1',
+          status: 'complete',
+          payment_status: 'no_payment_required',
+          customer: 'cus_creds_1',
+          subscription: 'sub_creds_1',
+          metadata: { trial_id: trialId, plan: 'onetime', platform: 'mac', extra_stations: '1' },
+        },
+      },
+    })
+    const first = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': signWebhookBody(payload, webhookSecret) },
+      body: payload,
+    })
+    assert.equal(first.status, 200)
+
+    // Duplicate webhook must NOT re-send buyer credentials or owner completed alert
+    const duplicate = await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': signWebhookBody(payload, webhookSecret) },
+      body: payload,
+    })
+    assert.equal(duplicate.status, 200)
+
+    assert.equal(buyerEmails.length, 1)
+    assert.equal(buyerEmails[0].to, VALID_TRIAL_PAYLOAD.email)
+    assert.equal(buyerEmails[0].details.maxSeats, 2)
+    assert.ok(buyerEmails[0].details.licenseKey.startsWith('SH-'))
+    assert.ok(buyerEmails[0].details.ownerToken.startsWith('sho_'))
+
+    // Owner alert emails remain intact (1 lead + 1 completed)
+    assert.equal(ownerEmails.filter((e) => e.stage === 'lead').length, 1)
+    assert.equal(ownerEmails.filter((e) => e.stage === 'completed').length, 1)
+
+    // The emailed licenseKey activates a computer, and the emailed ownerToken revokes it
+    const act = await fetch(`${ctx.base}/api/license/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        licenseKey: buyerEmails[0].details.licenseKey,
+        machineFingerprintHash: fpHash('mac:BUYER-PC'),
+        machineCode: 'AAAA-BBBB-CCCC',
+      }),
+    })
+    assert.equal(act.status, 200)
+
+    const reset = await fetch(`${ctx.base}/api/license/owner-reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${buyerEmails[0].details.ownerToken}` },
+      body: JSON.stringify({ machineCode: 'AAAA-BBBB-CCCC' }),
+    })
+    assert.equal(reset.status, 200)
+  } finally {
+    await stop(ctx)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('skipping the 30-day trial omits trial_period_days and configures immediate schedules for both onetime and monthly plans', async () => {
+  const webhookSecret = 'whsec_test_skip_trial_0123456789'
+  const stripeCalls = []
+  const buyerEmails = []
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-skip-trial-'))
+  const dataPath = path.join(dir, 'submissions.json')
+  const store = openStore({ storage: 'file', dataPath })
+
+  let sessionSeq = 0
+  let schedSeq = 0
+  const ctx = await start({
+    dataPath,
+    store,
+    stripeSecretKey: () => 'sk_test_secret_abc',
+    stripeWebhookSecret: () => webhookSecret,
+    stripePriceOnetime: () => 'price_onetime_4000',
+    stripePriceMonthly: () => 'price_monthly_500',
+    stripePriceRenewal: () => 'price_renewal_1000',
+    sendLicenseCredentials: async (details, to) => {
+      buyerEmails.push({ details, to })
+      return { sent: true }
+    },
+    fetch: async (url, init) => {
+      stripeCalls.push({ url, init })
+      if (url === 'https://api.stripe.com/v1/checkout/sessions') {
+        sessionSeq += 1
+        return new Response(JSON.stringify({
+          id: `cs_skip_${sessionSeq}`,
+          url: `https://checkout.stripe.com/c/pay/cs_skip_${sessionSeq}`,
+        }), { status: 200 })
+      }
+      if (url === 'https://api.stripe.com/v1/subscription_schedules') {
+        schedSeq += 1
+        return new Response(JSON.stringify({
+          id: `sub_sched_skip_${schedSeq}`,
+          phases: [{ start_date: 1700000000, trial_end: null }],
+        }), { status: 200 })
+      }
+      if (url.startsWith('https://api.stripe.com/v1/subscription_schedules/')) {
+        return new Response(JSON.stringify({ id: `sub_sched_skip_${schedSeq}` }), { status: 200 })
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    },
+  })
+
+  try {
+    // 1. One-time plan with skipTrial: true
+    const co1 = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, plan: 'onetime', skipTrial: true }),
+    })
+    assert.equal(co1.status, 200)
+    const { trial_id: trialOneId } = await co1.json()
+    const params1 = new URLSearchParams(stripeCalls[0].init.body)
+    assert.equal(params1.get('subscription_data[trial_period_days]'), null)
+    assert.equal(params1.get('metadata[skip_trial]'), '1')
+
+    const whOneBody = JSON.stringify({
+      id: 'evt_skip_one',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_skip_1',
+          status: 'complete',
+          payment_status: 'paid',
+          customer: 'cus_skip_one',
+          subscription: 'sub_skip_one',
+          metadata: { trial_id: trialOneId, plan: 'onetime', platform: 'mac', skip_trial: '1' },
+        },
+      },
+    })
+    assert.equal((await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': signWebhookBody(whOneBody, webhookSecret) },
+      body: whOneBody,
+    })).status, 200)
+
+    const schedUpdate1 = stripeCalls.find((c) => c.url.endsWith('/subscription_schedules/sub_sched_skip_1'))
+    assert.ok(schedUpdate1)
+    const up1 = new URLSearchParams(schedUpdate1.init.body)
+    assert.equal(up1.get('end_behavior'), 'release')
+    assert.equal(up1.get('phases[0][trial_end]'), null)
+    assert.equal(up1.get('phases[0][items][0][price]'), 'price_onetime_4000')
+    assert.equal(up1.get('phases[0][iterations]'), '1')
+    assert.equal(up1.get('phases[1][items][0][price]'), 'price_renewal_1000')
+    assert.equal(up1.get('phases[1][iterations]'), '1')
+
+    const company1 = await store.getCompanyByStripeCustomerId('cus_skip_one')
+    assert.equal(company1.billing_status, 'active')
+
+    const status1 = await (await fetch(`${ctx.base}/api/trial/status?session_id=cs_skip_1`)).json()
+    assert.equal(status1.verified, true)
+    assert.equal(status1.skip_trial, true)
+
+    // 2. Monthly plan with skipTrial: true
+    const co2 = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...VALID_TRIAL_PAYLOAD, email: 'bob@example.com', plan: 'monthly', skipTrial: true }),
+    })
+    assert.equal(co2.status, 200)
+    const { trial_id: trialMonthId } = await co2.json()
+    const monthlyCheckout = stripeCalls.filter((c) => c.url === 'https://api.stripe.com/v1/checkout/sessions')[1]
+    const params2 = new URLSearchParams(monthlyCheckout.init.body)
+    assert.equal(params2.get('subscription_data[trial_period_days]'), null)
+    assert.equal(params2.get('line_items[0][price]'), 'price_monthly_500')
+
+    const whMonthBody = JSON.stringify({
+      id: 'evt_skip_month',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_skip_2',
+          status: 'complete',
+          payment_status: 'paid',
+          customer: 'cus_skip_month',
+          subscription: 'sub_skip_month',
+          metadata: { trial_id: trialMonthId, plan: 'monthly', platform: 'windows', skip_trial: '1' },
+        },
+      },
+    })
+    assert.equal((await fetch(`${ctx.base}/api/stripe/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': signWebhookBody(whMonthBody, webhookSecret) },
+      body: whMonthBody,
+    })).status, 200)
+
+    const schedUpdate2 = stripeCalls.find((c) => c.url.endsWith('/subscription_schedules/sub_sched_skip_2'))
+    assert.ok(schedUpdate2)
+    const up2 = new URLSearchParams(schedUpdate2.init.body)
+    assert.equal(up2.get('end_behavior'), 'release')
+    assert.equal(up2.get('phases[0][trial_end]'), null)
+    assert.equal(up2.get('phases[0][items][0][price]'), 'price_monthly_500')
+    assert.equal(up2.get('phases[0][iterations]'), '12')
+    assert.equal(up2.get('phases[1][items][0][price]'), 'price_renewal_1000')
+    assert.equal(up2.get('phases[1][iterations]'), '1')
+
+    assert.equal(buyerEmails.length, 2)
+    assert.equal(buyerEmails[0].details.skipTrial, true)
+    assert.equal(buyerEmails[1].details.skipTrial, true)
+
+    // Verify trial.html exposes the skip-trial option
+    const trialHtml = fs.readFileSync(path.join(ROOT, 'trial.html'), 'utf8')
+    assert.match(trialHtml, /name="skipTrial"/)
+    assert.match(trialHtml, /Skip trial and start paid subscription today/)
+  } finally {
+    await stop(ctx)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sendLicenseCredentialsMail explains licenseKey and ownerToken clearly over SMTP', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-cred-mail-'))
+  const keyPath = path.join(dir, 'key.pem')
+  const certPath = path.join(dir, 'cert.pem')
+  const made = spawnSync('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath,
+    '-days', '1', '-nodes', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost',
+  ], { encoding: 'utf8' })
+  assert.equal(made.status, 0, made.stderr)
+  const cert = fs.readFileSync(certPath)
+  const key = fs.readFileSync(keyPath)
+  const smtp = await startSmtp({ cert, key })
+  try {
+    const result = await sendLicenseCredentialsMail({
+      fullName: 'Jane Doe',
+      companyName: 'Kraft Farms',
+      licenseKey: 'SH-AAAA-BBBB-CCCC-DDDD',
+      ownerToken: 'sho_0123456789abcdef',
+      maxSeats: 3,
+      skipTrial: false,
+    }, {
+      to: 'jane@example.com',
+      env: {
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(smtp.port),
+        SMTP_USER: 'site@example.com',
+        SMTP_PASS: 'pass-value-1234',
+        MAIL_FROM: 'site@example.com',
+      },
+      tls: { ca: cert, servername: 'localhost' },
+      timeoutMs: 3000,
+    })
+    assert.equal(result.sent, true)
+    const startIdx = smtp.lines.indexOf('') + 1
+    const encoded = smtp.lines.slice(startIdx, smtp.lines.lastIndexOf('.')).join('')
+    const decoded = Buffer.from(encoded, 'base64').toString('utf8')
+    assert.match(decoded, /Company License Key: SH-AAAA-BBBB-CCCC-DDDD/)
+    assert.match(decoded, /activate up to 3 computers/i)
+    assert.match(decoded, /Company Owner Reset Token: sho_0123456789abcdef/)
+    assert.match(decoded, /reset\/revoke a computer seat/i)
+  } finally {
+    await new Promise((resolve) => smtp.server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

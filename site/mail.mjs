@@ -37,6 +37,14 @@ export function sendTrialMail(signup, options = {}) {
   return sendMail(mailSettings(options.env ?? process.env, typeof options.to === 'string' ? options.to : ''), { ...signup, trial: true, stage }, options)
 }
 
+export function sendLicenseCredentialsMail(details, options = {}) {
+  return sendMail(
+    mailSettings(options.env ?? process.env, typeof options.to === 'string' ? options.to : ''),
+    { ...details, licenseCredentials: true },
+    options,
+  )
+}
+
 async function sendMail(settings, message, options) {
   if (!settings) return { sent: false }
   const timeoutMs = options.timeoutMs ?? 8000
@@ -84,6 +92,7 @@ async function deliver(opened, settings, message, options) {
 function messageBytes(settings, message) {
   if (message && message.report) return reportBytes(settings, message)
   if (message && message.trial) return trialBytes(settings, message)
+  if (message && message.licenseCredentials) return licenseCredentialsBytes(settings, message)
   const name = oneLine(message?.name) || 'No name given'
   const text = String(message?.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   const body = [`Name: ${name}`, '', text, ''].join('\n')
@@ -129,10 +138,11 @@ function trialBytes(settings, signup) {
   const address = oneLine(signup.address) || ''
   const email = oneLine(signup.email) || ''
   const phone = oneLine(signup.phone) || ''
+  const skipTrial = Boolean(signup.skipTrial || signup.skip_trial)
   const plan = signup.plan === 'onetime'
-    ? '$4,000 one-time (after 30-day trial)'
+    ? (skipTrial ? '$4,000 one-time (immediate, trial skipped)' : '$4,000 one-time (after 30-day trial)')
     : signup.plan === 'monthly'
-      ? '$500/month for 12 months (after 30-day trial)'
+      ? (skipTrial ? '$500/month for 12 months (immediate, trial skipped)' : '$500/month for 12 months (after 30-day trial)')
       : oneLine(signup.plan)
   const platform = signup.platform === 'mac'
     ? 'Mac'
@@ -143,10 +153,16 @@ function trialBytes(settings, signup) {
   const isLead = signup.stage === 'lead'
   const subject = isLead
     ? `Simple Harvest trial lead (checkout started): ${safeSubjectCompany}`
-    : `Simple Harvest trial completed: ${safeSubjectCompany}`
+    : (skipTrial
+      ? `Simple Harvest paid signup completed: ${safeSubjectCompany}`
+      : `Simple Harvest trial completed: ${safeSubjectCompany}`)
   const intro = isLead
-    ? 'A customer submitted the 30-day trial form on Simple Harvest and was sent to Stripe Checkout. They have NOT completed Stripe checkout yet.'
-    : 'A 30-day trial signup has completed Stripe Checkout on Simple Harvest. Stripe checkout is verified and the app download is unlocked.'
+    ? (skipTrial
+      ? 'A customer submitted the immediate paid signup form on Simple Harvest (30-day trial skipped) and was sent to Stripe Checkout. They have NOT completed Stripe checkout yet.'
+      : 'A customer submitted the 30-day trial form on Simple Harvest and was sent to Stripe Checkout. They have NOT completed Stripe checkout yet.')
+    : (skipTrial
+      ? 'An immediate paid signup (30-day trial skipped) has completed Stripe Checkout on Simple Harvest. Stripe checkout is verified and the app download is unlocked.'
+      : 'A 30-day trial signup has completed Stripe Checkout on Simple Harvest. Stripe checkout is verified and the app download is unlocked.')
   const body = [
     intro,
     '',
@@ -157,6 +173,51 @@ function trialBytes(settings, signup) {
     `Phone: ${phone}`,
     `Plan: ${plan}`,
     `Platform: ${platform}`,
+    '',
+  ].join('\n')
+  const encoded = (Buffer.from(body, 'utf8').toString('base64').match(/.{1,76}/g) || []).join('\r\n')
+  return [
+    `From: ${settings.from}`,
+    `To: ${settings.to}`,
+    `Subject: ${subject}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: base64',
+    `Date: ${new Date().toUTCString()}`,
+    '',
+    encoded,
+    '.',
+    '',
+  ].join('\r\n')
+}
+
+function licenseCredentialsBytes(settings, details) {
+  const fullName = oneLine(details.fullName || details.full_name) || 'there'
+  const company = oneLine(details.companyName || details.company_name) || 'your company'
+  const licenseKey = oneLine(details.licenseKey)
+  const ownerToken = oneLine(details.ownerToken)
+  const maxSeats = Math.max(1, Math.min(4, Math.floor(Number(details.maxSeats)) || 1))
+  const skipTrial = Boolean(details.skipTrial || details.skip_trial)
+  const safeSubjectCompany = company.replace(/[^\x20-\x7e]/g, '?').slice(0, 80)
+  const subject = `Your Simple Harvest license key: ${safeSubjectCompany}`
+  const seatsLabel = maxSeats === 1 ? '1 computer' : `up to ${maxSeats} computers`
+  const intro = skipTrial
+    ? `Thank you for subscribing to Simple Harvest for ${company}. Your paid subscription is active.`
+    : `Thank you for starting your Simple Harvest 30-day trial for ${company}. Your signup is verified.`
+  const body = [
+    `Hi ${fullName},`,
+    '',
+    intro,
+    '',
+    'Save these two credentials for your company:',
+    '',
+    `Company License Key: ${licenseKey}`,
+    `Use this key inside Simple Harvest to activate ${seatsLabel} for your company.`,
+    '',
+    `Company Owner Reset Token: ${ownerToken}`,
+    'Keep this token private. Only the company owner should use it to reset/revoke a computer seat if a computer is lost, broken, or replaced so a new computer can be activated.',
+    '',
+    'Simple Harvest, Fort Morgan, Colorado',
     '',
   ].join('\n')
   const encoded = (Buffer.from(body, 'utf8').toString('base64').match(/.{1,76}/g) || []).join('\r\n')

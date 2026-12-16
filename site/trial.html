@@ -77,21 +77,35 @@
           </fieldset>
 
           <fieldset class="choice-group">
-            <legend>Plan after 30-day free trial</legend>
+            <legend>Plan</legend>
             <div class="choice-grid">
               <label class="choice-card" for="plan-onetime">
                 <input id="plan-onetime" type="radio" name="plan" value="onetime" checked>
-                <span><strong>$4,000 one-time</strong><small>$0 today · $4,000 on day 30, then $1,000/yr renewal starting 12 months later</small></span>
+                <span><strong>$4,000 one-time</strong><small>$0 today with trial · $4,000 on day 30, then $1,000/yr renewal starting 12 months later (or $4,000 today if skipping trial)</small></span>
               </label>
               <label class="choice-card" for="plan-monthly">
                 <input id="plan-monthly" type="radio" name="plan" value="monthly">
-                <span><strong>$500/month for 12 months</strong><small>$0 today · 12 monthly payments starting day 30, then $1,000/yr renewal</small></span>
+                <span><strong>$500/month for 12 months</strong><small>$0 today with trial · 12 monthly payments starting day 30, then $1,000/yr renewal (or starting today if skipping trial)</small></span>
               </label>
             </div>
           </fieldset>
 
-          <p class="follow quiet">Both plans include a 30-day free trial ($0 today) followed by an automatic $1,000/year Simple Harvest Renewal after the initial 12 months. You will be redirected to Stripe to add your card and unlock your Mac and Windows download links.</p>
-          <button type="submit">Continue to $0 trial checkout</button>
+          <fieldset class="choice-group">
+            <legend>Billing start</legend>
+            <div class="choice-grid">
+              <label class="choice-card" for="billing-trial">
+                <input id="billing-trial" type="radio" name="skipTrial" value="0" checked>
+                <span><strong>Start with 30-day free trial</strong><small>$0 today · your chosen plan begins on day 30 unless you cancel</small></span>
+              </label>
+              <label class="choice-card" for="billing-now">
+                <input id="billing-now" type="radio" name="skipTrial" value="1">
+                <span><strong>Skip trial and start paid subscription today</strong><small>Charge your chosen plan immediately on Stripe Checkout</small></span>
+              </label>
+            </div>
+          </fieldset>
+
+          <p class="follow quiet">Both plans renew at $1,000/year after the initial 12 months. Extra computer stations ($1,000/year each) are billed immediately with no 30-day trial. You will be redirected to Stripe to complete checkout, unlock your Mac and Windows download links, and receive your company license key by email.</p>
+          <button type="submit" id="trial-submit-btn">Continue to $0 trial checkout</button>
         </form>
       </section>
     </main>
