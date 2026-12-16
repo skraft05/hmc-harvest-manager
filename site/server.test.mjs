@@ -5878,3 +5878,103 @@ test('sendTrialMail distinguishes lead (checkout started) and completed emails o
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('vercel.json redirects non-primary hosts to simpleharvestmanager.com except /api/report', () => {
+  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
+  assert.ok(Array.isArray(cfg.redirects) && cfg.redirects.length >= 7)
+  const expectedHosts = ['simpleharvestmanager.com', 'www.simpleharvestmanager.com']
+  for (const rule of cfg.redirects) {
+    assert.equal(rule.statusCode, 301)
+    assert.ok(rule.destination.startsWith('https://simpleharvestmanager.com/'))
+    const missingHosts = (rule.missing || []).filter((m) => m.type === 'host').map((m) => m.value)
+    assert.deepEqual(missingHosts, expectedHosts)
+  }
+  const bySource = new Map(cfg.redirects.map((r) => [r.source, r.destination]))
+  assert.equal(bySource.get('/'), 'https://simpleharvestmanager.com/')
+  assert.equal(bySource.get('/index.html'), 'https://simpleharvestmanager.com/index.html')
+  assert.equal(bySource.get('/trial.html'), 'https://simpleharvestmanager.com/trial.html')
+  assert.equal(bySource.get('/question.html'), 'https://simpleharvestmanager.com/question.html')
+  assert.equal(bySource.get('/feature.html'), 'https://simpleharvestmanager.com/feature.html')
+  assert.equal(bySource.get('/review.html'), 'https://simpleharvestmanager.com/review.html')
+
+  const catchAll = cfg.redirects[cfg.redirects.length - 1]
+  assert.equal(catchAll.destination, 'https://simpleharvestmanager.com/')
+  const re = new RegExp(`^${catchAll.source}$`)
+  assert.equal(re.test('/api/report'), false)
+  assert.equal(re.test('/api/report/'), false)
+  assert.equal(re.test('/api/download'), true)
+  assert.equal(re.test('/anything-else'), true)
+})
+
+test('POST /api/trial/checkout enforces per-source rate limits with 429 and Retry-After', async () => {
+  const ctx = await start({
+    trialCheckoutMax: 2,
+    trialCheckoutCeiling: 10,
+    stripeSecretKey: () => '',
+    stripePriceOnetime: () => '',
+    stripePriceMonthly: () => '',
+  })
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const res = await fetch(`${ctx.base}/api/trial/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+      })
+      assert.equal(res.status, 503)
+    }
+    const limited = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(VALID_TRIAL_PAYLOAD),
+    })
+    assert.equal(limited.status, 429)
+    assert.ok(Number(limited.headers.get('retry-after')) > 0)
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('GET /api/trial/report?format=csv neutralizes spreadsheet formula cells', async () => {
+  const adminToken = 'csv-formula-token-0123456789abcdef'
+  const ctx = await start({
+    adminReportToken: () => adminToken,
+    stripeSecretKey: () => 'sk_test_formula',
+    stripePriceOnetime: () => 'price_onetime_formula',
+    stripePriceMonthly: () => 'price_monthly_formula',
+    sendTrialMail: async () => ({ sent: true }),
+    fetch: async () => new Response(JSON.stringify({ id: 'cs_test_formula', url: 'https://checkout.stripe.com/c/pay/cs_test_formula' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  })
+  try {
+    const res = await fetch(`${ctx.base}/api/trial/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        ...VALID_TRIAL_PAYLOAD,
+        fullName: '=HYPERLINK("https://evil.example","Click")',
+        companyName: '+cmd|calc',
+        address: '-1+1',
+        phone: '+1-970-555-0142',
+      }),
+    })
+    assert.equal(res.status, 200)
+
+    const csvRes = await fetch(`${ctx.base}/api/trial/report?format=csv`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    })
+    assert.equal(csvRes.status, 200)
+    const lines = (await csvRes.text()).trim().split('\r\n')
+    assert.ok(lines[1].startsWith('"\'=HYPERLINK(""https://evil.example"",""Click"")",\'+cmd|calc,\'-1+1,jane@example.com,\'+1-970-555-0142,'))
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('site.js tellHost does not broadcast full href with wildcard target origin', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'site.js'), 'utf8')
+  assert.doesNotMatch(js, /postMessage\([^)]*window\.location\.href/)
+  assert.doesNotMatch(js, /postMessage\([^)]*['"]\*['"]/)
+})

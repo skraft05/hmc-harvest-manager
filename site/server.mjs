@@ -155,6 +155,9 @@ const DEFAULT_ADDRESS_HITS = 5
 const DEFAULT_REPORT_MAX = 2
 const DEFAULT_REPORT_CEILING = 6
 const DEFAULT_REPORT_WINDOW_MS = 60 * 60 * 1000
+const DEFAULT_TRIAL_CHECKOUT_MAX = 10
+const DEFAULT_TRIAL_CHECKOUT_CEILING = 40
+const DEFAULT_TRIAL_CHECKOUT_WINDOW_MS = 60 * 60 * 1000
 export const REPORT_PATH = '/api/report'
 export const REPORT_BODY_MAX = 64000
 export const TRIAL_CHECKOUT_PATH = '/api/trial/checkout'
@@ -250,6 +253,10 @@ export function createHandler(options = {}) {
   const reportMax = options.reportMax ?? DEFAULT_REPORT_MAX
   const reportCeiling = options.reportCeiling ?? DEFAULT_REPORT_CEILING
   const reportWindowMs = options.reportWindowMs ?? DEFAULT_REPORT_WINDOW_MS
+  const trialCheckoutHits = options.trialCheckoutHits || new Map()
+  const trialCheckoutMax = options.trialCheckoutMax ?? DEFAULT_TRIAL_CHECKOUT_MAX
+  const trialCheckoutCeiling = options.trialCheckoutCeiling ?? DEFAULT_TRIAL_CHECKOUT_CEILING
+  const trialCheckoutWindowMs = options.trialCheckoutWindowMs ?? DEFAULT_TRIAL_CHECKOUT_WINDOW_MS
   const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
   const sendTrialAlert = options.sendTrialMail || ((signup, to, stage) => sendTrialMail(signup, { to, stage }))
   const fetchFn = options.fetch || globalThis.fetch
@@ -278,6 +285,7 @@ export function createHandler(options = {}) {
     ceilingDayHits, ceilingDayMax, ceilingDayWindowMs,
     globalHourHits, globalHourMax, globalDayHits, globalDayMax, globalDayWindowMs, hintedHits, hintedMax,
     reportHits, reportMax, reportCeiling, reportWindowMs, sendReport, sendTrialAlert,
+    trialCheckoutHits, trialCheckoutMax, trialCheckoutCeiling, trialCheckoutWindowMs,
     addressHits, addressMax, readReportAddress, readQuestionAddress, readReportToken, addressOf, requireTagKey,
     fetchFn, readStripeSecretKey, readStripeWebhookSecret, readStripePriceOnetime, readStripePriceMonthly, readStripePriceRenewal,
     readAdminReportToken, releaseCache, releaseCacheMs, webhookToleranceS,
@@ -670,10 +678,26 @@ function validateTrialFields(fields) {
 //   at trial end -> Phase 2: STRIPE_PRICE_RENEWAL ($1,000/yr) 12 months later,
 //   renewing annually thereafter.
 // payment_method_collection=always collects the card up front with $0 due today.
+function trialCheckoutRefused(ctx, req, now) {
+  const visitor = (ctx.addressOf || socketVisitor)(req)
+  const window = { windowMs: ctx.trialCheckoutWindowMs, hitCap: ctx.hitCap }
+  if (visitor !== NO_ADDRESS && rememberHit(ctx.trialCheckoutHits, `trial:${visitor}`, now, { ...window, maxHits: ctx.trialCheckoutMax })) return true
+  return rememberHit(ctx.trialCheckoutHits, 'trial:ceiling', now, { ...window, maxHits: ctx.trialCheckoutCeiling })
+}
+
 async function postTrialCheckout(req, res, ctx) {
   if (foreignOrigin(req)) {
     req.resume()
     return sendJson(res, 403, { error: ERRORS.origin })
+  }
+  if (trialCheckoutRefused(ctx, req, Date.now())) {
+    req.resume()
+    res.writeHead(429, {
+      ...SECURITY,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Retry-After': String(Math.ceil(ctx.trialCheckoutWindowMs / 1000)),
+    })
+    return res.end(JSON.stringify({ error: ERRORS.rate }))
   }
   let raw
   try {
@@ -1078,7 +1102,8 @@ async function getDownload(req, res, ctx, url) {
 }
 
 function csvCell(value) {
-  const text = value == null ? '' : String(value)
+  const raw = value == null ? '' : String(value)
+  const text = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
   if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`
   return text
 }
