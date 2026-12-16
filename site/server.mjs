@@ -79,6 +79,7 @@ import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openStore, VISITOR_SHARE, savedVisitorTag, visitorKey, quotaExpired, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS } from './store.mjs'
 import { sendQuestionMail, sendReportMail, sendTrialMail, sendLicenseCredentialsMail } from './mail.mjs'
+import { buildOwnerOverview, buildCompanyDetail } from './ownerOverview.mjs'
 import {
   DAY_MS as LICENSE_DAY_MS,
   DEFAULT_LICENSE_CODE_SECRET,
@@ -209,6 +210,14 @@ export const LICENSE_OWNER_RESET_PATH = '/api/license/owner-reset'
 export const SYNC_PUSH_PATH = '/api/sync/push'
 export const SYNC_PULL_PATH = '/api/sync/pull'
 export const SYNC_STATUS_PATH = '/api/sync/status'
+export const OWNER_OVERVIEW_PATH = '/api/owner/overview'
+export const OWNER_COMPANY_PATH = '/api/owner/company'
+export const OWNER_AUDIT_PATH = '/api/owner/audit'
+export const OWNER_TOKEN_MIN = 32
+const DEFAULT_OWNER_READ_MAX = 60
+const DEFAULT_OWNER_READ_HINTED_MAX = 120
+const DEFAULT_OWNER_READ_CEILING = 300
+const DEFAULT_OWNER_READ_WINDOW_MS = 60 * 1000
 export const SYNC_BODY_MAX = 512 * 1024
 export const SYNC_MAX_OPS_PER_PUSH = 200
 export const SYNC_COLLECTIONS = new Set([
@@ -425,6 +434,13 @@ export function createHandler(options = {}) {
   const syncStatusCeiling = options.syncStatusCeiling ?? DEFAULT_SYNC_STATUS_CEILING
   const syncWindowMs = options.syncWindowMs ?? DEFAULT_SYNC_WINDOW_MS
   const readAdminReportToken = options.adminReportToken || (() => process.env.ADMIN_REPORT_TOKEN)
+  const readOwnerOverviewToken = options.ownerOverviewToken || (() => process.env.OWNER_OVERVIEW_TOKEN)
+  const readOwnerOverviewActor = options.ownerOverviewActor || (() => process.env.OWNER_OVERVIEW_ACTOR || 'owner')
+  const ownerReadHits = options.ownerReadHits || new Map()
+  const ownerReadMax = options.ownerReadMax ?? DEFAULT_OWNER_READ_MAX
+  const ownerReadHintedMax = options.ownerReadHintedMax ?? DEFAULT_OWNER_READ_HINTED_MAX
+  const ownerReadCeiling = options.ownerReadCeiling ?? DEFAULT_OWNER_READ_CEILING
+  const ownerReadWindowMs = options.ownerReadWindowMs ?? DEFAULT_OWNER_READ_WINDOW_MS
   const releaseCache = options.releaseCache || { fetchedAt: 0, assets: null }
   const releaseCacheMs = options.releaseCacheMs ?? GITHUB_RELEASE_CACHE_MS
   const webhookToleranceS = options.webhookToleranceS ?? STRIPE_WEBHOOK_TOLERANCE_S
@@ -461,7 +477,9 @@ export function createHandler(options = {}) {
     syncPushHits, syncPushMax, syncPushHintedMax, syncPushCeiling,
     syncPullHits, syncPullMax, syncPullHintedMax, syncPullCeiling,
     syncStatusHits, syncStatusMax, syncStatusHintedMax, syncStatusCeiling, syncWindowMs,
-    readAdminReportToken, releaseCache, releaseCacheMs, webhookToleranceS,
+    readAdminReportToken, readOwnerOverviewToken, readOwnerOverviewActor,
+    ownerReadHits, ownerReadMax, ownerReadHintedMax, ownerReadCeiling, ownerReadWindowMs,
+    releaseCache, releaseCacheMs, webhookToleranceS,
   }
   return (req, res) => {
     handle(req, res, ctx).catch(() => {
@@ -615,6 +633,10 @@ async function handle(req, res, ctx) {
     })
     return res.end(req.method === 'HEAD' ? undefined : `Moved permanently to ${target}\n`)
   }
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && isOwnerTokenRequest(req, ctx)) {
+    if (typeof req.resume === 'function') req.resume()
+    return reportReply(res, 403, { error: 'Owner overview credentials are read-only and cannot modify data.' })
+  }
   if (req.method === 'GET' && url.pathname === '/api/reviews') {
     return sendJson(res, 200, { reviews: [] })
   }
@@ -686,6 +708,21 @@ async function handle(req, res, ctx) {
     if (req.method === 'GET') return getSyncStatus(req, res, ctx)
     if (req.method === 'OPTIONS') return refuseReportPreflight(res)
     return reportReply(res, 405, { error: 'Use GET for sync status.' }, { Allow: 'GET' })
+  }
+  if (url.pathname === OWNER_OVERVIEW_PATH) {
+    if (req.method === 'GET') return getOwnerOverview(req, res, ctx)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Owner overview is read-only. Use GET.' }, { Allow: 'GET' })
+  }
+  if (url.pathname === OWNER_COMPANY_PATH) {
+    if (req.method === 'GET') return getOwnerCompany(req, res, ctx, url)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Owner company view is read-only. Use GET.' }, { Allow: 'GET' })
+  }
+  if (url.pathname === OWNER_AUDIT_PATH) {
+    if (req.method === 'GET') return getOwnerAudit(req, res, ctx, url)
+    if (req.method === 'OPTIONS') return refuseReportPreflight(res)
+    return reportReply(res, 405, { error: 'Owner audit log is read-only. Use GET.' }, { Allow: 'GET' })
   }
   if (req.method === 'POST' && KINDS[url.pathname]) {
     return postSubmission(req, res, ctx, url.pathname)
@@ -2497,6 +2534,172 @@ async function getSyncStatus(req, res, ctx) {
     billingStatus: auth.company.billing_status,
     ...status,
   })
+}
+
+function isOwnerTokenRequest(req, ctx) {
+  const expected = readSetting(ctx.readOwnerOverviewToken)
+  if (!expected || expected.length < OWNER_TOKEN_MIN) return false
+  const given = bearerToken(req)
+  if (!given) return false
+  return sameSecret(given, expected)
+}
+
+function ownerReadRateRefused(ctx, req, now) {
+  const window = { windowMs: ctx.ownerReadWindowMs, hitCap: ctx.hitCap }
+  const src = ctx.addressOf ? { id: ctx.addressOf(req), hinted: false } : ceilingSource(req)
+  if (rememberHit(ctx.ownerReadHits, `owner:${src.id}`, now, { ...window, maxHits: ctx.ownerReadMax })) return ctx.ownerReadWindowMs
+  if (src.hinted && rememberHit(ctx.ownerReadHits, 'owner:hinted', now, { ...window, maxHits: ctx.ownerReadHintedMax })) return ctx.ownerReadWindowMs
+  if (rememberHit(ctx.ownerReadHits, 'owner:ceiling', now, { ...window, maxHits: ctx.ownerReadCeiling })) return ctx.ownerReadWindowMs
+  return 0
+}
+
+function ownerActorName(req, ctx, token) {
+  const headerActor = headerToken((req.headers || {})['x-owner-actor'])
+  const raw = (typeof headerActor === 'string' && headerActor.trim())
+    ? headerActor.trim()
+    : readSetting(ctx.readOwnerOverviewActor) || 'owner'
+  const clean = raw.replace(/[^A-Za-z0-9._@ -]/g, '').trim().slice(0, 64) || 'owner'
+  const keyTag = hashSecret(token).slice(0, 12)
+  return `${clean} (${keyTag})`
+}
+
+function authenticateOwnerRequest(req, res, ctx) {
+  if (foreignOrigin(req)) {
+    reportReply(res, 403, { error: ERRORS.origin })
+    return null
+  }
+  const refusedWindow = ownerReadRateRefused(ctx, req, Date.now())
+  if (refusedWindow) {
+    reportReply(res, 429, { error: ERRORS.rate }, { 'Retry-After': String(Math.ceil(refusedWindow / 1000)) })
+    return null
+  }
+  const expected = readSetting(ctx.readOwnerOverviewToken)
+  if (!expected || expected.length < OWNER_TOKEN_MIN) {
+    console.error('owner overview unavailable: owner overview setting is not configured')
+    reportReply(res, 503, { error: 'Owner overview is not available right now.' }, { 'X-Robots-Tag': 'noindex, nofollow' })
+    return null
+  }
+  const given = bearerToken(req)
+  if (!given || !sameSecret(given, expected)) {
+    reportReply(
+      res,
+      401,
+      { error: 'Unauthorized.' },
+      { 'WWW-Authenticate': 'Bearer', 'X-Robots-Tag': 'noindex, nofollow' },
+    )
+    return null
+  }
+  return { actor: ownerActorName(req, ctx, given) }
+}
+
+async function getOwnerOverview(req, res, ctx) {
+  const auth = authenticateOwnerRequest(req, res, ctx)
+  if (!auth) return
+
+  let companies
+  let seats
+  let entities
+  let signups
+  try {
+    ;[companies, seats, entities, signups] = await Promise.all([
+      ctx.store.listAllCompanies(),
+      ctx.store.listAllCompanySeats(),
+      ctx.store.listAllSyncEntities(),
+      ctx.store.listTrialSignups(),
+    ])
+    await ctx.store.recordOwnerReadAudit({
+      actor: auth.actor,
+      companyId: '*',
+      endpoint: OWNER_OVERVIEW_PATH,
+      now: new Date().toISOString(),
+    })
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  const seatsByCompany = new Map()
+  for (const s of seats) {
+    const list = seatsByCompany.get(s.company_id) || []
+    list.push(s)
+    seatsByCompany.set(s.company_id, list)
+  }
+  const entitiesByCompany = new Map()
+  for (const e of entities) {
+    const list = entitiesByCompany.get(e.companyId) || []
+    list.push(e)
+    entitiesByCompany.set(e.companyId, list)
+  }
+
+  const overview = buildOwnerOverview({
+    companies,
+    seatsByCompany,
+    entitiesByCompany,
+    signups,
+  })
+  return reportReply(res, 200, { ok: true, ...overview }, { 'X-Robots-Tag': 'noindex, nofollow' })
+}
+
+async function getOwnerCompany(req, res, ctx, url) {
+  const auth = authenticateOwnerRequest(req, res, ctx)
+  if (!auth) return
+
+  const companyId = (url.searchParams.get('id') || '').trim()
+  if (!companyId || !SYNC_ID_SHAPE.test(companyId)) {
+    return reportReply(res, 400, { error: 'A valid company id is required.' }, { 'X-Robots-Tag': 'noindex, nofollow' })
+  }
+
+  let company
+  let seats
+  let entities
+  let signups
+  try {
+    company = await ctx.store.getCompanyById(companyId)
+    if (!company) {
+      return reportReply(res, 404, { error: 'Company not found.' }, { 'X-Robots-Tag': 'noindex, nofollow' })
+    }
+    ;[seats, entities, signups] = await Promise.all([
+      ctx.store.listCompanySeats(companyId),
+      ctx.store.listCompanySyncEntities(companyId),
+      ctx.store.listTrialSignups(),
+    ])
+    await ctx.store.recordOwnerReadAudit({
+      actor: auth.actor,
+      companyId: company.id,
+      endpoint: OWNER_COMPANY_PATH,
+      now: new Date().toISOString(),
+    })
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  const detail = buildCompanyDetail({ company, seats, entities, signups })
+  return reportReply(res, 200, { ok: true, readOnly: true, company: detail }, { 'X-Robots-Tag': 'noindex, nofollow' })
+}
+
+async function getOwnerAudit(req, res, ctx, url) {
+  const auth = authenticateOwnerRequest(req, res, ctx)
+  if (!auth) return
+
+  const limitRaw = url.searchParams.get('limit')
+  const limit = limitRaw == null ? 50 : Math.floor(Number(limitRaw))
+  if (!Number.isFinite(limit) || limit < 1) {
+    return reportReply(res, 400, { error: 'Invalid limit parameter.' }, { 'X-Robots-Tag': 'noindex, nofollow' })
+  }
+
+  let entries
+  try {
+    await ctx.store.recordOwnerReadAudit({
+      actor: auth.actor,
+      companyId: '*',
+      endpoint: OWNER_AUDIT_PATH,
+      now: new Date().toISOString(),
+    })
+    entries = await ctx.store.listOwnerReadAudit(limit)
+  } catch {
+    return reportReply(res, 500, { error: ERRORS.save })
+  }
+
+  return reportReply(res, 200, { ok: true, readOnly: true, entries }, { 'X-Robots-Tag': 'noindex, nofollow' })
 }
 
 async function postSubmission(req, res, ctx, pathname) {

@@ -45,6 +45,7 @@ const TRIAL_SIGNUPS_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/00
 const COMPANY_LICENSING_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/006_company_licensing.sql', import.meta.url)), 'utf8')
 const LICENSE_DELIVERY_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/007_license_delivery.sql', import.meta.url)), 'utf8')
 const COMPANY_SYNC_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/008_company_sync.sql', import.meta.url)), 'utf8')
+const OWNER_READ_AUDIT_SQL = fs.readFileSync(fileURLToPath(new URL('./migrations/009_owner_read_audit.sql', import.meta.url)), 'utf8')
 const KINDS = new Set(['questions', 'features', 'reviews'])
 const LOCKS = { questions: 7272742, features: 7272743, reviews: 7272744 }
 const LIMIT_LOCK = 7272745
@@ -856,6 +857,69 @@ function createFileStore(dataPath) {
         }
       })
     },
+    listAllCompanies() {
+      return lock(async () => {
+        const data = load()
+        return data.companies
+          .slice()
+          .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+          .map(toCompany)
+      })
+    },
+    listAllCompanySeats() {
+      return lock(async () => {
+        const data = load()
+        return data.companySeats
+          .slice()
+          .sort((a, b) => Date.parse(b.activated_at) - Date.parse(a.activated_at))
+          .map(toCompanySeat)
+      })
+    },
+    listCompanySyncEntities(companyId) {
+      return lock(async () => {
+        const data = load()
+        return data.syncEntities
+          .filter((row) => row.company_id === companyId && !row.deleted_at)
+          .map(toSyncEntity)
+      })
+    },
+    listAllSyncEntities() {
+      return lock(async () => {
+        const data = load()
+        return data.syncEntities
+          .filter((row) => !row.deleted_at)
+          .map((row) => ({ companyId: row.company_id, ...toSyncEntity(row) }))
+      })
+    },
+    recordOwnerReadAudit({ id, actor, companyId, endpoint, now }) {
+      return lock(async () => {
+        const data = load()
+        const saved = {
+          id: id || crypto.randomBytes(12).toString('hex'),
+          actor: String(actor || 'owner').slice(0, 120),
+          company_id: String(companyId || '*').slice(0, 120),
+          endpoint: String(endpoint || '/api/owner/overview').slice(0, 120),
+          created_at: now || new Date().toISOString(),
+        }
+        data.ownerReadAudits.push(saved)
+        if (data.ownerReadAudits.length > 5000) {
+          data.ownerReadAudits = data.ownerReadAudits.slice(-5000)
+        }
+        writeData(dataPath, data)
+        return toOwnerReadAudit(saved)
+      })
+    },
+    listOwnerReadAudit(limit = 100) {
+      return lock(async () => {
+        const data = load()
+        const cap = clampLimit(limit)
+        return data.ownerReadAudits
+          .slice()
+          .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+          .slice(0, cap)
+          .map(toOwnerReadAudit)
+      })
+    },
   }
 }
 
@@ -1286,6 +1350,56 @@ function createPostgresStore(injected) {
         workspaceVersion: Math.max(0, Number(st.workspace_version) || 0),
       }
     },
+    async listAllCompanies() {
+      const db = getPool()
+      await ensureSchema(db)
+      const res = await db.query('select * from companies order by created_at desc')
+      return res.rows.map(toCompany)
+    },
+    async listAllCompanySeats() {
+      const db = getPool()
+      await ensureSchema(db)
+      const res = await db.query('select * from company_seats order by activated_at desc')
+      return res.rows.map(toCompanySeat)
+    },
+    async listCompanySyncEntities(companyId) {
+      const db = getPool()
+      await ensureSchema(db)
+      const res = await db.query(
+        'select company_id, collection, entity_id, version, sync_seq, payload, updated_at, updated_by_seat_id, deleted_at from sync_entities where company_id = $1 and deleted_at is null order by sync_seq asc',
+        [companyId],
+      )
+      return res.rows.map(toSyncEntity)
+    },
+    async listAllSyncEntities() {
+      const db = getPool()
+      await ensureSchema(db)
+      const res = await db.query(
+        'select company_id, collection, entity_id, version, sync_seq, payload, updated_at, updated_by_seat_id, deleted_at from sync_entities where deleted_at is null order by company_id asc, sync_seq asc',
+      )
+      return res.rows.map((row) => ({ companyId: row.company_id, ...toSyncEntity(row) }))
+    },
+    async recordOwnerReadAudit({ id, actor, companyId, endpoint, now }) {
+      const db = getPool()
+      await ensureSchema(db)
+      const rowId = id || crypto.randomBytes(12).toString('hex')
+      const when = now || new Date().toISOString()
+      const res = await db.query(
+        'insert into owner_read_audit_log (id, actor, company_id, endpoint, created_at) values ($1, $2, $3, $4, $5) returning id, actor, company_id, endpoint, created_at',
+        [rowId, String(actor || 'owner').slice(0, 120), String(companyId || '*').slice(0, 120), String(endpoint || '/api/owner/overview').slice(0, 120), when],
+      )
+      return toOwnerReadAudit(res.rows[0])
+    },
+    async listOwnerReadAudit(limit = 100) {
+      const db = getPool()
+      await ensureSchema(db)
+      const cap = clampLimit(limit)
+      const res = await db.query(
+        'select id, actor, company_id, endpoint, created_at from owner_read_audit_log order by created_at desc limit $1',
+        [cap],
+      )
+      return res.rows.map(toOwnerReadAudit)
+    },
   }
 }
 
@@ -1304,7 +1418,7 @@ export function sqlStatements(sql) {
 }
 
 export async function prepareSchema(db) {
-  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL, LICENSE_DELIVERY_SQL, COMPANY_SYNC_SQL]
+  const files = [SCHEMA_SQL, VISITOR_SQL, LIMITS_SQL, MAIL_VISITORS_SQL, TRIAL_SIGNUPS_SQL, COMPANY_LICENSING_SQL, LICENSE_DELIVERY_SQL, COMPANY_SYNC_SQL, OWNER_READ_AUDIT_SQL]
   for (const sql of files) {
     const statements = sqlStatements(sql)
     for (const statement of statements) {
@@ -1474,6 +1588,7 @@ function readData(dataPath) {
     syncStates: asRecord(data.syncStates),
     syncEntities: Array.isArray(data.syncEntities) ? data.syncEntities : [],
     syncOps: Array.isArray(data.syncOps) ? data.syncOps : [],
+    ownerReadAudits: Array.isArray(data.ownerReadAudits) ? data.ownerReadAudits : [],
   }
 }
 
@@ -1493,6 +1608,7 @@ function writeData(dataPath, data) {
     syncStates: asRecord(data.syncStates),
     syncEntities: Array.isArray(data.syncEntities) ? data.syncEntities : [],
     syncOps: Array.isArray(data.syncOps) ? data.syncOps : [],
+    ownerReadAudits: Array.isArray(data.ownerReadAudits) ? data.ownerReadAudits : [],
   }
   fs.mkdirSync(path.dirname(dataPath), { recursive: true })
   const tmp = dataPath + '.' + String(process.pid) + '.tmp'
@@ -1515,6 +1631,7 @@ function emptyData() {
     syncStates: {},
     syncEntities: [],
     syncOps: [],
+    ownerReadAudits: [],
   }
 }
 
@@ -1785,6 +1902,16 @@ function clampSyncLimit(limit) {
   if (!Number.isFinite(n) || n < 1) return 200
   if (n > 500) return 500
   return n
+}
+
+function toOwnerReadAudit(row) {
+  return {
+    id: row.id,
+    actor: row.actor,
+    companyId: row.company_id,
+    endpoint: row.endpoint,
+    createdAt: asIso(row.created_at),
+  }
 }
 
 function asIso(value) {

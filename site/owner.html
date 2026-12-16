@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Owner Company Overview (Read-Only) — Simple Harvest</title>
+  <link rel="icon" type="image/jpeg" href="/simple-harvest-icon.jpg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="brand" href="/">
+        <img src="/simple-harvest-icon.jpg" alt="Simple Harvest">
+        <span>Simple Harvest</span>
+      </a>
+      <span class="badge">Owner Read-Only Overview</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="card" id="owner-auth-card">
+      <h1>Owner Company Run-Down (Read-Only)</h1>
+      <p>View license and billing status, seat usage, commodity/service charges and payments, and per-company trends. This view is strictly read-only on both the server and UI; every read is audit-logged without recording record contents.</p>
+      <form id="owner-auth-form">
+        <label for="owner-token">Owner overview token (32+ characters)</label>
+        <input id="owner-token" name="token" type="password" autocomplete="off" required minlength="32" placeholder="Paste OWNER_OVERVIEW_TOKEN">
+        <label for="owner-actor">Your name or email (for read audit log)</label>
+        <input id="owner-actor" name="actor" type="text" maxlength="64" placeholder="owner">
+        <button type="submit">Load Read-Only Overview</button>
+      </form>
+      <p id="owner-status" role="status"></p>
+    </section>
+
+    <section class="card" id="owner-totals-card" hidden>
+      <h2>Platform Totals</h2>
+      <div id="owner-totals"></div>
+      <h3>Monthly Trends (All Companies)</h3>
+      <div id="owner-global-trends"></div>
+    </section>
+
+    <section class="card" id="owner-companies-card" hidden>
+      <h2>Companies</h2>
+      <div id="owner-companies"></div>
+    </section>
+
+    <section class="card" id="owner-detail-card" hidden>
+      <h2 id="owner-detail-title">Company Details</h2>
+      <div id="owner-detail"></div>
+    </section>
+
+    <section class="card" id="owner-audit-card" hidden>
+      <h2>Recent Owner Read Audit Log</h2>
+      <div id="owner-audit"></div>
+    </section>
+  </main>
+
+  <script src="/owner.js" defer></script>
+  <script defer src="/_vercel/insights/script.js"></script>
+</body>
+</html>
