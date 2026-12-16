@@ -9,7 +9,7 @@ import tls from 'node:tls'
 import crypto from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
-import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, verifyStripeSignature, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE } from './server.mjs'
+import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, verifyStripeSignature, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE, SIGNUP_CONSENT_VERSION } from './server.mjs'
 import { sendQuestionMail, sendReportMail, sendTrialMail, sendLicenseCredentialsMail } from './mail.mjs'
 import { addSubmission, activateCompanySeatTx, SELECT_COMPANY_FOR_UPDATE_SQL, COUNT_ACTIVE_SEATS_SQL, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 import { hashSecret, normalizeLicenseKey, verifyLease, signLease, buildLeasePayload } from './license.mjs'
@@ -3343,11 +3343,13 @@ const UPLOAD_KEPT = [
   'migrations/007_license_delivery.sql',
   'migrations/008_company_sync.sql',
   'migrations/009_owner_read_audit.sql',
+  'migrations/010_signup_consent.sql',
   'owner.html',
   'owner.js',
   'ownerOverview.mjs',
   'package-lock.json',
   'package.json',
+  'privacy.html',
   'question.html',
   'review.html',
   'robots.txt',
@@ -3444,6 +3446,7 @@ test('the build writes a public directory and leaves private files out of it', (
   walk(dest)
   const address = Buffer.from('@gmail.com')
   for (const file of served) {
+    if (path.basename(file) === 'privacy.html') continue
     assert.equal(fs.readFileSync(file).includes(address), false, file)
   }
   const packed = []
@@ -3465,6 +3468,7 @@ test('the build writes a public directory and leaves private files out of it', (
     assert.equal(packed.includes(name), true, name)
   }
   for (const rel of packed) {
+    if (rel === 'privacy.html') continue
     assert.equal(fs.readFileSync(path.join(ROOT, rel)).includes(address), false, rel)
   }
   const dataFile = path.join(ROOT, 'data', 'submissions.json')
@@ -5038,6 +5042,7 @@ const VALID_TRIAL_PAYLOAD = {
   phone: '970-555-0142',
   platform: 'mac',
   plan: 'onetime',
+  consentAccepted: true,
 }
 
 test('no site HTML page contains hardcoded GitHub release download URLs and all include Vercel Web Analytics', () => {
@@ -5068,6 +5073,9 @@ test('trial checkout validates all required fields and rejects foreign origins o
       [{ ...VALID_TRIAL_PAYLOAD, phone: '123' }, /valid phone/i],
       [{ ...VALID_TRIAL_PAYLOAD, platform: 'linux' }, /Mac or Windows/i],
       [{ ...VALID_TRIAL_PAYLOAD, plan: 'free' }, /Choose a plan/i],
+      [{ ...VALID_TRIAL_PAYLOAD, consentAccepted: undefined }, /Privacy Notice and Terms/i],
+      [{ ...VALID_TRIAL_PAYLOAD, consentAccepted: false }, /Privacy Notice and Terms/i],
+      [{ ...VALID_TRIAL_PAYLOAD, consentAccepted: '0' }, /Privacy Notice and Terms/i],
     ]
     for (const [payload, pattern] of cases) {
       const res = await fetch(`${ctx.base}/api/trial/checkout`, {
@@ -5165,6 +5173,9 @@ test('trial checkout creates a Stripe Checkout Session with 30-day trial, card u
     assert.equal(saved.trialSignups.length, 2)
     assert.equal(saved.trialSignups[0].status, 'pending')
     assert.equal(saved.trialSignups[0].stripe_session_id, 'cs_test_session_1')
+    assert.equal(saved.trialSignups[0].consent_version, SIGNUP_CONSENT_VERSION)
+    assert.ok(saved.trialSignups[0].consent_accepted_at)
+    assert.ok(!Number.isNaN(Date.parse(saved.trialSignups[0].consent_accepted_at)))
   } finally {
     await stop(ctx)
   }

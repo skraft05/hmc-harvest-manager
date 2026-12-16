@@ -198,6 +198,7 @@ const DEFAULT_DOWNLOAD_WINDOW_MS = 10 * 60 * 1000
 export const REPORT_PATH = '/api/report'
 export const REPORT_BODY_MAX = 64000
 export const TRIAL_CHECKOUT_PATH = '/api/trial/checkout'
+export const SIGNUP_CONSENT_VERSION = '2026-12-16-draft'
 export const TRIAL_STATUS_PATH = '/api/trial/status'
 export const TRIAL_REPORT_PATH = '/api/trial/report'
 export const STRIPE_WEBHOOK_PATH = '/api/stripe/webhook'
@@ -917,6 +918,13 @@ function validateTrialFields(fields) {
   const skipTrial = rawSkip === true
     || (typeof rawSkip === 'string' && /^(?:1|true|on|yes)$/i.test(rawSkip.trim()))
 
+  const rawConsent = fields.consentAccepted ?? fields.consent_accepted
+  const consentAccepted = rawConsent === true
+    || (typeof rawConsent === 'string' && /^(?:1|true|on|yes)$/i.test(rawConsent.trim()))
+  if (!consentAccepted) {
+    return { error: 'You must agree to the Privacy Notice and Terms before starting checkout.' }
+  }
+
   return {
     value: {
       fullName: fullName.value,
@@ -928,6 +936,7 @@ function validateTrialFields(fields) {
       plan,
       extraStations,
       skipTrial,
+      consentVersion: SIGNUP_CONSENT_VERSION,
     },
   }
 }
@@ -995,12 +1004,14 @@ async function postTrialCheckout(req, res, ctx) {
   }
 
   const trialId = crypto.randomBytes(12).toString('hex')
+  const nowIso = new Date().toISOString()
   let pendingSignup
   try {
     pendingSignup = await ctx.store.createTrialSignup({
       id: trialId,
       ...checked.value,
-      createdAt: new Date().toISOString(),
+      consentAcceptedAt: nowIso,
+      createdAt: nowIso,
     })
   } catch {
     return sendJson(res, 500, { error: ERRORS.save })
