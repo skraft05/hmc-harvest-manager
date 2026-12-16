@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
     ipcRenderer.invoke('hmc:check-for-updates', feedUrl),
   downloadUpdate: (urlOrPayload) =>
     ipcRenderer.invoke('hmc:download-update', urlOrPayload),
+  openTrialPage: () => ipcRenderer.invoke('hmc:open-trial-page'),
   exportToFolder: (files) => ipcRenderer.invoke('hmc:export-to-folder', files),
   getGacStatus: () => ipcRenderer.invoke('hmc:gac-status'),
   restartGacBridge: () => ipcRenderer.invoke('hmc:gac-restart-bridge'),
@@ -77,7 +78,9 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
     return () => ipcRenderer.removeListener('hmc:gac-reading', handler)
   },
   onUpdateAvailable: (cb) => {
-    ipcRenderer.on('hmc:update-available', (_e, data) => cb(data))
+    const handler = (_e, data) => cb(data)
+    ipcRenderer.on('hmc:update-available', handler)
+    return () => ipcRenderer.removeListener('hmc:update-available', handler)
   },
   onUpdateProgress: (cb) => {
     const handler = (_e, data) => cb(data)

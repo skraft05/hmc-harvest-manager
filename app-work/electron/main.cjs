@@ -103,10 +103,13 @@ function writeGithubToken(token) {
 }
 
 /**
- * Stable release feed — GitHub Releases for skraft05/hmc-harvest-manager.
- * Retired Filebin bins (hmc-kfd-updates, hmc-kraft-kfd) expire and 404.
+ * Stable release feed — Simple Harvest site update endpoint.
+ * Retired Filebin bins (hmc-kfd-updates, hmc-kraft-kfd) and direct GitHub
+ * Releases feeds are migrated to the site endpoint.
  */
-const DEFAULT_FEED_URL = githubReleases.githubReleasesApiUrl()
+const SITE_UPDATE_FEED_URL = 'https://simpleharvestmanager.com/api/version'
+const SITE_TRIAL_URL = 'https://simpleharvestmanager.com/trial.html'
+const DEFAULT_FEED_URL = SITE_UPDATE_FEED_URL
 
 function shouldMigrateFeed(saved) {
   const s = String(saved || '')
@@ -114,6 +117,7 @@ function shouldMigrateFeed(saved) {
   if (s.includes('litter.catbox.moe') || s.includes('hmc-feed-v')) return true
   if (s.includes('hmc-kraft-kfd') || s.includes('hmc-kfd-updates')) return true
   if (githubReleases.isRetiredFilebinFeed(s)) return true
+  if (githubReleases.isGitHubReleasesFeed(s)) return true
   if (!security.isAllowedUpdateUrl(s)) return true
   return false
 }
@@ -236,6 +240,36 @@ function githubDownloadHeaders(url) {
   return headers
 }
 
+/** License proof headers for gated Simple Harvest site downloads (paid/unlocked installs only). */
+function siteDownloadHeaders(url) {
+  try {
+    const parsed = new URL(String(url))
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname.toLowerCase() !== 'simpleharvestmanager.com' ||
+      parsed.pathname !== '/api/download'
+    ) {
+      return {}
+    }
+  } catch {
+    return {}
+  }
+  const proof = demoLicense.readDownloadProof(app.getPath('userData'))
+  if (!proof.ok) return {}
+  if (proof.kind === 'lease' && proof.lease) {
+    return {
+      'X-Simple-Harvest-Client': 'hmc-desktop',
+      'X-Simple-Harvest-Machine': proof.machineCode || '',
+      'X-Simple-Harvest-Lease': proof.lease,
+    }
+  }
+  return {
+    'X-Simple-Harvest-Client': 'hmc-desktop',
+    'X-Simple-Harvest-Machine': proof.machineCode,
+    'X-Simple-Harvest-License': proof.unlockCode,
+  }
+}
+
 function httpGetWithHeaders(url, extraHeaders = {}, redirectCount = 0, allowUrl = null) {
   return new Promise((resolve, reject) => {
     if (redirectCount > 8) {
@@ -250,6 +284,7 @@ function httpGetWithHeaders(url, extraHeaders = {}, redirectCount = 0, allowUrl 
     const headers = {
       ...DOWNLOAD_HEADERS,
       ...githubDownloadHeaders(url),
+      ...siteDownloadHeaders(url),
       ...extraHeaders,
     }
     const req = lib.get(url, { headers }, (res) => {
@@ -619,7 +654,9 @@ ipcMain.handle('hmc:get-feed-url', () => readFeedUrl())
 
 ipcMain.handle('hmc:set-feed-url', (_e, url) => {
   try {
-    writeFeedUrl(String(url || '').trim())
+    let next = String(url || '').trim()
+    if (next && shouldMigrateFeed(next)) next = DEFAULT_FEED_URL
+    writeFeedUrl(next)
     return { ok: true, url: readFeedUrl() }
   } catch (e) {
     return {
@@ -628,6 +665,10 @@ ipcMain.handle('hmc:set-feed-url', (_e, url) => {
       url: readFeedUrl(),
     }
   }
+})
+
+ipcMain.handle('hmc:open-trial-page', async () => {
+  return security.openExternalSafe(SITE_TRIAL_URL)
 })
 
 ipcMain.handle('hmc:github-token-status', () => ({
@@ -651,14 +692,14 @@ ipcMain.handle('hmc:set-github-token', (_e, token) => {
 
 ipcMain.handle('hmc:check-for-updates', async (_e, feedUrlFromUi) => {
   let feed = String(feedUrlFromUi || readFeedUrl() || '').trim()
-  if (feed && githubReleases.isRetiredFilebinFeed(feed)) {
+  if (feed && shouldMigrateFeed(feed)) {
     feed = DEFAULT_FEED_URL
   }
   if (feed && !security.isAllowedUpdateUrl(feed)) {
     return {
       ok: false,
       message:
-        'Update feed URL blocked — only allowlisted HTTPS hosts (GitHub Releases / legacy mirrors).',
+        'Update feed URL blocked — only allowlisted HTTPS hosts are allowed.',
     }
   }
   if (feed) {
@@ -672,11 +713,7 @@ ipcMain.handle('hmc:check-for-updates', async (_e, feedUrlFromUi) => {
     }
   }
   if (!feed) {
-    return {
-      ok: false,
-      message:
-        'No update feed URL set. Help → Updates uses GitHub Releases for skraft05/hmc-harvest-manager.',
-    }
+    feed = DEFAULT_FEED_URL
   }
   try {
     const data = await loadUpdateFeed(feed)
@@ -701,15 +738,24 @@ ipcMain.handle('hmc:check-for-updates', async (_e, feedUrlFromUi) => {
         message: `You're on the latest version (${APP_VERSION}).`,
       }
     }
+    const license = demoLicense.readStatus(app.getPath('userData'))
+    const updateInfo = {
+      version: data.version,
+      currentVersion: APP_VERSION,
+      url: updateUrl,
+      notes: data.notes || '',
+      publishedAt: data.publishedAt || '',
+      trialUrl: data.trialUrl || SITE_TRIAL_URL,
+      sha256: security.expectedUpdateHash(data) || undefined,
+      unlocked: Boolean(license && license.unlocked),
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('hmc:update-available', updateInfo)
+    }
     return {
       ok: true,
       message: `Update ${data.version} is available (you have ${APP_VERSION}).`,
-      update: {
-        version: data.version,
-        url: updateUrl,
-        notes: data.notes || '',
-        sha256: security.expectedUpdateHash(data) || undefined,
-      },
+      update: updateInfo,
     }
   } catch (e) {
     return {
@@ -720,6 +766,18 @@ ipcMain.handle('hmc:check-for-updates', async (_e, feedUrlFromUi) => {
 })
 
 ipcMain.handle('hmc:download-update', async (_e, urlOrPayload) => {
+  const proof = demoLicense.readDownloadProof(app.getPath('userData'))
+  if (!proof.ok) {
+    await security.openExternalSafe(SITE_TRIAL_URL)
+    return {
+      ok: false,
+      requiresSubscription: true,
+      openedTrial: true,
+      trialUrl: SITE_TRIAL_URL,
+      message:
+        'Updates require an active Simple Harvest subscription. Opened simpleharvestmanager.com/trial.html in your browser.',
+    }
+  }
   let url = ''
   /** @type {object | null} */
   let feedData = null
@@ -1003,25 +1061,17 @@ async function autoCheckAndOfferUpdate() {
       return
     }
     if (!security.isAllowedUpdateUrl(updateUrl)) return
+    const license = demoLicense.readStatus(app.getPath('userData'))
     mainWindow.webContents.send('hmc:update-available', {
-      ...data,
+      version: data.version,
+      currentVersion: APP_VERSION,
       url: updateUrl,
+      notes: data.notes || '',
+      publishedAt: data.publishedAt || '',
+      trialUrl: data.trialUrl || SITE_TRIAL_URL,
+      sha256: security.expectedUpdateHash(data) || undefined,
+      unlocked: Boolean(license && license.unlocked),
     })
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      buttons: ['Install & restart', 'Later'],
-      defaultId: 0,
-      cancelId: 1,
-      title: 'Update available',
-      message: `Version ${data.version} is available (you have ${APP_VERSION}).`,
-      detail: data.notes || 'Install to get the latest Simple Harvest fixes.',
-    })
-    if (response === 0) {
-      const result = await applyDesktopUpdate(updateUrl, data)
-      if (!result.ok && !result.cancelled && mainWindow && !mainWindow.isDestroyed()) {
-        dialog.showErrorBox('Update failed', result.message)
-      }
-    }
   } catch {
     /* quiet on launch */
   }

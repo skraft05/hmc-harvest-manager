@@ -52,7 +52,7 @@ test('renaming keeps the saved-data folder, storage keys and update feed', () =>
   const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
   const bundle = read('dist', 'assets', entry)
   assert.ok(bundle.includes('name:`hmc-harvest-manager-v1`'), 'main localStorage key')
-  assert.ok(bundle.includes('https://api.github.com/repos/skraft05/hmc-harvest-manager/releases'), 'update feed')
+  assert.ok(bundle.includes('https://simpleharvestmanager.com/api/version'), 'update feed')
   const cass = read('dist', 'assets', 'cass.js')
   assert.ok(cass.includes('hmc-cass-v1') && cass.includes('hmc-harvest-day-v2'), 'CASS storage keys')
   assert.match(read('electron', 'githubReleases.cjs'), /GITHUB_REPO = 'hmc-harvest-manager'/)

@@ -940,6 +940,39 @@ function markDataMove(userDataDir, options = {}) {
   return readStatus(userDataDir, options)
 }
 
+function readDownloadProof(userDataDir, options = {}) {
+  const status = readStatus(userDataDir, options)
+  if (!status || !status.unlocked) {
+    return { ok: false, unlocked: false, status }
+  }
+  const { current } = currentEntry(userDataDir, options)
+  const lease = current && typeof current.lease === 'string' ? current.lease.trim() : ''
+  if (lease && lease.startsWith(`${LEASE_PREFIX}.`)) {
+    return {
+      ok: true,
+      unlocked: true,
+      kind: 'lease',
+      machineCode: status.machineCode,
+      lease,
+      plan: status.plan || 'company',
+      status,
+    }
+  }
+  const unlockCode = current && typeof current.unlockCode === 'string' ? current.unlockCode.trim() : ''
+  if (unlockCode && machineCodeOk(status.machineCode)) {
+    return {
+      ok: true,
+      unlocked: true,
+      kind: 'legacy',
+      machineCode: status.machineCode,
+      unlockCode,
+      plan: status.plan || '',
+      status,
+    }
+  }
+  return { ok: false, unlocked: false, status }
+}
+
 function register({ ipcMain, userDataDir, openExternal, fetchImpl, apiBaseUrl, publicKey }) {
   const runtimeOpts = () => ({ fetchImpl, apiBaseUrl, publicKey })
   ipcMain.handle('hmc:demo-license-status', () => readStatus(userDataDir(), runtimeOpts()))
@@ -1015,6 +1048,7 @@ module.exports = {
   parseWindowsMachineGuid,
   parseLinuxMachineId,
   readStatus,
+  readDownloadProof,
   unlock,
   activate,
   refreshLease,

@@ -3319,6 +3319,7 @@ const UPLOAD_KEPT = [
   'api/trial/checkout.mjs',
   'api/trial/report.mjs',
   'api/trial/status.mjs',
+  'api/version.mjs',
   'cursor-app.json',
   'feature.html',
   'index.html',
@@ -7001,6 +7002,219 @@ test('sendLicenseCredentialsMail explains licenseKey and ownerToken clearly over
     assert.match(decoded, /reset\/revoke a computer seat/i)
   } finally {
     await new Promise((resolve) => smtp.server.close(resolve))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/version returns latest release metadata, gated download URLs, security headers, and enforces rate limits', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-version-'))
+  const fakeFetch = async (url) => {
+    if (String(url).includes('/releases/latest')) {
+      return new Response(JSON.stringify({
+        tag_name: 'v1.20.85',
+        body: 'In-app update banner and gated updates.',
+        published_at: '2026-12-16T12:00:00Z',
+        html_url: 'https://github.com/skraft05/hmc-harvest-manager/releases/tag/v1.20.85',
+        assets: [
+          { name: 'HMC-Harvest-Manager-1.20.85-mac.zip', browser_download_url: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.85/HMC-Harvest-Manager-1.20.85-mac.zip' },
+          { name: 'HMC-Harvest-Manager-1.20.85-windows.zip', browser_download_url: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.85/HMC-Harvest-Manager-1.20.85-windows.zip' },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    return new Response('not found', { status: 404 })
+  }
+  const handler = createRealHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    fetch: fakeFetch,
+    versionMax: 2,
+    versionHintedMax: 3,
+    versionCeiling: 4,
+  })
+  const getVer = (ip, method = 'GET') => acceptWeb(new Request('https://simpleharvestmanager.com/api/version', {
+    method,
+    headers: ip ? { 'x-vercel-forwarded-for': ip } : {},
+  }), '/api/version', handler)
+  try {
+    const res = await getVer('203.0.113.50')
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    const data = await res.json()
+    assert.equal(data.version, '1.20.85')
+    assert.equal(data.notes, 'In-app update banner and gated updates.')
+    assert.equal(data.publishedAt, '2026-12-16T12:00:00Z')
+    assert.equal(data.urls.darwin, 'https://simpleharvestmanager.com/api/download?platform=mac')
+    assert.equal(data.urls.win32, 'https://simpleharvestmanager.com/api/download?platform=windows')
+    assert.equal(data.trialUrl, 'https://simpleharvestmanager.com/trial.html')
+    assert.equal(data.feed, 'simple-harvest-site')
+    assert.doesNotMatch(JSON.stringify(data), /releases\/download/)
+
+    const wrongMethod = await getVer('203.0.113.50', 'POST')
+    assert.equal(wrongMethod.status, 405)
+
+    assert.equal((await getVer('203.0.113.50')).status, 200)
+    const limited = await getVer('203.0.113.50')
+    assert.equal(limited.status, 429)
+    assert.ok(Number(limited.headers.get('retry-after')) > 0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/version returns 503 when GitHub release metadata is unavailable', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-version-503-'))
+  const handler = createRealHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    fetch: async () => new Response('upstream error', { status: 502 }),
+  })
+  try {
+    const res = await acceptWeb(new Request('https://simpleharvestmanager.com/api/version', { method: 'GET' }), '/api/version', handler)
+    assert.equal(res.status, 503)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('GET /api/download accepts valid Ed25519 signed leases and legacy unlock codes while blocking unauthenticated/invalid requests', async () => {
+  const { createRequire } = await import('node:module')
+  const { buildLeasePayload, signLease, hashSecret } = await import('./license.mjs')
+  const require = createRequire(import.meta.url)
+  const demoLicense = require('../app-work/electron/demoLicense.cjs')
+  const { privateKey } = crypto.generateKeyPairSync('ed25519')
+  const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+
+  const machineCode = demoLicense.machineCodeFromId('test-machine-id-paid-update')
+  const legacyDigest = (text) => {
+    const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+    const hash = crypto.createHash('sha256').update(text).digest()
+    let acc = 0n
+    let bits = 0n
+    let out = ''
+    for (const byte of hash) {
+      acc = (acc << 8n) | BigInt(byte)
+      bits += 8n
+      while (bits >= 5n && out.length < 16) {
+        bits -= 5n
+        out += alphabet[Number((acc >> bits) & 31n)]
+      }
+      if (out.length >= 16) break
+    }
+    return `${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}-${out.slice(12, 16)}`
+  }
+  const normMachine = machineCode.replace(/-/g, '')
+  const secret = 'simple-harvest-offline-unlock-v1'
+  const onceCode = legacyDigest(`${secret}:${normMachine}`)
+  const ownerCode = legacyDigest(`${secret}:owner:${normMachine}`)
+  const monthlyCode = `M3-${legacyDigest(`${secret}:monthly:3:${normMachine}`)}`
+  const renewalCode = `Y1-${legacyDigest(`${secret}:renewal:1:${normMachine}`)}`
+
+  const now = Date.now()
+  const activeLease = signLease(buildLeasePayload({
+    company: { id: 'co_1', name: 'Acme Grain', billing_status: 'active', max_seats: 2 },
+    seat: { id: 'seat_1', machine_fingerprint_hash: hashSecret('fp-1'), machine_code: machineCode },
+    issuedAt: new Date(now - 60_000),
+    leaseExpiresAt: new Date(now + 14 * 24 * 60 * 60 * 1000),
+  }), privatePem)
+  const expiredLease = signLease(buildLeasePayload({
+    company: { id: 'co_1', name: 'Acme Grain', billing_status: 'active', max_seats: 2 },
+    seat: { id: 'seat_1', machine_fingerprint_hash: hashSecret('fp-1'), machine_code: machineCode },
+    issuedAt: new Date(now - 20 * 24 * 60 * 60 * 1000),
+    leaseExpiresAt: new Date(now - 60_000),
+  }), privatePem)
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-license-dl-'))
+  const fakeFetch = async () => new Response(JSON.stringify({
+    tag_name: 'v1.20.85',
+    body: 'Release notes',
+    assets: [
+      { name: 'HMC-Harvest-Manager-1.20.85-mac.zip', browser_download_url: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.85/HMC-Harvest-Manager-1.20.85-mac.zip' },
+      { name: 'HMC-Harvest-Manager-1.20.85-windows.zip', browser_download_url: 'https://github.com/skraft05/hmc-harvest-manager/releases/download/v1.20.85/HMC-Harvest-Manager-1.20.85-windows.zip' },
+    ],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+
+  const handler = createRealHandler({
+    dataPath: path.join(dir, 'submissions.json'),
+    root: ROOT,
+    storage: 'file',
+    fetch: fakeFetch,
+    licenseSigningPrivateKey: () => privatePem,
+    downloadMax: 50,
+    downloadHintedMax: 50,
+    downloadCeiling: 100,
+  })
+  const download = (platform, headers = {}) => acceptWeb(new Request(`https://simpleharvestmanager.com/api/download?platform=${platform}`, {
+    method: 'GET',
+    headers,
+  }), '/api/download', handler)
+
+  try {
+    // Unauthenticated still blocked
+    assert.equal((await download('mac')).status, 403)
+    // Wrong client header blocked
+    assert.equal((await download('mac', {
+      'x-simple-harvest-client': 'browser',
+      'x-simple-harvest-machine': machineCode,
+      'x-simple-harvest-lease': activeLease,
+    })).status, 403)
+    // Expired Ed25519 lease blocked
+    assert.equal((await download('mac', {
+      'x-simple-harvest-client': 'hmc-desktop',
+      'x-simple-harvest-machine': machineCode,
+      'x-simple-harvest-lease': expiredLease,
+    })).status, 403)
+    // Forged Ed25519 lease blocked
+    assert.equal((await download('mac', {
+      'x-simple-harvest-client': 'hmc-desktop',
+      'x-simple-harvest-machine': machineCode,
+      'x-simple-harvest-lease': `${activeLease.slice(0, -4)}AAAA`,
+    })).status, 403)
+    // Mismatched machine code for lease blocked
+    assert.equal((await download('mac', {
+      'x-simple-harvest-client': 'hmc-desktop',
+      'x-simple-harvest-machine': 'ZZZZ-ZZZZ-ZZZZ',
+      'x-simple-harvest-lease': activeLease,
+    })).status, 403)
+
+    // Valid Ed25519 signed lease succeeds for mac and windows
+    const leaseMac = await download('mac', {
+      'x-simple-harvest-client': 'hmc-desktop',
+      'x-simple-harvest-machine': machineCode,
+      'x-simple-harvest-lease': activeLease,
+    })
+    assert.equal(leaseMac.status, 302)
+    assert.match(leaseMac.headers.get('location') || '', /1\.20\.85-mac\.zip$/)
+
+    const leaseWin = await download('windows', {
+      'x-simple-harvest-client': 'hmc-desktop',
+      'x-simple-harvest-machine': machineCode,
+      'x-simple-harvest-lease': activeLease,
+    })
+    assert.equal(leaseWin.status, 302)
+    assert.match(leaseWin.headers.get('location') || '', /1\.20\.85-windows\.zip$/)
+
+    // Legacy offline unlock codes still succeed for mac and windows
+    for (const code of [onceCode, ownerCode, monthlyCode, renewalCode]) {
+      const macRes = await download('mac', {
+        'x-simple-harvest-client': 'hmc-desktop',
+        'x-simple-harvest-machine': machineCode,
+        'x-simple-harvest-license': code,
+      })
+      assert.equal(macRes.status, 302)
+      assert.match(macRes.headers.get('location') || '', /1\.20\.85-mac\.zip$/)
+
+      const winRes = await download('windows', {
+        'x-simple-harvest-client': 'hmc-desktop',
+        'x-simple-harvest-machine': machineCode,
+        'x-simple-harvest-license': code,
+      })
+      assert.equal(winRes.status, 302)
+      assert.match(winRes.headers.get('location') || '', /1\.20\.85-windows\.zip$/)
+    }
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
