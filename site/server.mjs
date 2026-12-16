@@ -921,9 +921,6 @@ function validateTrialFields(fields) {
   const rawConsent = fields.consentAccepted ?? fields.consent_accepted
   const consentAccepted = rawConsent === true
     || (typeof rawConsent === 'string' && /^(?:1|true|on|yes)$/i.test(rawConsent.trim()))
-  if (!consentAccepted) {
-    return { error: 'You must agree to the Privacy Notice and Terms before starting checkout.' }
-  }
 
   return {
     value: {
@@ -936,7 +933,7 @@ function validateTrialFields(fields) {
       plan,
       extraStations,
       skipTrial,
-      consentVersion: SIGNUP_CONSENT_VERSION,
+      consentVersion: consentAccepted ? SIGNUP_CONSENT_VERSION : null,
     },
   }
 }
@@ -1010,7 +1007,7 @@ async function postTrialCheckout(req, res, ctx) {
     pendingSignup = await ctx.store.createTrialSignup({
       id: trialId,
       ...checked.value,
-      consentAcceptedAt: nowIso,
+      consentAcceptedAt: checked.value.consentVersion ? nowIso : null,
       createdAt: nowIso,
     })
   } catch {
