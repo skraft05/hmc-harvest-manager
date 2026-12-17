@@ -13,6 +13,7 @@ import { createServer as createRealServer, createHandler as createRealHandler, a
 import { sendQuestionMail, sendReportMail, sendTrialMail, sendLicenseCredentialsMail } from './mail.mjs'
 import { addSubmission, activateCompanySeatTx, SELECT_COMPANY_FOR_UPDATE_SQL, COUNT_ACTIVE_SEATS_SQL, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, postgresClientConfig, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 import { hashSecret, normalizeLicenseKey, verifyLease, signLease, buildLeasePayload } from './license.mjs'
+import { parseCompLicenseArgs, buildCompCompanyRecord, createCompLicense } from './scripts/make-comp-license.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
 
@@ -7774,4 +7775,91 @@ test('postgresClientConfig makes verify-full SSL explicit for pg v9 compatibilit
 
   const localPlain = postgresClientConfig('postgresql://user:pass@localhost/app')
   assert.equal('ssl' in localPlain, false)
+})
+
+test('make-comp-license parses and validates arguments', () => {
+  assert.deepEqual(
+    parseCompLicenseArgs(['--name', 'Stratton', '--email', 'Owner@Example.com']),
+    { name: 'Stratton', email: 'owner@example.com', seats: 1 },
+  )
+  assert.deepEqual(
+    parseCompLicenseArgs(['--name=Beta Co', '--email=beta@example.com', '--seats=3']),
+    { name: 'Beta Co', email: 'beta@example.com', seats: 3 },
+  )
+
+  assert.throws(() => parseCompLicenseArgs(['--email', 'a@b.com']), /Company name is required/)
+  assert.throws(() => parseCompLicenseArgs(['--name', '   ', '--email', 'a@b.com']), /Company name is required/)
+  assert.throws(() => parseCompLicenseArgs(['--name', 'A'.repeat(121), '--email', 'a@b.com']), /at most 120/)
+  assert.throws(() => parseCompLicenseArgs(['--name', 'Co']), /valid owner email/)
+  assert.throws(() => parseCompLicenseArgs(['--name', 'Co', '--email', 'not-an-email']), /valid owner email/)
+  assert.throws(() => parseCompLicenseArgs(['--name', 'Co', '--email', 'a@b.com', '--seats', '0']), /between 1 and 4/)
+  assert.throws(() => parseCompLicenseArgs(['--name', 'Co', '--email', 'a@b.com', '--seats', '5']), /between 1 and 4/)
+  assert.throws(() => parseCompLicenseArgs(['--name', 'Co', '--email', 'a@b.com', '--seats', '2.5']), /whole number/)
+  assert.throws(() => parseCompLicenseArgs(['--name', 'Co', '--email', 'a@b.com', '--bogus', '1']), /Unknown option/)
+  assert.throws(() => parseCompLicenseArgs(['positional']), /Unexpected argument/)
+  assert.throws(() => parseCompLicenseArgs(['--name']), /Missing value/)
+})
+
+test('make-comp-license builds a valid key format and matching hash', () => {
+  const { licenseKey, record } = buildCompCompanyRecord({
+    name: 'Stratton',
+    email: 'stratton@example.com',
+    seats: 3,
+    now: '2026-12-17T00:00:00.000Z',
+  })
+
+  assert.match(licenseKey, /^SH-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/)
+  assert.match(record.id, /^co_[0-9a-f]{24}$/)
+  assert.equal(record.name, 'Stratton')
+  assert.equal(record.ownerEmail, 'stratton@example.com')
+  assert.equal(record.maxSeats, 3)
+  assert.equal(record.billingStatus, 'active')
+  assert.equal(record.licenseKeyHash, hashSecret(normalizeLicenseKey(licenseKey)))
+  assert.notEqual(record.licenseKeyHash, licenseKey)
+})
+
+test('make-comp-license refuses to run without DATABASE_URL and inserts active no-Stripe company', async () => {
+  await assert.rejects(
+    () => createCompLicense({ argv: ['--name', 'Stratton', '--email', 'a@b.com'], env: {} }),
+    /DATABASE_URL is required/,
+  )
+
+  const queries = []
+  let ended = false
+  const fakeClient = {
+    async connect() {},
+    async query(sql, params) {
+      queries.push({ sql, params })
+      return {
+        rows: [{
+          id: params[0],
+          name: params[1],
+          owner_email: params[2],
+          max_seats: params[4],
+          billing_status: params[5],
+          created_at: params[6],
+        }],
+      }
+    },
+    async end() {
+      ended = true
+    },
+  }
+
+  const res = await createCompLicense({
+    argv: ['--name', 'Stratton', '--email', 'stratton@example.com', '--seats', '2'],
+    env: { DATABASE_URL: 'postgresql://user:secret@localhost/db' },
+    createClient: () => fakeClient,
+  })
+
+  assert.equal(ended, true)
+  assert.equal(queries.length, 1)
+  assert.match(queries[0].sql, /insert into companies/i)
+  assert.equal(queries[0].params[1], 'Stratton')
+  assert.equal(queries[0].params[2], 'stratton@example.com')
+  assert.equal(queries[0].params[3], hashSecret(normalizeLicenseKey(res.licenseKey)))
+  assert.equal(queries[0].params[4], 2)
+  assert.equal(queries[0].params[5], 'active')
+  assert.equal(res.company.billing_status, 'active')
+  assert.equal(res.company.max_seats, 2)
 })
