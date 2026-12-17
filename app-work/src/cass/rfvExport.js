@@ -131,6 +131,8 @@ export function rfvScheduleHtml({ evaluated, rfv, cmeMarket, company, cass, actu
         <td class="val">${fmtNum(e.state.anchorMultiplier, 1)}</td>
         <td class="lbl">Anchor RFV / DM %</td>
         <td class="val">${fmtNum(e.state.anchorRfv, 0)} / ${fmtNum(e.state.anchorDmPct, 1)}%</td>
+        <td class="lbl">Demand Rating</td>
+        <td class="val">${esc(`${e.demandFactor.rating}/5 (${e.demandFactor.multiplier.toFixed(2)}x ${e.demandFactor.pctLabel})`)}</td>
         <td class="lbl">Corn Silage $/lb CP AF</td>
         <td class="val">${e.anchorCpCostPerLb == null ? '—' : fmtUsd(e.anchorCpCostPerLb, 3)}</td>
       </tr>
@@ -189,6 +191,8 @@ export function rfvScheduleCsv({ evaluated, rfv, cmeMarket, company, cass, actua
     ['Corn Silage Anchor Multiplier', e.state.anchorMultiplier],
     ['Corn Silage Anchor RFV', e.state.anchorRfv],
     ['Corn Silage Anchor DM %', e.state.anchorDmPct],
+    ['Market Demand Rating (1-5)', `${e.demandFactor.rating} (${e.demandFactor.label})`],
+    ['Market Demand Multiplier', e.demandFactor.multiplier],
     ['Corn Silage $/lb CP AF', e.anchorCpCostPerLb ?? ''],
     [],
     [
