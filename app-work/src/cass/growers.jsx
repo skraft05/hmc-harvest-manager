@@ -7,6 +7,7 @@ import { useView } from './pgcil.jsx'
 import { ContractPage } from './contractPage.jsx'
 import { ProfileFlags } from './haulers.jsx'
 import { GroundWatch } from './fieldGround.jsx'
+import { GrowerSummaryCard } from './growerSummaryPanel.jsx'
 
 function AllCommodities() {
   const s = useCass()
@@ -79,6 +80,7 @@ export function GrowersScreen({ Hmc }) {
       </CommodityBar>
       <ProfileFlags kinds={['grower']} />
       <GroundWatch />
+      <GrowerSummaryCard style={{ marginBottom: 16 }} />
       {commodity === 'hmc' ? (
         Hmc ? <Hmc /> : null
       ) : commodity === 'all' ? (
