@@ -438,3 +438,130 @@ test('the page status line, lock screen, and deactivate action are wired in the 
   assert.match(preload, /demoLicenseDeactivate:/)
   assert.match(preload, /openPaymentLink:/)
 })
+
+test('regression: __hmcDemoLock and all hook-using __hmc helpers are mounted as React components (no React #310 crash)', () => {
+  const root = path.join(__dirname, '..')
+  const html = fs.readFileSync(path.join(root, 'dist', 'index.html'), 'utf8')
+  const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
+  const bundle = fs.readFileSync(path.join(root, 'dist', 'assets', entry), 'utf8')
+
+  // 1. __hmcDemoLock must accept a props object and be mounted via X.jsx, never called directly in Pr.
+  assert.ok(
+    bundle.includes('function __hmcDemoLock({s,setDemo}){'),
+    '__hmcDemoLock must accept a React props object {s, setDemo}',
+  )
+  assert.ok(
+    bundle.includes('(0,X.jsx)(__hmcDemoLock,{s:__hmcDemo,setDemo:__hmcSetDemo})'),
+    '__hmcDemoLock must be mounted as a React component via (0,X.jsx)(__hmcDemoLock, ...)',
+  )
+  assert.ok(
+    !bundle.includes('__hmcDemoLock(__hmcDemo'),
+    '__hmcDemoLock must never be called directly as a plain function inside Pr',
+  )
+
+  // 2. Audit every injected __hmc* function in the bundle: any non-hook helper that calls
+  // React hooks must never be invoked directly as `name(...)` (which attaches hooks to its caller).
+  const fnRe = /function (__hmc[A-Za-z0-9_]+)\s*\([^)]*\)\s*\{/g
+  const decls = []
+  for (const m of bundle.matchAll(fnRe)) {
+    const start = m.index
+    const openBrace = start + m[0].length - 1
+    let depth = 0
+    let end = openBrace
+    for (let i = openBrace; i < bundle.length; i++) {
+      const ch = bundle[i]
+      if (ch === '{') depth++
+      else if (ch === '}') {
+        depth--
+        if (depth === 0) {
+          end = i + 1
+          break
+        }
+      }
+    }
+    decls.push({ name: m[1], start, end, body: bundle.slice(start, end) })
+  }
+  assert.ok(decls.some((d) => d.name === '__hmcDemoLock'), 'bundle must contain __hmcDemoLock')
+  for (const decl of decls) {
+    if (/^__hmcUse[A-Z]/.test(decl.name)) continue
+    const usesHooks = /\buse(State|Effect|Memo|Callback|Ref|Context|Reducer)\b/.test(decl.body)
+    if (!usesHooks) continue
+    const callRe = new RegExp(`\\b${decl.name}\\s*\\(`, 'g')
+    for (const call of bundle.matchAll(callRe)) {
+      if (call.index >= decl.start && call.index < decl.end) continue
+      assert.fail(
+        `${decl.name} calls React hooks but is invoked directly as a function at offset ${call.index}`,
+      )
+    }
+  }
+
+  // 3. Dynamically verify the pending -> locked -> unlocked transition calls 0 extra hooks in Pr
+  // and renders the lock screen cleanly when React mounts the returned element.
+  const payLineSrc = decls.find((d) => d.name === '__hmcPayLine').body
+  const demoLockSrc = decls.find((d) => d.name === '__hmcDemoLock').body
+  const branchMatch = bundle.match(
+    /className:`page-stage`,children:(\(__hmcDemo&&\(__hmcDemo\.pending\|\|__hmcDemo\.locked\)\)\?.*?:e)\}\)/,
+  )
+  assert.ok(branchMatch, 'Pr lock branch must exist in main bundle')
+  const branchExpr = branchMatch[1]
+
+  let hooksCalled = 0
+  const J = {
+    useState(init) {
+      hooksCalled++
+      return [typeof init === 'function' ? init() : init, () => {}]
+    },
+  }
+  const X = {
+    jsx(type, props) {
+      return { $$typeof: 'jsx', type, props }
+    },
+    jsxs(type, props) {
+      return { $$typeof: 'jsxs', type, props }
+    },
+  }
+  const evalBranch = new Function(
+    'J',
+    'X',
+    '__hmcDemo',
+    '__hmcSetDemo',
+    'e',
+    `${payLineSrc}\n${demoLockSrc}\nreturn { __hmcDemoLock, out: (${branchExpr}) };`,
+  )
+
+  const unlockedChild = { $$typeof: 'jsx', type: 'div', props: { children: 'APP' } }
+  const setDemo = () => {}
+
+  // Render 1: pending
+  hooksCalled = 0
+  const r1 = evalBranch(J, X, { pending: true, locked: false }, setDemo, unlockedChild)
+  assert.equal(r1.out, null)
+  assert.equal(hooksCalled, 0, 'pending branch must not call hooks in Pr')
+
+  // Render 2: locked (this previously threw React error #310)
+  hooksCalled = 0
+  const lockedState = {
+    pending: false,
+    locked: true,
+    machineCode: 'TEST-1234',
+    lockMessage: 'Your 30-day demo has ended.',
+    payLinks: [{ key: 'buy', label: 'Subscribe', url: 'https://simpleharvestmanager.com/trial.html' }],
+  }
+  const r2 = evalBranch(J, X, lockedState, setDemo, unlockedChild)
+  assert.equal(hooksCalled, 0, 'locked branch must return a React element, not call hooks in Pr')
+  assert.equal(r2.out.type, r2.__hmcDemoLock)
+  assert.deepEqual(r2.out.props, { s: lockedState, setDemo })
+
+  // Mounting the returned __hmcDemoLock element runs its own hooks and renders lock UI
+  const rendered = JSON.stringify(r2.out.type(r2.out.props))
+  assert.equal(hooksCalled, 3, '__hmcDemoLock owns its 3 useState hooks')
+  assert.ok(rendered.includes('Your 30-day demo has ended.'))
+  assert.ok(rendered.includes('TEST-1234'))
+  assert.ok(rendered.includes('Company license key'))
+
+  // Render 3: unlocked
+  hooksCalled = 0
+  const r3 = evalBranch(J, X, { pending: false, locked: false, unlocked: true }, setDemo, unlockedChild)
+  assert.equal(r3.out, unlockedChild)
+  assert.equal(hooksCalled, 0, 'unlocked branch must not call hooks in Pr')
+})
