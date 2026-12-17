@@ -11,7 +11,27 @@
 const DEFAULT_ANCHOR_MULTIPLIER = 8.0
 const DEFAULT_ANCHOR_RFV = 130
 const DEFAULT_ANCHOR_DM_PCT = 30.0
+const DEFAULT_DEMAND_RATING = 1
 const WORKBOOK_EXAMPLE_CME_PRICE = 4.6
+
+const DEMAND_RATING_LEVELS = [
+  { rating: 1, label: 'Normal', multiplier: 1.0, pctLabel: '+0%' },
+  { rating: 2, label: 'Moderate', multiplier: 1.05, pctLabel: '+5%' },
+  { rating: 3, label: 'High', multiplier: 1.1, pctLabel: '+10%' },
+  { rating: 4, label: 'Very High', multiplier: 1.15, pctLabel: '+15%' },
+  { rating: 5, label: 'Extreme', multiplier: 1.2, pctLabel: '+20%' },
+]
+
+function normalizeDemandRating(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return DEFAULT_DEMAND_RATING
+  return Math.max(1, Math.min(5, Math.round(n)))
+}
+
+function demandFactorForRating(rating) {
+  const r = normalizeDemandRating(rating)
+  return DEMAND_RATING_LEVELS[r - 1] || DEMAND_RATING_LEVELS[0]
+}
 
 const WORKBOOK_NOTES = [
   'Multiplier = Anchor Multiplier × (RFV / Anchor RFV) × (DM% / Anchor DM%)',
@@ -340,6 +360,8 @@ function cloneRow(row) {
     cpPct: Number(row.cpPct),
     rfvLow: row.kind === 'dry_corn' ? null : numOrNull(row.rfvLow),
     rfvHigh: row.kind === 'dry_corn' ? null : numOrNull(row.rfvHigh),
+    customMultiplierLow: row.kind === 'dry_corn' ? null : numOrNull(row.customMultiplierLow),
+    customMultiplierHigh: row.kind === 'dry_corn' ? null : numOrNull(row.customMultiplierHigh),
     notes: String(row.notes || ''),
     cassCommodity: row.cassCommodity || null,
     cuttingId: row.cuttingId || null,
@@ -358,6 +380,7 @@ function defaultRfvState(opts = {}) {
     anchorMultiplier: DEFAULT_ANCHOR_MULTIPLIER,
     anchorRfv: DEFAULT_ANCHOR_RFV,
     anchorDmPct: DEFAULT_ANCHOR_DM_PCT,
+    demandRating: DEFAULT_DEMAND_RATING,
     sorghumSyncSource: 'grain_sorghum_silage',
     rows: WORKBOOK_ROWS.map(cloneRow),
     lastAppliedToPricing: null,
@@ -394,6 +417,10 @@ function normalizeRfvRow(raw, fallback) {
   const cpPct = numOrNull(src.cpPct) ?? base.cpPct
   const rfvLow = kind === 'dry_corn' ? null : (numOrNull(src.rfvLow) ?? base.rfvLow)
   const rfvHigh = kind === 'dry_corn' ? null : (numOrNull(src.rfvHigh) ?? base.rfvHigh)
+  const rawCustLow = kind === 'dry_corn' ? null : numOrNull(src.customMultiplierLow)
+  const rawCustHigh = kind === 'dry_corn' ? null : numOrNull(src.customMultiplierHigh)
+  const customMultiplierLow = rawCustLow !== null && rawCustLow >= 0 ? rawCustLow : null
+  const customMultiplierHigh = rawCustHigh !== null && rawCustHigh >= 0 ? rawCustHigh : null
   return {
     id: String(src.id || base.id),
     name: String(src.name ?? base.name),
@@ -403,6 +430,8 @@ function normalizeRfvRow(raw, fallback) {
     cpPct,
     rfvLow,
     rfvHigh,
+    customMultiplierLow,
+    customMultiplierHigh,
     notes: String(src.notes ?? base.notes),
     cassCommodity: src.cassCommodity !== undefined ? src.cassCommodity : base.cassCommodity,
     cuttingId: src.cuttingId !== undefined ? src.cuttingId : base.cuttingId,
@@ -434,6 +463,7 @@ function normalizeRfvState(saved, opts = {}) {
     anchorMultiplier: posNum(saved.anchorMultiplier, DEFAULT_ANCHOR_MULTIPLIER),
     anchorRfv: posNum(saved.anchorRfv, DEFAULT_ANCHOR_RFV),
     anchorDmPct: posNum(saved.anchorDmPct, DEFAULT_ANCHOR_DM_PCT),
+    demandRating: normalizeDemandRating(saved.demandRating),
     sorghumSyncSource: saved.sorghumSyncSource === 'forage_sorghum_silage' ? 'forage_sorghum_silage' : 'grain_sorghum_silage',
     rows,
     lastAppliedToPricing:
@@ -484,8 +514,13 @@ function evaluateRfvRow(row, anchors, cornPricePerBu) {
       priceUnit: 'bu',
       priced: hasCme,
       medianRfv: null,
+      formulaMultiplierLow: null,
+      formulaMultiplierHigh: null,
       multiplierLow: null,
       multiplierHigh: null,
+      multiplierLowCustom: false,
+      multiplierHighCustom: false,
+      demandMultiplier: 1,
       priceLow: null,
       priceHigh: null,
       medianPrice,
@@ -498,20 +533,27 @@ function evaluateRfvRow(row, anchors, cornPricePerBu) {
   const hasRfv = Number.isFinite(rfvLow) && Number.isFinite(rfvHigh) && rfvLow >= 0 && rfvHigh >= 0
   const medianRfv = hasRfv ? (rfvLow + rfvHigh) / 2 : null
 
-  let multiplierLow = null
-  let multiplierHigh = null
+  let formulaMultiplierLow = null
+  let formulaMultiplierHigh = null
   if (r.kind === 'anchor') {
     if (Number.isFinite(mult) && mult >= 0) {
-      multiplierLow = mult
-      multiplierHigh = mult
+      formulaMultiplierLow = mult
+      formulaMultiplierHigh = mult
     }
   } else if (hasRfv && Number.isFinite(mult) && anchorRfv > 0 && anchorDm > 0 && r.dmPct >= 0) {
-    multiplierLow = mult * (rfvLow / anchorRfv) * (r.dmPct / anchorDm)
-    multiplierHigh = mult * (rfvHigh / anchorRfv) * (r.dmPct / anchorDm)
+    formulaMultiplierLow = mult * (rfvLow / anchorRfv) * (r.dmPct / anchorDm)
+    formulaMultiplierHigh = mult * (rfvHigh / anchorRfv) * (r.dmPct / anchorDm)
   }
 
-  const priceLow = hasCme && multiplierLow !== null ? multiplierLow * cme : null
-  const priceHigh = hasCme && multiplierHigh !== null ? multiplierHigh * cme : null
+  const multiplierLowCustom = r.customMultiplierLow !== null && Number.isFinite(r.customMultiplierLow) && r.customMultiplierLow >= 0
+  const multiplierHighCustom = r.customMultiplierHigh !== null && Number.isFinite(r.customMultiplierHigh) && r.customMultiplierHigh >= 0
+  const multiplierLow = multiplierLowCustom ? r.customMultiplierLow : formulaMultiplierLow
+  const multiplierHigh = multiplierHighCustom ? r.customMultiplierHigh : formulaMultiplierHigh
+
+  const demandMultiplier = demandFactorForRating(anchors && anchors.demandRating).multiplier
+
+  const priceLow = hasCme && multiplierLow !== null ? multiplierLow * cme * demandMultiplier : null
+  const priceHigh = hasCme && multiplierHigh !== null ? multiplierHigh * cme * demandMultiplier : null
   const medianPrice = priceLow !== null && priceHigh !== null ? (priceLow + priceHigh) / 2 : null
   const pricePerLbCpAf = medianPrice !== null && cpLbsPerTon ? medianPrice / cpLbsPerTon : null
 
@@ -520,8 +562,13 @@ function evaluateRfvRow(row, anchors, cornPricePerBu) {
     priceUnit: 'ton',
     priced: medianPrice !== null,
     medianRfv,
+    formulaMultiplierLow,
+    formulaMultiplierHigh,
     multiplierLow,
     multiplierHigh,
+    multiplierLowCustom,
+    multiplierHighCustom,
+    demandMultiplier,
     priceLow,
     priceHigh,
     medianPrice,
@@ -591,9 +638,11 @@ function evaluateRfv(rfvState, cmeMarketOrCornPrice) {
 
   const rows = state.rows.map((row) => evaluateRfvRow(row, state, effective.cornPricePerBu))
   const anchorRow = rows.find((row) => row.kind === 'anchor') || rows.find((row) => row.id === 'corn_silage') || null
+  const demandFactor = demandFactorForRating(state.demandRating)
   return {
     state,
     effective,
+    demandFactor,
     anchorCpCostPerLb: anchorRow ? anchorRow.pricePerLbCpAf : null,
     anchorRow,
     rows,
@@ -633,6 +682,13 @@ function validateRfvState(evaluated) {
         issues.push({ severity: 'error', title: 'RFV row missing RFV range', message: `${row.name}: RFV Low and RFV High must be above 0.` })
       } else if (row.rfvLow > row.rfvHigh) {
         issues.push({ severity: 'error', title: 'RFV Low exceeds RFV High', message: `${row.name}: RFV Low (${row.rfvLow}) is higher than RFV High (${row.rfvHigh}).` })
+      }
+      if (row.multiplierLow !== null && row.multiplierHigh !== null && row.multiplierLow > row.multiplierHigh) {
+        issues.push({
+          severity: 'error',
+          title: 'Multiplier Low exceeds Multiplier High',
+          message: `${row.name}: Multiplier Low (${row.multiplierLow.toFixed(2)}) is higher than Multiplier High (${row.multiplierHigh.toFixed(2)}).`,
+        })
       }
     }
   }
@@ -722,11 +778,15 @@ module.exports = {
   DEFAULT_ANCHOR_MULTIPLIER,
   DEFAULT_ANCHOR_RFV,
   DEFAULT_ANCHOR_DM_PCT,
+  DEFAULT_DEMAND_RATING,
+  DEMAND_RATING_LEVELS,
   WORKBOOK_EXAMPLE_CME_PRICE,
   WORKBOOK_NOTES,
   WORKBOOK_ROWS,
   CORN_MONTH_SPECS,
   TRANCHE_OPTION_RULES,
+  normalizeDemandRating,
+  demandFactorForRating,
   roundPct,
   roundCents,
   deriveSeasonYear,

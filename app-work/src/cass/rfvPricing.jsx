@@ -58,6 +58,50 @@ function NumCell({ value, onChange, step = '0.1', min = 0, max, disabled = false
   )
 }
 
+function MultCell({ value, formulaValue, isCustom, onChange, onReset, label, testAttr }) {
+  const displayVal = isCustom
+    ? value
+    : value != null && Number.isFinite(Number(value))
+      ? Number(Number(value).toFixed(2))
+      : ''
+  const formulaText = formulaValue != null && Number.isFinite(Number(formulaValue)) ? Number(formulaValue).toFixed(2) : '—'
+  return (
+    <div className="rfv-mult-cell">
+      <input
+        type="number"
+        className={`rfv-cell-input${isCustom ? ' rfv-cell-custom' : ''}`}
+        aria-label={label}
+        step="0.1"
+        min={0}
+        style={{ width: 66 }}
+        title={isCustom ? `Custom multiplier (formula default: ${formulaText})` : `Formula multiplier (${formulaText}) — edit to tune for local market`}
+        value={displayVal}
+        {...testAttr}
+        onChange={(e) => {
+          const raw = e.target.value
+          if (raw === '') {
+            onReset()
+            return
+          }
+          const n = Number(raw)
+          if (Number.isFinite(n) && n >= 0) onChange(n)
+        }}
+      />
+      {isCustom ? (
+        <button
+          type="button"
+          className="rfv-mult-reset"
+          title={`Reset to formula default (${formulaText})`}
+          aria-label={`Reset ${label} to formula default`}
+          onClick={onReset}
+        >
+          ↺
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 const SOURCE_OPTIONS = [
   ['auto', 'Automatic'],
   ['saved', 'Saved rates'],
@@ -235,9 +279,10 @@ export function RfvPricingScreen() {
       next.anchorMultiplier = def.anchorMultiplier
       next.anchorRfv = def.anchorRfv
       next.anchorDmPct = def.anchorDmPct
+      next.demandRating = def.demandRating
       next.rows = def.rows
     })
-    setSyncNotice('Loaded exact workbook example ($4.60/bu CME Corn, 8x Anchor Multiplier, 130 Anchor RFV, 30% Anchor DM) in Manual Override mode.')
+    setSyncNotice('Loaded exact workbook example ($4.60/bu CME Corn, 8x Anchor Multiplier, 130 Anchor RFV, 30% Anchor DM, Normal demand) in Manual Override mode.')
   }
 
   function handleRestoreDefaultRows() {
@@ -246,9 +291,21 @@ export function RfvPricingScreen() {
       next.anchorMultiplier = def.anchorMultiplier
       next.anchorRfv = def.anchorRfv
       next.anchorDmPct = def.anchorDmPct
+      next.demandRating = def.demandRating
       next.rows = def.rows
     })
-    setSyncNotice('Restored the 9 workbook forage/corn rows and global anchors.')
+    setSyncNotice('Restored the 9 workbook forage/corn rows, global anchors, and default multipliers.')
+  }
+
+  function handleResetCustomMultipliers() {
+    patchRfv((next) => {
+      next.rows = next.rows.map((r) => ({
+        ...r,
+        customMultiplierLow: null,
+        customMultiplierHigh: null,
+      }))
+    })
+    setSyncNotice('Reset all custom row multipliers back to formula defaults.')
   }
 
   function handleAddCustomRow(e) {
@@ -319,6 +376,11 @@ export function RfvPricingScreen() {
   )
 
   const pricingErrors = issues.filter((i) => i.severity === 'error')
+  const demandFactor = evaluated.demandFactor || rfvMath.demandFactorForRating(rfv.demandRating)
+  const customMultCount = evaluated.rows.reduce(
+    (sum, r) => sum + (r.multiplierLowCustom ? 1 : 0) + (r.multiplierHighCustom ? 1 : 0),
+    0,
+  )
 
   return (
     <div className="page cass-page" data-cass-screen="rfv">
@@ -595,8 +657,37 @@ export function RfvPricingScreen() {
               />
             </div>
           </div>
+
+          <div className="rfv-demand-box" data-rfv-demand-box="1">
+            <div className="rfv-demand-head">
+              <label style={{ fontWeight: 600, fontSize: 13 }}>Market Demand Rating (1–5)</label>
+              <span className={`rfv-badge${demandFactor.rating > 1 ? ' warn' : ' ok'}`} data-rfv-demand-summary="1">
+                {demandFactor.multiplier.toFixed(2)}x ({demandFactor.pctLabel} · {demandFactor.label})
+              </span>
+            </div>
+            <div className="rfv-demand-bar" role="group" aria-label="Market Demand Rating" data-rfv-demand-bar="1">
+              {rfvMath.DEMAND_RATING_LEVELS.map((lvl) => {
+                const active = demandFactor.rating === lvl.rating
+                return (
+                  <button
+                    key={lvl.rating}
+                    type="button"
+                    className={`rfv-demand-btn${active ? ' active' : ''}`}
+                    aria-pressed={active}
+                    data-rfv-demand-btn={lvl.rating}
+                    onClick={() => patchRfv((n) => { n.demandRating = lvl.rating })}
+                  >
+                    <strong>{lvl.rating}</strong>
+                    <span>{lvl.label}</span>
+                    <small>{lvl.pctLabel}</small>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
           <p className="muted cass-hint" style={{ marginTop: 10 }}>
-            Formula: <code>Multiplier = Anchor Multiplier × (RFV ÷ Anchor RFV) × (DM% ÷ Anchor DM%)</code>, <code>$/ton = CME Corn $/bu × Multiplier</code>, <code>$/lb CP AF = Median ÷ (2000 × DM% × CP%)</code>. Workbook rows 12–14 contained drag-shifted formulas in G–K while L–M stored true self-referenced values; this tab evaluates every row cleanly on its own RFV and DM%.
+            Formula: <code>Multiplier = Anchor Multiplier × (RFV ÷ Anchor RFV) × (DM% ÷ Anchor DM%)</code> (or custom row override), <code>$/ton = CME Corn $/bu × Multiplier × Demand Factor</code>, <code>$/lb CP AF = Median ÷ (2000 × DM% × CP%)</code>.
           </p>
         </section>
       </div>
@@ -605,16 +696,35 @@ export function RfvPricingScreen() {
       <section className="panel panel-pad" style={{ marginTop: 16 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
           <div>
-            <h2 className="section-title" style={{ margin: 0 }}>
-              Forage &amp; Corn Valuation Schedule
-            </h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h2 className="section-title" style={{ margin: 0 }}>
+                Forage &amp; Corn Valuation Schedule
+              </h2>
+              {demandFactor.rating > 1 ? (
+                <span className="rfv-badge warn" data-rfv-demand-badge="1">
+                  Demand {demandFactor.rating}/5 · {demandFactor.multiplier.toFixed(2)}x ({demandFactor.pctLabel})
+                </span>
+              ) : null}
+            </div>
             <p className="muted" style={{ margin: '4px 0 0' }}>
-              Yellow inputs update all multipliers, $/ton ranges, median prices, and $/lb CP AF immediately. Editing Moisture % updates DM % (= 100 − Moisture %) and vice versa.
+              Yellow inputs update all multipliers, $/ton ranges, median prices, and $/lb CP AF immediately. Edit <strong>Mult Low / High</strong> directly to tune multipliers for your local market, or click ↺ to revert to formula defaults.
             </p>
           </div>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCustomOpen((o) => !o)}>
-            {customOpen ? 'Cancel custom row' : '+ Add custom forage row'}
-          </button>
+          <div className="btn-row" style={{ marginTop: 0 }}>
+            {customMultCount > 0 ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleResetCustomMultipliers}
+                data-rfv-reset-mults-btn="1"
+              >
+                Reset custom multipliers ({customMultCount})
+              </button>
+            ) : null}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCustomOpen((o) => !o)}>
+              {customOpen ? 'Cancel custom row' : '+ Add custom forage row'}
+            </button>
+          </div>
         </div>
 
         {customOpen ? (
@@ -786,10 +896,34 @@ export function RfvPricingScreen() {
                     {row.kind === 'dry_corn' ? '—' : fmtNumVal(row.medianRfv, 1)}
                   </td>
                   <td className="num" data-rfv-mult-low={row.id}>
-                    {row.kind === 'dry_corn' ? '—' : fmtNumVal(row.multiplierLow, 2)}
+                    {row.kind === 'dry_corn' ? (
+                      <span className="muted">—</span>
+                    ) : (
+                      <MultCell
+                        label={`${row.name} Mult Low`}
+                        value={row.multiplierLow}
+                        formulaValue={row.formulaMultiplierLow}
+                        isCustom={row.multiplierLowCustom}
+                        testAttr={{ 'data-rfv-mult-low-input': row.id }}
+                        onChange={(val) => patchRow(row.id, { customMultiplierLow: val })}
+                        onReset={() => patchRow(row.id, { customMultiplierLow: null })}
+                      />
+                    )}
                   </td>
                   <td className="num" data-rfv-mult-high={row.id}>
-                    {row.kind === 'dry_corn' ? '—' : fmtNumVal(row.multiplierHigh, 2)}
+                    {row.kind === 'dry_corn' ? (
+                      <span className="muted">—</span>
+                    ) : (
+                      <MultCell
+                        label={`${row.name} Mult High`}
+                        value={row.multiplierHigh}
+                        formulaValue={row.formulaMultiplierHigh}
+                        isCustom={row.multiplierHighCustom}
+                        testAttr={{ 'data-rfv-mult-high-input': row.id }}
+                        onChange={(val) => patchRow(row.id, { customMultiplierHigh: val })}
+                        onReset={() => patchRow(row.id, { customMultiplierHigh: null })}
+                      />
+                    )}
                   </td>
                   <td className="num" data-rfv-low={row.id}>
                     {row.kind === 'dry_corn' ? '—' : fmtMoneyVal(row.priceLow, row.priced)}

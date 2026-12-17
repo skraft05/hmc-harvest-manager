@@ -534,6 +534,125 @@ test('rfvExport.js builds printable HTML & CSV and auditChecks validates RFV sta
   assert.ok(rfvSec && rfvSec.errors >= 1)
 })
 
+test('Custom per-row multipliers override formula multipliers, persist through normalizeRfvState, validate bounds, and reset to defaults', () => {
+  const baseState = rfvMath.defaultRfvState({ workbookExample: true })
+  const baseEval = rfvMath.evaluateRfv(baseState)
+  const baseAlf1 = baseEval.rows.find((r) => r.id === 'alfalfa_1')
+  assert.equal(baseAlf1.multiplierLowCustom, false)
+  assert.equal(baseAlf1.multiplierHighCustom, false)
+
+  // Apply custom multipliers on alfalfa_1 and corn_silage
+  const customState = rfvMath.normalizeRfvState({
+    ...baseState,
+    rows: baseState.rows.map((r) => {
+      if (r.id === 'alfalfa_1') return { ...r, customMultiplierLow: 25, customMultiplierHigh: 30 }
+      if (r.id === 'corn_silage') return { ...r, customMultiplierLow: 9.5, customMultiplierHigh: 9.5 }
+      return r
+    }),
+  })
+  const customEval = rfvMath.evaluateRfv(customState)
+  const alf1 = customEval.rows.find((r) => r.id === 'alfalfa_1')
+  const corn = customEval.rows.find((r) => r.id === 'corn_silage')
+
+  assert.equal(alf1.multiplierLowCustom, true)
+  assert.equal(alf1.multiplierHighCustom, true)
+  assert.equal(alf1.multiplierLow, 25)
+  assert.equal(alf1.multiplierHigh, 30)
+  assert.ok(Math.abs(alf1.formulaMultiplierLow - baseAlf1.multiplierLow) < 1e-12)
+  assert.ok(Math.abs(alf1.formulaMultiplierHigh - baseAlf1.multiplierHigh) < 1e-12)
+  assert.ok(Math.abs(alf1.priceLow - 25 * 4.6) < 1e-12)
+  assert.ok(Math.abs(alf1.priceHigh - 30 * 4.6) < 1e-12)
+  assert.ok(Math.abs(alf1.medianPrice - 27.5 * 4.6) < 1e-12)
+
+  assert.equal(corn.multiplierLowCustom, true)
+  assert.equal(corn.multiplierHighCustom, true)
+  assert.ok(Math.abs(corn.medianPrice - 9.5 * 4.6) < 1e-12)
+
+  // Pricing patch reflects custom multipliers
+  const patch = rfvMath.buildCassPricingPatch(customEval, {
+    corn_silage: { payTargetDmPct: 30 },
+    alfalfa_silage: { payTargetDmPct: 88 },
+  })
+  assert.equal(patch.corn_silage.growerPerPayTon, 43.7)
+  assert.equal(patch.alfalfa_silage.cuttings.first, 126.5)
+
+  // Validation catches custom multiplierLow > multiplierHigh
+  const invertedState = rfvMath.normalizeRfvState({
+    ...baseState,
+    rows: baseState.rows.map((r) => (r.id === 'alfalfa_1' ? { ...r, customMultiplierLow: 32, customMultiplierHigh: 28 } : r)),
+  })
+  const invertedIssues = rfvMath.validateRfvState(rfvMath.evaluateRfv(invertedState))
+  assert.ok(invertedIssues.some((i) => i.severity === 'error' && i.title === 'Multiplier Low exceeds Multiplier High'))
+
+  // Resetting custom multipliers to null restores exact formula defaults
+  const resetState = rfvMath.normalizeRfvState({
+    ...customState,
+    rows: customState.rows.map((r) => ({ ...r, customMultiplierLow: null, customMultiplierHigh: null })),
+  })
+  const resetEval = rfvMath.evaluateRfv(resetState)
+  const resetAlf1 = resetEval.rows.find((r) => r.id === 'alfalfa_1')
+  assert.equal(resetAlf1.multiplierLowCustom, false)
+  assert.equal(resetAlf1.multiplierHighCustom, false)
+  assert.ok(Math.abs(resetAlf1.medianPrice - baseAlf1.medianPrice) < 1e-12)
+})
+
+test('Demand rating 1-5 scales forage $/ton prices cleanly from 1.00x to 1.20x while keeping Dry Corn $/bu unchanged', async () => {
+  const expectedMultipliers = [
+    [1, 1.0, 'Normal'],
+    [2, 1.05, 'Moderate'],
+    [3, 1.1, 'High'],
+    [4, 1.15, 'Very High'],
+    [5, 1.2, 'Extreme'],
+  ]
+
+  const baseState = rfvMath.defaultRfvState({ workbookExample: true })
+  const baseEval = rfvMath.evaluateRfv(baseState)
+  const baseCornSilage = baseEval.rows.find((r) => r.id === 'corn_silage')
+  const baseAlf2 = baseEval.rows.find((r) => r.id === 'alfalfa_2')
+
+  for (const [rating, mult, label] of expectedMultipliers) {
+    const state = rfvMath.normalizeRfvState({ ...baseState, demandRating: rating })
+    assert.equal(state.demandRating, rating)
+    const ev = rfvMath.evaluateRfv(state)
+    assert.equal(ev.demandFactor.rating, rating)
+    assert.equal(ev.demandFactor.multiplier, mult)
+    assert.equal(ev.demandFactor.label, label)
+
+    const dryCorn = ev.rows.find((r) => r.id === 'dry_corn')
+    const cornSilage = ev.rows.find((r) => r.id === 'corn_silage')
+    const alf2 = ev.rows.find((r) => r.id === 'alfalfa_2')
+
+    assert.equal(dryCorn.medianPrice, 4.6, 'Dry Corn $/bu must not be scaled by forage demand rating')
+    assert.ok(Math.abs(cornSilage.medianPrice - baseCornSilage.medianPrice * mult) < 1e-12)
+    assert.ok(Math.abs(alf2.medianPrice - baseAlf2.medianPrice * mult) < 1e-12)
+    assert.ok(Math.abs(alf2.priceLow - baseAlf2.priceLow * mult) < 1e-12)
+    assert.ok(Math.abs(alf2.priceHigh - baseAlf2.priceHigh * mult) < 1e-12)
+    assert.ok(Math.abs(alf2.pricePerLbCpAf - baseAlf2.pricePerLbCpAf * mult) < 1e-12)
+  }
+
+  // Clamping & defaults for out-of-range demand ratings
+  assert.equal(rfvMath.normalizeDemandRating(undefined), 1)
+  assert.equal(rfvMath.normalizeDemandRating(0), 1)
+  assert.equal(rfvMath.normalizeDemandRating(99), 5)
+
+  // Combined custom multiplier + demand rating 5 (1.20x)
+  const combined = rfvMath.evaluateRfv({
+    ...baseState,
+    demandRating: 5,
+    rows: baseState.rows.map((r) => (r.id === 'corn_silage' ? { ...r, customMultiplierLow: 10, customMultiplierHigh: 10 } : r)),
+  })
+  const combinedCorn = combined.rows.find((r) => r.id === 'corn_silage')
+  assert.ok(Math.abs(combinedCorn.medianPrice - 10 * 4.6 * 1.2) < 1e-12)
+
+  // Exports include demand rating metadata
+  const { rfvScheduleHtml, rfvScheduleCsv } = await import('../src/cass/rfvExport.js')
+  const html = rfvScheduleHtml({ evaluated: combined, company: { legalName: 'Oak Ridge Dairy' } })
+  const csv = rfvScheduleCsv({ evaluated: combined, company: { legalName: 'Oak Ridge Dairy' } })
+  assert.ok(html.includes('5/5 (1.20x +20%)'))
+  assert.ok(csv.includes('Market Demand Rating (1-5),5 (Extreme)'))
+  assert.ok(csv.includes('Market Demand Multiplier,1.2'))
+})
+
 test('New RFV and CME modules contain zero company-specific hardcoding or baked-in secrets', () => {
   const files = [
     path.join(__dirname, '../src/cass/rfvMath.cjs'),
