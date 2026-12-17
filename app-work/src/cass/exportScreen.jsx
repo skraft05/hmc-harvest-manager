@@ -5,6 +5,7 @@ import { CommodityBar, Header } from './ui.jsx'
 import { CASS_EXPORT_KINDS, buildCassExport, buildCassExports, storeZip } from './cassExport.js'
 import { buildRfvExportFiles } from './rfvExport.js'
 import { useArchivedActuals } from './rfvPricing.jsx'
+import { GrowerSummaryCard } from './growerSummaryPanel.jsx'
 
 const ALL = 'cass'
 
@@ -355,11 +356,13 @@ export function ExportScreen({ Hmc }) {
           {Hmc ? <Hmc /> : null}
           <HmcPackerExport />
           <RfvScheduleExport />
+          <GrowerSummaryCard style={{ margin: 16 }} />
         </Fragment>
       ) : (
         <Fragment>
           <CassExportPanel commodity={commodity} />
           <RfvScheduleExport />
+          <GrowerSummaryCard style={{ margin: 16 }} />
         </Fragment>
       )}
     </div>
