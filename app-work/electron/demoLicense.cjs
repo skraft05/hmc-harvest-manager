@@ -60,7 +60,11 @@ const HASH_HEX = /^[0-9a-f]{64}$/
  * build time or via process.env.LICENSE_PUBLIC_KEY. Never put the private key
  * in the desktop app.
  */
-const EMBEDDED_LICENSE_PUBLIC_KEY = ''
+const EMBEDDED_LICENSE_PUBLIC_KEY = [
+  '-----BEGIN PUBLIC KEY-----',
+  'MCowBQYDK2VwAyEAFvnMixNzdhrEkKKRwFA1pcTUwf3sxAnHp39o4RKzHFA=',
+  '-----END PUBLIC KEY-----',
+].join('\n')
 
 function priceText(price = PURCHASE_PRICE_USD) {
   return Math.round(Number(price)).toLocaleString('en-US')
