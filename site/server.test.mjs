@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import pg from 'pg'
 import { createServer as createRealServer, createHandler as createRealHandler, acceptWeb, rememberHit, takeVisitorSlot, takeMailSend, takeVisitorMail, verifyStripeSignature, REPORT_ADDRESS_HEADER, REPORT_ADDRESS_CLIENT, REPORT_ADDRESS_TOKEN_HEADER, VISITOR_COOKIE, SIGNUP_CONSENT_VERSION } from './server.mjs'
 import { sendQuestionMail, sendReportMail, sendTrialMail, sendLicenseCredentialsMail } from './mail.mjs'
-import { addSubmission, activateCompanySeatTx, SELECT_COMPANY_FOR_UPDATE_SQL, COUNT_ACTIVE_SEATS_SQL, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
+import { addSubmission, activateCompanySeatTx, SELECT_COMPANY_FOR_UPDATE_SQL, COUNT_ACTIVE_SEATS_SQL, decideKeep, VISITOR_SHARE, TAG_SECRET_MIN, visitorKey, savedVisitorTag, visitorTag, hitRowRefused, quotaRowRefused, refusedHit, refusedQuota, applyLimitUpdate, sweepLimitRows, SWEEP_EVERY_MS, SWEEP_MARGIN_MS, prepareSchema, sqlStatements, postgresClientConfig, LIST_REVIEWS_SQL, INSERT_SQL, DELETE_OWN_SQL, DELETE_STALE_OLDEST_SQL, DELETE_EXPIRED_SQL, DELETE_STALE_HITS_SQL, DELETE_STALE_QUOTAS_SQL, DELETE_STALE_MAIL_VISITORS_SQL, COUNT_KIND_SQL, COUNT_OWN_SQL, NOTE_MAX_AGE_MS, QUOTA_WINDOW_MS, RATE_WINDOW_MS, MAIL_VISITOR_GAP_MS, openStore } from './store.mjs'
 import { hashSecret, normalizeLicenseKey, verifyLease, signLease, buildLeasePayload } from './license.mjs'
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname)
@@ -7741,4 +7741,37 @@ test('owner read-only overview enforces >=32-char secret, rejects all write rout
     await stop(ctx)
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('postgresClientConfig makes verify-full SSL explicit for pg v9 compatibility without deprecation warnings', () => {
+  for (const mode of ['prefer', 'require', 'verify-ca']) {
+    const cfg = postgresClientConfig(`postgresql://user:pass@db.example.com:5432/app?sslmode=${mode}`, { max: 5 })
+    assert.equal(cfg.max, 5)
+    assert.deepEqual(cfg.ssl, { rejectUnauthorized: true })
+    assert.equal(new URL(cfg.connectionString).searchParams.get('sslmode'), 'verify-full')
+
+    const warnings = []
+    const onWarning = (w) => warnings.push(w)
+    process.on('warning', onWarning)
+    try {
+      const client = new pg.Client(cfg)
+      assert.equal(typeof client.ssl, 'object')
+      assert.notEqual(client.ssl, null)
+      assert.notEqual(client.ssl.rejectUnauthorized, false)
+      assert.equal(client.ssl.checkServerIdentity, undefined)
+    } finally {
+      process.off('warning', onWarning)
+    }
+    assert.equal(warnings.length, 0, `unexpected warning for sslmode=${mode}`)
+  }
+
+  const explicitFull = postgresClientConfig('postgresql://user:pass@db.example.com/app?sslmode=verify-full')
+  assert.deepEqual(explicitFull.ssl, { rejectUnauthorized: true })
+  assert.equal(new URL(explicitFull.connectionString).searchParams.get('sslmode'), 'verify-full')
+
+  const disabled = postgresClientConfig('postgresql://user:pass@localhost/app?sslmode=disable')
+  assert.equal(disabled.ssl, false)
+
+  const localPlain = postgresClientConfig('postgresql://user:pass@localhost/app')
+  assert.equal('ssl' in localPlain, false)
 })

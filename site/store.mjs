@@ -1419,10 +1419,36 @@ function createPostgresStore(injected) {
   }
 }
 
+const VERIFY_FULL_ALIAS_MODES = new Set(['prefer', 'require', 'verify-ca'])
+
+export function postgresClientConfig(connectionString, extra = {}) {
+  let normalized = connectionString
+  let ssl
+  try {
+    const parsed = new URL(connectionString)
+    const mode = parsed.searchParams.get('sslmode')?.toLowerCase()
+    const libpqCompat = parsed.searchParams.get('uselibpqcompat')?.toLowerCase() === 'true'
+    if (mode && !libpqCompat && VERIFY_FULL_ALIAS_MODES.has(mode)) {
+      parsed.searchParams.set('sslmode', 'verify-full')
+      normalized = parsed.toString()
+      ssl = { rejectUnauthorized: true }
+    } else if (mode === 'verify-full') {
+      ssl = { rejectUnauthorized: true }
+    } else if (mode === 'disable') {
+      ssl = false
+    }
+  } catch {
+    // Non-URL connection strings fall through unchanged to pg.
+  }
+  return ssl === undefined
+    ? { ...extra, connectionString: normalized }
+    : { ...extra, connectionString: normalized, ssl }
+}
+
 function sharedPool() {
   const connectionString = databaseUrl()
   if (!connectionString) throw new Error('database is not configured')
-  pool ??= new pg.Pool({ connectionString, max: 5 })
+  pool ??= new pg.Pool(postgresClientConfig(connectionString, { max: 5 }))
   return pool
 }
 

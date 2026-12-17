@@ -28,18 +28,20 @@ if (url === '' || files.length === 0) {
 }
 
 let pg
+let postgresClientConfig
 try {
   const loaded = await import('pg')
   pg = loaded.default && loaded.default.Client ? loaded.default : loaded
+  ;({ postgresClientConfig } = await import('../store.mjs'))
 } catch (error) {
   fail(error)
 }
 
-const client = new pg.Client({
-  connectionString: process.env.DATABASE_URL_UNPOOLED?.trim()
-    || process.env.POSTGRES_URL_NON_POOLING?.trim()
-    || url,
-})
+const connectionString = process.env.DATABASE_URL_UNPOOLED?.trim()
+  || process.env.POSTGRES_URL_NON_POOLING?.trim()
+  || url
+
+const client = new pg.Client(postgresClientConfig(connectionString))
 
 try {
   await client.connect()
