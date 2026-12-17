@@ -6,6 +6,7 @@
 # Everything below is not used to build or run the site and stays out of the pack.
 data/
 server.test.mjs
+scripts/make-comp-license.mjs
 facebook.txt
 simple-harvest-demo-script.txt
 node_modules/
