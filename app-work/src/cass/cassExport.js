@@ -1,5 +1,6 @@
 import M from './cassMath.cjs'
 import forms from './contractForms.cjs'
+import QbIif from './quickbooksIif.cjs'
 import { settlementSheet, loadSheet, commodityStatementSheet, packerSettlementSheet } from './docs.js'
 
 export const CASS_EXPORT_KINDS = [
@@ -440,4 +441,21 @@ export function storeZip(files) {
     u16(0),
   ])
   return concatBytes([...locals, central, end])
+}
+
+/**
+ * Builds a QuickBooks Desktop `.IIF` export file from one or more commodity
+ * inputs using the same settlement math as the printable settlement sheets.
+ */
+export function buildQuickBooksIifExport({ inputs = [], config = {}, entryType = 'check', txnDate = '', include = {}, label = 'Settlements' } = {}) {
+  const entries = []
+  for (const input of inputs) {
+    entries.push(...QbIif.collectCommodityEntries({ ...input, include }))
+  }
+  const result = QbIif.generateIif({ entries, config, entryType, txnDate })
+  const stamp = String(txnDate || new Date().toISOString().slice(0, 10)).slice(0, 10)
+  const kindLabel = entryType === 'bill' ? 'Bills' : 'Checks'
+  const filename = `${safeName(label)}_QuickBooks_${kindLabel}_${stamp}.iif`
+  const files = result.ok ? [{ relativePath: filename, content: result.iif }] : []
+  return { ...result, entries, filename, files }
 }
