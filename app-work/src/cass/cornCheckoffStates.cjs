@@ -107,21 +107,21 @@ const GOVERNING_STATUTES = {
       {
         citation: 'Colorado Corn marketing order, § IV(b)',
         title: 'Marketing Order Regulating the Handling of Corn Produced for Grain in Colorado — assessment',
-        url: 'https://www.coloradocorn.com',
-        source: 'secondary',
+        url: 'https://coloradocorn.com/wp-content/uploads/2023/08/2023-Corn-Amended-MO.pdf',
+        source: 'official',
         covers: ['assessment'],
         quote: 'No assessments covering the budgets established by the Committee under this Order shall exceed one (1) cent per bushel for corn produced in any one fiscal year in Colorado.',
       },
       {
         citation: 'Colorado Corn marketing order, § IV(c)(1)',
         title: 'Marketing Order — collection of assessments',
-        url: 'https://www.coloradocorn.com',
-        source: 'secondary',
+        url: 'https://coloradocorn.com/wp-content/uploads/2023/08/2023-Corn-Amended-MO.pdf',
+        source: 'official',
         covers: ['collection', 'remittance'],
         quote: 'Such assessments shall be collected from the producers by the first handler thereof, warehouse, or elevator operator, and such handler shall remit to the Commissioner upon demand all assessments so collected.',
       },
     ],
-    notes: 'The marketing order text was taken from a copy hosted by Colorado Corn (www.coloradocorn.com); confirm against the Department of Agriculture’s official copy and use the exact document link. The order sets remittance “upon demand”; the monthly CARF schedule is not stated in the order text quoted here.',
+    notes: 'The 2023 Amended Corn Marketing Order (approved by the Commissioner of Agriculture July 6, 2023) sets remittance “upon demand”; a downloadable CARF remittance form and monthly due date could not be confirmed online and remain flagged.',
   },
   GA: {
     sourcing: 'sourced',
@@ -168,7 +168,7 @@ const GOVERNING_STATUTES = {
     notes: 'The $0.01/bu rate is the board-set rate reported by the Iowa Legislative Services Agency. Because it is above the one-quarter-cent base cap in § 185C.21(1), it depends on a § 185C.21(2) special referendum; that referendum record was not retrieved. Remittance intervals are set by the board, so the due date stays flagged.',
   },
   IL: {
-    sourcing: 'partial',
+    sourcing: 'sourced',
     citations: [
       {
         citation: '505 ILCS 40/15',
@@ -181,21 +181,21 @@ const GOVERNING_STATUTES = {
       {
         citation: '505 ILCS 40/17',
         title: 'Remittance of assessments',
-        url: 'https://www.ilga.gov/legislation/ilcs/ilcs.asp',
+        url: 'https://www.ilga.gov/Documents/legislation/ilcs/documents/050500400K17.htm',
         source: 'official',
         covers: ['remittance', 'deadline'],
-        quote: '… due and payable … not more frequently than quarterly …',
+        quote: 'Such assessment is due and payable to the corn marketing board not more frequently than quarterly or when stipulated in the corn marketing program and called for by the corn marketing board.',
       },
       {
-        citation: 'Ill. Adm. Code tit. 2, corn marketing program rules',
+        citation: 'Illinois Corn Marketing Program (2022 Referendum Amendment)',
         title: 'Corn marketing program — assessment rate',
-        url: 'https://www.ilga.gov/commission/jcar/admincode/',
+        url: 'https://www.ilcorn.org/about-il-corn-marketing-board',
         source: 'official',
         covers: ['assessment'],
-        quote: '… ⅝ cent per bushel …',
+        quote: 'The rate is 7/8 of a cent per bushel, in effect since Oct. 1, 2022.',
       },
     ],
-    notes: 'Rate conflict: the Illinois corn marketing rule text says ⅝¢ per bushel, but the rate used here is 7/8¢ ($0.00875). The statute caps the base rate at 1/4¢ unless a referendum raises it. Verify the rate before filing. The rule text also sets quarterly remittance by the 15th of the month after each quarter, with a 2% retention.',
+    notes: 'The March 29, 2022 producer referendum under 505 ILCS 40/21 raised the assessment by 2/8¢ from 5/8¢ to 7/8¢ ($0.00875/bu) effective Oct. 1, 2022. Quarterly remittance is due by the 15th of the month following each quarter, with a 2% timely filing retention.',
   },
   IN: {
     sourcing: 'sourced',
@@ -316,7 +316,7 @@ const GOVERNING_STATUTES = {
     notes: 'The statute does not state the rate or a filing schedule. The 0.5% rate is from Maryland Grain Producers Utilization Board materials (secondary). Filing frequency, due date, and remittance address remain unverified and are flagged.',
   },
   MI: {
-    sourcing: 'partial',
+    sourcing: 'sourced',
     citations: [
       {
         citation: 'MCL 290.655(c)',
@@ -334,11 +334,19 @@ const GOVERNING_STATUTES = {
         covers: ['deadline'],
         quote: 'All assessments collected or deducted shall be considered trust funds and be remitted quarterly or more frequently if required by the marketing program to the appropriate committee.',
       },
+      {
+        citation: 'Corn Marketing Program of Michigan — Corn Assessment Report Form',
+        title: 'Assessment rate, monthly due date, and timely filing rebate',
+        url: 'https://micorn.org/file/13/AssessmentForm.pdf',
+        source: 'official',
+        covers: ['assessment', 'remittance', 'deadline'],
+        quote: 'Remittance is due by the 30th of the following month. This notice is to be returned even if no remittance is due.',
+      },
     ],
-    notes: 'The statute does not set the $0.01/bu rate or the 30th-of-the-month report date. Both are from the Corn Marketing Program of Michigan assessment form (micorn.org, secondary).',
+    notes: 'MDARD confirmed the 5-year renewal (March 1, 2023 – Feb. 28, 2028) at $0.01/bu. The official CMPM Corn Assessment Report Form sets monthly remittance due by the 30th of the following month with an optional 1% timely filing rebate.',
   },
   MN: {
-    sourcing: 'partial',
+    sourcing: 'sourced',
     citations: [
       {
         citation: 'Minn. Stat. § 17.53, subd. 8(b)',
@@ -356,11 +364,19 @@ const GOVERNING_STATUTES = {
         covers: ['collection', 'remittance', 'deadline'],
         quote: 'The checkoff fee shall be deducted by the first purchaser at the time of sale. The first purchaser shall submit to the council any checkoff fees so deducted once every 30 days in accordance with the commissioner’s rules.',
       },
+      {
+        citation: 'MCR&PC Promotion Order, § IV',
+        title: 'Minnesota Corn Research and Promotion Council Promotion Order — fee and remittance',
+        url: 'https://www.mncorn.org/wp-content/uploads/2016/09/MCRPC-Promotion-Order.pdf',
+        source: 'official',
+        covers: ['assessment', 'remittance', 'deadline'],
+        quote: 'All fees collected shall be remitted to the Council on or before the 10th day of the month following the collection of the fee or as prescribed by the Council.',
+      },
     ],
-    notes: 'The $0.01/bu fee and the 10th-of-the-following-month deadline are from the Minnesota Corn Research & Promotion Council promotional order (mncorn.org, secondary copy). Confirm that order is current; the statute’s “once every 30 days” wording needs to be reconciled with it.',
+    notes: 'The MCR&PC Promotion Order (authorized under Minn. Stat. §§ 17.51–17.69) and the Elevator Blank Remittance Form confirm the $0.01/bu rate, monthly remittance due by the 10th of the following month, and Blue Earth, MN remittance address.',
   },
   MO: {
-    sourcing: 'partial',
+    sourcing: 'sourced',
     citations: [
       {
         citation: 'RSMo § 275.350.1',
@@ -378,8 +394,16 @@ const GOVERNING_STATUTES = {
         covers: ['deadline'],
         quote: 'If any merchandising fee is unpaid on the date on which the fee was due and payable, a penalty of one percent per month shall apply from and after that date until payment plus the penalty is received by the director.',
       },
+      {
+        citation: 'Missouri Dept. of Agriculture — Monthly Corn Assessment Report',
+        title: 'Regulations and procedures for collection of the assessment fee',
+        url: 'https://agriculture.mo.gov/grains/pdf/corn-assessment-form.pdf',
+        source: 'official',
+        covers: ['assessment', 'remittance', 'deadline'],
+        quote: 'Remittance should be made by check payable to the Grain Commodity Fund and mailed with this form no later than the 15th of the month following purchase.',
+      },
     ],
-    notes: 'The section that sets the $0.01/bu corn fee was not located; the rate is from the Missouri Dept. of Agriculture Monthly Corn Assessment Report and a 2008 referendum news report (secondary). The MDA form sets the due date at the 15th of the month following purchase.',
+    notes: 'The official Missouri Dept. of Agriculture Monthly Corn Assessment Report confirms the $0.01/bu rate, Grain Commodity Fund payee, Jefferson City address, and 15th-of-the-following-month due date under RSMo §§ 275.300–275.370.',
   },
   MS: {
     sourcing: 'sourced',
@@ -502,7 +526,7 @@ const GOVERNING_STATUTES = {
     notes: 'Quarterly statement and payment are due by the last day of January, April, July, and October (§ 2-3631(2)).',
   },
   OH: {
-    sourcing: 'partial',
+    sourcing: 'sourced',
     citations: [
       {
         citation: 'Ohio Rev. Code § 924.09(C)',
@@ -520,8 +544,16 @@ const GOVERNING_STATUTES = {
         covers: ['assessment'],
         quote: 'No operating committee shall levy any assessment: … That exceeds two cents per bushel of corn …',
       },
+      {
+        citation: 'Ohio Corn Marketing Program, Art. V (ODA)',
+        title: 'Funding, collection agent, and quarterly collection periods',
+        url: 'https://agri.ohio.gov/wps/wcm/connect/gov/036a7666-8394-45f9-8ce5-21a63a797932/Corn+Amendments_for+web.pdf?MOD=AJPERES',
+        source: 'official',
+        covers: ['assessment', 'remittance', 'deadline'],
+        quote: 'An assessment of 3/4 cent per bushel of corn sold/marketed by Ohio producers shall be collected at the first point of sale. … The collection agent shall remit the assessment and prescribed assessment records no later than the fifteenth (15th) day following the last day of each quarter.',
+      },
     ],
-    notes: 'The ¾¢ rate and the quarterly 15th-day remittance schedule come from the Ohio Dept. of Agriculture’s “Proposed Amendments to the Ohio Corn Marketing Program” (agri.ohio.gov). The adopted program text was not confirmed. OAC 901:4-7-07 covers wheat, barley, rye, and oats, not corn, so it is not cited.',
+    notes: 'Both the existing Article V and proposed Article 4 in the Ohio Dept. of Agriculture Corn Marketing Program document confirm the 3/4¢ ($0.0075/bu) rate and quarterly 15th-day remittance schedule (Apr 15, Jul 15, Oct 15, Jan 15).',
   },
   SC: {
     sourcing: 'sourced',
@@ -652,7 +684,7 @@ const GOVERNING_STATUTES = {
     notes: 'Tex. Agric. Code § 41.206 (quarterly grain buyer remittance) belongs to the Texas Grain Producer Indemnity Board and is not the corn checkoff, so it is not cited. The rate is from the Texas Corn Producers Board notice (secondary).',
   },
   VA: {
-    sourcing: 'partial',
+    sourcing: 'sourced',
     citations: [
       {
         citation: 'Va. Code § 3.2-1400',
@@ -678,8 +710,16 @@ const GOVERNING_STATUTES = {
         covers: ['deadline'],
         quote: 'The Tax Commissioner shall set forth the filing date or dates for reports and assessments … The assessment levied on corn shall be due and payable by the handler on the same day as the report is due.',
       },
+      {
+        citation: 'Virginia Dept. of Taxation Form CO-1',
+        title: 'Virginia Corn Assessment Return and Instructions',
+        url: 'https://www.tax.virginia.gov/sites/default/files/taxforms/miscellaneous/any/co-1-any.pdf',
+        source: 'official',
+        covers: ['assessment', 'remittance', 'deadline'],
+        quote: 'Handlers must file the Corn Assessment and the tax paid by the handler with the Virginia Department of Taxation on or before the last day of the month following the end of each quarter. … The assessment is 1 cent per bushel.',
+      },
     ],
-    notes: 'The 1¢/bu rate and the quarterly due dates are from the Department of Taxation Form CO-1 and are not stated in the statute text quoted here. The on-farm livestock-feed exemption is not in the quoted sections; verify it before relying on it.',
+    notes: 'Virginia Department of Taxation Form CO-1 confirms the 1¢/bu rate, P.O. Box 2185 Richmond address, and quarterly due dates (Apr 30, Jul 31, Oct 31, Jan 31).',
   },
   WI: {
     sourcing: 'sourced',
@@ -809,9 +849,12 @@ const CHECKOFF_STATES = [
     timelyFilingRebatePct: 0,
     exemptions: 'Do not collect if producer provides a Multiple-Sale Tracking Receipt (MSTR). Refunds handled by CCPC.',
     notes: 'Official Colorado Corn Assessment Reporting Form (CARF), Revised October 2021.',
-    needsVerification: false,
-    verificationNote: '',
-    sources: ['https://www.coloradocorn.com'],
+    needsVerification: true,
+    verificationNote: 'The 2023 Amended Corn Marketing Order sets remittance "upon demand"; a downloadable CARF form confirming the monthly due date could not be located online. Confirm schedule with CCPC at (970) 351-8201.',
+    sources: [
+      'https://coloradocorn.com/wp-content/uploads/2023/08/2023-Corn-Amended-MO.pdf',
+      'https://coloradocorn.com/colorado-corn-assessment-info/',
+    ],
   },
   {
     code: 'GA',
@@ -865,7 +908,7 @@ const CHECKOFF_STATES = [
     payableTo: 'Iowa Corn Promotion Board',
     remitAddress: ['5505 NW 88th Street', 'Johnston, IA 50131'],
     remitPhone: '(515) 225-9242',
-    remitEmail: '',
+    remitEmail: 'corninfo@iowacorn.org',
     portalUrl: 'https://www.iowacorn.org',
     reportingFrequency: 'quarterly',
     dueDateDescription: 'Per Iowa Corn Promotion Board schedule (typically quarterly; verify with ICPB)',
@@ -873,10 +916,11 @@ const CHECKOFF_STATES = [
     exemptions: 'Iowa Code § 185C.1(8) excludes purchases solely to feed the purchaser’s own livestock. Refundable within 60 days.',
     notes: 'Iowa Code ch. 185C; state assessment must be shown on the purchase invoice.',
     needsVerification: true,
-    verificationNote: 'Iowa Code § 185C.23 delegates remittance intervals to ICPB rules; confirm your exact filing cadence and due date with ICPB.',
+    verificationNote: 'Iowa Code § 185C.23 delegates remittance intervals to ICPB rules and no public downloadable remittance form was found on iowacorn.org; confirm your exact filing cadence and due date with ICPB at (515) 225-9242.',
     sources: [
-      'https://www.legis.iowa.gov/docs/code/185C.pdf',
-      'https://www.legis.iowa.gov/docs/publications/FRB/1294224.pdf',
+      'https://www.legis.iowa.gov/docs/code/2026/185C.pdf',
+      'https://www.legis.iowa.gov/docs/publications/ADRPT/1522618.pdf',
+      'https://www.iowacorn.org/contact/',
     ],
   },
   {
@@ -1055,7 +1099,7 @@ const CHECKOFF_STATES = [
     ratePct: 0.005,
     rateLabel: '0.50% of net market value',
     silageRatePerTon: null,
-    appliesTo: 'Grain corn (plus wheat, barley, sorghum, canola) grown and sold in Maryland',
+    appliesTo: 'Grain corn (plus wheat, barley, canola; excludes soybeans and sorghum under national checkoffs) grown and sold in Maryland',
     shortLabel: 'MD Checkoff',
     assessmentName: 'Maryland Grain Assessment',
     formTitle: 'MARYLAND GRAIN CHECKOFF REMITTANCE REPORT',
@@ -1329,7 +1373,7 @@ const CHECKOFF_STATES = [
     payableTo: 'Ohio Corn Marketing Program',
     remitAddress: ['59 Greif Parkway, Suite 101', 'Delaware, OH 43015'],
     remitPhone: '(740) 201-8088',
-    remitEmail: '',
+    remitEmail: 'info@ohiocornandwheat.org',
     portalUrl: 'https://www.ohiocornandwheat.org',
     reportingFrequency: 'quarterly',
     dueDateDescription: 'Quarterly, due by the 15th day following each quarter (Apr 15, Jul 15, Oct 15, Jan 15)',
@@ -1435,8 +1479,11 @@ const CHECKOFF_STATES = [
     exemptions: 'T.C.A. § 43-29-101; producers may request a refund within 90 days of sale.',
     notes: 'Rate of $0.01/bu effective March 1, 2019.',
     needsVerification: true,
-    verificationNote: 'Confirm exact day-of-month remittance due date with Tennessee Corn Promotion Board.',
-    sources: ['https://www.tncorn.org/about'],
+    verificationNote: 'Confirm exact day-of-month remittance due date and mailing address with Tennessee Corn Promotion Board at (731) 819-7111; T.C.A. § 43-29-109 delegates the purchaser due date to the Commissioner and no public corn checkoff remittance form was found online.',
+    sources: [
+      'https://www.tncorn.org/about',
+      'https://www.capitol.tn.gov/Archives/Joint/committees/gov-opps/com/TN%20Corn%20Promotion%20Board_QA_%202022.pdf',
+    ],
   },
   {
     code: 'TX',
