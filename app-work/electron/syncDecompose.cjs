@@ -212,6 +212,7 @@ function decomposeCassState(cassState) {
   setSettingsDoc(map, 'cass:rfv', isPlainObject(cassState.rfv) ? cassState.rfv : {})
   setSettingsDoc(map, 'cass:cme_market', isPlainObject(cassState.cmeMarket) ? cassState.cmeMarket : {})
   if (isPlainObject(cassState.quickbooksIif)) setSettingsDoc(map, 'cass:quickbooks_iif', cassState.quickbooksIif)
+  if (isPlainObject(cassState.quickbooksOnline)) setSettingsDoc(map, 'cass:quickbooks_online', cassState.quickbooksOnline)
 
   setSettingsDoc(map, 'cass:math', {
     mathOverrides: isPlainObject(cassState.mathOverrides) ? cassState.mathOverrides : {},
@@ -468,6 +469,8 @@ function rehydrateCassState(entities, localCassState = {}) {
           next.track.manifestContact = p.manifestContact ?? next.track.manifestContact
         } else if (ent.entityId === 'cass:quickbooks_iif') {
           next.quickbooksIif = p
+        } else if (ent.entityId === 'cass:quickbooks_online') {
+          next.quickbooksOnline = p
         } else if (ent.entityId === 'cass:misc') {
           next.version = p.version ?? 1
           next.importHistory = isPlainObject(p.importHistory) ? p.importHistory : {}
