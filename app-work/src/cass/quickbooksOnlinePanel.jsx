@@ -55,15 +55,39 @@ const ROLE_LABELS = {
   chopper: 'Chopper',
 }
 
-function formatPostedBadge(record) {
-  if (!record) return ''
-  if (record.partial && record.qboBillId) {
+function formatTxnRef(tx) {
+  if (!tx) return ''
+  if (tx.entryType === 'bill' && tx.qboBillId) {
+    return `Bill #${tx.qboBillId}${tx.qboBillPaymentId ? ` / Pay #${tx.qboBillPaymentId}` : ''}`
+  }
+  return `Check #${tx.qboTxnId}`
+}
+
+function formatPostedBadge(record, balance) {
+  if (!record && !balance) return ''
+  const txns = Array.isArray(record?.transactions) ? record.transactions : []
+  const completedRefs = txns.filter((t) => !t.partial).map(formatTxnRef).filter(Boolean).join(', ')
+  if (balance?.status === 'overposted') {
+    const prior = completedRefs ? ` (${completedRefs})` : ''
+    return `Overposted by ${fmtMoney(balance.overpostedBy)}${prior}. Adjust or void in QuickBooks Online.`
+  }
+  if (balance?.status === 'partial' && balance.pendingPartial?.qboBillId) {
+    const prior = completedRefs ? ` — prior: ${completedRefs}` : ''
+    return `Bill #${balance.pendingPartial.qboBillId} posted (payment retry needed)${prior}`
+  }
+  if (balance?.status === 'delta' && balance.postedTotal > 0) {
+    return `Posted ${fmtMoney(balance.postedTotal)}${completedRefs ? ` (${completedRefs})` : ''} — ${fmtMoney(balance.toPost)} remaining`
+  }
+  if (balance?.status === 'posted' && balance.postedTotal > 0) {
+    return `Posted ${fmtMoney(balance.postedTotal)}${completedRefs ? ` (${completedRefs})` : ''}`
+  }
+  if (record?.partial && record.qboBillId) {
     return `Bill #${record.qboBillId} posted (payment retry needed)`
   }
-  if (record.entryType === 'bill' && record.qboBillId) {
-    return `Posted (Bill #${record.qboBillId}${record.qboBillPaymentId ? ` / Pay #${record.qboBillPaymentId}` : ''})`
+  if (completedRefs) {
+    return `Posted (${completedRefs})`
   }
-  return `Posted (Check #${record.qboTxnId})`
+  return ''
 }
 
 function formatPostedInvoiceBadge(record, entry) {
@@ -299,14 +323,22 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     return set
   }, [entries])
 
-  // Keep default selection in sync with ready (unposted + non-inactive) settlement entries
+  const balanceByEntryId = R.useMemo(() => {
+    const map = {}
+    for (const entry of entries) {
+      map[entry.id] = QbOnline.computeSettlementBalance(qboConfig.posted, entry, activeRealmId)
+    }
+    return map
+  }, [entries, qboConfig.posted, activeRealmId])
+
+  // Keep default selection in sync with ready (unposted or positive delta + non-inactive) settlement entries
   R.useEffect(() => {
     setSelectedIds((prev) => {
       const next = {}
       for (const entry of entries) {
-        const alreadyPosted = QbOnline.isSettlementPosted(qboConfig.posted, entry.id, activeRealmId)
+        const balance = balanceByEntryId[entry.id]
         const blockedInactive = listsLoaded && Boolean(inactiveVendorByKey[entry.payeeKey])
-        if (alreadyPosted || blockedInactive) {
+        if (!balance?.canPost || blockedInactive) {
           next[entry.id] = false
         } else if (entry.id in prev) {
           next[entry.id] = Boolean(prev[entry.id])
@@ -316,7 +348,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
       }
       return next
     })
-  }, [entries, qboConfig.posted, activeRealmId, inactiveVendorByKey, listsLoaded])
+  }, [entries, balanceByEntryId, inactiveVendorByKey, listsLoaded])
 
   // Keep default selection in sync with ready (unsynced + non-inactive) resell invoices
   R.useEffect(() => {
@@ -338,8 +370,8 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
   }, [resellEntries, qboConfig.postedInvoices, activeRealmId, inactiveCustomerByKey, listsLoaded])
 
   const selectedEntries = R.useMemo(
-    () => entries.filter((e) => selectedIds[e.id] && !QbOnline.isSettlementPosted(qboConfig.posted, e.id, activeRealmId)),
-    [entries, selectedIds, qboConfig.posted, activeRealmId],
+    () => entries.filter((e) => selectedIds[e.id] && balanceByEntryId[e.id]?.canPost),
+    [entries, selectedIds, balanceByEntryId],
   )
 
   const selectedResellEntries = R.useMemo(
@@ -400,7 +432,8 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     [items],
   )
 
-  const postedCount = entries.filter((e) => QbOnline.isSettlementPosted(qboConfig.posted, e.id, activeRealmId)).length
+  const postedCount = entries.filter((e) => balanceByEntryId[e.id]?.status === 'posted').length
+  const overpostedEntries = entries.filter((e) => balanceByEntryId[e.id]?.status === 'overposted')
   const postedResellCount = resellEntries.filter((e) => QbOnline.isResellInvoiceSynced(qboConfig.postedInvoices, e.id, activeRealmId, e.paidAt)).length
   const inactiveVendorsForAll = listsLoaded ? vendorMatch.unmatched.filter((u) => u.inactiveInQbo) : []
   const vendorsToCreateForAll = listsLoaded ? vendorMatch.unmatched.filter((u) => !u.inactiveInQbo) : []
@@ -520,9 +553,9 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     }
     const next = {}
     for (const entry of entries) {
-      const alreadyPosted = QbOnline.isSettlementPosted(qboConfig.posted, entry.id, activeRealmId)
+      const balance = balanceByEntryId[entry.id]
       const blockedInactive = listsLoaded && Boolean(inactiveVendorByKey[entry.payeeKey])
-      next[entry.id] = checked && !alreadyPosted && !blockedInactive
+      next[entry.id] = checked && Boolean(balance?.canPost) && !blockedInactive
     }
     setSelectedIds(next)
   }
@@ -989,7 +1022,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
           </div>
           <div className="dash-season-stat">
             <span className="dash-season-label">Selected total</span>
-            <strong>{fmtMoney(selectedEntries.reduce((sum, item) => sum + (Number(item.net) || 0), 0))}</strong>
+            <strong>{fmtMoney(selectedEntries.reduce((sum, item) => sum + (Number(balanceByEntryId[item.id]?.toPost) || 0), 0))}</strong>
           </div>
           <div className="dash-season-stat">
             <span className="dash-season-label">Already posted</span>
@@ -1224,6 +1257,22 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
             ) : null}
           </div>
 
+          {overpostedEntries.length > 0 ? (
+            <div className="banner bad" style={{ marginTop: 12 }} data-qbo-overposted="1">
+              <strong>Overposted settlements (sending blocked):</strong>
+              <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                {overpostedEntries.map((entry) => {
+                  const bal = balanceByEntryId[entry.id]
+                  return (
+                    <li key={entry.id}>
+                      <strong>{entry.payeeName}</strong>: Posted {fmtMoney(bal.postedTotal)}, current total {fmtMoney(bal.currentNet)} — overposted by {fmtMoney(bal.overpostedBy)}. Adjust or void in QuickBooks Online.
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          ) : null}
+
           {entries.length > 0 ? (
             <div className="dairy-table-scroll" style={{ marginTop: 8 }}>
               <table className="data-table">
@@ -1234,19 +1283,21 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                     <th>Payee</th>
                     <th>Commodity</th>
                     <th>Due</th>
-                    <th>Net</th>
+                    <th>Total</th>
+                    <th>Posted</th>
+                    <th>Remaining to post</th>
                     <th>QBO Vendor match</th>
                     <th>Sync status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {entries.map((entry) => {
-                    const postedRec = QbOnline.findPostedRecord(qboConfig.posted, entry.id, activeRealmId)
-                    const isPosted = QbOnline.isSettlementPosted(qboConfig.posted, entry.id, activeRealmId)
+                    const balance = balanceByEntryId[entry.id]
+                    const postedRec = balance?.record || QbOnline.findPostedRecord(qboConfig.posted, entry.id, activeRealmId)
                     const matchedVendor = vendorMatch.matchedByPayeeKey[entry.payeeKey]
                     const isInactive = Boolean(inactiveVendorByKey[entry.payeeKey])
                     const expectedName = QbOnline.expectedVendorNameForEntry(entry, iifConfig.vendors)
-                    const disabled = isPosted || (listsLoaded && isInactive)
+                    const disabled = !balance?.canPost || (listsLoaded && isInactive)
 
                     return (
                       <tr key={entry.id} data-qbo-row={entry.id}>
@@ -1268,7 +1319,19 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                         <td>{entry.payeeName}</td>
                         <td>{entry.commodityName}</td>
                         <td>{entry.dueDate || '—'}</td>
-                        <td>{fmtMoney(entry.net)}</td>
+                        <td>{fmtMoney(balance?.currentNet ?? entry.net)}</td>
+                        <td>{balance?.postedTotal > 0 ? fmtMoney(balance.postedTotal) : '—'}</td>
+                        <td>
+                          {balance?.status === 'overposted' ? (
+                            <strong style={{ color: 'var(--danger, #b42318)' }}>
+                              Overposted ({fmtMoney(balance.overpostedBy)})
+                            </strong>
+                          ) : balance?.toPost > 0 ? (
+                            <strong>{fmtMoney(balance.toPost)}</strong>
+                          ) : (
+                            <span className="muted">{fmtMoney(0)}</span>
+                          )}
+                        </td>
                         <td>
                           {!listsLoaded ? (
                             <span className="muted">Connect to verify ({expectedName})</span>
@@ -1281,8 +1344,10 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                           )}
                         </td>
                         <td>
-                          {postedRec ? (
-                            <span>{formatPostedBadge(postedRec)}</span>
+                          {balance?.status === 'overposted' ? (
+                            <strong style={{ color: 'var(--danger, #b42318)' }}>{formatPostedBadge(postedRec, balance)}</strong>
+                          ) : postedRec ? (
+                            <span>{formatPostedBadge(postedRec, balance)}</span>
                           ) : (
                             <span className="muted">Not synced</span>
                           )}

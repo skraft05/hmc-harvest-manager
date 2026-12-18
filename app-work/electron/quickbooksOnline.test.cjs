@@ -1175,3 +1175,374 @@ test('fetchNextInvoiceNumber queries QBO Invoice DocNumbers and returns max + 1'
   assert.equal(res.nextInvoiceNumber, 5005)
   assert.equal(res.realmId, '9130350000555555')
 })
+
+test('migrates legacy single-record posted entry (Check #145, $5,137.30) into transactions array with no data loss', () => {
+  const legacyPosted = {
+    '9341458937261719:hmc:grower:g1': {
+      settlementId: 'hmc:grower:g1',
+      realmId: '9341458937261719',
+      environment: 'sandbox',
+      entryType: 'check',
+      qboTxnId: '145',
+      qboBillId: '',
+      qboBillPaymentId: '',
+      partial: false,
+      postedAt: '2026-12-18T22:40:00.000Z',
+      txnDate: '2026-12-18',
+      net: 5137.3,
+      vendorId: '56',
+      vendorName: 'Quick Test Book',
+      payeeName: 'Quick Test Book',
+      commodity: 'hmc',
+      role: 'grower',
+    },
+  }
+
+  const normalized = QbOnline.normalizeQbOnlineState({ posted: legacyPosted })
+  const rec = normalized.posted['9341458937261719:hmc:grower:g1']
+  assert.ok(rec)
+  assert.equal(rec.postedTotal, 5137.3)
+  assert.equal(rec.net, 5137.3)
+  assert.equal(rec.qboTxnId, '145')
+  assert.equal(rec.transactions.length, 1)
+  assert.equal(rec.transactions[0].qboTxnId, '145')
+  assert.equal(rec.transactions[0].amount, 5137.3)
+  assert.equal(rec.transactions[0].sequence, 1)
+
+  // With unchanged $5,137.30 total, Check #145 is fully posted (remaining = 0) and must not re-post
+  const unchangedEntry = {
+    id: 'hmc:grower:g1',
+    role: 'grower',
+    commodity: 'hmc',
+    commodityName: 'High Moisture Corn',
+    payeeKey: QbIif.payeeKey('grower', 'g1'),
+    payeeName: 'Quick Test Book',
+    net: 5137.3,
+    memo: 'High Moisture Corn grower settlement',
+    lines: [{ accountKey: 'grower', amount: 5137.3, memo: 'High Moisture Corn grower payout' }],
+  }
+  const bal = QbOnline.computeSettlementBalance(normalized.posted, unchangedEntry, '9341458937261719')
+  assert.equal(bal.status, 'posted')
+  assert.equal(bal.remaining, 0)
+  assert.equal(bal.toPost, 0)
+  assert.equal(bal.canPost, false)
+})
+
+test('posts only the unposted delta ($5,898.79) after Check #145, skips at zero, blocks when overposted, and handles a 3rd load', async () => {
+  const dir = tmpDir()
+  const realmId = '9341458937261719'
+  qboMain.saveTokens(dir, {
+    accessToken: 'tok_delta_123456',
+    refreshToken: 'ref_delta_123456',
+    realmId,
+    environment: 'sandbox',
+    accessTokenExpiresAt: Date.now() + 3600 * 1000,
+  })
+
+  const vendors = [{ Id: '56', DisplayName: 'Quick Test Book', Active: true }]
+  const accounts = [
+    { Id: '35', Name: 'Checking', AccountType: 'Bank', Active: true },
+    { Id: '401', Name: 'Feed Purchases', AccountType: 'Expense', Active: true },
+  ]
+
+  // Start with legacy Check #145 ($5,137.30) already in ledger
+  let ledger = QbOnline.normalizeQbOnlineState({
+    posted: {
+      [`${realmId}:hmc:grower:g1`]: {
+        settlementId: 'hmc:grower:g1',
+        realmId,
+        environment: 'sandbox',
+        entryType: 'check',
+        qboTxnId: '145',
+        partial: false,
+        postedAt: '2026-12-18T22:40:00.000Z',
+        txnDate: '2026-12-18',
+        net: 5137.3,
+        vendorId: '56',
+        vendorName: 'Quick Test Book',
+        payeeName: 'Quick Test Book',
+        commodity: 'hmc',
+        role: 'grower',
+      },
+    },
+  }).posted
+
+  const apiCalls = []
+  let seq = 145
+  const fakeFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    apiCalls.push({ url, method: init.method || 'GET', body })
+    if (url.includes('/purchase')) {
+      seq += 1
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ Purchase: { Id: String(seq) } }),
+      }
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const makeEntry = (net) => ({
+    id: 'hmc:grower:g1',
+    role: 'grower',
+    commodity: 'hmc',
+    commodityName: 'High Moisture Corn',
+    payeeKey: QbIif.payeeKey('grower', 'g1'),
+    payeeName: 'Quick Test Book',
+    net,
+    memo: 'High Moisture Corn grower settlement',
+    lines: [{ accountKey: 'grower', amount: net, memo: 'High Moisture Corn grower payout' }],
+  })
+
+  // 1. Second load raises total to $11,036.09 -> remaining is $5,898.79
+  const entry2 = makeEntry(11036.09)
+  const bal2 = QbOnline.computeSettlementBalance(ledger, entry2, realmId)
+  assert.equal(bal2.status, 'delta')
+  assert.equal(bal2.postedTotal, 5137.3)
+  assert.equal(bal2.remaining, 5898.79)
+  assert.equal(bal2.toPost, 5898.79)
+  assert.equal(bal2.canPost, true)
+
+  const sync2 = await qboMain.syncSettlements({
+    entries: [entry2],
+    entryType: 'check',
+    txnDate: '2026-12-18',
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors,
+    accounts,
+  })
+  assert.equal(sync2.ok, true)
+  assert.equal(sync2.posted.length, 1)
+  assert.equal(sync2.posted[0].amount, 5898.79)
+  assert.equal(sync2.posted[0].qboTxnId, '146')
+  assert.equal(apiCalls.length, 1)
+  assert.equal(apiCalls[0].body.Line[0].Amount, 5898.79)
+  assert.match(apiCalls[0].body.PrivateNote, /additional payout/i)
+  assert.ok(apiCalls[0].body.PrivateNote.includes('[SH:hmc:grower:g1#2]'))
+
+  for (const rec of sync2.posted) {
+    ledger = QbOnline.recordPostedSettlement(ledger, rec)
+  }
+  const recAfter2 = QbOnline.findPostedRecord(ledger, 'hmc:grower:g1', realmId)
+  assert.equal(recAfter2.postedTotal, 11036.09)
+  assert.equal(recAfter2.transactions.length, 2)
+  assert.equal(recAfter2.transactions[0].qboTxnId, '145')
+  assert.equal(recAfter2.transactions[1].qboTxnId, '146')
+
+  // 2. Re-run with same $11,036.09 -> zero remaining, skipped with no API call
+  const syncZero = await qboMain.syncSettlements({
+    entries: [entry2],
+    entryType: 'check',
+    txnDate: '2026-12-18',
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors,
+    accounts,
+  })
+  assert.equal(syncZero.ok, true)
+  assert.equal(syncZero.posted.length, 0)
+  assert.equal(syncZero.skipped.length, 1)
+  assert.equal(apiCalls.length, 1)
+
+  // 3. Negative remaining (load edited/deleted down to $9,500.00) -> blocked with overposted warning
+  const entryLower = makeEntry(9500)
+  const balOver = QbOnline.computeSettlementBalance(ledger, entryLower, realmId)
+  assert.equal(balOver.status, 'overposted')
+  assert.equal(balOver.overpostedBy, 1536.09)
+  assert.equal(balOver.canPost, false)
+
+  const syncOver = await qboMain.syncSettlements({
+    entries: [entryLower],
+    entryType: 'check',
+    txnDate: '2026-12-18',
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors,
+    accounts,
+  })
+  assert.equal(syncOver.ok, false)
+  assert.equal(syncOver.posted.length, 0)
+  assert.ok(syncOver.errors.some((e) => e.includes('Overposted by $1536.09')))
+  assert.equal(apiCalls.length, 1, 'Overposted settlement must not issue any POST request')
+
+  // 4. Third load raises total to $14,250.50 -> posts $3,214.41 with #3 tag
+  const entry3 = makeEntry(14250.5)
+  const sync3 = await qboMain.syncSettlements({
+    entries: [entry3],
+    entryType: 'check',
+    txnDate: '2026-12-19',
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors,
+    accounts,
+  })
+  assert.equal(sync3.ok, true)
+  assert.equal(sync3.posted.length, 1)
+  assert.equal(sync3.posted[0].amount, 3214.41)
+  assert.equal(apiCalls.length, 2)
+  assert.equal(apiCalls[1].body.Line[0].Amount, 3214.41)
+  assert.ok(apiCalls[1].body.PrivateNote.includes('[SH:hmc:grower:g1#3]'))
+
+  for (const rec of sync3.posted) {
+    ledger = QbOnline.recordPostedSettlement(ledger, rec)
+  }
+  const recAfter3 = QbOnline.findPostedRecord(ledger, 'hmc:grower:g1', realmId)
+  assert.equal(recAfter3.postedTotal, 14250.5)
+  assert.equal(recAfter3.transactions.length, 3)
+})
+
+test('preserves partial-Bill retry behavior on a delta transaction without duplicating the Bill or prior Check #145', async () => {
+  const dir = tmpDir()
+  const realmId = '9341458937261719'
+  qboMain.saveTokens(dir, {
+    accessToken: 'tok_delta_bill_123',
+    refreshToken: 'ref_delta_bill_123',
+    realmId,
+    environment: 'sandbox',
+    accessTokenExpiresAt: Date.now() + 3600 * 1000,
+  })
+
+  const vendors = [{ Id: '56', DisplayName: 'Quick Test Book', Active: true }]
+  const accounts = [
+    { Id: '35', Name: 'Checking', AccountType: 'Bank', Active: true },
+    { Id: '33', Name: 'Accounts Payable', AccountType: 'Accounts Payable', Active: true },
+    { Id: '401', Name: 'Feed Purchases', AccountType: 'Expense', Active: true },
+  ]
+
+  let ledger = QbOnline.recordPostedSettlement(
+    {},
+    {
+      settlementId: 'hmc:grower:g1',
+      realmId,
+      environment: 'sandbox',
+      entryType: 'check',
+      qboTxnId: '145',
+      partial: false,
+      postedAt: '2026-12-18T22:40:00.000Z',
+      txnDate: '2026-12-18',
+      amount: 5137.3,
+      net: 5137.3,
+      vendorId: '56',
+      vendorName: 'Quick Test Book',
+      payeeName: 'Quick Test Book',
+      commodity: 'hmc',
+      role: 'grower',
+    },
+  )
+
+  const calls = []
+  let failPaymentOnce = true
+  const fakeFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    calls.push({ url, body })
+    if (url.includes('/billpayment')) {
+      if (failPaymentOnce) {
+        failPaymentOnce = false
+        return {
+          ok: false,
+          status: 500,
+          text: async () => JSON.stringify({ Fault: { Error: [{ Message: 'Transient payment error' }] } }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ BillPayment: { Id: '8802' } }),
+      }
+    }
+    if (url.includes('/bill')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ Bill: { Id: '7701' } }),
+      }
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const entry2 = {
+    id: 'hmc:grower:g1',
+    role: 'grower',
+    commodity: 'hmc',
+    commodityName: 'High Moisture Corn',
+    payeeKey: QbIif.payeeKey('grower', 'g1'),
+    payeeName: 'Quick Test Book',
+    net: 11036.09,
+    memo: 'High Moisture Corn grower settlement',
+    lines: [{ accountKey: 'grower', amount: 11036.09, memo: 'High Moisture Corn grower payout' }],
+  }
+
+  // Attempt 1: Bill #7701 succeeds for $5,898.79, BillPayment fails
+  const attempt1 = await qboMain.syncSettlements({
+    entries: [entry2],
+    entryType: 'bill',
+    txnDate: '2026-12-18',
+    qboConfig: { bankAccountId: '35', apAccountId: '33', accounts: { grower: '401' }, posted: ledger },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors,
+    accounts,
+  })
+  assert.equal(attempt1.ok, false)
+  assert.equal(attempt1.posted.length, 1)
+  assert.equal(attempt1.posted[0].partial, true)
+  assert.equal(attempt1.posted[0].qboBillId, '7701')
+  assert.equal(attempt1.posted[0].amount, 5898.79)
+
+  for (const rec of attempt1.posted) {
+    ledger = QbOnline.recordPostedSettlement(ledger, rec)
+  }
+
+  // Prior Check #145 stays intact, postedTotal is still $5,137.30, status is 'partial'
+  const balPartial = QbOnline.computeSettlementBalance(ledger, entry2, realmId)
+  assert.equal(balPartial.status, 'partial')
+  assert.equal(balPartial.postedTotal, 5137.3)
+  assert.equal(balPartial.toPost, 5898.79)
+  assert.equal(balPartial.pendingPartial.qboBillId, '7701')
+
+  // Attempt 2: retry posts ONLY BillPayment #8802 linked to Bill #7701 for $5,898.79
+  const attempt2 = await qboMain.syncSettlements({
+    entries: [entry2],
+    entryType: 'bill',
+    txnDate: '2026-12-18',
+    qboConfig: { bankAccountId: '35', apAccountId: '33', accounts: { grower: '401' }, posted: ledger },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors,
+    accounts,
+  })
+  assert.equal(attempt2.ok, true)
+  assert.equal(attempt2.posted.length, 1)
+  assert.equal(attempt2.posted[0].partial, false)
+  assert.equal(attempt2.posted[0].qboBillId, '7701')
+  assert.equal(attempt2.posted[0].qboBillPaymentId, '8802')
+
+  const billCalls = calls.filter((c) => c.url.includes('/bill') && !c.url.includes('/billpayment'))
+  assert.equal(billCalls.length, 1, 'Delta retry must not duplicate the Bill')
+  assert.equal(billCalls[0].body.Line[0].Amount, 5898.79)
+  assert.equal(calls[calls.length - 1].body.TotalAmt, 5898.79)
+  assert.equal(calls[calls.length - 1].body.Line[0].LinkedTxn[0].TxnId, '7701')
+
+  for (const rec of attempt2.posted) {
+    ledger = QbOnline.recordPostedSettlement(ledger, rec)
+  }
+  const finalRec = QbOnline.findPostedRecord(ledger, 'hmc:grower:g1', realmId)
+  assert.equal(finalRec.partial, false)
+  assert.equal(finalRec.postedTotal, 11036.09)
+  assert.equal(finalRec.transactions.length, 2)
+  assert.equal(finalRec.transactions[0].qboTxnId, '145')
+  assert.equal(finalRec.transactions[1].qboBillId, '7701')
+  assert.equal(finalRec.transactions[1].qboBillPaymentId, '8802')
+})
