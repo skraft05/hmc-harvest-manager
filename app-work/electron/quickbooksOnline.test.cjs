@@ -1546,3 +1546,442 @@ test('preserves partial-Bill retry behavior on a delta transaction without dupli
   assert.equal(finalRec.transactions[1].qboBillId, '7701')
   assert.equal(finalRec.transactions[1].qboBillPaymentId, '8802')
 })
+
+test('per-load selection: single-load and multi-load selection posts ONE combined check with ticket numbers in memo, while haulers/choppers stay settlement-level', async () => {
+  const dir = tmpDir()
+  const realmId = '9130350000991111'
+  qboMain.saveTokens(dir, {
+    accessToken: 'tok_live_perload',
+    refreshToken: 'ref_live_perload',
+    realmId,
+    environment: 'sandbox',
+    accessTokenExpiresAt: Date.now() + 3600 * 1000,
+  })
+
+  const growerEntry = {
+    id: 'corn_silage:grower:g1',
+    role: 'grower',
+    commodity: 'corn_silage',
+    commodityName: 'Corn Silage',
+    payeeKey: QbIif.payeeKey('grower', 'g1'),
+    payeeName: 'River Bend Farms',
+    dueDate: '2026-12-10',
+    net: 4500,
+    memo: 'Corn Silage grower settlement',
+    lines: [{ accountKey: 'grower', amount: 4500, memo: 'Corn Silage grower payout' }],
+    loads: [
+      { loadId: 'T101', baseLoadId: 'T101', ticketNumber: 'T101', date: '2026-10-01', tons: 20, net: 1000, mileageDeduct: 0 },
+      { loadId: 'T102', baseLoadId: 'T102', ticketNumber: 'T102', date: '2026-10-02', tons: 30, net: 1500, mileageDeduct: 0 },
+      { loadId: 'T103', baseLoadId: 'T103', ticketNumber: 'T103', date: '2026-10-03', tons: 40, net: 2000, mileageDeduct: 0 },
+    ],
+  }
+  const haulerEntry = {
+    id: 'corn_silage:hauler:h1',
+    role: 'hauler',
+    commodity: 'corn_silage',
+    commodityName: 'Corn Silage',
+    payeeKey: QbIif.payeeKey('hauler', 'h1'),
+    payeeName: 'Valley Hauling Co',
+    dueDate: '',
+    net: 800,
+    memo: 'Corn Silage hauling settlement',
+    lines: [{ accountKey: 'hauler', amount: 800, memo: 'Corn Silage hauling' }],
+  }
+
+  assert.equal(QbOnline.isPerLoadEntry(growerEntry), true)
+  assert.equal(QbOnline.isPerLoadEntry(haulerEntry), false)
+
+  const vendors = [
+    { Id: '101', DisplayName: 'River Bend Farms', Active: true },
+    { Id: '201', DisplayName: 'Valley Hauling Co', Active: true },
+  ]
+  const accounts = [
+    { Id: '35', Name: 'Operating Checking', FullyQualifiedName: 'Operating Checking', AccountType: 'Bank', Active: true },
+    { Id: '401', Name: 'Feed:Grower', FullyQualifiedName: 'Feed:Grower', AccountType: 'Expense', Active: true },
+    { Id: '402', Name: 'Harvest:Hauling', FullyQualifiedName: 'Harvest:Hauling', AccountType: 'Expense', Active: true },
+  ]
+
+  const calls = []
+  let seqId = 600
+  const fakeFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    calls.push({ url, body })
+    seqId += 1
+    return { ok: true, status: 200, text: async () => JSON.stringify({ Purchase: { Id: String(seqId) } }) }
+  }
+
+  // Step 1: Select a single load (T101 -> $1,000)
+  const singleEntry = QbOnline.buildEntryFromSelectedLoads(growerEntry, ['T101'], {}, realmId)
+  assert.equal(singleEntry.net, 1000)
+  assert.equal(singleEntry.loads.length, 1)
+  assert.equal(singleEntry.memo, 'Corn Silage grower settlement — Ticket: #T101')
+
+  const res1 = await qboMain.syncSettlements({
+    entries: [singleEntry],
+    entryType: 'check',
+    txnDate: '2026-12-18',
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401', hauler: '402' }, posted: {}, postedLoads: {} },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors,
+    accounts,
+  })
+  assert.equal(res1.ok, true)
+  assert.equal(res1.posted.length, 1)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.Line[0].Amount, 1000)
+  assert.ok(calls[0].body.PrivateNote.includes('Ticket: #T101'))
+
+  let posted = {}
+  let postedLoads = {}
+  for (const rec of res1.posted) {
+    posted = QbOnline.recordPostedSettlement(posted, rec)
+    postedLoads = QbOnline.recordPostedLoads(postedLoads, rec)
+  }
+
+  // Verify ledger key format: <realmId>:<commodity>:<role>:<loadId>
+  const keyT101 = QbOnline.postedLoadLedgerKey('corn_silage', 'grower', 'T101', realmId)
+  assert.equal(keyT101, `${realmId}:corn_silage:grower:T101`)
+  assert.ok(postedLoads[keyT101])
+  assert.equal(postedLoads[keyT101].qboTxnId, '601')
+  assert.equal(postedLoads[keyT101].net, 1000)
+
+  // Step 2: Select multiple loads (T102 + T103 -> ONE combined check for $3,500)
+  const multiEntry = QbOnline.buildEntryFromSelectedLoads(growerEntry, ['T102', 'T103'], postedLoads, realmId)
+  assert.equal(multiEntry.net, 3500)
+  assert.equal(multiEntry.loads.length, 2)
+  assert.equal(multiEntry.memo, 'Corn Silage grower settlement — Tickets: #T102, #T103')
+
+  const res2 = await qboMain.syncSettlements({
+    entries: [multiEntry],
+    entryType: 'check',
+    txnDate: '2026-12-19',
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401', hauler: '402' }, posted, postedLoads },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors,
+    accounts,
+  })
+  assert.equal(res2.ok, true)
+  assert.equal(res2.posted.length, 1, 'Multi-load selection must post as ONE combined check')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].body.Line[0].Amount, 3500)
+  assert.ok(calls[1].body.PrivateNote.includes('Tickets: #T102, #T103'))
+  assert.ok(calls[1].body.PrivateNote.includes('[SH:corn_silage:grower:g1#2]'))
+
+  for (const rec of res2.posted) {
+    posted = QbOnline.recordPostedSettlement(posted, rec)
+    postedLoads = QbOnline.recordPostedLoads(postedLoads, rec)
+  }
+
+  // Settlement ledger tracks both transactions and total $4,500
+  const recG1 = QbOnline.findPostedRecord(posted, 'corn_silage:grower:g1', realmId)
+  assert.equal(recG1.postedTotal, 4500)
+  assert.equal(recG1.transactions.length, 2)
+  assert.deepEqual(recG1.transactions[0].loadIds, ['T101'])
+  assert.deepEqual(recG1.transactions[1].loadIds, ['T102', 'T103'])
+})
+
+test('posted-load filter: blocks double-payment in UI helpers and prepareQboSyncPlan, and keeps legacy records working', () => {
+  const realmId = '9130350000992222'
+  const entry = {
+    id: 'corn_silage:grower:g1',
+    role: 'grower',
+    commodity: 'corn_silage',
+    commodityName: 'Corn Silage',
+    payeeKey: QbIif.payeeKey('grower', 'g1'),
+    payeeName: 'River Bend Farms',
+    net: 3000,
+    memo: 'Corn Silage grower settlement',
+    lines: [{ accountKey: 'grower', amount: 3000, memo: 'Corn Silage grower payout' }],
+    loads: [
+      { loadId: 'T101', baseLoadId: 'T101', ticketNumber: 'T101', date: '2026-10-01', tons: 20, net: 1000, mileageDeduct: 0 },
+      { loadId: 'T102', baseLoadId: 'T102', ticketNumber: 'T102', date: '2026-10-02', tons: 40, net: 2000, mileageDeduct: 0 },
+    ],
+  }
+
+  const postedLoads = QbOnline.recordPostedLoads({}, {
+    settlementId: entry.id,
+    commodity: 'corn_silage',
+    role: 'grower',
+    realmId,
+    environment: 'sandbox',
+    entryType: 'check',
+    qboTxnId: '701',
+    postedAt: '2026-12-18T12:00:00.000Z',
+    txnDate: '2026-12-18',
+    loads: [{ loadId: 'T101', baseLoadId: 'T101', ticketNumber: 'T101', net: 1000 }],
+  })
+
+  // UI helper filters out T101 even if caller passes both IDs
+  const built = QbOnline.buildEntryFromSelectedLoads(entry, ['T101', 'T102'], postedLoads, realmId)
+  assert.equal(built.net, 2000)
+  assert.deepEqual(built.selectedLoadIds, ['T102'])
+  assert.ok(built.memo.includes('Ticket: #T102'))
+  assert.ok(!built.memo.includes('#T101'))
+
+  // Passing only already-posted T101 returns null
+  assert.equal(QbOnline.buildEntryFromSelectedLoads(entry, ['T101'], postedLoads, realmId), null)
+
+  // prepareQboSyncPlan filters out T101 even if the full entry is passed directly
+  const plan = QbOnline.prepareQboSyncPlan({
+    entries: [entry],
+    qboVendors: [{ Id: '101', DisplayName: 'River Bend Farms', Active: true }],
+    qboAccounts: [
+      { Id: '35', Name: 'Checking', AccountType: 'Bank', Active: true },
+      { Id: '401', Name: 'Grower Exp', AccountType: 'Expense', Active: true },
+    ],
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, postedLoads },
+    entryType: 'check',
+    txnDate: '2026-12-18',
+    realmId,
+  })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.ready.length, 1)
+  assert.equal(plan.ready[0].entry.net, 2000)
+  assert.deepEqual(plan.ready[0].entry.selectedLoadIds, ['T102'])
+
+  // If both loads are posted, prepareQboSyncPlan skips the entry completely
+  const bothPosted = QbOnline.recordPostedLoads(postedLoads, {
+    settlementId: entry.id,
+    commodity: 'corn_silage',
+    role: 'grower',
+    realmId,
+    environment: 'sandbox',
+    entryType: 'check',
+    qboTxnId: '702',
+    postedAt: '2026-12-19T12:00:00.000Z',
+    txnDate: '2026-12-19',
+    loads: [{ loadId: 'T102', baseLoadId: 'T102', ticketNumber: 'T102', net: 2000 }],
+  })
+  const skipPlan = QbOnline.prepareQboSyncPlan({
+    entries: [entry],
+    qboVendors: [{ Id: '101', DisplayName: 'River Bend Farms', Active: true }],
+    qboAccounts: [
+      { Id: '35', Name: 'Checking', AccountType: 'Bank', Active: true },
+      { Id: '401', Name: 'Grower Exp', AccountType: 'Expense', Active: true },
+    ],
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, postedLoads: bothPosted },
+    entryType: 'check',
+    txnDate: '2026-12-19',
+    realmId,
+  })
+  assert.equal(skipPlan.ready.length, 0)
+  assert.equal(skipPlan.skipped.length, 1)
+
+  // Different realmId is NOT blocked by sandbox postedLoads
+  const prodPlan = QbOnline.prepareQboSyncPlan({
+    entries: [entry],
+    qboVendors: [{ Id: '101', DisplayName: 'River Bend Farms', Active: true }],
+    qboAccounts: [
+      { Id: '35', Name: 'Checking', AccountType: 'Bank', Active: true },
+      { Id: '401', Name: 'Grower Exp', AccountType: 'Expense', Active: true },
+    ],
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, postedLoads: bothPosted },
+    entryType: 'check',
+    txnDate: '2026-12-19',
+    realmId: '9130350000PROD99',
+  })
+  assert.equal(prodPlan.ready.length, 1)
+  assert.equal(prodPlan.ready[0].entry.net, 3000)
+
+  // Legacy record (posted in `posted` before `postedLoads` existed) is still respected and skipped
+  const legacyPosted = {
+    [`${realmId}:${entry.id}`]: {
+      settlementId: entry.id,
+      realmId,
+      environment: 'sandbox',
+      entryType: 'check',
+      qboTxnId: '145',
+      partial: false,
+      postedAt: '2026-12-01T10:00:00.000Z',
+      txnDate: '2026-12-01',
+      net: 3000,
+    },
+  }
+  const legacyPlan = QbOnline.prepareQboSyncPlan({
+    entries: [entry],
+    qboVendors: [{ Id: '101', DisplayName: 'River Bend Farms', Active: true }],
+    qboAccounts: [
+      { Id: '35', Name: 'Checking', AccountType: 'Bank', Active: true },
+      { Id: '401', Name: 'Grower Exp', AccountType: 'Expense', Active: true },
+    ],
+    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, posted: legacyPosted, postedLoads: {} },
+    entryType: 'check',
+    txnDate: '2026-12-19',
+    realmId,
+  })
+  assert.equal(legacyPlan.ready.length, 0)
+  assert.equal(legacyPlan.skipped.length, 1)
+})
+
+test('tranche toggle: Mode A pays 100% of selected loads now, Mode B keeps multi-tranche due-date splits, and switching is undoable', () => {
+  const growers = [{ id: 'g1', name: 'Sunset Grain', landownerSplit: false }]
+  const contracts = [
+    {
+      id: 'c1',
+      growerId: 'g1',
+      name: '2026 HMC Split',
+      active: true,
+      tranches: [
+        { option: 'opt1', label: 'Tranche 1', percentOfTons: 0.5, cmePrice: 4.5, basis: 0.5, payoutDueDate: '2026-12-10' },
+        { option: 'opt2', label: 'Tranche 2', percentOfTons: 0.5, cmePrice: 4.5, basis: 0.5, payoutDueDate: '2027-01-15' },
+      ],
+    },
+  ]
+  const loads = [
+    { id: 'L1', ticketNumber: '1001', growerId: 'g1', contractId: 'c1', deliveredTons: 25, testedMoisture: 25, date: '2026-10-05' },
+    { id: 'L2', ticketNumber: '1002', growerId: 'g1', contractId: 'c1', deliveredTons: 30, testedMoisture: 26, date: '2026-10-06' },
+  ]
+  const settings = { fees: {} }
+
+  // Mode B: multi-tranche due-date splits
+  const modeB = QbIif.collectCommodityEntries({
+    commodity: 'hmc',
+    growers,
+    contracts,
+    loads,
+    settings,
+    trancheMode: 'tranche',
+  })
+  assert.equal(modeB.length, 2, 'Mode B must keep separate entries for each scheduled tranche due date')
+  assert.equal(modeB[0].dueDate, '2026-12-10')
+  assert.equal(modeB[1].dueDate, '2027-01-15')
+  assert.equal(modeB[0].loads.length, 2)
+  assert.equal(modeB[0].loads[0].loadId, 'L1:2026-12-10')
+  assert.equal(modeB[1].loads[0].loadId, 'L1:2027-01-15')
+
+  // Mode A: 100% of selected loads paid now (single combined entry)
+  const modeA = QbIif.collectCommodityEntries({
+    commodity: 'hmc',
+    growers,
+    contracts,
+    loads,
+    settings,
+    trancheMode: 'full',
+  })
+  assert.equal(modeA.length, 1, 'Mode A must collapse multi-tranche due dates into one 100% pay-now entry')
+  assert.equal(modeA[0].dueDate, '')
+  assert.equal(modeA[0].loads.length, 2)
+  assert.equal(modeA[0].loads[0].loadId, 'L1')
+  assert.equal(modeA[0].loads[1].loadId, 'L2')
+  const modeBTotal = Math.round((modeB[0].net + modeB[1].net) * 100) / 100
+  assert.equal(modeA[0].net, modeBTotal)
+
+  // Undoable toggle: switching back to Mode B returns the exact same split entries
+  const modeBAgain = QbIif.collectCommodityEntries({
+    commodity: 'hmc',
+    growers,
+    contracts,
+    loads,
+    settings,
+    trancheMode: 'tranche',
+  })
+  assert.deepEqual(modeBAgain, modeB)
+
+  // Cross-mode protection: if L1 is posted 100% in Mode A, switching to Mode B marks L1 posted on BOTH tranches
+  const postedLoads = QbOnline.recordPostedLoads({}, {
+    settlementId: modeA[0].id,
+    commodity: 'hmc',
+    role: 'grower',
+    realmId: 'R1',
+    entryType: 'check',
+    qboTxnId: '801',
+    loads: [modeA[0].loads[0]],
+  })
+  assert.equal(
+    QbOnline.isLoadPosted(postedLoads, { commodity: 'hmc', role: 'grower', loadId: 'L1:2026-12-10', baseLoadId: 'L1', realmId: 'R1' }),
+    true,
+  )
+  assert.equal(
+    QbOnline.isLoadPosted(postedLoads, { commodity: 'hmc', role: 'grower', loadId: 'L1:2027-01-15', baseLoadId: 'L1', realmId: 'R1' }),
+    true,
+  )
+  assert.equal(
+    QbOnline.isLoadPosted(postedLoads, { commodity: 'hmc', role: 'grower', loadId: 'L2:2026-12-10', baseLoadId: 'L2', realmId: 'R1' }),
+    false,
+  )
+})
+
+test('load selection state supports partial indeterminate summary and undo of single-load and all-loads changes', () => {
+  const entry = {
+    id: 'corn_silage:grower:g1',
+    role: 'grower',
+    commodity: 'corn_silage',
+    commodityName: 'Corn Silage',
+    payeeName: 'River Bend Farms',
+    net: 4500,
+    loads: [
+      { loadId: 'T101', baseLoadId: 'T101', ticketNumber: 'T101', date: '2026-10-01', tons: 20, net: 1000 },
+      { loadId: 'T102', baseLoadId: 'T102', ticketNumber: 'T102', date: '2026-10-02', tons: 30, net: 1500 },
+      { loadId: 'T103', baseLoadId: 'T103', ticketNumber: 'T103', date: '2026-10-03', tons: 40, net: 2000 },
+    ],
+  }
+
+  // Start with all 3 loads selected
+  let sel = QbOnline.createLoadSelectionState({ [entry.id]: ['T101', 'T102', 'T103'] })
+  let summary = QbOnline.getEntryLoadSelectionSummary(entry, sel.selectedByEntry[entry.id], {}, 'R1')
+  assert.equal(summary.selectedCount, 3)
+  assert.equal(summary.totalCount, 3)
+  assert.equal(summary.allUnpostedSelected, true)
+  assert.equal(summary.indeterminate, false)
+  assert.equal(summary.selectedNet, 4500)
+
+  // Uncheck one load -> partial / indeterminate state
+  sel = QbOnline.toggleSingleLoadSelection(sel, entry.id, 'T102')
+  summary = QbOnline.getEntryLoadSelectionSummary(entry, sel.selectedByEntry[entry.id], {}, 'R1')
+  assert.equal(summary.selectedCount, 2)
+  assert.equal(summary.allUnpostedSelected, false)
+  assert.equal(summary.indeterminate, true)
+  assert.equal(summary.selectedNet, 3000)
+
+  // Clear all loads for grower
+  sel = QbOnline.toggleAllLoadsSelection(sel, entry.id, ['T101', 'T102', 'T103'], false)
+  summary = QbOnline.getEntryLoadSelectionSummary(entry, sel.selectedByEntry[entry.id], {}, 'R1')
+  assert.equal(summary.selectedCount, 0)
+  assert.equal(summary.indeterminate, false)
+  assert.equal(summary.selectedNet, 0)
+
+  // Undo restores the 2-load partial selection
+  sel = QbOnline.undoLoadSelection(sel)
+  assert.deepEqual(sel.selectedByEntry[entry.id], ['T101', 'T103'])
+
+  // Undo again restores the initial all-3 selection
+  sel = QbOnline.undoLoadSelection(sel)
+  assert.deepEqual(sel.selectedByEntry[entry.id], ['T101', 'T102', 'T103'])
+  assert.equal(sel.history.length, 0)
+})
+
+test('syncDecompose preserves quickbooksOnline postedLoads ledger across multi-station sync', () => {
+  const original = {
+    quickbooksOnline: {
+      ...QbOnline.defaultQbOnlineState(),
+      bankAccountId: '35',
+      postedLoads: {
+        '9130350000991111:corn_silage:grower:T101': {
+          loadId: 'T101',
+          baseLoadId: 'T101',
+          ticketNumber: 'T101',
+          commodity: 'corn_silage',
+          role: 'grower',
+          settlementId: 'corn_silage:grower:g1',
+          realmId: '9130350000991111',
+          environment: 'sandbox',
+          entryType: 'check',
+          qboTxnId: '601',
+          qboBillId: '',
+          qboBillPaymentId: '',
+          partial: false,
+          postedAt: '2026-12-18T12:00:00.000Z',
+          txnDate: '2026-12-18',
+          net: 1000,
+        },
+      },
+    },
+  }
+  const entities = [...decomposeCassState(original).values()]
+  const rehydrated = rehydrateCassState(entities, {})
+  assert.deepEqual(rehydrated.quickbooksOnline.postedLoads, original.quickbooksOnline.postedLoads)
+})

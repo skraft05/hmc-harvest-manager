@@ -271,6 +271,7 @@ function defaultQbOnlineState() {
     resellPaymentDepositAccountName: '',
     resellCustomerOverrides: {},
     posted: {},
+    postedLoads: {},
     postedInvoices: {},
   }
 }
@@ -323,6 +324,9 @@ function normalizePostedTransaction(raw, fallbackSeq = 1) {
     amount: money(raw.amount !== undefined ? raw.amount : raw.net),
     linesByAccount: normalizeLinesByAccount(raw.linesByAccount),
     sequence: Number.isFinite(seqNum) && seqNum >= 1 ? seqNum : fallbackSeq,
+    ...(Array.isArray(raw.loadIds) && raw.loadIds.length > 0
+      ? { loadIds: raw.loadIds.map((id) => cleanText(id)).filter(Boolean) }
+      : {}),
   }
 }
 
@@ -369,6 +373,51 @@ function normalizePostedRecord(raw, fallbackKey = '') {
     payeeName: cleanText(raw.payeeName || ''),
     commodity: cleanText(raw.commodity || ''),
     role: cleanText(raw.role || ''),
+  }
+}
+
+function normalizePostedLoadRecord(raw, fallbackKey = '') {
+  if (!raw || typeof raw !== 'object') return null
+  let realmId = cleanText(raw.realmId || '')
+  let commodity = cleanText(raw.commodity || '')
+  let role = cleanText(raw.role || '')
+  let loadId = cleanText(raw.loadId || '')
+  if ((!commodity || !role || !loadId) && fallbackKey) {
+    const parts = cleanText(fallbackKey).split(':')
+    if (parts.length >= 4) {
+      if (!realmId) realmId = parts[0]
+      if (!commodity) commodity = parts[1]
+      if (!role) role = parts[2]
+      if (!loadId) loadId = parts.slice(3).join(':')
+    } else if (parts.length >= 3) {
+      if (!commodity) commodity = parts[0]
+      if (!role) role = parts[1]
+      if (!loadId) loadId = parts.slice(2).join(':')
+    }
+  }
+  if (!commodity || !role || !loadId) return null
+  const qboTxnId = cleanText(raw.qboTxnId || raw.qboBillPaymentId || raw.qboBillId || '')
+  const qboBillId = cleanText(raw.qboBillId || '')
+  const qboBillPaymentId = cleanText(raw.qboBillPaymentId || '')
+  if (!qboTxnId && !qboBillId && !qboBillPaymentId) return null
+  const baseLoadId = cleanText(raw.baseLoadId || loadId.split(':')[0] || loadId)
+  return {
+    loadId,
+    baseLoadId,
+    ticketNumber: cleanText(raw.ticketNumber || baseLoadId || loadId),
+    commodity,
+    role,
+    settlementId: cleanText(raw.settlementId || ''),
+    realmId,
+    environment: raw.environment === 'production' ? 'production' : 'sandbox',
+    entryType: raw.entryType === 'bill' ? 'bill' : 'check',
+    qboTxnId,
+    qboBillId,
+    qboBillPaymentId,
+    partial: Boolean(raw.partial),
+    postedAt: cleanText(raw.postedAt || ''),
+    txnDate: formatQboDate(raw.txnDate || ''),
+    net: money(raw.net !== undefined ? raw.net : raw.amount),
   }
 }
 
@@ -435,6 +484,13 @@ function normalizeQbOnlineState(raw) {
       if (normalized) posted[k] = normalized
     }
   }
+  const postedLoads = {}
+  if (raw.postedLoads && typeof raw.postedLoads === 'object') {
+    for (const [k, v] of Object.entries(raw.postedLoads)) {
+      const normalized = normalizePostedLoadRecord(v, k)
+      if (normalized) postedLoads[k] = normalized
+    }
+  }
   const postedInvoices = {}
   if (raw.postedInvoices && typeof raw.postedInvoices === 'object') {
     for (const [k, v] of Object.entries(raw.postedInvoices)) {
@@ -458,6 +514,7 @@ function normalizeQbOnlineState(raw) {
     resellPaymentDepositAccountName: typeof raw.resellPaymentDepositAccountName === 'string' ? raw.resellPaymentDepositAccountName.trim() : '',
     resellCustomerOverrides,
     posted,
+    postedLoads,
     postedInvoices,
   }
 }
@@ -751,6 +808,398 @@ function buildDeltaEntry(entry, balance) {
     memo: deltaMemo,
     lines: deltaLines,
     sequence: balance.nextSequence || 2,
+  }
+}
+
+/**
+ * Storage key for per-load idempotency ledger records: `<realmId>:<commodity>:<role>:<loadId>`.
+ */
+function postedLoadLedgerKey(commodity, role, loadId, realmId = '') {
+  const comm = cleanText(commodity)
+  const r = cleanText(role)
+  const lid = cleanText(loadId)
+  const rid = cleanText(realmId)
+  if (!comm || !r || !lid) return ''
+  return rid ? `${rid}:${comm}:${r}:${lid}` : `${comm}:${r}:${lid}`
+}
+
+/**
+ * Looks up whether a load (or its full-load base ID) was already posted for the given realmId.
+ */
+function findPostedLoadRecord(postedLoadsMap, { commodity, role, loadId, baseLoadId = '', realmId = '' } = {}) {
+  if (!postedLoadsMap || typeof postedLoadsMap !== 'object') return null
+  const comm = cleanText(commodity)
+  const r = cleanText(role)
+  const lid = cleanText(loadId)
+  const base = cleanText(baseLoadId || lid.split(':')[0] || '')
+  const rid = cleanText(realmId)
+  if (!comm || !r || !lid) return null
+
+  const lookupId = (targetId) => {
+    if (!targetId) return null
+    if (rid) {
+      const scoped = postedLoadsMap[`${rid}:${comm}:${r}:${targetId}`]
+      if (scoped) return normalizePostedLoadRecord(scoped, `${rid}:${comm}:${r}:${targetId}`)
+      const unscoped = postedLoadsMap[`${comm}:${r}:${targetId}`]
+      if (unscoped && (!unscoped.realmId || unscoped.realmId === rid)) {
+        return normalizePostedLoadRecord(unscoped, `${comm}:${r}:${targetId}`)
+      }
+      return null
+    }
+    const direct = postedLoadsMap[`${comm}:${r}:${targetId}`]
+    return direct ? normalizePostedLoadRecord(direct, `${comm}:${r}:${targetId}`) : null
+  }
+
+  const exact = lookupId(lid)
+  if (exact) return exact
+  if (base && base !== lid) {
+    return lookupId(base)
+  }
+  return null
+}
+
+/**
+ * Returns true if the load is completely posted (not partial).
+ */
+function isLoadPosted(postedLoadsMap, opts = {}) {
+  const rec = findPostedLoadRecord(postedLoadsMap, opts)
+  if (!rec) return false
+  if (rec.partial) return false
+  if (rec.entryType === 'bill') {
+    return Boolean(rec.qboBillId && rec.qboBillPaymentId)
+  }
+  return Boolean(rec.qboTxnId)
+}
+
+/**
+ * Returns true if any load in `entry.loads` has a record in `postedLoadsMap` for this realm.
+ */
+function hasAnyPostedLoadsForEntry(postedLoadsMap, entry, realmId = '') {
+  if (!postedLoadsMap || !entry) return false
+  const rid = cleanText(realmId)
+  if (Array.isArray(entry.loads)) {
+    for (const load of entry.loads) {
+      if (
+        findPostedLoadRecord(postedLoadsMap, {
+          commodity: entry.commodity,
+          role: entry.role,
+          loadId: load.loadId,
+          baseLoadId: load.baseLoadId,
+          realmId: rid,
+        })
+      ) {
+        return true
+      }
+    }
+  }
+  const sid = cleanText(entry.id || '')
+  if (sid) {
+    for (const raw of Object.values(postedLoadsMap)) {
+      if (!raw || typeof raw !== 'object') continue
+      if (cleanText(raw.settlementId) !== sid) continue
+      if (rid && raw.realmId && cleanText(raw.realmId) !== rid) continue
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Records all loads from a posted settlement result into a copy of `postedLoadsMap`.
+ */
+function recordPostedLoads(postedLoadsMap, record) {
+  const next = { ...(postedLoadsMap || {}) }
+  if (!record || typeof record !== 'object') return next
+  const loads = Array.isArray(record.loads) ? record.loads : []
+  if (!loads.length) return next
+  const commodity = cleanText(record.commodity || '')
+  const role = cleanText(record.role || '')
+  const realmId = cleanText(record.realmId || '')
+  if (!commodity || !role) return next
+
+  for (const item of loads) {
+    const loadId = cleanText(typeof item === 'string' ? item : item?.loadId || '')
+    if (!loadId) continue
+    const baseLoadId = cleanText(typeof item === 'string' ? loadId.split(':')[0] : item?.baseLoadId || loadId.split(':')[0] || loadId)
+    const ticketNumber = cleanText(typeof item === 'string' ? baseLoadId : item?.ticketNumber || baseLoadId || loadId)
+    const key = postedLoadLedgerKey(commodity, role, loadId, realmId)
+    const normalized = normalizePostedLoadRecord(
+      {
+        loadId,
+        baseLoadId,
+        ticketNumber,
+        commodity,
+        role,
+        settlementId: record.settlementId || '',
+        realmId,
+        environment: record.environment,
+        entryType: record.entryType,
+        qboTxnId: record.qboTxnId,
+        qboBillId: record.qboBillId,
+        qboBillPaymentId: record.qboBillPaymentId,
+        partial: Boolean(record.partial),
+        postedAt: record.postedAt,
+        txnDate: record.txnDate,
+        net: typeof item === 'object' && item?.net !== undefined ? item.net : 0,
+      },
+      key,
+    )
+    if (normalized) {
+      next[key] = normalized
+    }
+  }
+  return next
+}
+
+/**
+ * True when an entry supports per-load payout selection (growers & landowner splits with loads).
+ */
+function isPerLoadEntry(entry) {
+  return Boolean(
+    entry &&
+      (entry.role === 'grower' || entry.role === 'landowner') &&
+      Array.isArray(entry.loads) &&
+      entry.loads.length > 0,
+  )
+}
+
+/**
+ * Appends selected ticket numbers to a settlement memo cleanly, e.g.
+ * `Corn Silage grower settlement — Tickets: #101, #102`.
+ */
+function formatTicketsMemo(baseMemo, loads = []) {
+  const base = cleanText(baseMemo || '')
+  const tickets = []
+  const seen = new Set()
+  for (const item of Array.isArray(loads) ? loads : []) {
+    const t = cleanText(typeof item === 'string' ? item : item?.ticketNumber || item?.baseLoadId || item?.loadId || '')
+    if (!t || seen.has(t)) continue
+    seen.add(t)
+    tickets.push(t.startsWith('#') ? t : `#${t}`)
+  }
+  if (!tickets.length) return base
+  // Avoid duplicating ticket suffix if already appended
+  const stripped = base.replace(/\s*—\s*Tickets?:\s*.*$/i, '').trim()
+  const label = tickets.length === 1 ? 'Ticket' : 'Tickets'
+  const joined = tickets.join(', ')
+  const full = stripped ? `${stripped} — ${label}: ${joined}` : `${label}: ${joined}`
+  if (full.length <= 3800) return full
+  // Truncate gracefully when extremely long
+  let acc = stripped ? `${stripped} — ${label}: ` : `${label}: `
+  let included = 0
+  for (const t of tickets) {
+    const piece = included === 0 ? t : `, ${t}`
+    if (acc.length + piece.length + 24 > 3800) break
+    acc += piece
+    included += 1
+  }
+  const remaining = tickets.length - included
+  return remaining > 0 ? `${acc} (+${remaining} more)` : acc
+}
+
+/**
+ * Builds a single combined check/bill entry for one grower or landowner from the
+ * selected unposted loads, filtering out any load ID already posted in `postedLoadsMap`.
+ * Returns `null` when no unposted selected loads remain.
+ */
+function buildEntryFromSelectedLoads(entry, selectedLoadIds, postedLoadsMap = {}, realmId = '') {
+  if (!isPerLoadEntry(entry)) return entry
+  const allowSet = selectedLoadIds == null
+    ? null
+    : selectedLoadIds instanceof Set
+      ? selectedLoadIds
+      : new Set(Array.isArray(selectedLoadIds) ? selectedLoadIds.map((id) => cleanText(id)) : [])
+
+  const chosen = []
+  for (const load of entry.loads) {
+    const lid = cleanText(load?.loadId || '')
+    if (!lid) continue
+    if (allowSet && !allowSet.has(lid)) continue
+    if (
+      isLoadPosted(postedLoadsMap, {
+        commodity: entry.commodity,
+        role: entry.role,
+        loadId: lid,
+        baseLoadId: load.baseLoadId,
+        realmId,
+      })
+    ) {
+      continue
+    }
+    if (!(num(load.net) > 0)) continue
+    chosen.push(load)
+  }
+
+  if (!chosen.length) return null
+
+  const net = money(chosen.reduce((sum, l) => sum + num(l.net), 0))
+  if (!(net > 0)) return null
+
+  const commodityName = entry.commodityName || ''
+  let lines
+  if (entry.role === 'landowner') {
+    const primaryMemo = cleanText(entry.lines?.[0]?.memo || `${commodityName} landowner share`)
+    lines = [{ accountKey: 'landowner', amount: net, memo: primaryMemo }]
+  } else {
+    const deduct = money(chosen.reduce((sum, l) => sum + num(l.mileageDeduct), 0))
+    const primaryMemo = cleanText(entry.lines?.[0]?.memo || `${commodityName} grower payout`)
+    if (deduct > 0) {
+      lines = [
+        { accountKey: 'grower', amount: money(net + deduct), memo: `${commodityName} grower gross payout` },
+        { accountKey: 'mileageDeduct', amount: money(-deduct), memo: `${commodityName} mileage deduction` },
+      ]
+    } else {
+      lines = [{ accountKey: 'grower', amount: net, memo: primaryMemo }]
+    }
+  }
+
+  return {
+    ...entry,
+    net,
+    memo: formatTicketsMemo(entry.memo, chosen),
+    lines,
+    loads: chosen,
+    selectedLoadIds: chosen.map((l) => l.loadId),
+    loadSelectionMode: true,
+  }
+}
+
+const MAX_SELECTION_HISTORY = 50
+
+function cloneSelectedByEntry(map = {}) {
+  const out = {}
+  for (const [k, v] of Object.entries(map || {})) {
+    if (Array.isArray(v)) out[k] = [...v]
+  }
+  return out
+}
+
+function createLoadSelectionState(initialSelectedByEntry = {}) {
+  return {
+    selectedByEntry: cloneSelectedByEntry(initialSelectedByEntry),
+    history: [],
+  }
+}
+
+function applyLoadSelectionChange(state, nextSelectedByEntry) {
+  const prev = state || createLoadSelectionState()
+  const history = [...(prev.history || []), cloneSelectedByEntry(prev.selectedByEntry)]
+  if (history.length > MAX_SELECTION_HISTORY) {
+    history.splice(0, history.length - MAX_SELECTION_HISTORY)
+  }
+  return {
+    selectedByEntry: cloneSelectedByEntry(nextSelectedByEntry),
+    history,
+  }
+}
+
+function undoLoadSelection(state) {
+  const prev = state || createLoadSelectionState()
+  const history = Array.isArray(prev.history) ? [...prev.history] : []
+  if (!history.length) return prev
+  const restored = history.pop()
+  return {
+    selectedByEntry: cloneSelectedByEntry(restored),
+    history,
+  }
+}
+
+function toggleSingleLoadSelection(state, entryId, loadId) {
+  const prev = state || createLoadSelectionState()
+  const eid = cleanText(entryId)
+  const lid = cleanText(loadId)
+  if (!eid || !lid) return prev
+  const current = Array.isArray(prev.selectedByEntry?.[eid]) ? [...prev.selectedByEntry[eid]] : []
+  const idx = current.indexOf(lid)
+  if (idx >= 0) current.splice(idx, 1)
+  else current.push(lid)
+  return applyLoadSelectionChange(prev, {
+    ...prev.selectedByEntry,
+    [eid]: current,
+  })
+}
+
+function toggleAllLoadsSelection(state, entryId, unpostedLoadIds = [], checked = true) {
+  const prev = state || createLoadSelectionState()
+  const eid = cleanText(entryId)
+  if (!eid) return prev
+  const nextIds = checked ? unpostedLoadIds.map((id) => cleanText(id)).filter(Boolean) : []
+  return applyLoadSelectionChange(prev, {
+    ...prev.selectedByEntry,
+    [eid]: nextIds,
+  })
+}
+
+function getEntryLoadSelectionSummary(entry, selectedLoadIdsForEntry = [], postedLoadsMap = {}, realmId = '', settlementBalance = null) {
+  if (!isPerLoadEntry(entry)) return null
+  const loads = entry.loads
+  const hasLoadLedger = hasAnyPostedLoadsForEntry(postedLoadsMap, entry, realmId)
+  const isLegacyFullyPosted =
+    !hasLoadLedger &&
+    settlementBalance &&
+    (settlementBalance.status === 'posted' || settlementBalance.status === 'overposted')
+  const isLegacyDelta =
+    !hasLoadLedger &&
+    settlementBalance &&
+    settlementBalance.postedTotal > 0 &&
+    settlementBalance.status === 'delta'
+
+  const selectedSet = new Set(Array.isArray(selectedLoadIdsForEntry) ? selectedLoadIdsForEntry : [])
+  const unpostedLoads = []
+  const postedLoads = []
+  let totalNet = 0
+  let postedNet = 0
+  let selectedNet = 0
+
+  for (const load of loads) {
+    totalNet = money(totalNet + num(load.net))
+    const postedRec = findPostedLoadRecord(postedLoadsMap, {
+      commodity: entry.commodity,
+      role: entry.role,
+      loadId: load.loadId,
+      baseLoadId: load.baseLoadId,
+      realmId,
+    })
+    const posted = isLegacyFullyPosted || isLoadPosted(postedLoadsMap, {
+      commodity: entry.commodity,
+      role: entry.role,
+      loadId: load.loadId,
+      baseLoadId: load.baseLoadId,
+      realmId,
+    })
+    if (posted) {
+      postedLoads.push({ load, record: postedRec })
+      postedNet = money(postedNet + num(load.net))
+    } else {
+      unpostedLoads.push({ load, record: postedRec })
+      if (selectedSet.has(load.loadId)) {
+        selectedNet = money(selectedNet + num(load.net))
+      }
+    }
+  }
+
+  const totalCount = loads.length
+  const postedCount = postedLoads.length
+  const unpostedCount = unpostedLoads.length
+  const selectedCount = unpostedLoads.filter((u) => selectedSet.has(u.load.loadId)).length
+  const allUnpostedSelected = unpostedCount > 0 && selectedCount === unpostedCount
+  const someUnpostedSelected = selectedCount > 0
+  const indeterminate = someUnpostedSelected && !allUnpostedSelected
+
+  return {
+    totalCount,
+    postedCount,
+    unpostedCount,
+    selectedCount,
+    allUnpostedSelected,
+    someUnpostedSelected,
+    indeterminate,
+    totalNet,
+    postedNet: isLegacyDelta ? money(settlementBalance.postedTotal) : postedNet,
+    selectedNet: isLegacyDelta ? (selectedCount > 0 ? money(settlementBalance.toPost) : 0) : selectedNet,
+    unpostedLoadIds: unpostedLoads.map((u) => u.load.loadId),
+    isLegacyFullyPosted,
+    isLegacyDelta,
   }
 }
 
@@ -1229,6 +1678,36 @@ function prepareQboSyncPlan({
   for (const entry of Array.isArray(entries) ? entries : []) {
     if (!entry || !(num(entry.net) > 0)) continue
     const balance = computeSettlementBalance(qboCfg.posted, entry, realmId)
+
+    if (isPerLoadEntry(entry)) {
+      const hasLoadLedger =
+        Boolean(entry.loadSelectionMode) ||
+        hasAnyPostedLoadsForEntry(qboCfg.postedLoads, entry, realmId) ||
+        Boolean(balance.record?.transactions?.some((t) => Array.isArray(t.loadIds) && t.loadIds.length > 0))
+      const isLegacySettlement = !hasLoadLedger && Boolean(balance.record && balance.postedTotal > 0)
+
+      if (!isLegacySettlement) {
+        const filtered = buildEntryFromSelectedLoads(entry, null, qboCfg.postedLoads, realmId)
+        if (!filtered) {
+          skipped.push({
+            entry,
+            existing: balance.record,
+            balance,
+          })
+        } else {
+          pendingItems.push({
+            sourceEntry: entry,
+            deltaEntry: {
+              ...filtered,
+              sequence: balance.nextSequence || 1,
+            },
+            balance,
+          })
+        }
+        continue
+      }
+    }
+
     if (balance.status === 'posted') {
       skipped.push({
         entry,
@@ -1732,6 +2211,7 @@ module.exports = {
   formatQboDate,
   defaultQbOnlineState,
   normalizePostedRecord,
+  normalizePostedLoadRecord,
   normalizeQbOnlineState,
   summarizeLinesByAccount,
   postedLedgerKey,
@@ -1740,6 +2220,20 @@ module.exports = {
   buildDeltaEntry,
   isSettlementPosted,
   recordPostedSettlement,
+  postedLoadLedgerKey,
+  findPostedLoadRecord,
+  isLoadPosted,
+  hasAnyPostedLoadsForEntry,
+  recordPostedLoads,
+  isPerLoadEntry,
+  formatTicketsMemo,
+  buildEntryFromSelectedLoads,
+  createLoadSelectionState,
+  applyLoadSelectionChange,
+  undoLoadSelection,
+  toggleSingleLoadSelection,
+  toggleAllLoadsSelection,
+  getEntryLoadSelectionSummary,
   postedInvoiceLedgerKey,
   findPostedInvoiceRecord,
   isResellInvoiceSynced,
