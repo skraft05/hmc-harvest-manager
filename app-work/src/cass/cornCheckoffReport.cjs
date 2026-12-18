@@ -365,7 +365,10 @@ function renderReportHtml(report, purchaser, opts = {}) {
   }
 
   const p = purchaser || {}
-  const addrHtml = (cfg.remitAddress || []).map((line) => `<p><strong>${escapeHtml(line)}</strong></p>`).join('')
+  const useVerifyAddressMsg = Boolean(cfg.needsVerification) || !Array.isArray(cfg.remitAddress) || cfg.remitAddress.length === 0
+  const addrHtml = useVerifyAddressMsg
+    ? '<p><strong>Verify remittance address with the state before sending</strong></p>'
+    : cfg.remitAddress.map((line) => `<p><strong>${escapeHtml(line)}</strong></p>`).join('')
   const rebateRow = cfg.timelyFilingRebatePct > 0
     ? `
       <tr class="carf-totals">
@@ -447,7 +450,7 @@ function renderReportHtml(report, purchaser, opts = {}) {
   <ol class="carf-instr-list">
     <li><strong>Filing schedule:</strong> ${escapeHtml(cfg.dueDateDescription)}.</li>
     <li><strong>Assessment rate:</strong> ${escapeHtml(cfg.rateLabel)} (${escapeHtml(cfg.appliesTo)}).${cfg.silageRatePerTon ? ` Corn silage rate: $${cfg.silageRatePerTon.toFixed(3)}/ton.` : ''}</li>
-    <li><strong>Remittance payee:</strong> Make check payable to ${escapeHtml(cfg.payableTo || cfg.remitToName)} and mail to ${escapeHtml([cfg.remitToName, ...(cfg.remitAddress || [])].filter(Boolean).join(', '))}${cfg.portalUrl ? `, or file online via ${escapeHtml(cfg.portalUrl)}` : ''}.</li>
+    <li><strong>Remittance payee:</strong> Make check payable to ${escapeHtml(cfg.payableTo || cfg.remitToName)}${useVerifyAddressMsg ? ' — verify remittance address with the state before sending' : ` and mail to ${escapeHtml([cfg.remitToName, ...(cfg.remitAddress || [])].filter(Boolean).join(', '))}`}${cfg.portalUrl ? `, or file online via ${escapeHtml(cfg.portalUrl)}` : ''}.</li>
     ${cfg.exemptions ? `<li><strong>Exemptions &amp; refunds:</strong> ${escapeHtml(cfg.exemptions)}</li>` : ''}
     ${cfg.notes ? `<li><strong>Program notes:</strong> ${escapeHtml(cfg.notes)}</li>` : ''}
   </ol>
