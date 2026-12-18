@@ -1,9 +1,10 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { useCass, updateCass, newId, M } from './store.js'
+import { useCass, updateCass, newId, M, QbOnline } from './store.js'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, fmtDate, Num, Text, Select, Empty, useDocument, today } from './ui.jsx'
 import { useView } from './pgcil.jsx'
 import { billOfLading, invoiceDoc, quoteDoc } from './docs.js'
+import { QuickBooksOnlinePanel } from './quickbooksOnlinePanel.jsx'
 
 const FREIGHT = [
   ['none', 'FOB our scale (buyer hauls)'],
@@ -271,6 +272,7 @@ function ManualLoad({ sale, onDone }) {
 }
 
 function SaleDetail({ sale }) {
+  const s = useCass()
   const customers = D.useStore((st) => st.resellCustomers)
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   const company = D.useStore((st) => st.companyProfile)
@@ -278,6 +280,14 @@ function SaleDetail({ sale }) {
   const [mode, setMode] = R.useState('')
   const [note, setNote] = R.useState('')
   const [billPick, setBillPick] = R.useState({})
+  const postedInvoices = R.useMemo(
+    () => QbOnline.normalizeQbOnlineState(s.quickbooksOnline).postedInvoices,
+    [s.quickbooksOnline],
+  )
+  const findQboInvoice = (invoiceId) => {
+    const entries = Object.values(postedInvoices || {})
+    return entries.find((rec) => rec && rec.invoiceId === invoiceId) || null
+  }
   const buyer = buyerOf(customers, sale)
   const totals = M.saleTotals(sale)
   const invoicedIds = new Set((sale.invoices || []).flatMap((inv) => inv.loadIds || []))
@@ -473,36 +483,50 @@ function SaleDetail({ sale }) {
                     <th>Tons</th>
                     <th>Amount</th>
                     <th>Paid</th>
+                    <th>QuickBooks</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {sale.invoices.map((inv) => (
-                    <tr key={inv.id}>
-                      <td>{inv.number}</td>
-                      <td>{fmtDate(inv.date)}</td>
-                      <td>{inv.loadIds.length}</td>
-                      <td>{fmtTons(inv.tons, 3)}</td>
-                      <td>{fmtMoney(inv.amount)}</td>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(inv.paidAt)}
-                          onChange={(e) => update((t) => { const i = t.invoices.find((x) => x.id === inv.id); if (i) i.paidAt = e.target.checked ? today() : '' })}
-                        />{' '}
-                        {inv.paidAt ? fmtDate(inv.paidAt) : ''}
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => openDoc(`Invoice ${inv.number}`, invoiceDoc({ sale, invoice: { ...inv, ...M.invoiceFor(sale, inv.loadIds) }, company, buyer }), 'letter')}
-                        >
-                          Print
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {sale.invoices.map((inv) => {
+                    const qboRec = findQboInvoice(inv.id)
+                    const qboStatus = !qboRec
+                      ? 'Not synced'
+                      : qboRec.qboPaymentId
+                        ? `Inv #${qboRec.qboInvoiceId} / Pay #${qboRec.qboPaymentId}`
+                        : inv.paidAt
+                          ? `Inv #${qboRec.qboInvoiceId} (payment ready)`
+                          : `Inv #${qboRec.qboInvoiceId}`
+                    return (
+                      <tr key={inv.id}>
+                        <td>{inv.number}</td>
+                        <td>{fmtDate(inv.date)}</td>
+                        <td>{inv.loadIds.length}</td>
+                        <td>{fmtTons(inv.tons, 3)}</td>
+                        <td>{fmtMoney(inv.amount)}</td>
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(inv.paidAt)}
+                            onChange={(e) => update((t) => { const i = t.invoices.find((x) => x.id === inv.id); if (i) i.paidAt = e.target.checked ? today() : '' })}
+                          />{' '}
+                          {inv.paidAt ? fmtDate(inv.paidAt) : ''}
+                        </td>
+                        <td>
+                          <span className={qboRec ? '' : 'muted'}>{qboStatus}</span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => openDoc(`Invoice ${inv.number}`, invoiceDoc({ sale, invoice: { ...inv, ...M.invoiceFor(sale, inv.loadIds) }, company, buyer }), 'letter')}
+                          >
+                            Print
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -653,6 +677,7 @@ export function ResellScreen({ Hmc }) {
       </CommodityBar>
       <Header kicker="Outbound sales" title={commodity === 'all' ? 'Resell — all commodities' : `Resell — ${M.commodityLabel(commodity)}`} lead="Every quote is cataloged. Confirm turns a quote into a sale; bills of lading and invoices come from the scale weights." />
       <SalesDesk commodity={commodity} />
+      <QuickBooksOnlinePanel commodity={commodity} defaultMode="resell" style={{ marginTop: 16 }} />
       {commodity === 'hmc' && Hmc ? (
         <section className="cass-hmc-legacy">
           <h2 className="section-title">HMC pile pricing and delivery planner</h2>

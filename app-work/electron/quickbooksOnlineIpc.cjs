@@ -88,6 +88,8 @@ function register({ app, ipcMain, shell, safeStorage }) {
         ok: true,
         vendors: lists.vendors,
         accounts: lists.accounts,
+        customers: lists.customers,
+        items: lists.items,
         companyName: info?.companyName || '',
         realmId: info?.realmId || '',
       }
@@ -103,6 +105,22 @@ function register({ app, ipcMain, shell, safeStorage }) {
         entries: Array.isArray(p.entries) ? p.entries : [],
         entryType: p.entryType === 'bill' ? 'bill' : 'check',
         txnDate: p.txnDate || '',
+        qboConfig: p.qboConfig || {},
+        iifConfig: p.iifConfig || {},
+        userDataDir: userDataDir(),
+        safeStorage,
+      })
+      return result
+    } catch (error) {
+      return failure(error)
+    }
+  })
+
+  ipcMain.handle('hmc:qbo-sync-resell-invoices', async (_e, payload) => {
+    try {
+      const p = payload && typeof payload === 'object' ? payload : {}
+      const result = await qbo.syncResellInvoices({
+        entries: Array.isArray(p.entries) ? p.entries : [],
         qboConfig: p.qboConfig || {},
         iifConfig: p.iifConfig || {},
         userDataDir: userDataDir(),

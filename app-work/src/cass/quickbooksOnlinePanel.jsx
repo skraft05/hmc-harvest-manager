@@ -66,7 +66,24 @@ function formatPostedBadge(record) {
   return `Posted (Check #${record.qboTxnId})`
 }
 
-export function QuickBooksOnlinePanel({ commodity, style }) {
+function formatPostedInvoiceBadge(record, entry) {
+  if (!record) return ''
+  if (record.partial && record.qboInvoiceId) {
+    return `Inv #${record.qboInvoiceId} posted (payment retry needed)`
+  }
+  if (record.qboInvoiceId && record.qboPaymentId) {
+    return `Posted (Inv #${record.qboInvoiceId} / Pay #${record.qboPaymentId})`
+  }
+  if (record.qboInvoiceId && entry?.paidAt) {
+    return `Inv #${record.qboInvoiceId} posted (payment ready)`
+  }
+  if (record.qboInvoiceId) {
+    return `Posted (Inv #${record.qboInvoiceId})`
+  }
+  return ''
+}
+
+export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 'settlements' }) {
   const cass = useCass()
   const growers = D.useStore((st) => st.growers) || []
   const hmcContracts = D.useStore((st) => st.contracts) || []
@@ -74,6 +91,7 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
   const truckUnits = D.useStore((st) => st.truckUnits) || []
   const truckingCompanies = D.useStore((st) => st.truckingCompanies) || []
   const dairySettings = D.useStore((st) => st.dairySettings)
+  const resellCustomers = D.useStore((st) => st.resellCustomers) || []
 
   const desktopQbo =
     typeof window !== 'undefined' &&
@@ -100,10 +118,14 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
     redirectUri: 'http://localhost:43821/qbo/callback',
     storageMode: 'os-keychain',
   })
+  const [syncMode, setSyncMode] = R.useState(defaultMode === 'resell' ? 'resell' : 'settlements')
+  const isResell = syncMode === 'resell'
   const [clientIdInput, setClientIdInput] = R.useState('')
   const [clientSecretInput, setClientSecretInput] = R.useState('')
   const [vendors, setVendors] = R.useState([])
   const [accounts, setAccounts] = R.useState([])
+  const [customers, setCustomers] = R.useState([])
+  const [items, setItems] = R.useState([])
   const [listsLoaded, setListsLoaded] = R.useState(false)
   const [entryType, setEntryType] = R.useState('check')
   const [txnDate, setTxnDate] = R.useState(() => todayStamp())
@@ -114,6 +136,7 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
     chopper: true,
   })
   const [selectedIds, setSelectedIds] = R.useState({})
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = R.useState({})
   const [showAccounts, setShowAccounts] = R.useState(false)
   const [busy, setBusy] = R.useState('')
   const [note, setNote] = R.useState('')
@@ -138,6 +161,8 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
           if (lists?.ok) {
             setVendors(Array.isArray(lists.vendors) ? lists.vendors : [])
             setAccounts(Array.isArray(lists.accounts) ? lists.accounts : [])
+            setCustomers(Array.isArray(lists.customers) ? lists.customers : [])
+            setItems(Array.isArray(lists.items) ? lists.items : [])
             setListsLoaded(true)
             if (lists.companyName) {
               setConn((prev) => ({ ...prev, companyName: lists.companyName }))
@@ -148,6 +173,8 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
         } else if (!status.connected) {
           setVendors([])
           setAccounts([])
+          setCustomers([])
+          setItems([])
           setListsLoaded(false)
         }
       }
@@ -165,19 +192,21 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
   R.useEffect(() => {
     setNote('')
     setError('')
-  }, [commodity, entryType])
+  }, [commodity, entryType, syncMode])
 
   const inputs = R.useMemo(
     () =>
-      buildInputsForCommodity(cass, commodity, {
-        growers,
-        hmcContracts,
-        hmcLoads,
-        truckUnits,
-        truckingCompanies,
-        dairySettings,
-      }),
-    [cass, commodity, growers, hmcContracts, hmcLoads, truckUnits, truckingCompanies, dairySettings],
+      isResell
+        ? []
+        : buildInputsForCommodity(cass, commodity === 'all' ? ALL : commodity, {
+            growers,
+            hmcContracts,
+            hmcLoads,
+            truckUnits,
+            truckingCompanies,
+            dairySettings,
+          }),
+    [isResell, cass, commodity, growers, hmcContracts, hmcLoads, truckUnits, truckingCompanies, dairySettings],
   )
 
   const entries = R.useMemo(() => {
@@ -188,16 +217,49 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
     return all
   }, [inputs, include])
 
+  const resellEntries = R.useMemo(
+    () =>
+      QbOnline.collectResellInvoiceEntries({
+        sales: cass.sales || [],
+        resellCustomers,
+        commodity: commodity === ALL ? 'all' : commodity,
+      }),
+    [cass.sales, resellCustomers, commodity],
+  )
+
   const activeRealmId = conn.connected ? conn.realmId : ''
 
   const vendorMatch = R.useMemo(
     () => QbOnline.matchVendorsByExactName(entries, vendors, iifConfig.vendors),
     [entries, vendors, iifConfig.vendors],
   )
+  const inactiveVendorByKey = R.useMemo(
+    () => Object.fromEntries(vendorMatch.unmatched.filter((u) => u.inactiveInQbo).map((u) => [u.payeeKey, u])),
+    [vendorMatch.unmatched],
+  )
+
+  const mergedCustomerOverrides = R.useMemo(
+    () => ({ ...iifConfig.customers, ...qboConfig.resellCustomerOverrides }),
+    [iifConfig.customers, qboConfig.resellCustomerOverrides],
+  )
+
+  const customerMatch = R.useMemo(
+    () => QbOnline.matchCustomersByExactName(resellEntries, customers, mergedCustomerOverrides),
+    [resellEntries, customers, mergedCustomerOverrides],
+  )
+  const inactiveCustomerByKey = R.useMemo(
+    () => Object.fromEntries(customerMatch.unmatched.filter((u) => u.inactiveInQbo).map((u) => [u.customerKey, u])),
+    [customerMatch.unmatched],
+  )
 
   const resolvedAccounts = R.useMemo(
     () => QbOnline.resolveQboAccounts({ qboAccounts: accounts, qboConfig, iifConfig }),
     [accounts, qboConfig, iifConfig],
+  )
+
+  const resolvedResell = R.useMemo(
+    () => QbOnline.resolveQboResellConfig({ qboItems: items, qboAccounts: accounts, qboConfig, iifConfig }),
+    [items, accounts, qboConfig, iifConfig],
   )
 
   const usedAccountKeys = R.useMemo(() => {
@@ -210,28 +272,52 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
     return set
   }, [entries])
 
-  // Keep default selection in sync with ready (unposted + matched) entries
+  // Keep default selection in sync with ready (unposted + non-inactive) settlement entries
   R.useEffect(() => {
     setSelectedIds((prev) => {
       const next = {}
       for (const entry of entries) {
         const alreadyPosted = QbOnline.isSettlementPosted(qboConfig.posted, entry.id, activeRealmId)
-        const matched = Boolean(vendorMatch.matchedByPayeeKey[entry.payeeKey])
-        if (alreadyPosted) {
+        const blockedInactive = listsLoaded && Boolean(inactiveVendorByKey[entry.payeeKey])
+        if (alreadyPosted || blockedInactive) {
           next[entry.id] = false
         } else if (entry.id in prev) {
-          next[entry.id] = Boolean(prev[entry.id]) && (!listsLoaded || matched)
+          next[entry.id] = Boolean(prev[entry.id])
         } else {
-          next[entry.id] = !listsLoaded || matched
+          next[entry.id] = true
         }
       }
       return next
     })
-  }, [entries, qboConfig.posted, activeRealmId, vendorMatch.matchedByPayeeKey, listsLoaded])
+  }, [entries, qboConfig.posted, activeRealmId, inactiveVendorByKey, listsLoaded])
+
+  // Keep default selection in sync with ready (unsynced + non-inactive) resell invoices
+  R.useEffect(() => {
+    setSelectedInvoiceIds((prev) => {
+      const next = {}
+      for (const entry of resellEntries) {
+        const synced = QbOnline.isResellInvoiceSynced(qboConfig.postedInvoices, entry.id, activeRealmId, entry.paidAt)
+        const blockedInactive = listsLoaded && Boolean(inactiveCustomerByKey[entry.customerKey])
+        if (synced || blockedInactive) {
+          next[entry.id] = false
+        } else if (entry.id in prev) {
+          next[entry.id] = Boolean(prev[entry.id])
+        } else {
+          next[entry.id] = true
+        }
+      }
+      return next
+    })
+  }, [resellEntries, qboConfig.postedInvoices, activeRealmId, inactiveCustomerByKey, listsLoaded])
 
   const selectedEntries = R.useMemo(
     () => entries.filter((e) => selectedIds[e.id] && !QbOnline.isSettlementPosted(qboConfig.posted, e.id, activeRealmId)),
     [entries, selectedIds, qboConfig.posted, activeRealmId],
+  )
+
+  const selectedResellEntries = R.useMemo(
+    () => resellEntries.filter((e) => selectedInvoiceIds[e.id] && !QbOnline.isResellInvoiceSynced(qboConfig.postedInvoices, e.id, activeRealmId, e.paidAt)),
+    [resellEntries, selectedInvoiceIds, qboConfig.postedInvoices, activeRealmId],
   )
 
   const previewPlan = R.useMemo(
@@ -245,8 +331,24 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
         entryType,
         txnDate,
         realmId: activeRealmId,
+        autoCreateVendors: true,
       }),
     [selectedEntries, vendors, accounts, qboConfig, iifConfig, entryType, txnDate, activeRealmId],
+  )
+
+  const previewResellPlan = R.useMemo(
+    () =>
+      QbOnline.prepareQboResellSyncPlan({
+        entries: selectedResellEntries,
+        qboCustomers: customers,
+        qboItems: items,
+        qboAccounts: accounts,
+        qboConfig,
+        iifConfig,
+        realmId: activeRealmId,
+        autoCreateCustomers: true,
+      }),
+    [selectedResellEntries, customers, items, accounts, qboConfig, iifConfig, activeRealmId],
   )
 
   const bankAccountOptions = R.useMemo(
@@ -266,9 +368,21 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
       ),
     [accounts],
   )
+  const activeItemOptions = R.useMemo(
+    () => items.filter((it) => it.Active !== false && it.Type !== 'Category'),
+    [items],
+  )
 
   const postedCount = entries.filter((e) => QbOnline.isSettlementPosted(qboConfig.posted, e.id, activeRealmId)).length
-  const unmatchedForAll = listsLoaded ? vendorMatch.unmatched : []
+  const postedResellCount = resellEntries.filter((e) => QbOnline.isResellInvoiceSynced(qboConfig.postedInvoices, e.id, activeRealmId, e.paidAt)).length
+  const inactiveVendorsForAll = listsLoaded ? vendorMatch.unmatched.filter((u) => u.inactiveInQbo) : []
+  const vendorsToCreateForAll = listsLoaded ? vendorMatch.unmatched.filter((u) => !u.inactiveInQbo) : []
+  const inactiveCustomersForAll = listsLoaded ? customerMatch.unmatched.filter((u) => u.inactiveInQbo) : []
+  const customersToCreateForAll = listsLoaded ? customerMatch.unmatched.filter((u) => !u.inactiveInQbo) : []
+  const hasResellFreight = R.useMemo(
+    () => resellEntries.some((e) => (e.lines || []).some((l) => l.kind === 'freight' && Number(l.amount) > 0)),
+    [resellEntries],
+  )
 
   async function handleSaveCredentials() {
     setError('')
@@ -351,6 +465,8 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
         setConn(res)
         setVendors([])
         setAccounts([])
+        setCustomers([])
+        setItems([])
         setListsLoaded(false)
         setNote('Disconnected from QuickBooks Online and cleared local tokens.')
       } else {
@@ -364,11 +480,21 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
   }
 
   function selectAllReady(checked) {
+    if (isResell) {
+      const next = {}
+      for (const entry of resellEntries) {
+        const synced = QbOnline.isResellInvoiceSynced(qboConfig.postedInvoices, entry.id, activeRealmId, entry.paidAt)
+        const blockedInactive = listsLoaded && Boolean(inactiveCustomerByKey[entry.customerKey])
+        next[entry.id] = checked && !synced && !blockedInactive
+      }
+      setSelectedInvoiceIds(next)
+      return
+    }
     const next = {}
     for (const entry of entries) {
       const alreadyPosted = QbOnline.isSettlementPosted(qboConfig.posted, entry.id, activeRealmId)
-      const matched = !listsLoaded || Boolean(vendorMatch.matchedByPayeeKey[entry.payeeKey])
-      next[entry.id] = checked && !alreadyPosted && matched
+      const blockedInactive = listsLoaded && Boolean(inactiveVendorByKey[entry.payeeKey])
+      next[entry.id] = checked && !alreadyPosted && !blockedInactive
     }
     setSelectedIds(next)
   }
@@ -400,6 +526,10 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
         iifConfig,
       })
 
+      if (Array.isArray(res?.createdVendors) && res.createdVendors.length > 0) {
+        setVendors((prev) => [...prev, ...res.createdVendors])
+      }
+
       if (Array.isArray(res?.posted) && res.posted.length > 0) {
         updateQboConfig((cfg) => {
           for (const rec of res.posted) {
@@ -421,12 +551,75 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
 
       const postedComplete = (res.posted || []).filter((p) => !p.partial).length
       const skippedCount = (res.skipped || []).length
+      const createdCount = (res.createdVendors || []).length
       const kindLabel = entryType === 'bill' ? 'bill + payment' : 'check'
       setNote(
-        `QuickBooks Online sync complete: posted ${postedComplete} ${kindLabel}${postedComplete === 1 ? '' : 's'}${skippedCount ? `, skipped ${skippedCount} already posted` : ''}.`,
+        `QuickBooks Online sync complete: posted ${postedComplete} ${kindLabel}${postedComplete === 1 ? '' : 's'}${createdCount ? `, auto-created ${createdCount} vendor${createdCount === 1 ? '' : 's'}` : ''}${skippedCount ? `, skipped ${skippedCount} already posted` : ''}.`,
       )
     } catch (err) {
       setError(err instanceof Error ? err.message : 'QuickBooks Online sync failed.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function handleSyncResell() {
+    setError('')
+    setNote('')
+    if (!conn.connected) {
+      setError('Connect QuickBooks Online before sending resell invoices.')
+      return
+    }
+    if (!selectedResellEntries.length) {
+      setError('Select at least one resell invoice to send.')
+      return
+    }
+    if (listsLoaded && !previewResellPlan.ok) {
+      if (previewResellPlan.missingItems.length) setShowAccounts(true)
+      setError(previewResellPlan.errors.join(' | '))
+      return
+    }
+
+    setBusy('sync-resell')
+    try {
+      const res = await window.hmcDesktop.qboSyncResellInvoices({
+        entries: selectedResellEntries,
+        qboConfig,
+        iifConfig,
+      })
+
+      if (Array.isArray(res?.createdCustomers) && res.createdCustomers.length > 0) {
+        setCustomers((prev) => [...prev, ...res.createdCustomers])
+      }
+
+      if (Array.isArray(res?.posted) && res.posted.length > 0) {
+        updateQboConfig((cfg) => {
+          for (const rec of res.posted) {
+            cfg.postedInvoices = QbOnline.recordPostedInvoice(cfg.postedInvoices, rec)
+          }
+        })
+      }
+
+      if (!res?.ok) {
+        if (Array.isArray(res?.missingItems) && res.missingItems.length) setShowAccounts(true)
+        const parts = []
+        if (res?.posted?.length) parts.push(`Synced ${res.posted.filter((p) => !p.partial).length}`)
+        if (res?.skipped?.length) parts.push(`skipped ${res.skipped.length} already synced`)
+        if (res?.errors?.length) parts.push(res.errors.join(' | '))
+        else if (res?.message) parts.push(res.message)
+        setError(parts.join(' — ') || 'QuickBooks Online resell sync failed.')
+        return
+      }
+
+      const postedComplete = (res.posted || []).filter((p) => !p.partial).length
+      const paidCount = (res.posted || []).filter((p) => p.qboPaymentId).length
+      const createdCount = (res.createdCustomers || []).length
+      const skippedCount = (res.skipped || []).length
+      setNote(
+        `QuickBooks Online resell sync complete: synced ${postedComplete} invoice${postedComplete === 1 ? '' : 's'}${paidCount ? ` (${paidCount} with linked payment)` : ''}${createdCount ? `, auto-created ${createdCount} customer${createdCount === 1 ? '' : 's'}` : ''}${skippedCount ? `, skipped ${skippedCount} already synced` : ''}.`,
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'QuickBooks Online resell sync failed.')
     } finally {
       setBusy('')
     }
@@ -438,7 +631,7 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
         <div>
           <h2 className="section-title">QuickBooks Online API sync</h2>
           <p className="muted">
-            Connect via OAuth 2.0 to post selected settlements directly to QuickBooks Online as Checks (Purchase) or Bills with matching Check BillPayments.
+            Connect via OAuth 2.0 to post settlements (Checks / Bills) or Resell invoices (Invoices + linked Payments) directly to QuickBooks Online. Missing Vendors and Customers are auto-created on sync.
           </p>
         </div>
         <div className="btn-row" style={{ marginTop: 0 }}>
@@ -450,7 +643,11 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
               data-qbo-toggle-accounts="1"
               onClick={() => setShowAccounts((open) => !open)}
             >
-              {showAccounts ? 'Hide QBO accounts' : `QBO accounts${previewPlan.missingAccounts.length ? ` (${previewPlan.missingAccounts.length} needed)` : ''}`}
+              {showAccounts
+                ? (isResell ? 'Hide QBO items' : 'Hide QBO accounts')
+                : isResell
+                  ? `QBO items${previewResellPlan.missingItems.length ? ` (${previewResellPlan.missingItems.length} needed)` : ''}`
+                  : `QBO accounts${previewPlan.missingAccounts.length ? ` (${previewPlan.missingAccounts.length} needed)` : ''}`}
             </button>
           ) : null}
           {desktopQbo && conn.connected ? (
@@ -598,80 +795,206 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
         </div>
       )}
 
-      <div className="form-grid" style={{ marginTop: 16 }}>
-        <div className="field">
-          <label>QuickBooks Online transaction type</label>
-          <select value={entryType} data-qbo-entry-type="1" onChange={(event) => setEntryType(event.target.value)}>
-            <option value="check">Direct checks (Purchase, PaymentType=Check)</option>
-            <option value="bill">Bills + Check BillPayment (Bill linked to BillPayment)</option>
-          </select>
-        </div>
-        <div className="field">
-          <label>Transaction date</label>
-          <input type="date" value={txnDate} data-qbo-date="1" onChange={(event) => setTxnDate(event.target.value)} />
-        </div>
+      <div className="btn-row" style={{ marginTop: 16 }}>
+        <button
+          type="button"
+          className={`chip${!isResell ? ' is-active' : ''}`}
+          data-qbo-mode="settlements"
+          onClick={() => setSyncMode('settlements')}
+        >
+          Settlements (AP)
+        </button>
+        <button
+          type="button"
+          className={`chip${isResell ? ' is-active' : ''}`}
+          data-qbo-mode="resell"
+          onClick={() => setSyncMode('resell')}
+        >
+          Resell billing (AR){resellEntries.length ? ` (${resellEntries.length})` : ''}
+        </button>
       </div>
 
-      <div className="export-kind-list" style={{ marginTop: 12 }}>
-        {[
-          ['grower', 'Growers', 'Grower net payout checks or bills'],
-          ['landowner', 'Landowner splits', 'Separate landowner split checks or bills'],
-          ['hauler', 'Haulers', 'Trucking / hauling company settlements (CASS commodities)'],
-          ['chopper', 'Choppers', 'Chopping company settlements (CASS commodities)'],
-        ].map(([key, title, hint]) => (
-          <label key={key} className="export-kind-row">
-            <input
-              type="checkbox"
-              checked={!!include[key]}
-              data-qbo-include={key}
-              onChange={() => setInclude((prev) => ({ ...prev, [key]: !prev[key] }))}
-            />
-            <span>
-              <strong>{title}</strong>
-              <span className="muted"> ({hint})</span>
-            </span>
-          </label>
-        ))}
-      </div>
+      {!isResell ? (
+        <div className="form-grid" style={{ marginTop: 12 }}>
+          <div className="field">
+            <label>QuickBooks Online transaction type</label>
+            <select value={entryType} data-qbo-entry-type="1" onChange={(event) => setEntryType(event.target.value)}>
+              <option value="check">Direct checks (Purchase, PaymentType=Check)</option>
+              <option value="bill">Bills + Check BillPayment (Bill linked to BillPayment)</option>
+            </select>
+          </div>
+          <div className="field">
+            <label>Transaction date</label>
+            <input type="date" value={txnDate} data-qbo-date="1" onChange={(event) => setTxnDate(event.target.value)} />
+          </div>
+        </div>
+      ) : null}
 
-      <div className="dash-season" style={{ marginTop: 16, marginBottom: 0 }}>
-        <div className="dash-season-stat">
-          <span className="dash-season-label">Selected to send</span>
-          <strong>{selectedEntries.length}</strong>
+      {!isResell ? (
+        <div className="export-kind-list" style={{ marginTop: 12 }}>
+          {[
+            ['grower', 'Growers', 'Grower net payout checks or bills'],
+            ['landowner', 'Landowner splits', 'Separate landowner split checks or bills'],
+            ['hauler', 'Haulers', 'Trucking / hauling company settlements (CASS commodities)'],
+            ['chopper', 'Choppers', 'Chopping company settlements (CASS commodities)'],
+          ].map(([key, title, hint]) => (
+            <label key={key} className="export-kind-row">
+              <input
+                type="checkbox"
+                checked={!!include[key]}
+                data-qbo-include={key}
+                onChange={() => setInclude((prev) => ({ ...prev, [key]: !prev[key] }))}
+              />
+              <span>
+                <strong>{title}</strong>
+                <span className="muted"> ({hint})</span>
+              </span>
+            </label>
+          ))}
         </div>
-        <div className="dash-season-stat">
-          <span className="dash-season-label">Selected total</span>
-          <strong>{fmtMoney(selectedEntries.reduce((sum, item) => sum + (Number(item.net) || 0), 0))}</strong>
-        </div>
-        <div className="dash-season-stat">
-          <span className="dash-season-label">Already posted</span>
-          <strong>{postedCount}</strong>
-        </div>
-        <div className="dash-season-stat">
-          <span className="dash-season-label">Unmatched vendors</span>
-          <strong>{unmatchedForAll.length}</strong>
-        </div>
-      </div>
+      ) : null}
 
-      {listsLoaded && unmatchedForAll.length > 0 ? (
-        <div className="banner bad" style={{ marginTop: 16 }} data-qbo-unmatched-vendors="1">
-          <strong>Unmatched QuickBooks Online vendors (vendors are never created automatically):</strong>
-          <p style={{ margin: '4px 0 6px' }}>
-            Add these exact vendor names in QuickBooks Online — or map them in the QuickBooks Desktop vendor mapping section above — then click <strong>Refresh QBO lists</strong>.
-          </p>
-          <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
-            {unmatchedForAll.map((item) => (
+      {!isResell ? (
+        <div className="dash-season" style={{ marginTop: 16, marginBottom: 0 }}>
+          <div className="dash-season-stat">
+            <span className="dash-season-label">Selected to send</span>
+            <strong>{selectedEntries.length}</strong>
+          </div>
+          <div className="dash-season-stat">
+            <span className="dash-season-label">Selected total</span>
+            <strong>{fmtMoney(selectedEntries.reduce((sum, item) => sum + (Number(item.net) || 0), 0))}</strong>
+          </div>
+          <div className="dash-season-stat">
+            <span className="dash-season-label">Already posted</span>
+            <strong>{postedCount}</strong>
+          </div>
+          <div className="dash-season-stat">
+            <span className="dash-season-label">Vendors to auto-create</span>
+            <strong>{vendorsToCreateForAll.length}</strong>
+          </div>
+        </div>
+      ) : (
+        <div className="dash-season" style={{ marginTop: 16, marginBottom: 0 }}>
+          <div className="dash-season-stat">
+            <span className="dash-season-label">Selected to send</span>
+            <strong>{selectedResellEntries.length}</strong>
+          </div>
+          <div className="dash-season-stat">
+            <span className="dash-season-label">Selected total</span>
+            <strong>{fmtMoney(selectedResellEntries.reduce((sum, item) => sum + (Number(item.amount) || 0), 0))}</strong>
+          </div>
+          <div className="dash-season-stat">
+            <span className="dash-season-label">Already synced</span>
+            <strong>{postedResellCount}</strong>
+          </div>
+          <div className="dash-season-stat">
+            <span className="dash-season-label">Customers to auto-create</span>
+            <strong>{customersToCreateForAll.length}</strong>
+          </div>
+        </div>
+      )}
+
+      {!isResell && listsLoaded && inactiveVendorsForAll.length > 0 ? (
+        <div className="banner bad" style={{ marginTop: 16 }} data-qbo-inactive-vendors="1">
+          <strong>Inactive QuickBooks Online vendors (reactivate in QBO before syncing):</strong>
+          <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+            {inactiveVendorsForAll.map((item) => (
               <li key={item.payeeKey}>
-                <strong>{item.expectedVendorName}</strong> ({ROLE_LABELS[item.role] || item.role}
-                {item.payeeName !== item.expectedVendorName ? `, Simple Harvest: ${item.payeeName}` : ''}
-                {item.inactiveInQbo ? ', inactive in QuickBooks Online' : ''})
+                <strong>{item.expectedVendorName}</strong> ({ROLE_LABELS[item.role] || item.role})
               </li>
             ))}
           </ul>
         </div>
       ) : null}
 
-      {conn.connected && showAccounts ? (
+      {isResell && listsLoaded && inactiveCustomersForAll.length > 0 ? (
+        <div className="banner bad" style={{ marginTop: 16 }} data-qbo-inactive-customers="1">
+          <strong>Inactive QuickBooks Online customers (reactivate in QBO before syncing):</strong>
+          <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+            {inactiveCustomersForAll.map((item) => (
+              <li key={item.customerKey}>
+                <strong>{item.expectedCustomerName}</strong>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {conn.connected && showAccounts && isResell ? (
+        <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--border, #d8dde6)' }} data-qbo-resell-items="1">
+          <h3 className="section-title" style={{ fontSize: '1rem' }}>QuickBooks Online Resell Product/Service mapping</h3>
+          <p className="muted">
+            Select the QuickBooks Online Product/Service Items used on synced resell invoice lines, plus an optional deposit account for linked Payments.
+          </p>
+          <div className="form-grid" style={{ marginTop: 12 }}>
+            <div className="field">
+              <label>Resell product item *</label>
+              <select
+                value={resolvedResell.productItem?.id || ''}
+                data-qbo-resell-product-item="1"
+                onChange={(event) => {
+                  const it = items.find((x) => x.Id === event.target.value)
+                  updateQboConfig((cfg) => {
+                    cfg.resellProductItemId = it?.Id || ''
+                    cfg.resellProductItemName = it?.FullyQualifiedName || it?.Name || ''
+                  })
+                }}
+              >
+                <option value="">Select a QBO Product/Service item…</option>
+                {(activeItemOptions.length ? activeItemOptions : items).map((it) => (
+                  <option key={it.Id} value={it.Id}>
+                    {it.FullyQualifiedName || it.Name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>Resell freight item{hasResellFreight ? ' *' : ' (optional)'}</label>
+              <select
+                value={resolvedResell.freightItem?.id || ''}
+                data-qbo-resell-freight-item="1"
+                onChange={(event) => {
+                  const it = items.find((x) => x.Id === event.target.value)
+                  updateQboConfig((cfg) => {
+                    cfg.resellFreightItemId = it?.Id || ''
+                    cfg.resellFreightItemName = it?.FullyQualifiedName || it?.Name || ''
+                  })
+                }}
+              >
+                <option value="">Select a QBO freight item…</option>
+                {(activeItemOptions.length ? activeItemOptions : items).map((it) => (
+                  <option key={it.Id} value={it.Id}>
+                    {it.FullyQualifiedName || it.Name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>Payment deposit account (optional)</label>
+              <select
+                value={resolvedResell.depositAccount?.id || ''}
+                data-qbo-resell-deposit-account="1"
+                onChange={(event) => {
+                  const acct = accounts.find((a) => a.Id === event.target.value)
+                  updateQboConfig((cfg) => {
+                    cfg.resellPaymentDepositAccountId = acct?.Id || ''
+                    cfg.resellPaymentDepositAccountName = acct?.FullyQualifiedName || acct?.Name || ''
+                  })
+                }}
+              >
+                <option value="">Default (Undeposited Funds)</option>
+                {(bankAccountOptions.length ? bankAccountOptions : accounts).map((acct) => (
+                  <option key={acct.Id} value={acct.Id}>
+                    {acct.FullyQualifiedName || acct.Name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {conn.connected && showAccounts && !isResell ? (
         <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--border, #d8dde6)' }} data-qbo-accounts="1">
           <h3 className="section-title" style={{ fontSize: '1rem' }}>QuickBooks Online Chart of Accounts mapping</h3>
           <p className="muted">
@@ -758,104 +1081,218 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
         </div>
       ) : null}
 
-      <div style={{ marginTop: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <h3 className="section-title" style={{ fontSize: '1rem', margin: 0 }}>Settlements to sync</h3>
-          {entries.length > 0 ? (
-            <div className="btn-row" style={{ marginTop: 0 }}>
-              <button type="button" className="btn btn-secondary" onClick={() => selectAllReady(true)}>
-                Select all ready
-              </button>
-              <button type="button" className="btn btn-secondary" onClick={() => selectAllReady(false)}>
-                Clear selection
-              </button>
-            </div>
-          ) : null}
-        </div>
-
-        {entries.length > 0 ? (
-          <div className="dairy-table-scroll" style={{ marginTop: 8 }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Send</th>
-                  <th>Role</th>
-                  <th>Payee</th>
-                  <th>Commodity</th>
-                  <th>Due</th>
-                  <th>Net</th>
-                  <th>QBO Vendor match</th>
-                  <th>Sync status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {entries.map((entry) => {
-                  const postedRec = QbOnline.findPostedRecord(qboConfig.posted, entry.id, activeRealmId)
-                  const isPosted = QbOnline.isSettlementPosted(qboConfig.posted, entry.id, activeRealmId)
-                  const matchedVendor = vendorMatch.matchedByPayeeKey[entry.payeeKey]
-                  const expectedName = QbOnline.expectedVendorNameForEntry(entry, iifConfig.vendors)
-                  const disabled = isPosted || (listsLoaded && !matchedVendor)
-
-                  return (
-                    <tr key={entry.id} data-qbo-row={entry.id}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(selectedIds[entry.id]) && !disabled}
-                          disabled={disabled}
-                          data-qbo-select={entry.id}
-                          onChange={() =>
-                            setSelectedIds((prev) => ({
-                              ...prev,
-                              [entry.id]: !prev[entry.id],
-                            }))
-                          }
-                        />
-                      </td>
-                      <td>{ROLE_LABELS[entry.role] || entry.role}</td>
-                      <td>{entry.payeeName}</td>
-                      <td>{entry.commodityName}</td>
-                      <td>{entry.dueDate || '—'}</td>
-                      <td>{fmtMoney(entry.net)}</td>
-                      <td>
-                        {!listsLoaded ? (
-                          <span className="muted">Connect to verify ({expectedName})</span>
-                        ) : matchedVendor ? (
-                          <span>{matchedVendor.displayName}</span>
-                        ) : (
-                          <strong style={{ color: 'var(--danger, #b42318)' }}>Unmatched: {expectedName}</strong>
-                        )}
-                      </td>
-                      <td>
-                        {postedRec ? (
-                          <span>{formatPostedBadge(postedRec)}</span>
-                        ) : (
-                          <span className="muted">Not synced</span>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+      {!isResell ? (
+        <div style={{ marginTop: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <h3 className="section-title" style={{ fontSize: '1rem', margin: 0 }}>Settlements to sync</h3>
+            {entries.length > 0 ? (
+              <div className="btn-row" style={{ marginTop: 0 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => selectAllReady(true)}>
+                  Select all ready
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={() => selectAllReady(false)}>
+                  Clear selection
+                </button>
+              </div>
+            ) : null}
           </div>
-        ) : (
-          <p className="muted" style={{ marginTop: 8 }}>No active settlements for the selected commodity and payee roles.</p>
-        )}
-      </div>
+
+          {entries.length > 0 ? (
+            <div className="dairy-table-scroll" style={{ marginTop: 8 }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Send</th>
+                    <th>Role</th>
+                    <th>Payee</th>
+                    <th>Commodity</th>
+                    <th>Due</th>
+                    <th>Net</th>
+                    <th>QBO Vendor match</th>
+                    <th>Sync status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {entries.map((entry) => {
+                    const postedRec = QbOnline.findPostedRecord(qboConfig.posted, entry.id, activeRealmId)
+                    const isPosted = QbOnline.isSettlementPosted(qboConfig.posted, entry.id, activeRealmId)
+                    const matchedVendor = vendorMatch.matchedByPayeeKey[entry.payeeKey]
+                    const isInactive = Boolean(inactiveVendorByKey[entry.payeeKey])
+                    const expectedName = QbOnline.expectedVendorNameForEntry(entry, iifConfig.vendors)
+                    const disabled = isPosted || (listsLoaded && isInactive)
+
+                    return (
+                      <tr key={entry.id} data-qbo-row={entry.id}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedIds[entry.id]) && !disabled}
+                            disabled={disabled}
+                            data-qbo-select={entry.id}
+                            onChange={() =>
+                              setSelectedIds((prev) => ({
+                                ...prev,
+                                [entry.id]: !prev[entry.id],
+                              }))
+                            }
+                          />
+                        </td>
+                        <td>{ROLE_LABELS[entry.role] || entry.role}</td>
+                        <td>{entry.payeeName}</td>
+                        <td>{entry.commodityName}</td>
+                        <td>{entry.dueDate || '—'}</td>
+                        <td>{fmtMoney(entry.net)}</td>
+                        <td>
+                          {!listsLoaded ? (
+                            <span className="muted">Connect to verify ({expectedName})</span>
+                          ) : matchedVendor ? (
+                            <span>{matchedVendor.displayName}</span>
+                          ) : isInactive ? (
+                            <strong style={{ color: 'var(--danger, #b42318)' }}>Inactive in QBO: {expectedName}</strong>
+                          ) : (
+                            <span className="muted">Will auto-create: <strong>{expectedName}</strong></span>
+                          )}
+                        </td>
+                        <td>
+                          {postedRec ? (
+                            <span>{formatPostedBadge(postedRec)}</span>
+                          ) : (
+                            <span className="muted">Not synced</span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="muted" style={{ marginTop: 8 }}>No active settlements for the selected commodity and payee roles.</p>
+          )}
+        </div>
+      ) : (
+        <div style={{ marginTop: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <h3 className="section-title" style={{ fontSize: '1rem', margin: 0 }}>Resell invoices to sync</h3>
+            {resellEntries.length > 0 ? (
+              <div className="btn-row" style={{ marginTop: 0 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => selectAllReady(true)}>
+                  Select all ready
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={() => selectAllReady(false)}>
+                  Clear selection
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {resellEntries.length > 0 ? (
+            <div className="dairy-table-scroll" style={{ marginTop: 8 }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Send</th>
+                    <th>Invoice #</th>
+                    <th>Sale</th>
+                    <th>Buyer</th>
+                    <th>Commodity</th>
+                    <th>Date</th>
+                    <th>Loads</th>
+                    <th>Amount</th>
+                    <th>Paid</th>
+                    <th>QBO Customer</th>
+                    <th>Sync status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {resellEntries.map((entry) => {
+                    const postedRec = QbOnline.findPostedInvoiceRecord(qboConfig.postedInvoices, entry.id, activeRealmId)
+                    const isSynced = QbOnline.isResellInvoiceSynced(qboConfig.postedInvoices, entry.id, activeRealmId, entry.paidAt)
+                    const matchedCustomer = customerMatch.matchedByCustomerKey[entry.customerKey]
+                    const isInactive = Boolean(inactiveCustomerByKey[entry.customerKey])
+                    const expectedName = QbOnline.expectedCustomerNameForEntry(entry, mergedCustomerOverrides)
+                    const disabled = isSynced || (listsLoaded && isInactive)
+
+                    return (
+                      <tr key={entry.id} data-qbo-resell-row={entry.id}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedInvoiceIds[entry.id]) && !disabled}
+                            disabled={disabled}
+                            data-qbo-resell-select={entry.id}
+                            onChange={() =>
+                              setSelectedInvoiceIds((prev) => ({
+                                ...prev,
+                                [entry.id]: !prev[entry.id],
+                              }))
+                            }
+                          />
+                        </td>
+                        <td>{entry.invoiceNumber}</td>
+                        <td>{entry.saleNumber}</td>
+                        <td>{entry.customerName}</td>
+                        <td>{entry.commodityName}</td>
+                        <td>{entry.date || '—'}</td>
+                        <td>{entry.loadCount}</td>
+                        <td>{fmtMoney(entry.amount)}</td>
+                        <td>{entry.paidAt || 'Unpaid'}</td>
+                        <td>
+                          {!listsLoaded ? (
+                            <span className="muted">Connect to verify ({expectedName})</span>
+                          ) : matchedCustomer ? (
+                            <span>{matchedCustomer.displayName}</span>
+                          ) : isInactive ? (
+                            <strong style={{ color: 'var(--danger, #b42318)' }}>Inactive in QBO: {expectedName}</strong>
+                          ) : (
+                            <span className="muted">Will auto-create: <strong>{expectedName}</strong></span>
+                          )}
+                        </td>
+                        <td>
+                          {postedRec ? (
+                            <span>{formatPostedInvoiceBadge(postedRec, entry)}</span>
+                          ) : (
+                            <span className="muted">Not synced</span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="muted" style={{ marginTop: 8 }}>No resell invoices found for the selected commodity. Create an invoice on the Resell tab first.</p>
+          )}
+        </div>
+      )}
 
       <div className="btn-row" style={{ marginTop: 16 }}>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={!desktopQbo || !conn.connected || Boolean(busy) || selectedEntries.length === 0}
-          data-qbo-send="1"
-          onClick={handleSync}
-        >
-          {busy === 'sync'
-            ? 'Syncing to QuickBooks Online…'
-            : `Send ${selectedEntries.length} ${selectedEntries.length === 1 ? 'settlement' : 'settlements'} to QuickBooks Online`}
-        </button>
+        {!isResell ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!desktopQbo || !conn.connected || Boolean(busy) || selectedEntries.length === 0}
+            data-qbo-send="1"
+            onClick={handleSync}
+          >
+            {busy === 'sync'
+              ? 'Syncing to QuickBooks Online…'
+              : `Send ${selectedEntries.length} ${selectedEntries.length === 1 ? 'settlement' : 'settlements'} to QuickBooks Online`}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!desktopQbo || !conn.connected || Boolean(busy) || selectedResellEntries.length === 0}
+            data-qbo-send-resell="1"
+            onClick={handleSyncResell}
+          >
+            {busy === 'sync-resell'
+              ? 'Syncing resell invoices to QuickBooks Online…'
+              : `Send ${selectedResellEntries.length} resell ${selectedResellEntries.length === 1 ? 'invoice' : 'invoices'} to QuickBooks Online`}
+          </button>
+        )}
       </div>
 
       {error ? (
