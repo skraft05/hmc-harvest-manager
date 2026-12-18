@@ -5,6 +5,7 @@ import Fx from './mathFormulas.cjs'
 import MathCheck from './mathCheck.cjs'
 import Track from './simpleTrack.cjs'
 import Ship from './simpleTrackShipments.cjs'
+import QbIif from './quickbooksIif.cjs'
 import { R } from './react.js'
 import { normalizeHistory } from './importUndo.cjs'
 import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
@@ -53,6 +54,7 @@ export function blankState() {
     mathReportTo: '',
     mathChecks: [],
     track: Track.blankTrack(),
+    quickbooksIif: QbIif.defaultQbIifState(),
     seededDemo: true,
     exampleTrucksApplied: true,
   }
@@ -106,6 +108,7 @@ function load() {
   next.cmeMarket = CmeSync.normalizeCmeMarket(saved.cmeMarket)
   Object.assign(next, MathCheck.normalizeMathState(saved))
   next.track = Track.normalizeTrack(saved.track)
+  next.quickbooksIif = QbIif.normalizeQbIifState(saved.quickbooksIif)
   next.seededDemo = !!saved.seededDemo
   next.exampleTrucksApplied = !!saved.exampleTrucksApplied
   return next
@@ -176,6 +179,7 @@ function applySyncedCassState(merged) {
   next.cmeMarket = CmeSync.normalizeCmeMarket(merged.cmeMarket)
   Object.assign(next, MathCheck.normalizeMathState(merged))
   next.track = Track.normalizeTrack(merged.track)
+  next.quickbooksIif = QbIif.normalizeQbIifState(merged.quickbooksIif)
   next.seededDemo = !!merged.seededDemo
   next.exampleTrucksApplied = !!merged.exampleTrucksApplied
   state = next
@@ -304,4 +308,4 @@ export function recordGacLabel(entry) {
   }
 }
 
-export { M, F, Track, Ship }
+export { M, F, Track, Ship, QbIif }
