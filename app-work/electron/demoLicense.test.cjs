@@ -565,3 +565,131 @@ test('regression: __hmcDemoLock and all hook-using __hmc helpers are mounted as 
   assert.equal(r3.out, unlockedChild)
   assert.equal(hooksCalled, 0, 'unlocked branch must not call hooks in Pr')
 })
+
+test('company data and deactivate buttons live at the bottom of Company & Access and require 3-step confirmation', async () => {
+  const root = path.join(__dirname, '..')
+  const html = fs.readFileSync(path.join(root, 'dist', 'index.html'), 'utf8')
+  const entry = html.match(/src="\.\/assets\/(main-[\w-]+\.js)"/)[1]
+  const bundle = fs.readFileSync(path.join(root, 'dist', 'assets', entry), 'utf8')
+
+  // 1. Removed from left sidebar ribbon (after Help button)
+  assert.ok(
+    !bundle.includes('children:`Help`}),(0,X.jsx)(__hmcMoveButtons'),
+    '__hmcMoveButtons must not be rendered in the left sidebar ribbon',
+  )
+  // 2. Placed at the very bottom of the Company & Access (admin) tab inside Sn
+  assert.ok(
+    bundle.includes('__cass&&__cass.CmeSettings?(0,X.jsx)(__cass.CmeSettings,{compact:!0}):null,(0,X.jsx)(__hmcMoveButtons,{})]})})'),
+    '__hmcMoveButtons must be rendered at the very bottom of the Company & Access tab',
+  )
+
+  // 3. Extract __hmcUseDemo and __hmcMoveButtons and test the 3-step confirmation flow
+  function extractFn(name) {
+    const start = bundle.indexOf(`function ${name}(`)
+    assert.notEqual(start, -1, `bundle must define ${name}`)
+    const openBrace = bundle.indexOf('){', start) + 1
+    assert.notEqual(openBrace, 0, `bundle must have body for ${name}`)
+    let depth = 0
+    for (let i = openBrace; i < bundle.length; i++) {
+      if (bundle[i] === '{') depth++
+      else if (bundle[i] === '}') {
+        depth--
+        if (depth === 0) return bundle.slice(start, i + 1)
+      }
+    }
+    assert.fail(`unterminated function ${name}`)
+  }
+
+  const useDemoSrc = extractFn('__hmcUseDemo')
+  const moveButtonsSrc = extractFn('__hmcMoveButtons')
+
+  function findButtons(node, out = []) {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) {
+      for (const item of node) findButtons(item, out)
+      return out
+    }
+    if (node.type === 'button') out.push(node)
+    if (node.props && node.props.children) findButtons(node.props.children, out)
+    return out
+  }
+
+  async function runDeactivateFlow(confirmResponses) {
+    const prompts = []
+    let deactivateCalls = 0
+    let setDemoArg = null
+    const J = {
+      useState(init) {
+        return [typeof init === 'function' ? init() : init, () => {}]
+      },
+      useEffect() {},
+    }
+    const X = {
+      jsx(type, props) {
+        return { $$typeof: 'jsx', type, props }
+      },
+      jsxs(type, props) {
+        return { $$typeof: 'jsxs', type, props }
+      },
+    }
+    const fakeWindow = {
+      hmcDesktop: {
+        demoLicenseDeactivate: async () => {
+          deactivateCalls++
+          return { ok: true, status: { locked: true, canDeactivate: false } }
+        },
+      },
+    }
+    const fakeConfirm = (msg) => {
+      prompts.push(msg)
+      return Boolean(confirmResponses[prompts.length - 1])
+    }
+    const factory = new Function(
+      'J',
+      'X',
+      'window',
+      'confirm',
+      'location',
+      `${useDemoSrc}\n${moveButtonsSrc}\nreturn __hmcMoveButtons;`,
+    )
+    const MoveButtons = factory(J, X, fakeWindow, fakeConfirm, { reload() {} })
+    const tree = MoveButtons({
+      demo: { canDeactivate: true },
+      setDemo: (s) => {
+        setDemoArg = s
+      },
+    })
+    const buttons = findButtons(tree)
+    const labels = buttons.map((b) => b.props.children)
+    assert.deepEqual(labels, ['Export company data', 'Import company data', 'Deactivate this computer'])
+    await buttons[2].props.onClick()
+    return { prompts, deactivateCalls, setDemoArg }
+  }
+
+  // Cancel at step 1
+  const cancel1 = await runDeactivateFlow([false])
+  assert.equal(cancel1.prompts.length, 1)
+  assert.match(cancel1.prompts[0], /Step 1 of 3/)
+  assert.equal(cancel1.deactivateCalls, 0)
+
+  // Cancel at step 2
+  const cancel2 = await runDeactivateFlow([true, false])
+  assert.equal(cancel2.prompts.length, 2)
+  assert.match(cancel2.prompts[1], /Step 2 of 3/)
+  assert.equal(cancel2.deactivateCalls, 0)
+
+  // Cancel at step 3
+  const cancel3 = await runDeactivateFlow([true, true, false])
+  assert.equal(cancel3.prompts.length, 3)
+  assert.match(cancel3.prompts[2], /Step 3 of 3/)
+  assert.equal(cancel3.deactivateCalls, 0)
+
+  // Confirm all 3 steps
+  const confirmed = await runDeactivateFlow([true, true, true])
+  assert.equal(confirmed.prompts.length, 3)
+  assert.match(confirmed.prompts[0], /Step 1 of 3/)
+  assert.match(confirmed.prompts[1], /Step 2 of 3/)
+  assert.match(confirmed.prompts[2], /Step 3 of 3/)
+  assert.equal(confirmed.deactivateCalls, 1)
+  assert.deepEqual(confirmed.setDemoArg, { locked: true, canDeactivate: false })
+})
