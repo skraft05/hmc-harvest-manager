@@ -17,6 +17,7 @@
 'use strict'
 
 const Fx = require('./mathFormulas.cjs')
+const Checkoff = require('./cornCheckoffStates.cjs')
 
 /** Same constant HMC uses: 2,000 lb / 56 lb bushel. */
 const BUSHELS_PER_TON = 35.71
@@ -128,6 +129,8 @@ function normalizeSettings(input) {
     assessment: {
       enabled: assessment.enabled === undefined ? base.assessment.enabled : assessment.enabled !== false,
       perBu: clampNumber(assessment.perBu, base.assessment.perBu, LIMITS.assessmentPerBu),
+      ...(assessment.rateType ? { rateType: assessment.rateType } : {}),
+      ...(assessment.ratePct != null ? { ratePct: Math.min(0.1, Math.max(0, Number(assessment.ratePct) || 0)) } : {}),
     },
     foreignMaterial: {
       freePct: clampNumber(fm.freePct, base.foreignMaterial.freePct, LIMITS.fmFreePct),
@@ -319,8 +322,11 @@ function calculateDryCornLoad(input = {}) {
   const fmRate = settings.foreignMaterial.dockPerBuPerPoint
   const fmDock = fmRate > 0 && fmOverPct > 0 ? -correctedBushels * fmOverPct * fmRate : 0
   const grossPay = cornValue + premium + fmDock
-  const assessmentPerBu = settings.assessment.enabled ? settings.assessment.perBu : 0
-  const assessment = Fx.apply('dry_corn', 'dryAssessment', { correctedBushels, assessmentPerBu }, () => -correctedBushels * assessmentPerBu) || 0
+  const isPctAssessment = settings.assessment.enabled && settings.assessment.rateType === 'percent_of_value' && (Number(settings.assessment.ratePct) || 0) > 0
+  const assessmentPerBu = settings.assessment.enabled && !isPctAssessment ? settings.assessment.perBu : 0
+  const assessment = isPctAssessment
+    ? -(grossPay > 0 ? grossPay * Number(settings.assessment.ratePct) : 0)
+    : (Fx.apply('dry_corn', 'dryAssessment', { correctedBushels, assessmentPerBu }, () => -correctedBushels * assessmentPerBu) || 0)
   const netPay = money(Fx.apply('dry_corn', 'dryNetPay', { cornValue, premium, fmDock, assessment }, () => grossPay + assessment))
 
   const { steps, add } = stepList()
@@ -439,15 +445,24 @@ function calculateDryCornLoad(input = {}) {
     expected: cornValue + premium + fmDock,
     tolerance: 0.0001,
   })
+  const stateCfg = Checkoff.getActiveConfig()
   add({
     id: 'cca',
     group: 'Grower pay',
-    title: 'Colorado Corn Assessment',
-    formula: settings.assessment.enabled ? 'CCA = Corrected bushels × −Assessment $ / bu' : 'CCA is turned off in Pricing Rules',
-    plugged: settings.assessment.enabled ? `${fixed(correctedBushels, 2)} × −${dollars(settings.assessment.perBu, 4)}` : 'Off',
+    title: stateCfg.assessmentName,
+    formula: !settings.assessment.enabled
+      ? `${stateCfg.shortLabel} is turned off in Pricing Rules`
+      : isPctAssessment
+        ? `${stateCfg.shortLabel} = Gross × −${Checkoff.formatPct(settings.assessment.ratePct)}`
+        : `${stateCfg.shortLabel} = Corrected bushels × −Assessment $ / bu`,
+    plugged: !settings.assessment.enabled
+      ? 'Off'
+      : isPctAssessment
+        ? `${dollars(grossPay)} × −${Checkoff.formatPct(settings.assessment.ratePct)}`
+        : `${fixed(correctedBushels, 2)} × −${dollars(settings.assessment.perBu, 4)}`,
     result: assessment,
     shown: dollars(assessment),
-    expected: settings.assessment.enabled ? -correctedBushels * settings.assessment.perBu : 0,
+    expected: !settings.assessment.enabled ? 0 : isPctAssessment ? -(grossPay > 0 ? grossPay * Number(settings.assessment.ratePct) : 0) : -correctedBushels * settings.assessment.perBu,
     tolerance: 0.0001,
   })
   add({

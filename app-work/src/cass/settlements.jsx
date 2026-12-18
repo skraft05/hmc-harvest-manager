@@ -7,6 +7,7 @@ import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empt
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
 import { settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
+import Checkoff from './cornCheckoffStates.cjs'
 
 const KINDS = [
   ['grower', 'Growers'],
@@ -205,7 +206,7 @@ export function CommoditySettlements({ commodity }) {
                         <tr><td>Corrected bushels</td><td>{fmtTons(current.s.totals.correctedBushels, 2)}</td></tr>
                         <tr><td>Corn value</td><td>{fmtMoney(current.s.totals.cornValue)}</td></tr>
                         <tr><td>Moisture premium / discount</td><td>{fmtMoney(current.s.totals.moistureAdjust)}</td></tr>
-                        <tr><td>Colorado Corn Assessment</td><td>{fmtMoney(current.s.totals.assessment)}</td></tr>
+                        <tr><td>{Checkoff.getActiveConfig().hasAssessment ? Checkoff.getActiveConfig().assessmentName : 'State Corn Assessment (None)'}</td><td>{fmtMoney(current.s.totals.assessment)}</td></tr>
                       </Fragment>
                     ) : (
                       <tr><td>Pay (adjusted) tons</td><td>{fmtTons(current.s.totals.payTons)}</td></tr>

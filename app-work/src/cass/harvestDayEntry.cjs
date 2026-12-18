@@ -15,6 +15,7 @@
 'use strict'
 
 const M = require('./cassMath.cjs')
+const Checkoff = require('./cornCheckoffStates.cjs')
 
 const { DC, DS, Held, Alloc } = M
 const DRY = 'dry_corn'
@@ -146,7 +147,11 @@ function calculate(input, settings, parts) {
     netPayout: calc.netPay,
     unpriced,
     correctedTonsLabel: `Corrected tons @ ${dc.baseMoisturePct}%`,
-    ccaHint: dc.assessment.enabled ? `−${money(dc.assessment.perBu)} / corrected bu` : 'Off in Pricing rules',
+    ccaHint: dc.assessment.enabled
+      ? dc.assessment.rateType === 'percent_of_value' && dc.assessment.ratePct > 0
+        ? `−${Checkoff.formatPct(dc.assessment.ratePct)} of value`
+        : `−${Checkoff.formatPerBu(dc.assessment.perBu)} / corrected bu`
+      : 'Off in Pricing rules',
     contractHint: shared ? ` · Dry Corn, split across ${parts.length} contracts` : ' · Dry Corn',
     premiumHint: calc.fmDock < 0 ? 'Moisture + foreign material dock' : 'Moisture premium / discount',
   }

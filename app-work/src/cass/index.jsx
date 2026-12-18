@@ -30,6 +30,14 @@ import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
 import { UpdateBanner } from './updateBanner.jsx'
 import rfvMath from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
+import { CompanyStateSelector } from './companyStateSelector.jsx'
+import CheckoffStates from './cornCheckoffStates.cjs'
+import CheckoffReport from './cornCheckoffReport.cjs'
+
+const checkoffApi = {
+  ...CheckoffStates,
+  ...CheckoffReport,
+}
 
 let installed = null
 
@@ -41,6 +49,9 @@ function install(deps) {
   if (installed) return installed
   setReact(deps.React)
   setDeps(deps)
+  if (deps.useStore && typeof deps.useStore.getState === 'function') {
+    CheckoffStates.bindStateGetter(() => deps.useStore.getState()?.companyProfile?.state)
+  }
   settleExamples()
   bootstrapCmeMarket()
   installed = {
@@ -62,8 +73,10 @@ function install(deps) {
     HarvestDay: HarvestDayScreen,
     Facilities,
     CmeSettings: CmeSettingsPanel,
+    CompanyStateSelector,
     UpdateBanner,
     cme: cmeApi,
+    checkoff: checkoffApi,
   }
   return installed
 }
@@ -71,6 +84,8 @@ function install(deps) {
 window.HmcCass = {
   install,
   UpdateBanner,
+  CompanyStateSelector,
+  checkoff: checkoffApi,
   getCass,
   updateCass,
   flushCass,

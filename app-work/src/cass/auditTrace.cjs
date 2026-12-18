@@ -11,6 +11,7 @@
 const M = require('./cassMath.cjs')
 const R = require('./hmcRules.cjs')
 const Fx = require('./mathFormulas.cjs')
+const Checkoff = require('./cornCheckoffStates.cjs')
 
 const { num, money } = M
 
@@ -189,7 +190,7 @@ function dryCornInputs(ctx, present, line, raw) {
         ['Shrink % per point', pct(dc.shrinkPctPerPoint)],
         ['Credit corn drier than base', yesNo(dc.creditBelowBase)],
         ['Default grower $ / bu', usd(dc.defaultPricePerBu, 4)],
-        ['Colorado Corn Assessment', dc.assessment.enabled ? `${usd(dc.assessment.perBu, 4)} / bu` : 'Off'],
+        [Checkoff.getActiveConfig().assessmentName, dc.assessment.enabled ? (dc.assessment.rateType === 'percent_of_value' ? Checkoff.formatPct(dc.assessment.ratePct) : `${usd(dc.assessment.perBu, 4)} / bu`) : 'Off'],
         ...dc.bands.map((band) => [`Moisture range ${M.DC.bandText(band)}`, M.DC.perBuLabel(band.perBu)]),
       ],
     },
@@ -621,7 +622,7 @@ function cassResults(line) {
       ['Moisture range', `${line.dryCorn.bandRange || 'none'} (${M.DC.perBuLabel(line.dryCorn.moisturePerBu)})`],
       ['Moisture premium / discount', usd(line.dryCorn.premium)],
       ...(line.dryCorn.fmDock ? [['Foreign material dock', usd(line.dryCorn.fmDock)]] : []),
-      ['Colorado Corn Assessment', usd(line.dryCorn.assessment)],
+      [Checkoff.getActiveConfig().assessmentName, usd(line.dryCorn.assessment)],
       ['Grower amount', line.growerAmount == null ? '—' : `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ''}`],
     ]
   }
@@ -815,7 +816,27 @@ function hmcSteps(load, input, contract, r) {
   const dairyBand = M.hmcBandPayout(r.moistureForPremium, input.settings?.moistureBands)
   add({ id: 'band', group: 'Grower pay', title: 'Moisture premium band', formula: 'Find the band holding the moisture (rounded to 4 places)', plugged: `${fixed(r.moistureForPremium, 4)} → ${text(r.statusLabel)}`, result: r.moisturePayoutPerBu, shown: `${r.payoutLabel} / bu`, expected: dairyBand, tolerance: 1e-9, note: 'Checked against the band table Dairy Analytics uses.' })
   add({ id: 'premium', group: 'Grower pay', title: 'Moisture premium / dock', formula: 'Premium = Corrected bushels × Band $ / bu', plugged: `${fixed(r.correctedBushels, 2)} × ${usd(r.moisturePayoutPerBu)}`, result: r.premiumPerLoad, shown: usd(r.premiumPerLoad), expected: r.correctedBushels * r.moisturePayoutPerBu, tolerance: 0.0001 })
-  add({ id: 'cca', group: 'Grower pay', title: 'Colorado Corn Assessment', formula: 'CCA = Corrected bushels × −$0.01', plugged: `${fixed(r.correctedBushels, 2)} × −$0.01`, result: r.coloradoCornAssessment, shown: usd(r.coloradoCornAssessment), expected: r.correctedBushels * -0.01, tolerance: 0.0001 })
+  const stateCfg = Checkoff.getActiveConfig()
+  const expectedCca = Checkoff.computeAssessment(stateCfg, { correctedBushels: r.correctedBushels, grossValue: r.grossPayout })
+  add({
+    id: 'cca',
+    group: 'Grower pay',
+    title: stateCfg.assessmentName,
+    formula: !stateCfg.hasAssessment
+      ? 'No state corn assessment for selected company state'
+      : stateCfg.rateType === 'percent_of_value'
+        ? `${stateCfg.shortLabel} = Gross × −${Checkoff.formatPct(stateCfg.ratePct)}`
+        : `${stateCfg.shortLabel} = Corrected bushels × −${Checkoff.formatPerBu(stateCfg.ratePerBu)}`,
+    plugged: !stateCfg.hasAssessment
+      ? 'None ($0.00)'
+      : stateCfg.rateType === 'percent_of_value'
+        ? `${usd(r.grossPayout)} × −${Checkoff.formatPct(stateCfg.ratePct)}`
+        : `${fixed(r.correctedBushels, 2)} × −${Checkoff.formatPerBu(stateCfg.ratePerBu)}`,
+    result: r.coloradoCornAssessment,
+    shown: usd(r.coloradoCornAssessment),
+    expected: expectedCca,
+    tolerance: 0.0001,
+  })
 
   const options = contract?.tranches?.length ? contract.tranches : [{ option: 'none', cmePrice: 0, basis: 0, percentOfTons: 1 }]
   const priced = options.map((tranche) => ({ tranche, share: num(tranche.percentOfTons), price: tranchePriceOf(input, tranche) }))

@@ -1,6 +1,7 @@
 import { h, Fragment, R } from './react.js'
 import { useCass, updateCass, M } from './store.js'
 import { Header } from './ui.jsx'
+import Checkoff from './cornCheckoffStates.cjs'
 
 const DC = M.DC
 
@@ -79,13 +80,14 @@ export function DryCornSettings() {
     setDraft(toDraft(next))
     setNote('Saved. Every Dry Corn load is figured with these settings.')
   }
+  const stateCfg = Checkoff.getActiveConfig()
   const example = DC.calculateDryCornLoad({ wetTons: 25, moisturePct: Math.min(100, Number(draft.baseMoisturePct) + 3 || 18), pricePerBu: 5, settings: errors.length ? saved : DC.normalizeSettings(draft) })
   return (
     <Fragment>
       <Header
         kicker="Pricing rules"
         title="Pricing Rules — Dry Corn"
-        lead="Dry corn is paid on bushels corrected to the base moisture, then a moisture premium or discount per bushel is added, and the Colorado Corn Assessment comes off. Moisture comes from the GAC units (Sample ID = scale ticket) or is typed on each load."
+        lead={`Dry corn is paid on bushels corrected to the base moisture, then a moisture premium or discount per bushel is added${stateCfg.hasAssessment ? `, and the ${stateCfg.assessmentName} comes off` : ''}. Moisture comes from the GAC units (Sample ID = scale ticket) or is typed on each load.`}
       />
       <section className="panel panel-pad cass-section" data-dry-corn-settings="1">
         <h2 className="section-title">Moisture and shrink</h2>
@@ -107,8 +109,12 @@ export function DryCornSettings() {
           <input type="checkbox" checked={draft.creditBelowBase} onChange={(event) => set('creditBelowBase', event.target.checked)} />
           Credit corn drier than the base (extra tons below the base moisture). Off by default, like HMC.
         </label>
-        <h2 className="section-title" style={{ marginTop: 18 }}>Colorado Corn Assessment</h2>
-        <p className="muted">HMC takes −$0.01 per corrected bushel for the Colorado Corn Assessment. This is on for Dry Corn by default as well, because the same assessment applies to corn sold in Colorado. Turn it off or change the rate if your Dry Corn contracts handle it differently.</p>
+        <h2 className="section-title" style={{ marginTop: 18 }}>{stateCfg.hasAssessment ? stateCfg.assessmentName : `State Corn Assessment (${stateCfg.name} — None)`}</h2>
+        <p className="muted">
+          {stateCfg.hasAssessment
+            ? `Your company state is ${stateCfg.name} (${stateCfg.rateLabel}, remitted to ${stateCfg.councilName}). Turn it off or adjust the per-bushel rate below if your Dry Corn contracts handle it differently.`
+            : `${stateCfg.name} does not have a statutory state corn checkoff assessment. Change your company state under Company & Access, or enable a custom rate below if needed.`}
+        </p>
         <div className="field-grid cols-4">
           <label className="check-row" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <input type="checkbox" checked={draft.assessment.enabled} onChange={(event) => set('assessment', { ...draft.assessment, enabled: event.target.checked })} />

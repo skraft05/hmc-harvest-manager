@@ -157,14 +157,18 @@ function screenRows(lines) {
 function screenBlock(intro, lines) {
   return '(0,X.jsx)(`h2`,{className:`section-title`,children:`All-in cost build-up`}),(0,X.jsx)(`p`,{className:`muted`,children:`' + intro + '`}),(L=>(0,X.jsx)(`table`,{className:`data-table`,id:`allInBuildUp`,style:{maxWidth:640,marginBottom:16},children:(0,X.jsxs)(`tbody`,{children:[' + screenRows(lines) + ']})}))(__hrAllIn(d)),(0,X.jsx)(`h2`,{className:`section-title`,children:`How pile & interest are calculated`})'
 }
-inMain(
-  'Dairy screen shows the all-in cost build-up line by line',
-  [
-    screenBlock(PREV_SCREEN_INTRO, PREV_SCREEN_LINES),
-    '(0,X.jsx)(`h2`,{className:`section-title`,children:`How pile & interest are calculated`})',
-  ],
-  screenBlock(SCREEN_INTRO, SCREEN_LINES),
-)
+if (!main.includes('__ccD&&__ccD.code!==`CO`')) {
+  inMain(
+    'Dairy screen shows the all-in cost build-up line by line',
+    [
+      screenBlock(PREV_SCREEN_INTRO, PREV_SCREEN_LINES),
+      '(0,X.jsx)(`h2`,{className:`section-title`,children:`How pile & interest are calculated`})',
+    ],
+    screenBlock(SCREEN_INTRO, SCREEN_LINES),
+  )
+} else {
+  changes.push('already applied: Dairy screen shows the all-in cost build-up line by line (multi-state checkoff)')
+}
 
 const SHEET_LINES = [
   ['Corn: price × corrected bu (35.71 bu/ton)', 'corn'],
@@ -190,14 +194,18 @@ const PREV_SHEET_LINES = [
 ]
 const sheetRows = (lines) => lines.map(([label, key]) => `<div><span>${label}</span><strong>\${q(__hrAllIn(o).${key})}</strong></div>`).join('')
 const sheetHead = '<div><span>Net after fees (paid to growers)</span><strong>${q(o.netPayout)}</strong></div>'
-inMain(
-  'Dairy sheet prints the all-in cost build-up line by line',
-  [
-    sheetHead + sheetRows(PREV_SHEET_LINES),
-    '<div><span>Net after fees</span><strong>${q(o.netPayout)}</strong></div>',
-  ],
-  sheetHead + sheetRows(SHEET_LINES),
-)
+if (!main.includes('__ccS&&__ccS.code!==`CO`')) {
+  inMain(
+    'Dairy sheet prints the all-in cost build-up line by line',
+    [
+      sheetHead + sheetRows(PREV_SHEET_LINES),
+      '<div><span>Net after fees</span><strong>${q(o.netPayout)}</strong></div>',
+    ],
+    sheetHead + sheetRows(SHEET_LINES),
+  )
+} else {
+  changes.push('already applied: Dairy sheet prints the all-in cost build-up line by line (multi-state checkoff)')
+}
 
 const DAIRY_INTRO = 'Grower payouts still use pre-shrink corrected tons. Pile before shrink is the all-in cost before shrink: price × corrected bushels at 35.71 bu/ton + moisture premium + PGCIL, after the corn assessment and the pull-out, feed, and pad docks come off (see All-in cost build-up below). The assessment is taken from the grower\'s check and sent to the Colorado Corn Promotion Council. It is not your cost, and the grower does not keep it. Pull-out, feed, and pad docks are paid by the grower, not by you. With 0% shrink, pile before shrink equals the all-in cost. PGCIL interest starts on `,y,'
 const PREV_DAIRY_INTRO = 'Grower payouts still use pre-shrink corrected tons. Pile before shrink is the all-in cost before shrink: gross corn (price × corrected bushels at 35.71 bu/ton) + moisture premium + PGCIL $ (see All-in cost build-up below). That is what growers are paid (Net after fees) plus the CCA and the pad dock / pull-out fees that come off their pay, which you still pay out, plus PGCIL. With 0% shrink, pile before shrink equals the all-in cost. PGCIL interest starts on `,y,'
