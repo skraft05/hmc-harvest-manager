@@ -71,7 +71,15 @@ function defaultQbOnlineState() {
       fuelDeduct: '',
       mileageDeduct: '',
     },
+    resellProductItemId: '',
+    resellProductItemName: '',
+    resellFreightItemId: '',
+    resellFreightItemName: '',
+    resellPaymentDepositAccountId: '',
+    resellPaymentDepositAccountName: '',
+    resellCustomerOverrides: {},
     posted: {},
+    postedInvoices: {},
   }
 }
 
@@ -103,6 +111,39 @@ function normalizePostedRecord(raw, fallbackKey = '') {
   }
 }
 
+function normalizePostedInvoiceRecord(raw, fallbackKey = '') {
+  if (!raw || typeof raw !== 'object') return null
+  let invoiceId = cleanText(raw.invoiceId || '')
+  if (!invoiceId && fallbackKey) {
+    const cleaned = cleanText(fallbackKey)
+    const idx = cleaned.lastIndexOf(':resell:')
+    if (idx >= 0) invoiceId = cleaned.slice(idx + ':resell:'.length)
+    else if (cleaned.startsWith('resell:')) invoiceId = cleaned.slice('resell:'.length)
+    else invoiceId = cleaned
+  }
+  if (!invoiceId) return null
+  const qboInvoiceId = cleanText(raw.qboInvoiceId || '')
+  const qboPaymentId = cleanText(raw.qboPaymentId || '')
+  if (!qboInvoiceId && !qboPaymentId) return null
+  return {
+    invoiceId,
+    invoiceNumber: cleanText(raw.invoiceNumber || ''),
+    realmId: cleanText(raw.realmId || ''),
+    environment: raw.environment === 'production' ? 'production' : 'sandbox',
+    qboInvoiceId,
+    qboPaymentId,
+    partial: Boolean(raw.partial),
+    postedAt: cleanText(raw.postedAt || ''),
+    txnDate: formatQboDate(raw.txnDate || ''),
+    paidAt: formatQboDate(raw.paidAt || ''),
+    amount: money(raw.amount),
+    customerId: cleanText(raw.customerId || ''),
+    customerName: cleanText(raw.customerName || ''),
+    buyerName: cleanText(raw.buyerName || ''),
+    commodity: cleanText(raw.commodity || ''),
+  }
+}
+
 function normalizeQbOnlineState(raw) {
   const base = defaultQbOnlineState()
   if (!raw || typeof raw !== 'object') return base
@@ -118,11 +159,26 @@ function normalizeQbOnlineState(raw) {
       accountNames[key] = typeof raw.accountNames[key] === 'string' ? raw.accountNames[key].trim() : ''
     }
   }
+  const resellCustomerOverrides = {}
+  if (raw.resellCustomerOverrides && typeof raw.resellCustomerOverrides === 'object') {
+    for (const [k, v] of Object.entries(raw.resellCustomerOverrides)) {
+      if (typeof k === 'string' && k && typeof v === 'string') {
+        resellCustomerOverrides[k] = v.trim()
+      }
+    }
+  }
   const posted = {}
   if (raw.posted && typeof raw.posted === 'object') {
     for (const [k, v] of Object.entries(raw.posted)) {
       const normalized = normalizePostedRecord(v, k)
       if (normalized) posted[k] = normalized
+    }
+  }
+  const postedInvoices = {}
+  if (raw.postedInvoices && typeof raw.postedInvoices === 'object') {
+    for (const [k, v] of Object.entries(raw.postedInvoices)) {
+      const normalized = normalizePostedInvoiceRecord(v, k)
+      if (normalized) postedInvoices[k] = normalized
     }
   }
   return {
@@ -133,7 +189,15 @@ function normalizeQbOnlineState(raw) {
     apAccountName: typeof raw.apAccountName === 'string' ? raw.apAccountName.trim() : '',
     accounts,
     accountNames,
+    resellProductItemId: typeof raw.resellProductItemId === 'string' ? raw.resellProductItemId.trim() : '',
+    resellProductItemName: typeof raw.resellProductItemName === 'string' ? raw.resellProductItemName.trim() : '',
+    resellFreightItemId: typeof raw.resellFreightItemId === 'string' ? raw.resellFreightItemId.trim() : '',
+    resellFreightItemName: typeof raw.resellFreightItemName === 'string' ? raw.resellFreightItemName.trim() : '',
+    resellPaymentDepositAccountId: typeof raw.resellPaymentDepositAccountId === 'string' ? raw.resellPaymentDepositAccountId.trim() : '',
+    resellPaymentDepositAccountName: typeof raw.resellPaymentDepositAccountName === 'string' ? raw.resellPaymentDepositAccountName.trim() : '',
+    resellCustomerOverrides,
     posted,
+    postedInvoices,
   }
 }
 
@@ -194,6 +258,148 @@ function recordPostedSettlement(postedMap, record) {
 }
 
 /**
+ * Storage key for resell invoice idempotency ledger records: `${realmId}:resell:${invoiceId}`.
+ */
+function postedInvoiceLedgerKey(invoiceId, realmId = '') {
+  const iid = cleanText(invoiceId)
+  const rid = cleanText(realmId)
+  if (!iid) return ''
+  return rid ? `${rid}:resell:${iid}` : `resell:${iid}`
+}
+
+function findPostedInvoiceRecord(postedInvoicesMap, invoiceId, realmId = '') {
+  if (!postedInvoicesMap || typeof postedInvoicesMap !== 'object') return null
+  const iid = cleanText(invoiceId)
+  const rid = cleanText(realmId)
+  if (!iid) return null
+  if (rid) {
+    const scoped = postedInvoicesMap[`${rid}:resell:${iid}`]
+    if (scoped) return scoped
+    const unscoped = postedInvoicesMap[`resell:${iid}`] || postedInvoicesMap[iid]
+    if (unscoped && (!unscoped.realmId || unscoped.realmId === rid)) return unscoped
+    return null
+  }
+  return postedInvoicesMap[`resell:${iid}`] || postedInvoicesMap[iid] || null
+}
+
+/**
+ * Returns true if a resell invoice is completely synced for its current paid state.
+ * If the invoice was posted unpaid and later marked paid (`paidAt` is set),
+ * returns false so a follow-up sync can record the linked Payment without duplicating the Invoice.
+ */
+function isResellInvoiceSynced(postedInvoicesMap, invoiceId, realmId = '', paidAt = '') {
+  const rec = findPostedInvoiceRecord(postedInvoicesMap, invoiceId, realmId)
+  if (!rec || !rec.qboInvoiceId) return false
+  if (rec.partial) return false
+  if (cleanText(paidAt) && !rec.qboPaymentId) return false
+  return true
+}
+
+function recordPostedInvoice(postedInvoicesMap, record) {
+  const normalized = normalizePostedInvoiceRecord(record)
+  if (!normalized) return { ...postedInvoicesMap }
+  const key = postedInvoiceLedgerKey(normalized.invoiceId, normalized.realmId)
+  return {
+    ...postedInvoicesMap,
+    [key]: normalized,
+  }
+}
+
+function parseQboAddress(addressStr) {
+  const raw = String(addressStr || '').trim()
+  if (!raw) return null
+  const lines = raw
+    .split(/[\r\n]+/)
+    .map((s) => cleanText(s))
+    .filter(Boolean)
+  const full = lines.join(', ')
+  // Match trailing "City, ST 12345" or "City, ST 12345-6789"
+  const usTail = /^(.+?),\s*([^,]+),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/i.exec(full)
+  if (usTail) {
+    return {
+      Line1: cleanText(usTail[1]).slice(0, 500),
+      City: cleanText(usTail[2]).slice(0, 255),
+      CountrySubDivisionCode: cleanText(usTail[3]).toUpperCase().slice(0, 255),
+      PostalCode: cleanText(usTail[4]).slice(0, 30),
+    }
+  }
+  const addr = { Line1: (lines[0] || cleanText(raw)).slice(0, 500) }
+  if (lines[1]) addr.Line2 = lines[1].slice(0, 500)
+  if (lines[2]) addr.Line3 = lines[2].slice(0, 500)
+  return addr
+}
+
+/**
+ * Builds a QuickBooks Online `Vendor` creation payload (`POST /vendor`) from Simple Harvest contact metadata.
+ */
+function buildVendorCreatePayload(displayName, contact = {}) {
+  const name = cleanText(displayName || contact?.name || '')
+  if (!name) {
+    throw new Error('Vendor DisplayName is required to create a QuickBooks Online vendor.')
+  }
+  const payload = {
+    DisplayName: name.slice(0, 500),
+    CompanyName: name.slice(0, 100),
+  }
+  const phone = cleanText(contact?.phone || '')
+  if (phone) {
+    payload.PrimaryPhone = { FreeFormNumber: phone.slice(0, 30) }
+  }
+  const email = cleanText(contact?.email || '')
+  if (email && email.includes('@')) {
+    payload.PrimaryEmailAddr = { Address: email.slice(0, 100) }
+  }
+  const billAddr = parseQboAddress(contact?.address || contact?.billingAddress || '')
+  if (billAddr) {
+    payload.BillAddr = billAddr
+  }
+  const contactName = cleanText(contact?.contactName || '')
+  if (contactName && contactName !== name) {
+    const parts = contactName.split(/\s+/)
+    if (parts[0]) payload.GivenName = parts[0].slice(0, 100)
+    if (parts.length > 1) payload.FamilyName = parts.slice(1).join(' ').slice(0, 100)
+  }
+  return payload
+}
+
+/**
+ * Builds a QuickBooks Online `Customer` creation payload (`POST /customer`) from Simple Harvest buyer/contact metadata.
+ */
+function buildCustomerCreatePayload(displayName, contact = {}) {
+  const name = cleanText(displayName || contact?.name || '')
+  if (!name) {
+    throw new Error('Customer DisplayName is required to create a QuickBooks Online customer.')
+  }
+  const payload = {
+    DisplayName: name.slice(0, 500),
+    CompanyName: name.slice(0, 100),
+  }
+  const phone = cleanText(contact?.phone || '')
+  if (phone) {
+    payload.PrimaryPhone = { FreeFormNumber: phone.slice(0, 30) }
+  }
+  const email = cleanText(contact?.email || '')
+  if (email && email.includes('@')) {
+    payload.PrimaryEmailAddr = { Address: email.slice(0, 100) }
+  }
+  const billAddr = parseQboAddress(contact?.billingAddress || contact?.address || '')
+  if (billAddr) {
+    payload.BillAddr = billAddr
+  }
+  const shipAddr = parseQboAddress(contact?.deliveryAddress || '')
+  if (shipAddr) {
+    payload.ShipAddr = shipAddr
+  }
+  const contactName = cleanText(contact?.contactName || '')
+  if (contactName && contactName !== name) {
+    const parts = contactName.split(/\s+/)
+    if (parts[0]) payload.GivenName = parts[0].slice(0, 100)
+    if (parts.length > 1) payload.FamilyName = parts.slice(1).join(' ').slice(0, 100)
+  }
+  return payload
+}
+
+/**
  * Resolves the expected QuickBooks vendor DisplayName for an entry.
  * Reuses the grower-to-vendor override map from QuickBooks Desktop IIF when set,
  * otherwise falls back to the exact Simple Harvest payee name.
@@ -247,6 +453,7 @@ function matchVendorsByExactName(entries = [], qboVendors = [], vendorOverrides 
         expectedVendorName: expectedName,
         role: entry.role || 'grower',
         inactiveInQbo: Boolean(expectedName && inactiveNames.has(expectedName)),
+        contact: entry.contact || null,
         entryIds: [],
         total: 0,
       })
@@ -498,7 +705,7 @@ function buildBillPaymentPayload({ entry, vendor, billId, bankAccount, txnDate }
 /**
  * Prepares a batch of selected settlements for QuickBooks Online sync:
  * - Filters out already-posted settlements for this realmId (idempotency)
- * - Matches vendors by exact DisplayName (never creates vendors)
+ * - Matches vendors by exact DisplayName; marks missing active vendors for auto-creation
  * - Validates required QBO bank + expense accounts
  */
 function prepareQboSyncPlan({
@@ -510,6 +717,7 @@ function prepareQboSyncPlan({
   entryType = 'check',
   txnDate = '',
   realmId = '',
+  autoCreateVendors = true,
 }) {
   const mode = entryType === 'bill' ? 'bill' : 'check'
   const qboCfg = normalizeQbOnlineState(qboConfig)
@@ -563,20 +771,30 @@ function prepareQboSyncPlan({
   for (const acct of missingAccounts) {
     errors.push(`Missing QuickBooks Online account mapping: ${acct.label}`)
   }
+
+  const vendorsToCreate = []
   for (const vend of vendorMatch.unmatched) {
-    const suffix = vend.inactiveInQbo ? ' (exists in QuickBooks Online but is inactive)' : ''
-    errors.push(`No exact QuickBooks Online vendor match for ${vend.role} "${vend.expectedVendorName}"${suffix}`)
+    if (vend.inactiveInQbo) {
+      errors.push(`QuickBooks Online vendor "${vend.expectedVendorName}" (${vend.role}) is inactive — reactivate it in QuickBooks Online before syncing`)
+    } else if (!autoCreateVendors || !vend.expectedVendorName) {
+      errors.push(`No exact QuickBooks Online vendor match for ${vend.role} "${vend.expectedVendorName}"`)
+    } else {
+      vendorsToCreate.push(vend)
+    }
   }
 
   const ready = []
   if (errors.length === 0) {
     for (const entry of pending) {
       const pKey = entry.payeeKey || QbIif.payeeKey(entry.role, entry.payeeName)
-      const vendor = vendorMatch.matchedByPayeeKey[pKey]
+      const vendor = vendorMatch.matchedByPayeeKey[pKey] || null
+      const expectedVendorName = expectedVendorNameForEntry(entry, iifCfg.vendors)
       const partialExisting = findPostedRecord(qboCfg.posted, entry.id, realmId)
       ready.push({
         entry,
         vendor,
+        expectedVendorName,
+        needsCreateVendor: !vendor,
         existingBillId: partialExisting?.partial && partialExisting?.qboBillId ? partialExisting.qboBillId : '',
       })
     }
@@ -589,9 +807,388 @@ function prepareQboSyncPlan({
     ready,
     skipped,
     unmatchedVendors: vendorMatch.unmatched,
+    vendorsToCreate,
     missingAccounts,
     resolvedAccounts,
     matchedByPayeeKey: vendorMatch.matchedByPayeeKey,
+    errors,
+  }
+}
+
+/**
+ * Resolves expected QuickBooks Online Customer DisplayName for a resell invoice entry.
+ */
+function expectedCustomerNameForEntry(entry, customerOverrides = {}) {
+  const override = customerOverrides && entry?.customerKey ? cleanText(customerOverrides[entry.customerKey]) : ''
+  if (override) return override
+  return cleanText(entry?.customerName || '')
+}
+
+/**
+ * Matches resell invoice buyers to QuickBooks Online customers by exact DisplayName.
+ */
+function matchCustomersByExactName(entries = [], qboCustomers = [], customerOverrides = {}) {
+  const activeByExactName = new Map()
+  const inactiveNames = new Set()
+
+  for (const c of Array.isArray(qboCustomers) ? qboCustomers : []) {
+    if (!c || typeof c !== 'object') continue
+    const id = cleanText(c.Id ?? c.id ?? '')
+    const displayName = cleanText(c.DisplayName ?? c.displayName ?? c.name ?? '')
+    if (!id || !displayName) continue
+    if (c.Active === false) {
+      inactiveNames.add(displayName)
+      continue
+    }
+    if (!activeByExactName.has(displayName)) {
+      activeByExactName.set(displayName, { id, displayName })
+    }
+  }
+
+  const matchedByCustomerKey = {}
+  const unmatchedMap = new Map()
+
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || !(num(entry.amount) > 0)) continue
+    const cKey = entry.customerKey || QbIif.customerKey(entry.customerId, entry.customerName)
+    const expectedName = expectedCustomerNameForEntry(entry, customerOverrides)
+    const hit = expectedName ? activeByExactName.get(expectedName) : null
+
+    if (hit) {
+      matchedByCustomerKey[cKey] = hit
+      continue
+    }
+
+    if (!unmatchedMap.has(cKey)) {
+      unmatchedMap.set(cKey, {
+        customerKey: cKey,
+        customerName: cleanText(entry.customerName || ''),
+        expectedCustomerName: expectedName,
+        inactiveInQbo: Boolean(expectedName && inactiveNames.has(expectedName)),
+        contact: entry.contact || null,
+        invoiceIds: [],
+        total: 0,
+      })
+    }
+    const item = unmatchedMap.get(cKey)
+    item.invoiceIds.push(entry.id)
+    item.total = money(item.total + num(entry.amount))
+  }
+
+  const unmatched = [...unmatchedMap.values()].sort((a, b) => a.customerName.localeCompare(b.customerName))
+
+  return {
+    matchedByCustomerKey,
+    unmatched,
+  }
+}
+
+/**
+ * Resolves QBO Product/Service Items and optional Payment deposit account for resell billing.
+ */
+function resolveQboResellConfig({ qboItems = [], qboAccounts = [], qboConfig = {}, iifConfig = {} }) {
+  const qboCfg = normalizeQbOnlineState(qboConfig)
+  const iifCfg = QbIif.normalizeQbIifState(iifConfig)
+
+  const itemById = new Map()
+  const itemByName = new Map()
+  for (const it of Array.isArray(qboItems) ? qboItems : []) {
+    if (!it || typeof it !== 'object' || it.Active === false) continue
+    const id = cleanText(it.Id ?? it.id ?? '')
+    const name = cleanText(it.Name ?? it.name ?? '')
+    const fullName = cleanText(it.FullyQualifiedName ?? it.fullyQualifiedName ?? name)
+    if (!id) continue
+    const ref = {
+      id,
+      name: name || fullName,
+      fullyQualifiedName: fullName || name,
+      type: cleanText(it.Type ?? it.type ?? ''),
+    }
+    itemById.set(id, ref)
+    if (fullName && !itemByName.has(fullName)) itemByName.set(fullName, ref)
+    if (name && !itemByName.has(name)) itemByName.set(name, ref)
+  }
+
+  function resolveItem(explicitId, explicitName, iifNameFallback) {
+    const id = cleanText(explicitId)
+    if (id) {
+      if (itemById.has(id)) return itemById.get(id)
+      if (!itemById.size) return { id, name: cleanText(explicitName || iifNameFallback || '') }
+    }
+    const nameToMatch = cleanText(iifNameFallback || explicitName)
+    if (nameToMatch && itemByName.has(nameToMatch)) {
+      return itemByName.get(nameToMatch)
+    }
+    return null
+  }
+
+  const acctById = new Map()
+  for (const acct of Array.isArray(qboAccounts) ? qboAccounts : []) {
+    if (!acct || typeof acct !== 'object' || acct.Active === false) continue
+    const id = cleanText(acct.Id ?? acct.id ?? '')
+    const name = cleanText(acct.Name ?? acct.name ?? '')
+    const fullName = cleanText(acct.FullyQualifiedName ?? acct.fullyQualifiedName ?? name)
+    if (!id) continue
+    acctById.set(id, { id, name: name || fullName, fullyQualifiedName: fullName || name })
+  }
+
+  let depositAccount = null
+  const depId = cleanText(qboCfg.resellPaymentDepositAccountId)
+  if (depId) {
+    depositAccount = acctById.get(depId) || (!acctById.size ? { id: depId, name: cleanText(qboCfg.resellPaymentDepositAccountName) } : null)
+  }
+
+  return {
+    productItem: resolveItem(qboCfg.resellProductItemId, qboCfg.resellProductItemName, iifCfg.resellProductItem),
+    freightItem: resolveItem(qboCfg.resellFreightItemId, qboCfg.resellFreightItemName, iifCfg.resellFreightItem),
+    depositAccount,
+  }
+}
+
+function buildResellPrivateNote(entry) {
+  const base = cleanText(entry?.memo || `Resell invoice ${entry?.invoiceNumber || ''}`)
+  const iid = cleanText(entry?.id || '')
+  const tag = iid ? `[SH:resell:${iid}]` : ''
+  return [base, tag].filter(Boolean).join(' ').slice(0, 4000)
+}
+
+/**
+ * Builds per-load SalesItemLineDetail lines (product + freight when > 0) for a QBO Invoice.
+ */
+function buildResellInvoiceLines(entry, { productItem, freightItem } = {}) {
+  const totalAmount = money(entry?.amount)
+  const rawLines = (Array.isArray(entry?.lines) ? entry.lines : [])
+    .filter((l) => Math.abs(money(l.amount)) >= 0.005)
+    .map((line) => {
+      const isFreight = line.kind === 'freight'
+      const item = isFreight ? freightItem : productItem
+      return {
+        kind: line.kind || 'product',
+        itemId: cleanText(item?.id || ''),
+        itemName: cleanText(item?.name || ''),
+        qty: num(line.qty) > 0 ? num(line.qty) : 1,
+        unitPrice: num(line.unitPrice),
+        amount: money(line.amount),
+        description: cleanText(line.description || entry?.memo || ''),
+        serviceDate: formatQboDate(line.date || ''),
+      }
+    })
+
+  if (!rawLines.length) return []
+
+  const sum = money(rawLines.reduce((acc, l) => acc + l.amount, 0))
+  const diff = money(totalAmount - sum)
+  if (Math.abs(diff) >= 0.01) {
+    rawLines[0].amount = money(rawLines[0].amount + diff)
+  }
+
+  return rawLines.map((item) => {
+    const detail = {
+      ItemRef: {
+        value: item.itemId,
+        ...(item.itemName ? { name: item.itemName } : {}),
+      },
+      Qty: item.qty,
+      UnitPrice: item.unitPrice > 0 ? item.unitPrice : item.amount,
+    }
+    if (item.serviceDate) {
+      detail.ServiceDate = item.serviceDate
+    }
+    return {
+      DetailType: 'SalesItemLineDetail',
+      Amount: item.amount,
+      Description: item.description,
+      SalesItemLineDetail: detail,
+    }
+  })
+}
+
+/**
+ * Builds a QuickBooks Online `Invoice` payload (`POST /invoice`) for a resell invoice.
+ */
+function buildInvoicePayload({ entry, customer, productItem, freightItem }) {
+  if (!customer?.id) {
+    throw new Error(`Missing QuickBooks Online customer ID for ${entry?.customerName || entry?.id || 'buyer'}.`)
+  }
+  const lines = buildResellInvoiceLines(entry, { productItem, freightItem })
+  if (!lines.length) {
+    throw new Error(`Resell invoice ${entry?.invoiceNumber || entry?.id || ''} has no non-zero line items.`)
+  }
+  for (const l of lines) {
+    if (!l.SalesItemLineDetail?.ItemRef?.value) {
+      throw new Error(`Missing QuickBooks Online Product/Service Item mapping for resell invoice ${entry?.invoiceNumber || entry?.id || ''}.`)
+    }
+  }
+
+  const payload = {
+    CustomerRef: {
+      value: cleanText(customer.id),
+      ...(customer.displayName ? { name: cleanText(customer.displayName) } : {}),
+    },
+    TxnDate: formatQboDate(entry?.date || new Date()),
+    PrivateNote: buildResellPrivateNote(entry),
+    Line: lines,
+  }
+
+  const docNum = cleanText(entry?.invoiceNumber || '')
+  if (docNum) {
+    payload.DocNumber = docNum.slice(0, 21)
+  }
+  const dueStr = entry?.dueDate ? formatQboDate(entry.dueDate) : ''
+  if (dueStr) {
+    payload.DueDate = dueStr
+  }
+
+  return payload
+}
+
+/**
+ * Builds a QuickBooks Online `Payment` payload (`POST /payment`) linked to a created `Invoice`.
+ */
+function buildInvoicePaymentPayload({ entry, customer, invoiceId, depositAccount }) {
+  const cleanInvoiceId = cleanText(invoiceId)
+  const amount = money(entry?.amount)
+  if (!cleanInvoiceId) {
+    throw new Error(`Missing QuickBooks Online Invoice ID for resell invoice ${entry?.invoiceNumber || entry?.id || ''}.`)
+  }
+  if (!customer?.id) {
+    throw new Error(`Missing QuickBooks Online customer ID for ${entry?.customerName || entry?.id || 'buyer'}.`)
+  }
+  if (!(amount > 0)) {
+    throw new Error(`Resell invoice ${entry?.invoiceNumber || entry?.id || ''} amount must be positive.`)
+  }
+
+  const payload = {
+    CustomerRef: {
+      value: cleanText(customer.id),
+      ...(customer.displayName ? { name: cleanText(customer.displayName) } : {}),
+    },
+    TotalAmt: amount,
+    TxnDate: formatQboDate(entry?.paidAt || entry?.date || new Date()),
+    PrivateNote: buildResellPrivateNote(entry),
+    Line: [
+      {
+        Amount: amount,
+        LinkedTxn: [
+          {
+            TxnId: cleanInvoiceId,
+            TxnType: 'Invoice',
+          },
+        ],
+      },
+    ],
+  }
+
+  if (depositAccount?.id) {
+    payload.DepositToAccountRef = {
+      value: cleanText(depositAccount.id),
+      ...(depositAccount.name ? { name: cleanText(depositAccount.name) } : {}),
+    }
+  }
+
+  return payload
+}
+
+/**
+ * Prepares a batch of selected resell invoices for QuickBooks Online sync:
+ * - Filters out invoices already fully synced for this realmId (idempotency)
+ * - Detects invoices posted unpaid that are now marked paid (posts Payment only, no duplicate Invoice)
+ * - Matches customers by exact DisplayName; marks missing active customers for auto-creation
+ * - Validates required QBO Product/Service Item mappings
+ */
+function prepareQboResellSyncPlan({
+  entries = [],
+  qboCustomers = [],
+  qboItems = [],
+  qboAccounts = [],
+  qboConfig = {},
+  iifConfig = {},
+  realmId = '',
+  autoCreateCustomers = true,
+}) {
+  const qboCfg = normalizeQbOnlineState(qboConfig)
+  const iifCfg = QbIif.normalizeQbIifState(iifConfig)
+  const resolvedResell = resolveQboResellConfig({ qboItems, qboAccounts, qboConfig: qboCfg, iifConfig: iifCfg })
+  const mergedOverrides = { ...iifCfg.customers, ...qboCfg.resellCustomerOverrides }
+
+  const skipped = []
+  const pending = []
+
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || !(num(entry.amount) > 0)) continue
+    if (isResellInvoiceSynced(qboCfg.postedInvoices, entry.id, realmId, entry.paidAt)) {
+      skipped.push({
+        entry,
+        existing: findPostedInvoiceRecord(qboCfg.postedInvoices, entry.id, realmId),
+      })
+    } else {
+      pending.push(entry)
+    }
+  }
+
+  const customerMatch = matchCustomersByExactName(pending, qboCustomers, mergedOverrides)
+
+  const missingItems = []
+  const needsInvoiceEntries = pending.filter((e) => {
+    const existing = findPostedInvoiceRecord(qboCfg.postedInvoices, e.id, realmId)
+    return !existing?.qboInvoiceId
+  })
+
+  if (needsInvoiceEntries.length > 0 && !resolvedResell.productItem?.id) {
+    missingItems.push({ key: 'resellProductItem', label: 'Resell product item (QBO Product/Service)' })
+  }
+  const needsFreight = needsInvoiceEntries.some((e) => (e.lines || []).some((l) => l.kind === 'freight' && num(l.amount) > 0))
+  if (needsFreight && !resolvedResell.freightItem?.id) {
+    missingItems.push({ key: 'resellFreightItem', label: 'Resell freight item (QBO Product/Service)' })
+  }
+
+  const errors = []
+  for (const item of missingItems) {
+    errors.push(`Missing QuickBooks Online item mapping: ${item.label}`)
+  }
+
+  const customersToCreate = []
+  for (const cust of customerMatch.unmatched) {
+    if (cust.inactiveInQbo) {
+      errors.push(`QuickBooks Online customer "${cust.expectedCustomerName}" is inactive — reactivate it in QuickBooks Online before syncing`)
+    } else if (!autoCreateCustomers || !cust.expectedCustomerName) {
+      errors.push(`No exact QuickBooks Online customer match for "${cust.expectedCustomerName}"`)
+    } else {
+      customersToCreate.push(cust)
+    }
+  }
+
+  const ready = []
+  if (errors.length === 0) {
+    for (const entry of pending) {
+      const cKey = entry.customerKey || QbIif.customerKey(entry.customerId, entry.customerName)
+      const customer = customerMatch.matchedByCustomerKey[cKey] || null
+      const expectedCustomerName = expectedCustomerNameForEntry(entry, mergedOverrides)
+      const existing = findPostedInvoiceRecord(qboCfg.postedInvoices, entry.id, realmId)
+      const existingInvoiceId = existing?.qboInvoiceId || ''
+      const action = existingInvoiceId
+        ? 'payment-only'
+        : (cleanText(entry.paidAt) ? 'invoice-and-payment' : 'invoice-only')
+      ready.push({
+        entry,
+        customer,
+        expectedCustomerName,
+        needsCreateCustomer: !customer,
+        existingInvoiceId,
+        action,
+      })
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    ready,
+    skipped,
+    unmatchedCustomers: customerMatch.unmatched,
+    customersToCreate,
+    missingItems,
+    resolvedResell,
+    matchedByCustomerKey: customerMatch.matchedByCustomerKey,
     errors,
   }
 }
@@ -600,6 +1197,7 @@ module.exports = {
   DEFAULT_QBO_ENVIRONMENT,
   ACCOUNT_FIELDS: QbIif.ACCOUNT_FIELDS,
   collectCommodityEntries: QbIif.collectCommodityEntries,
+  collectResellInvoiceEntries: QbIif.collectResellInvoiceEntries,
   formatQboDate,
   defaultQbOnlineState,
   normalizeQbOnlineState,
@@ -607,12 +1205,26 @@ module.exports = {
   findPostedRecord,
   isSettlementPosted,
   recordPostedSettlement,
+  postedInvoiceLedgerKey,
+  findPostedInvoiceRecord,
+  isResellInvoiceSynced,
+  recordPostedInvoice,
+  parseQboAddress,
+  buildVendorCreatePayload,
+  buildCustomerCreatePayload,
   expectedVendorNameForEntry,
   matchVendorsByExactName,
+  expectedCustomerNameForEntry,
+  matchCustomersByExactName,
   resolveQboAccounts,
+  resolveQboResellConfig,
   buildAccountExpenseLines,
   buildCheckPurchasePayload,
   buildBillPayload,
   buildBillPaymentPayload,
+  buildResellInvoiceLines,
+  buildInvoicePayload,
+  buildInvoicePaymentPayload,
   prepareQboSyncPlan,
+  prepareQboResellSyncPlan,
 }

@@ -687,3 +687,339 @@ test('uses http://localhost:43821/qbo/callback as default redirect URI and accep
   assert.equal(status.realmId, '9130350000999999')
   assert.equal(status.companyName, 'Localhost Sandbox Co')
 })
+
+test('syncSettlements auto-creates missing QBO Vendors with contact info, caches within batch, and blocks inactive vendors', async () => {
+  const dir = tmpDir()
+  qboMain.saveTokens(dir, {
+    accessToken: 'tok_auto_v',
+    refreshToken: 'ref_auto_v',
+    realmId: '9130350000333333',
+    environment: 'sandbox',
+    accessTokenExpiresAt: Date.now() + 3600 * 1000,
+  })
+
+  const calls = []
+  let seq = 1000
+  const fakeFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    calls.push({ url, method: init.method || 'GET', body })
+    if (url.includes('/vendor')) {
+      seq += 1
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ Vendor: { Id: String(seq), DisplayName: body.DisplayName } }),
+      }
+    }
+    if (url.includes('/purchase')) {
+      seq += 1
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ Purchase: { Id: String(seq) } }),
+      }
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const entries = [
+    {
+      id: 'corn_silage:grower:g_new:1',
+      role: 'grower',
+      commodity: 'corn_silage',
+      commodityName: 'Corn Silage',
+      payeeKey: QbIif.payeeKey('grower', 'g_new'),
+      payeeName: 'Sunrise Dairy LLC',
+      contact: {
+        name: 'Sunrise Dairy LLC',
+        contactName: 'Sam Miller',
+        phone: '970-555-0199',
+        email: 'billing@sunrisedairy.com',
+        address: '4500 County Rd 42, Greeley, CO 80631',
+      },
+      net: 4200,
+      lines: [{ accountKey: 'grower', amount: 4200, memo: 'Grower payout 1' }],
+    },
+    {
+      id: 'corn_silage:grower:g_new:2',
+      role: 'grower',
+      commodity: 'corn_silage',
+      commodityName: 'Corn Silage',
+      payeeKey: QbIif.payeeKey('grower', 'g_new'),
+      payeeName: 'Sunrise Dairy LLC',
+      contact: { name: 'Sunrise Dairy LLC' },
+      net: 1800,
+      lines: [{ accountKey: 'grower', amount: 1800, memo: 'Grower payout 2' }],
+    },
+  ]
+
+  const accounts = [
+    { Id: '35', Name: 'Operating Checking', AccountType: 'Bank', Active: true },
+    { Id: '401', Name: 'Feed Purchases', AccountType: 'Expense', Active: true },
+  ]
+  const qboConfig = { bankAccountId: '35', accounts: { grower: '401' }, posted: {} }
+
+  const res = await qboMain.syncSettlements({
+    entries,
+    entryType: 'check',
+    txnDate: '2026-11-20',
+    qboConfig,
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors: [],
+    accounts,
+  })
+
+  assert.equal(res.ok, true)
+  assert.equal(res.createdVendors.length, 1, 'Should auto-create the vendor only once for both settlements')
+  assert.equal(res.createdVendors[0].DisplayName, 'Sunrise Dairy LLC')
+  assert.equal(res.posted.length, 2)
+
+  const vendorPosts = calls.filter((c) => c.url.includes('/vendor'))
+  assert.equal(vendorPosts.length, 1)
+  assert.equal(vendorPosts[0].body.DisplayName, 'Sunrise Dairy LLC')
+  assert.equal(vendorPosts[0].body.PrimaryPhone.FreeFormNumber, '970-555-0199')
+  assert.equal(vendorPosts[0].body.PrimaryEmailAddr.Address, 'billing@sunrisedairy.com')
+  assert.deepEqual(vendorPosts[0].body.BillAddr, {
+    Line1: '4500 County Rd 42',
+    City: 'Greeley',
+    CountrySubDivisionCode: 'CO',
+    PostalCode: '80631',
+  })
+
+  // Inactive vendor must still block sync instead of attempting duplicate creation
+  const blocked = await qboMain.syncSettlements({
+    entries: [entries[0]],
+    entryType: 'check',
+    txnDate: '2026-11-20',
+    qboConfig,
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    vendors: [{ Id: '99', DisplayName: 'Sunrise Dairy LLC', Active: false }],
+    accounts,
+  })
+  assert.equal(blocked.ok, false)
+  assert.ok(blocked.errors.some((e) => e.includes('inactive')))
+})
+
+function makeSampleResellData() {
+  const resellCustomers = [
+    {
+      id: 'cust1',
+      name: 'Platte Valley Feeders',
+      contactName: 'Dana Brooks',
+      phone: '970-555-0144',
+      email: 'ap@plattevalley.com',
+      billingAddress: { address: '1200 Main St, Fort Morgan, CO 80701' },
+      deliveryAddress: { address: '9800 Hwy 34, Brush, CO 80723' },
+    },
+  ]
+  const sales = [
+    {
+      id: 'sale1',
+      saleNumber: 'S-101',
+      quoteNumber: 'Q-101',
+      commodity: 'corn_silage',
+      customerId: 'cust1',
+      buyerName: 'Platte Valley Feeders',
+      status: 'confirmed',
+      tons: 100,
+      pricePerTon: 55,
+      freightMode: 'per_ton',
+      freightRate: 6,
+      loads: [
+        { id: 'l1', bolNumber: 'BOL-1', date: '2026-10-05', ticketNumber: 'T-501', grossLb: 80000, tareLb: 30000 }, // 25.000 tons
+        { id: 'l2', bolNumber: 'BOL-2', date: '2026-10-06', ticketNumber: 'T-502', grossLb: 76000, tareLb: 30000 }, // 23.000 tons
+      ],
+      invoices: [
+        {
+          id: 'inv1',
+          number: 'INV-2001',
+          date: '2026-10-07',
+          dueDate: '2026-11-06',
+          loadIds: ['l1', 'l2'],
+          tons: 48,
+          amount: 2928, // 48 * (55 + 6) = 2640 product + 288 freight
+          paidAt: '',
+        },
+      ],
+    },
+  ]
+  return { sales, resellCustomers }
+}
+
+test('syncResellInvoices auto-creates Customer, posts per-load Invoice + freight, and later posts Payment without duplicating Invoice', async () => {
+  const dir = tmpDir()
+  qboMain.saveTokens(dir, {
+    accessToken: 'tok_resell_123456',
+    refreshToken: 'ref_resell_123456',
+    realmId: '9130350000444444',
+    environment: 'sandbox',
+    accessTokenExpiresAt: Date.now() + 3600 * 1000,
+  })
+
+  const calls = []
+  let seq = 2000
+  const fakeFetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    calls.push({ url, method: init.method || 'GET', body })
+    if (url.includes('/customer')) {
+      seq += 1
+      return { ok: true, status: 200, text: async () => JSON.stringify({ Customer: { Id: String(seq), DisplayName: body.DisplayName } }) }
+    }
+    if (url.includes('/invoice')) {
+      seq += 1
+      return { ok: true, status: 200, text: async () => JSON.stringify({ Invoice: { Id: String(seq) } }) }
+    }
+    if (url.includes('/payment')) {
+      seq += 1
+      return { ok: true, status: 200, text: async () => JSON.stringify({ Payment: { Id: String(seq) } }) }
+    }
+    throw new Error(`Unexpected URL: ${url}`)
+  }
+
+  const { sales, resellCustomers } = makeSampleResellData()
+  const entries = QbOnline.collectResellInvoiceEntries({ sales, resellCustomers, commodity: 'all' })
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].lines.length, 4) // 2 loads * (product + freight)
+
+  const items = [
+    { Id: '701', Name: 'Resell Silage', Type: 'Service', Active: true },
+    { Id: '702', Name: 'Resell Freight', Type: 'Service', Active: true },
+  ]
+  const accounts = [{ Id: '35', Name: 'Operating Checking', AccountType: 'Bank', Active: true }]
+  const qboConfig = {
+    resellProductItemId: '701',
+    resellProductItemName: 'Resell Silage',
+    resellFreightItemId: '702',
+    resellFreightItemName: 'Resell Freight',
+    resellPaymentDepositAccountId: '35',
+    resellPaymentDepositAccountName: 'Operating Checking',
+    postedInvoices: {},
+  }
+
+  // 1. First sync (unpaid): auto-creates Customer + posts Invoice with 4 per-load lines
+  const run1 = await qboMain.syncResellInvoices({
+    entries,
+    qboConfig,
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    customers: [],
+    items,
+    accounts,
+  })
+
+  assert.equal(run1.ok, true)
+  assert.equal(run1.createdCustomers.length, 1)
+  assert.equal(run1.createdCustomers[0].DisplayName, 'Platte Valley Feeders')
+  assert.equal(run1.posted.length, 1)
+  assert.equal(run1.posted[0].qboInvoiceId, '2002')
+  assert.equal(run1.posted[0].qboPaymentId, '')
+
+  const custCall = calls.find((c) => c.url.includes('/customer'))
+  assert.equal(custCall.body.PrimaryEmailAddr.Address, 'ap@plattevalley.com')
+  assert.equal(custCall.body.BillAddr.City, 'Fort Morgan')
+  assert.equal(custCall.body.ShipAddr.City, 'Brush')
+
+  const invCall = calls.find((c) => c.url.includes('/invoice'))
+  assert.equal(invCall.body.DocNumber, 'INV-2001')
+  assert.equal(invCall.body.TxnDate, '2026-10-07')
+  assert.equal(invCall.body.DueDate, '2026-11-06')
+  assert.ok(invCall.body.PrivateNote.includes('[SH:resell:inv1]'))
+  assert.equal(invCall.body.Line.length, 4)
+  assert.equal(invCall.body.Line[0].DetailType, 'SalesItemLineDetail')
+  assert.equal(invCall.body.Line[0].SalesItemLineDetail.ItemRef.value, '701')
+  assert.equal(invCall.body.Line[0].SalesItemLineDetail.Qty, 25)
+  assert.equal(invCall.body.Line[0].Amount, 1375)
+  assert.equal(invCall.body.Line[1].SalesItemLineDetail.ItemRef.value, '702')
+  assert.equal(invCall.body.Line[1].Amount, 150)
+
+  let postedInvoices = {}
+  for (const rec of run1.posted) {
+    postedInvoices = QbOnline.recordPostedInvoice(postedInvoices, rec)
+  }
+  assert.ok(postedInvoices['9130350000444444:resell:inv1'], 'Ledger key must be scoped by realmId:resell:invoiceId')
+
+  // 2. Re-run while still unpaid -> skipped, zero new API calls
+  const callsBeforeRun2 = calls.length
+  const run2 = await qboMain.syncResellInvoices({
+    entries,
+    qboConfig: { ...qboConfig, postedInvoices },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    customers: run1.createdCustomers,
+    items,
+    accounts,
+  })
+  assert.equal(run2.ok, true)
+  assert.equal(run2.skipped.length, 1)
+  assert.equal(calls.length, callsBeforeRun2)
+
+  // 3. Mark invoice paid and sync again -> posts ONLY Payment linked to Invoice 2002 (no duplicate Invoice)
+  sales[0].invoices[0].paidAt = '2026-10-20'
+  const paidEntries = QbOnline.collectResellInvoiceEntries({ sales, resellCustomers, commodity: 'all' })
+  const run3 = await qboMain.syncResellInvoices({
+    entries: paidEntries,
+    qboConfig: { ...qboConfig, postedInvoices },
+    iifConfig: {},
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+    customers: run1.createdCustomers,
+    items,
+    accounts,
+  })
+  assert.equal(run3.ok, true)
+  assert.equal(run3.posted.length, 1)
+  assert.equal(run3.posted[0].qboInvoiceId, '2002')
+  assert.equal(run3.posted[0].qboPaymentId, '2003')
+
+  const invoicePosts = calls.filter((c) => c.url.includes('/invoice'))
+  const paymentPosts = calls.filter((c) => c.url.includes('/payment'))
+  assert.equal(invoicePosts.length, 1, 'Must never duplicate Invoice when recording later Payment')
+  assert.equal(paymentPosts.length, 1)
+  assert.equal(paymentPosts[0].body.TxnDate, '2026-10-20')
+  assert.equal(paymentPosts[0].body.TotalAmt, 2928)
+  assert.deepEqual(paymentPosts[0].body.DepositToAccountRef, { value: '35', name: 'Operating Checking' })
+  assert.deepEqual(paymentPosts[0].body.Line[0].LinkedTxn, [{ TxnId: '2002', TxnType: 'Invoice' }])
+})
+
+test('syncDecompose preserves quickbooksOnline resell item mappings and postedInvoices ledger across multi-station sync', () => {
+  const original = {
+    version: 1,
+    quickbooksOnline: {
+      ...QbOnline.defaultQbOnlineState(),
+      resellProductItemId: '701',
+      resellProductItemName: 'Resell Silage',
+      resellFreightItemId: '702',
+      resellFreightItemName: 'Resell Freight',
+      resellPaymentDepositAccountId: '35',
+      resellPaymentDepositAccountName: 'Operating Checking',
+      postedInvoices: {
+        '9130350000444444:resell:inv1': {
+          invoiceId: 'inv1',
+          invoiceNumber: 'INV-2001',
+          realmId: '9130350000444444',
+          environment: 'sandbox',
+          qboInvoiceId: '2002',
+          qboPaymentId: '2003',
+          partial: false,
+          postedAt: '2026-10-20T12:00:00.000Z',
+          txnDate: '2026-10-07',
+          paidAt: '2026-10-20',
+          amount: 2928,
+          customerId: '2001',
+          customerName: 'Platte Valley Feeders',
+          buyerName: 'Platte Valley Feeders',
+          commodity: 'corn_silage',
+        },
+      },
+    },
+  }
+  const entities = [...decomposeCassState(original).values()]
+  const rehydrated = rehydrateCassState(entities, {})
+  assert.deepEqual(rehydrated.quickbooksOnline, original.quickbooksOnline)
+})

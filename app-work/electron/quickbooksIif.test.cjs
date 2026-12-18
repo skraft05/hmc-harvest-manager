@@ -337,3 +337,100 @@ test('syncDecompose preserves quickbooksIif mapping across multi-station sync ro
   const rehydrated = rehydrateCassState(entities, {})
   assert.deepEqual(rehydrated.quickbooksIif, original.quickbooksIif)
 })
+
+test('generates balanced QuickBooks Desktop Resell INVOICE IIF with !CUST records and per-load product + freight SPL lines', () => {
+  const resellCustomers = [
+    {
+      id: 'cust1',
+      name: 'Platte Valley Feeders',
+      contactName: 'Dana Brooks',
+      phone: '970-555-0144',
+      email: 'ap@plattevalley.com',
+      billingAddress: { address: '1200 Main St, Fort Morgan, CO 80701' },
+      deliveryAddress: { address: '9800 Hwy 34, Brush, CO 80723' },
+    },
+  ]
+  const sales = [
+    {
+      id: 'sale1',
+      saleNumber: 'S-101',
+      quoteNumber: 'Q-101',
+      commodity: 'corn_silage',
+      customerId: 'cust1',
+      buyerName: 'Platte Valley Feeders',
+      status: 'confirmed',
+      tons: 100,
+      pricePerTon: 55,
+      freightMode: 'per_ton',
+      freightRate: 6,
+      loads: [
+        { id: 'l1', bolNumber: 'BOL-1', date: '2026-10-05', ticketNumber: 'T-501', grossLb: 80000, tareLb: 30000 },
+        { id: 'l2', bolNumber: 'BOL-2', date: '2026-10-06', ticketNumber: 'T-502', grossLb: 76000, tareLb: 30000 },
+      ],
+      invoices: [
+        {
+          id: 'inv1',
+          number: 'INV-2001',
+          date: '2026-10-07',
+          dueDate: '2026-11-06',
+          loadIds: ['l1', 'l2'],
+          tons: 48,
+          amount: 2928,
+          paidAt: '',
+        },
+      ],
+    },
+  ]
+
+  const entries = QbIif.collectResellInvoiceEntries({ sales, resellCustomers, commodity: 'all' })
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].amount, 2928)
+  assert.equal(entries[0].lines.length, 4)
+
+  // Missing income accounts should block export
+  const invalid = QbIif.generateResellIif({ entries, config: { arAccount: 'Accounts Receivable' } })
+  assert.equal(invalid.ok, false)
+  assert.ok(invalid.errors.some((e) => e.includes('Resell product income account')))
+  assert.ok(invalid.errors.some((e) => e.includes('Resell freight income account')))
+
+  const config = {
+    arAccount: 'Accounts Receivable',
+    resellProductAccount: 'Feed Sales',
+    resellFreightAccount: 'Freight Income',
+    resellProductItem: 'Resell Silage',
+    resellFreightItem: 'Resell Freight',
+  }
+  const res = QbIif.generateResellIif({ entries, config })
+  assert.equal(res.ok, true)
+  assert.equal(res.count, 1)
+  assert.equal(res.total, 2928)
+
+  const rows = parseIifRows(res.iif)
+  const custHeader = rows.find((r) => r[0] === '!CUST')
+  const custRow = rows.find((r) => r[0] === 'CUST')
+  assert.ok(custHeader, 'Expected !CUST header')
+  assert.ok(custRow, 'Expected CUST row for buyer')
+  assert.equal(custRow[1], 'Platte Valley Feeders')
+  assert.equal(custRow[8], '970-555-0144')
+  assert.equal(custRow[9], 'ap@plattevalley.com')
+
+  const trns = rows.find((r) => r[0] === 'TRNS')
+  const spls = rows.filter((r) => r[0] === 'SPL')
+  assert.equal(trns[1], 'INVOICE')
+  assert.equal(trns[2], '10/07/2026')
+  assert.equal(trns[3], 'Accounts Receivable')
+  assert.equal(trns[4], 'Platte Valley Feeders')
+  assert.equal(trns[6], '2928.00')
+  assert.equal(trns[7], 'INV-2001')
+  assert.equal(trns[11], '11/06/2026')
+
+  assert.equal(spls.length, 4)
+  const sum = Number(trns[6]) + spls.reduce((acc, s) => acc + Number(s[6]), 0)
+  assert.ok(Math.abs(sum) < 0.005, `INVOICE must balance to 0.00, got ${sum}`)
+  assert.equal(spls[0][3], 'Feed Sales')
+  assert.equal(spls[0][6], '-1375.00')
+  assert.equal(spls[0][12], 'Resell Silage')
+  assert.equal(spls[1][3], 'Freight Income')
+  assert.equal(spls[1][6], '-150.00')
+  assert.equal(spls[1][12], 'Resell Freight')
+})

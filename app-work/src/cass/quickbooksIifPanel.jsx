@@ -1,7 +1,7 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, programFor, M, QbIif } from './store.js'
-import { buildQuickBooksIifExport } from './cassExport.js'
+import { buildQuickBooksIifExport, buildQuickBooksResellIifExport } from './cassExport.js'
 import { fmtMoney } from './ui.jsx'
 
 const ALL = 'cass'
@@ -76,9 +76,11 @@ export function QuickBooksIifPanel({ commodity, style }) {
   const truckUnits = D.useStore((st) => st.truckUnits) || []
   const truckingCompanies = D.useStore((st) => st.truckingCompanies) || []
   const dairySettings = D.useStore((st) => st.dairySettings)
+  const resellCustomers = D.useStore((st) => st.resellCustomers) || []
 
   const config = R.useMemo(() => QbIif.normalizeQbIifState(cass.quickbooksIif), [cass.quickbooksIif])
   const [entryType, setEntryType] = R.useState('check')
+  const isResell = entryType === 'invoice'
   const [txnDate, setTxnDate] = R.useState(() => todayStamp())
   const [include, setInclude] = R.useState({
     grower: true,
@@ -112,15 +114,45 @@ export function QuickBooksIifPanel({ commodity, style }) {
 
   const built = R.useMemo(
     () =>
-      buildQuickBooksIifExport({
-        inputs,
-        config,
-        entryType,
-        txnDate,
-        include,
-        label,
-      }),
-    [inputs, config, entryType, txnDate, include, label],
+      isResell
+        ? buildQuickBooksResellIifExport({
+            sales: cass.sales || [],
+            resellCustomers,
+            config,
+            commodity: commodity === ALL ? 'all' : commodity,
+            label,
+          })
+        : buildQuickBooksIifExport({
+            inputs,
+            config,
+            entryType,
+            txnDate,
+            include,
+            label,
+          }),
+    [isResell, cass.sales, resellCustomers, inputs, config, entryType, txnDate, include, commodity, label],
+  )
+
+  const resellBuyers = R.useMemo(() => {
+    if (!isResell) return []
+    const map = new Map()
+    for (const entry of built.entries || []) {
+      if (!entry?.customerKey) continue
+      if (!map.has(entry.customerKey)) {
+        map.set(entry.customerKey, {
+          customerKey: entry.customerKey,
+          customerName: entry.customerName,
+          total: 0,
+        })
+      }
+      map.get(entry.customerKey).total += Number(entry.amount) || 0
+    }
+    return [...map.values()].sort((a, b) => a.customerName.localeCompare(b.customerName))
+  }, [isResell, built.entries])
+
+  const hasResellFreight = R.useMemo(
+    () => isResell && (built.entries || []).some((e) => (e.lines || []).some((l) => l.kind === 'freight' && Number(l.amount) > 0)),
+    [isResell, built.entries],
   )
 
   const payees = R.useMemo(() => {
@@ -187,7 +219,11 @@ export function QuickBooksIifPanel({ commodity, style }) {
     setError('')
     setNote('')
     if (!hasEntries) {
-      setError('No settlement payouts to export for the selected commodity and payee types.')
+      setError(
+        isResell
+          ? 'No resell invoices to export for the selected commodity.'
+          : 'No settlement payouts to export for the selected commodity and payee types.',
+      )
       return
     }
     if (!built.ok) {
@@ -196,15 +232,16 @@ export function QuickBooksIifPanel({ commodity, style }) {
       return
     }
     setBusy(true)
+    const kindWord = isResell ? 'resell invoices' : (entryType === 'bill' ? 'bills' : 'checks')
     try {
       if (mode === 'folder') {
         const result = await window.hmcDesktop.exportToFolder(built.files)
         if (result?.cancelled) setNote('QuickBooks IIF export cancelled.')
-        else if (result?.ok) setNote(`Exported ${built.filename} (${built.count} ${entryType === 'bill' ? 'bills' : 'checks'}, ${fmtMoney(built.total)}).`)
+        else if (result?.ok) setNote(`Exported ${built.filename} (${built.count} ${kindWord}, ${fmtMoney(built.total)}).`)
         else setError(result?.message || 'QuickBooks IIF export failed.')
       } else {
         downloadTextFile(built.iif, built.filename)
-        setNote(`Downloaded ${built.filename} (${built.count} ${entryType === 'bill' ? 'bills' : 'checks'}, ${fmtMoney(built.total)}). Back up your QuickBooks company file before importing.`)
+        setNote(`Downloaded ${built.filename} (${built.count} ${kindWord}, ${fmtMoney(built.total)}). Back up your QuickBooks company file before importing.`)
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'QuickBooks IIF export failed.')
@@ -238,44 +275,49 @@ export function QuickBooksIifPanel({ commodity, style }) {
           <select value={entryType} data-qb-iif-entry-type="1" onChange={(event) => setEntryType(event.target.value)}>
             <option value="check">Direct checks (TRNSTYPE=CHECK, To Print)</option>
             <option value="bill">Bills (TRNSTYPE=BILL, Accounts Payable)</option>
+            <option value="invoice">Resell invoices (TRNSTYPE=INVOICE + CUST records)</option>
           </select>
         </div>
-        <div className="field">
-          <label>Transaction date</label>
-          <input type="date" value={txnDate} data-qb-iif-date="1" onChange={(event) => setTxnDate(event.target.value)} />
-        </div>
+        {!isResell ? (
+          <div className="field">
+            <label>Transaction date</label>
+            <input type="date" value={txnDate} data-qb-iif-date="1" onChange={(event) => setTxnDate(event.target.value)} />
+          </div>
+        ) : null}
       </div>
 
-      <div className="export-kind-list" style={{ marginTop: 12 }}>
-        {[
-          ['grower', 'Growers', 'Grower net payout checks or bills'],
-          ['landowner', 'Landowner splits', 'Separate checks or bills when a contract splits pay with a landowner'],
-          ['hauler', 'Haulers', 'Trucking / hauling company settlements (CASS commodities)'],
-          ['chopper', 'Choppers', 'Chopping company settlements (CASS commodities)'],
-        ].map(([key, title, hint]) => (
-          <label key={key} className="export-kind-row">
-            <input
-              type="checkbox"
-              checked={!!include[key]}
-              data-qb-iif-include={key}
-              onChange={() => setInclude((prev) => ({ ...prev, [key]: !prev[key] }))}
-            />
-            <span>
-              <strong>{title}</strong>
-              <span className="muted"> ({hint})</span>
-            </span>
-          </label>
-        ))}
-      </div>
+      {!isResell ? (
+        <div className="export-kind-list" style={{ marginTop: 12 }}>
+          {[
+            ['grower', 'Growers', 'Grower net payout checks or bills'],
+            ['landowner', 'Landowner splits', 'Separate checks or bills when a contract splits pay with a landowner'],
+            ['hauler', 'Haulers', 'Trucking / hauling company settlements (CASS commodities)'],
+            ['chopper', 'Choppers', 'Chopping company settlements (CASS commodities)'],
+          ].map(([key, title, hint]) => (
+            <label key={key} className="export-kind-row">
+              <input
+                type="checkbox"
+                checked={!!include[key]}
+                data-qb-iif-include={key}
+                onChange={() => setInclude((prev) => ({ ...prev, [key]: !prev[key] }))}
+              />
+              <span>
+                <strong>{title}</strong>
+                <span className="muted"> ({hint})</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      ) : null}
 
       <div className="dash-season" style={{ marginTop: 16, marginBottom: 0 }}>
         <div className="dash-season-stat">
-          <span className="dash-season-label">{entryType === 'bill' ? 'Bills ready' : 'Checks ready'}</span>
+          <span className="dash-season-label">{isResell ? 'Resell invoices ready' : (entryType === 'bill' ? 'Bills ready' : 'Checks ready')}</span>
           <strong>{built.entries.length}</strong>
         </div>
         <div className="dash-season-stat">
-          <span className="dash-season-label">Total payout</span>
-          <strong>{fmtMoney(built.entries.reduce((sum, item) => sum + (Number(item.net) || 0), 0))}</strong>
+          <span className="dash-season-label">{isResell ? 'Total billed' : 'Total payout'}</span>
+          <strong>{fmtMoney(built.entries.reduce((sum, item) => sum + (Number(isResell ? item.amount : item.net) || 0), 0))}</strong>
         </div>
         <div className="dash-season-stat">
           <span className="dash-season-label">Unmapped items</span>
@@ -294,7 +336,106 @@ export function QuickBooksIifPanel({ commodity, style }) {
         </div>
       ) : null}
 
-      {showMapping ? (
+      {showMapping && isResell ? (
+        <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--border, #d8dde6)' }} data-qb-iif-resell-mapping="1">
+          <h3 className="section-title" style={{ fontSize: '1rem' }}>QuickBooks Desktop resell invoice mapping</h3>
+          <p className="muted">
+            Customer records (<code>!CUST</code>) are included automatically so QuickBooks Desktop matches or creates buyers on import. Account names must match your QuickBooks Chart of Accounts character-for-character.
+          </p>
+          <div className="form-grid" style={{ marginTop: 12 }}>
+            <div className="field">
+              <label>Accounts Receivable account *</label>
+              <input
+                type="text"
+                value={config.arAccount}
+                placeholder="Accounts Receivable"
+                data-qb-iif-ar-account="1"
+                onChange={(event) => updateConfig((cfg) => { cfg.arAccount = event.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Resell product income account *</label>
+              <input
+                type="text"
+                value={config.resellProductAccount}
+                placeholder="e.g. Feed Sales"
+                data-qb-iif-resell-product-account="1"
+                onChange={(event) => updateConfig((cfg) => { cfg.resellProductAccount = event.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Resell freight income account{hasResellFreight ? ' *' : ' (optional)'}</label>
+              <input
+                type="text"
+                value={config.resellFreightAccount}
+                placeholder="e.g. Freight Income"
+                data-qb-iif-resell-freight-account="1"
+                onChange={(event) => updateConfig((cfg) => { cfg.resellFreightAccount = event.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Resell product item name (optional)</label>
+              <input
+                type="text"
+                value={config.resellProductItem}
+                placeholder="e.g. Resell Feed"
+                data-qb-iif-resell-product-item="1"
+                onChange={(event) => updateConfig((cfg) => { cfg.resellProductItem = event.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label>Resell freight item name (optional)</label>
+              <input
+                type="text"
+                value={config.resellFreightItem}
+                placeholder="e.g. Freight"
+                data-qb-iif-resell-freight-item="1"
+                onChange={(event) => updateConfig((cfg) => { cfg.resellFreightItem = event.target.value })}
+              />
+            </div>
+          </div>
+
+          {resellBuyers.length ? (
+            <div style={{ marginTop: 16 }}>
+              <h4 style={{ margin: '0 0 8px', fontSize: '0.92rem' }}>Buyer to QuickBooks customer name overrides (optional)</h4>
+              <div className="dairy-table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Simple Harvest buyer</th>
+                      <th>Billed total</th>
+                      <th>QuickBooks Customer name override (blank = use buyer name)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {resellBuyers.map((buyer) => (
+                      <tr key={buyer.customerKey}>
+                        <td>{buyer.customerName}</td>
+                        <td>{fmtMoney(buyer.total)}</td>
+                        <td>
+                          <input
+                            type="text"
+                            value={String(config.customers?.[buyer.customerKey] || '')}
+                            placeholder={buyer.customerName}
+                            data-qb-iif-customer={buyer.customerKey}
+                            onChange={(event) =>
+                              updateConfig((cfg) => {
+                                cfg.customers[buyer.customerKey] = event.target.value
+                              })
+                            }
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showMapping && !isResell ? (
         <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--border, #d8dde6)' }} data-qb-iif-mapping="1">
           <h3 className="section-title" style={{ fontSize: '1rem' }}>QuickBooks Desktop account and vendor mapping</h3>
           <p className="muted">
@@ -417,7 +558,7 @@ export function QuickBooksIifPanel({ commodity, style }) {
           data-qb-iif-download="1"
           onClick={() => run('download')}
         >
-          {busy ? 'Preparing…' : `Download .IIF (${entryType === 'bill' ? 'Bills' : 'Checks'})`}
+          {busy ? 'Preparing…' : `Download .IIF (${isResell ? 'Resell Invoices' : (entryType === 'bill' ? 'Bills' : 'Checks')})`}
         </button>
       </div>
 

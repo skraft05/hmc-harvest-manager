@@ -459,3 +459,16 @@ export function buildQuickBooksIifExport({ inputs = [], config = {}, entryType =
   const files = result.ok ? [{ relativePath: filename, content: result.iif }] : []
   return { ...result, entries, filename, files }
 }
+
+/**
+ * Builds a QuickBooks Desktop `.IIF` export file for Resell invoices
+ * (`!CUST` records + balanced `INVOICE` transactions with per-load lines).
+ */
+export function buildQuickBooksResellIifExport({ sales = [], resellCustomers = [], config = {}, commodity = 'all', label = 'Resell' } = {}) {
+  const entries = QbIif.collectResellInvoiceEntries({ sales, resellCustomers, commodity })
+  const result = QbIif.generateResellIif({ entries, config })
+  const stamp = new Date().toISOString().slice(0, 10)
+  const filename = `${safeName(label)}_QuickBooks_Resell_Invoices_${stamp}.iif`
+  const files = result.ok ? [{ relativePath: filename, content: result.iif }] : []
+  return { ...result, entries, filename, files }
+}

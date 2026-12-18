@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   qboDisconnect: () => ipcRenderer.invoke('hmc:qbo-disconnect'),
   qboFetchLists: () => ipcRenderer.invoke('hmc:qbo-fetch-lists'),
   qboSyncSettlements: (payload) => ipcRenderer.invoke('hmc:qbo-sync-settlements', payload),
+  qboSyncResellInvoices: (payload) => ipcRenderer.invoke('hmc:qbo-sync-resell-invoices', payload),
   onSeasonOpen: (cb) => {
     const handler = (_e, data) => cb(data)
     ipcRenderer.on('hmc:season-open', handler)
