@@ -9,6 +9,7 @@ import { DryCornContracts } from './dryCornContracts.jsx'
 import { DryCornSettings } from './dryCornSettings.jsx'
 import { HeldLoads } from './heldLoads.jsx'
 import { useView } from './pgcil.jsx'
+import Checkoff from './cornCheckoffStates.cjs'
 
 const DRY = 'dry_corn'
 
@@ -36,7 +37,7 @@ function DrySettlements() {
       <Header
         kicker="Harvest Day"
         title="Dry Corn settlements"
-        lead="Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount and the Colorado Corn Assessment shown on the settlement. Held loads stay off the grower check."
+        lead={`Every load with a moisture is paid from its corrected bushels, with the moisture premium or discount and the ${Checkoff.getActiveConfig().assessmentName} shown on the settlement. Held loads stay off the grower check.`}
       />
       <CommoditySettlements commodity={DRY} />
       <PayoutCalendar commodity={DRY} />

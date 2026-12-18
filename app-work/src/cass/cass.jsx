@@ -9,6 +9,7 @@ import { printDryCornLabel } from './dryCornSamples.jsx'
 import { HeldLoads, useHeldCount } from './heldLoads.jsx'
 import { InhouseMoisture } from './inhouseMoisture.jsx'
 import { takeCassFocus } from './auditFocus.js'
+import Checkoff from './cornCheckoffStates.cjs'
 
 /** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
 function linkScaleHaulers(loads) {
@@ -70,7 +71,7 @@ function ruleNote(commodity, pricing) {
   if (M.isDryCorn(commodity)) {
     const dc = pricing.dryCorn
     const price = dc.defaultPricePerBu > 0 ? `${fmtMoney(dc.defaultPricePerBu)} / bu unless the contract says otherwise` : 'grower price comes from each contract'
-    return `Dry Corn pays on bushels corrected to ${dc.baseMoisturePct}% moisture (${dc.shrinkPctPerPoint}% shrink per point), plus a moisture premium or discount per bushel${dc.assessment.enabled ? ' and the Colorado Corn Assessment' : ''}. ${price}. Moisture comes from a GAC reading or is typed on each load.`
+    return `Dry Corn pays on bushels corrected to ${dc.baseMoisturePct}% moisture (${dc.shrinkPctPerPoint}% shrink per point), plus a moisture premium or discount per bushel${dc.assessment.enabled ? ` and the ${Checkoff.getActiveConfig().assessmentName}` : ''}. ${price}. Moisture comes from a GAC reading or is typed on each load.`
   }
   const basis = pricing.payTargetDmPct === 88 ? 'hay at 12% moisture (88% DM)' : `${pricing.payTargetDmPct}% dry matter`
   const price = pricing.growerPerPayTon > 0 ? `${fmtMoney(pricing.growerPerPayTon)} / pay ton unless the contract says otherwise` : 'grower price comes from each contract'
@@ -509,7 +510,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           ['Moisture needed', String(totals.moistureNeeded), totals.moistureNeeded ? 'is-warn' : ''],
           ...(heldCount ? [['Needs grower / field', String(heldCount), 'is-warn']] : []),
           ...(dry ? [['Corrected bushels', fmtTons(totals.correctedBushels, 0)]] : [['Pay tons', fmtTons(totals.payTons)]]),
-          ...(dry ? [['Corn value', fmtMoney(totals.cornValue)], ['Moisture premium / discount', fmtMoney(totals.moistureAdjust)], ...(totals.fmDock ? [['Foreign material dock', fmtMoney(totals.fmDock)]] : []), ['Colorado Corn Assessment', fmtMoney(totals.assessment)]] : []),
+          ...(dry ? [['Corn value', fmtMoney(totals.cornValue)], ['Moisture premium / discount', fmtMoney(totals.moistureAdjust)], ...(totals.fmDock ? [['Foreign material dock', fmtMoney(totals.fmDock)]] : []), [Checkoff.getActiveConfig().hasAssessment ? Checkoff.getActiveConfig().assessmentName : 'State Corn Assessment (None)', fmtMoney(totals.assessment)]] : []),
           ['Grower on check', fmtMoney(totals.growerOnCheck), 'is-good'],
           ['Held off check', fmtMoney(totals.growerHeld), totals.held ? 'is-warn' : ''],
           ...(dry ? [] : [['Chopping', fmtMoney(totals.chopping)]]),
@@ -601,7 +602,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                 {dry ? <th>Corrected bu</th> : <th>Pay tons</th>}
                 {dry ? <th>Moisture range</th> : null}
                 {dry ? <th>Premium / discount</th> : null}
-                {dry ? <th>CCA</th> : null}
+                {dry ? <th>{Checkoff.getActiveConfig().shortLabel}</th> : null}
                 {dry ? null : <th>Miles</th>}
                 {dry ? null : <th>Delivered to</th>}
                 <th>Status</th>
@@ -780,7 +781,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           {!visible.length ? <Empty>No loads on this filter.</Empty> : null}
         </div>
         <p className="muted cass-hint">
-          {dry ? 'Moisture comes from the GAC unit or is typed per load; a typed value is saved when you leave the box. The moisture range, premium or discount, and the Colorado Corn Assessment are figured from Pricing rules. ' : null}
+          {dry ? `Moisture comes from the GAC unit or is typed per load; a typed value is saved when you leave the box. The moisture range, premium or discount, and the ${Checkoff.getActiveConfig().assessmentName} are figured from Pricing rules. ` : null}
           Truck numbers come from the scale file. A hauler fills in from a Hauler column on that file, or from the trucking company that owns the truck number. Choosing a hauler on one load sets it for every load on that truck. A scale customer that contains a grower’s name is matched to that grower, and the load goes on that grower’s contract when only one contract fits. Extra words on the scale customer are the field.
           {alfalfa ? ' On alfalfa, the cutting picks that cutting’s price and acres. If the contract has only one cutting selected, loads use it until you choose another.' : ''}
         </p>
