@@ -541,3 +541,104 @@ test('syncDecompose preserves quickbooksOnline accounts and posted ledger across
   const rehydrated = rehydrateCassState(entities, {})
   assert.deepEqual(rehydrated.quickbooksOnline, original.quickbooksOnline)
 })
+
+test('saves and clears encrypted in-app QBO credentials, enforces in-app > env precedence, and redacts secrets', async () => {
+  const dir = tmpDir()
+  const mockSafeStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (str) => Buffer.from(`KEYCHAIN:${Buffer.from(str, 'utf8').toString('base64')}`, 'utf8'),
+    decryptString: (buf) => {
+      const text = buf.toString('utf8')
+      assert.ok(text.startsWith('KEYCHAIN:'))
+      return Buffer.from(text.slice('KEYCHAIN:'.length), 'base64').toString('utf8')
+    },
+  }
+
+  const envBoth = { QBO_CLIENT_ID: 'env_client_id_123', QBO_CLIENT_SECRET: 'env_secret_value_456' }
+  const inAppId = 'app_client_id_789'
+  const inAppSecret = 'app_secret_value_999'
+
+  // 1. Neither saved nor env -> not configured
+  const emptyStatus = qboMain.publicConnectionStatus(dir, { safeStorage: mockSafeStorage, env: {} })
+  assert.equal(emptyStatus.configured, false)
+  assert.equal(emptyStatus.credentialSource, 'none')
+  assert.equal(emptyStatus.hasSavedCredentials, false)
+
+  // 2. Env fallback works when no in-app credentials are saved
+  const envOnly = qboMain.resolveOAuthConfig(dir, { safeStorage: mockSafeStorage, env: envBoth })
+  assert.equal(envOnly.configured, true)
+  assert.equal(envOnly.credentialSource, 'env')
+  assert.equal(envOnly.clientId, 'env_client_id_123')
+  assert.equal(envOnly.clientSecret, 'env_secret_value_456')
+
+  // 3. Save in-app credentials (safeStorage) -> encrypted on disk, takes precedence over env
+  qboMain.saveCredentials(dir, { clientId: inAppId, clientSecret: inAppSecret }, { safeStorage: mockSafeStorage })
+  const rawCreds = fs.readFileSync(qboMain.credentialsFilePath(dir), 'utf8')
+  assert.ok(!rawCreds.includes(inAppId), 'Client ID must not be stored in plaintext')
+  assert.ok(!rawCreds.includes(inAppSecret), 'Client Secret must not be stored in plaintext')
+
+  const resolved = qboMain.resolveOAuthConfig(dir, { safeStorage: mockSafeStorage, env: envBoth })
+  assert.equal(resolved.configured, true)
+  assert.equal(resolved.credentialSource, 'in-app')
+  assert.equal(resolved.hasSavedCredentials, true)
+  assert.equal(resolved.clientId, inAppId)
+  assert.equal(resolved.clientSecret, inAppSecret)
+
+  // publicConnectionStatus must NEVER expose clientId or clientSecret
+  const pubStatus = qboMain.publicConnectionStatus(dir, { safeStorage: mockSafeStorage, env: envBoth })
+  const pubJson = JSON.stringify(pubStatus)
+  assert.equal(pubStatus.configured, true)
+  assert.equal(pubStatus.credentialSource, 'in-app')
+  assert.equal(pubStatus.hasSavedCredentials, true)
+  assert.ok(!pubJson.includes(inAppId))
+  assert.ok(!pubJson.includes(inAppSecret))
+  assert.ok(!pubJson.includes('env_secret_value_456'))
+
+  // 4. Clear removes saved credentials and falls back to env (or unconfigured if no env)
+  qboMain.clearCredentials(dir)
+  assert.equal(qboMain.loadCredentials(dir, { safeStorage: mockSafeStorage }), null)
+  const afterClearWithEnv = qboMain.resolveOAuthConfig(dir, { safeStorage: mockSafeStorage, env: envBoth })
+  assert.equal(afterClearWithEnv.credentialSource, 'env')
+  assert.equal(afterClearWithEnv.hasSavedCredentials, false)
+  const afterClearNoEnv = qboMain.publicConnectionStatus(dir, { safeStorage: mockSafeStorage, env: {} })
+  assert.equal(afterClearNoEnv.configured, false)
+  assert.equal(afterClearNoEnv.credentialSource, 'none')
+
+  // 5. AES-256-GCM fallback when safeStorage is unavailable
+  const dirFallback = tmpDir()
+  qboMain.saveCredentials(dirFallback, { clientId: inAppId, clientSecret: inAppSecret })
+  const rawFallback = fs.readFileSync(qboMain.credentialsFilePath(dirFallback), 'utf8')
+  assert.ok(!rawFallback.includes(inAppId))
+  assert.ok(!rawFallback.includes(inAppSecret))
+  const loadedFallback = qboMain.loadCredentials(dirFallback)
+  assert.equal(loadedFallback.clientId, inAppId)
+  assert.equal(loadedFallback.clientSecret, inAppSecret)
+
+  // 6. Credentials file excluded from companyMove exports
+  assert.ok(companyMove.SKIPPED_FILES.includes(qboMain.CREDENTIALS_FILE_NAME))
+
+  // 7. Error redaction scrubs in-app secret from OAuth error messages
+  qboMain.saveTokens(dirFallback, {
+    accessToken: 'expired_tok',
+    refreshToken: 'ref_tok_123',
+    realmId: '9130350000111111',
+    environment: 'sandbox',
+    accessTokenExpiresAt: Date.now() - 1000,
+  })
+  await assert.rejects(
+    () =>
+      qboMain.getValidTokens({
+        userDataDir: dirFallback,
+        env: {},
+        fetchImpl: async () => ({
+          ok: false,
+          status: 401,
+          text: async () => JSON.stringify({ error_description: `Invalid client_secret ${inAppSecret}` }),
+        }),
+      }),
+    (err) => {
+      assert.ok(!err.message.includes(inAppSecret), 'Error message must redact saved client secret')
+      return true
+    },
+  )
+})

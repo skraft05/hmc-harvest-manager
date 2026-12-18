@@ -20,6 +20,7 @@ const path = require('path')
 const QbOnline = require('../src/cass/quickbooksOnline.cjs')
 
 const TOKEN_FILE_NAME = 'qbo-tokens.enc'
+const CREDENTIALS_FILE_NAME = 'qbo-credentials.enc'
 const DEFAULT_REDIRECT_URI = 'http://127.0.0.1:43821/qbo/callback'
 const INTUIT_AUTH_URL = 'https://appcenter.intuit.com/connect/oauth2'
 const INTUIT_TOKEN_URL = 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer'
@@ -52,6 +53,10 @@ function readEnvConfig(env = process.env) {
 
 function tokenFilePath(userDataDir) {
   return path.join(userDataDir, TOKEN_FILE_NAME)
+}
+
+function credentialsFilePath(userDataDir) {
+  return path.join(userDataDir, CREDENTIALS_FILE_NAME)
 }
 
 function deriveFallbackKey(userDataDir, salt) {
@@ -163,22 +168,101 @@ function clearTokens(userDataDir) {
   }
 }
 
-function publicConnectionStatus(userDataDir, { safeStorage, env = process.env } = {}) {
+function saveCredentials(userDataDir, credentials, { safeStorage } = {}) {
+  const clientId = String(credentials?.clientId || '').trim()
+  const clientSecret = String(credentials?.clientSecret || '').trim()
+  if (!clientId || !clientSecret) {
+    throw new Error('Both Client ID and Client Secret are required.')
+  }
+  const filePath = credentialsFilePath(userDataDir)
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const payload = {
+    clientId,
+    clientSecret,
+    savedAt: new Date().toISOString(),
+  }
+  const encrypted = encryptTokenPayload(JSON.stringify(payload), { userDataDir, safeStorage })
+  fs.writeFileSync(filePath, encrypted, { encoding: 'utf8', mode: 0o600 })
+  try {
+    fs.chmodSync(filePath, 0o600)
+  } catch {
+    /* Windows ignores POSIX chmod */
+  }
+  return { saved: true, savedAt: payload.savedAt }
+}
+
+function loadCredentials(userDataDir, { safeStorage } = {}) {
+  const filePath = credentialsFilePath(userDataDir)
+  if (!fs.existsSync(filePath)) return null
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8')
+    const decrypted = decryptTokenPayload(raw, { userDataDir, safeStorage })
+    const parsed = JSON.parse(decrypted)
+    const clientId = String(parsed?.clientId || '').trim()
+    const clientSecret = String(parsed?.clientSecret || '').trim()
+    if (!clientId || !clientSecret) return null
+    return {
+      clientId,
+      clientSecret,
+      savedAt: String(parsed?.savedAt || ''),
+    }
+  } catch {
+    return null
+  }
+}
+
+function clearCredentials(userDataDir) {
+  const filePath = credentialsFilePath(userDataDir)
+  try {
+    fs.unlinkSync(filePath)
+  } catch {
+    /* already removed */
+  }
+}
+
+/**
+ * Resolves OAuth credentials: saved in-app encrypted credentials take precedence
+ * over environment variables, which remain a fallback when set.
+ */
+function resolveOAuthConfig(userDataDir, { safeStorage, env = process.env } = {}) {
   const envCfg = readEnvConfig(env)
+  const saved = userDataDir ? loadCredentials(userDataDir, { safeStorage }) : null
+  if (saved && saved.clientId && saved.clientSecret) {
+    return {
+      clientId: saved.clientId,
+      clientSecret: saved.clientSecret,
+      redirectUri: envCfg.redirectUri,
+      defaultEnvironment: envCfg.defaultEnvironment,
+      configured: true,
+      credentialSource: 'in-app',
+      hasSavedCredentials: true,
+    }
+  }
+  return {
+    ...envCfg,
+    credentialSource: envCfg.configured ? 'env' : 'none',
+    hasSavedCredentials: false,
+  }
+}
+
+function publicConnectionStatus(userDataDir, { safeStorage, env = process.env } = {}) {
+  const oauthCfg = resolveOAuthConfig(userDataDir, { safeStorage, env })
   const tokens = loadTokens(userDataDir, { safeStorage })
   const storageMode =
     safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()
       ? 'os-keychain'
       : 'encrypted-file'
   return {
-    configured: envCfg.configured,
-    redirectUri: envCfg.redirectUri,
-    defaultEnvironment: envCfg.defaultEnvironment,
+    configured: oauthCfg.configured,
+    credentialSource: oauthCfg.credentialSource,
+    hasSavedCredentials: oauthCfg.hasSavedCredentials,
+    redirectUri: oauthCfg.redirectUri,
+    defaultEnvironment: oauthCfg.defaultEnvironment,
     storageMode,
     connected: Boolean(tokens && tokens.refreshToken && tokens.realmId),
     realmId: tokens?.realmId || '',
     companyName: tokens?.companyName || '',
-    environment: tokens?.environment || envCfg.defaultEnvironment,
+    environment: tokens?.environment || oauthCfg.defaultEnvironment,
     connectedAt: tokens?.connectedAt || '',
   }
 }
@@ -279,10 +363,10 @@ async function connectOAuth({
   fetchImpl = globalThis.fetch,
   timeoutMs = OAUTH_TIMEOUT_MS,
 }) {
-  const envCfg = readEnvConfig(env)
+  const envCfg = resolveOAuthConfig(userDataDir, { safeStorage, env })
   if (!envCfg.configured) {
     throw new Error(
-      'QuickBooks Online OAuth is not configured. Set QBO_CLIENT_ID and QBO_CLIENT_SECRET environment variables before launching Simple Harvest.',
+      'QuickBooks Online OAuth credentials are not set. Enter your Intuit Client ID and Client Secret in the QuickBooks Online panel and click Save.',
     )
   }
   if (typeof openExternal !== 'function') {
@@ -417,7 +501,7 @@ async function connectOAuth({
 }
 
 async function disconnectOAuth({ userDataDir, safeStorage, env = process.env, fetchImpl = globalThis.fetch }) {
-  const envCfg = readEnvConfig(env)
+  const envCfg = resolveOAuthConfig(userDataDir, { safeStorage, env })
   const tokens = loadTokens(userDataDir, { safeStorage })
   if (tokens?.refreshToken && envCfg.configured) {
     try {
@@ -448,9 +532,9 @@ async function getValidTokens({ userDataDir, safeStorage, env = process.env, fet
   if (tokens.accessToken && tokens.accessTokenExpiresAt - now > TOKEN_REFRESH_SKEW_MS) {
     return tokens
   }
-  const envCfg = readEnvConfig(env)
+  const envCfg = resolveOAuthConfig(userDataDir, { safeStorage, env })
   if (!envCfg.configured) {
-    throw new Error('QBO_CLIENT_ID and QBO_CLIENT_SECRET must be set to refresh the QuickBooks Online token.')
+    throw new Error('QuickBooks Online Client ID and Client Secret must be saved to refresh the token.')
   }
   const refreshed = await exchangeTokenRequest(
     {
@@ -803,6 +887,7 @@ async function syncSettlements({
 
 module.exports = {
   TOKEN_FILE_NAME,
+  CREDENTIALS_FILE_NAME,
   DEFAULT_REDIRECT_URI,
   INTUIT_AUTH_URL,
   INTUIT_TOKEN_URL,
@@ -812,12 +897,17 @@ module.exports = {
   QBO_SCOPE,
   QBO_MINOR_VERSION,
   readEnvConfig,
+  resolveOAuthConfig,
   tokenFilePath,
+  credentialsFilePath,
   encryptTokenPayload,
   decryptTokenPayload,
   saveTokens,
   loadTokens,
   clearTokens,
+  saveCredentials,
+  loadCredentials,
+  clearCredentials,
   publicConnectionStatus,
   sanitizeErrorMessage,
   parseRedirectUri,

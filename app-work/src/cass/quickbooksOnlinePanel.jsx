@@ -91,13 +91,17 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
 
   const [conn, setConn] = R.useState({
     configured: false,
+    credentialSource: 'none',
+    hasSavedCredentials: false,
     connected: false,
     realmId: '',
     companyName: '',
     environment: qboConfig.environment || 'sandbox',
-    redirectUri: '',
+    redirectUri: 'http://127.0.0.1:43821/qbo/callback',
     storageMode: 'os-keychain',
   })
+  const [clientIdInput, setClientIdInput] = R.useState('')
+  const [clientSecretInput, setClientSecretInput] = R.useState('')
   const [vendors, setVendors] = R.useState([])
   const [accounts, setAccounts] = R.useState([])
   const [listsLoaded, setListsLoaded] = R.useState(false)
@@ -265,6 +269,57 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
 
   const postedCount = entries.filter((e) => QbOnline.isSettlementPosted(qboConfig.posted, e.id, activeRealmId)).length
   const unmatchedForAll = listsLoaded ? vendorMatch.unmatched : []
+
+  async function handleSaveCredentials() {
+    setError('')
+    setNote('')
+    const cid = clientIdInput.trim()
+    const csec = clientSecretInput.trim()
+    if (!cid || !csec) {
+      setError('Enter both Client ID and Client Secret before saving.')
+      return
+    }
+    setBusy('save-creds')
+    try {
+      const res = await window.hmcDesktop.qboSaveCredentials({
+        clientId: cid,
+        clientSecret: csec,
+      })
+      if (!res?.ok) {
+        setError(res?.message || 'Could not save QuickBooks Online credentials.')
+        return
+      }
+      setConn(res)
+      setClientIdInput('')
+      setClientSecretInput('')
+      setNote('QuickBooks Online credentials saved securely.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save QuickBooks Online credentials.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function handleClearCredentials() {
+    setError('')
+    setNote('')
+    setBusy('clear-creds')
+    try {
+      const res = await window.hmcDesktop.qboClearCredentials()
+      if (!res?.ok) {
+        setError(res?.message || 'Could not clear QuickBooks Online credentials.')
+        return
+      }
+      setConn(res)
+      setClientIdInput('')
+      setClientSecretInput('')
+      setNote('Cleared saved QuickBooks Online credentials.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not clear QuickBooks Online credentials.')
+    } finally {
+      setBusy('')
+    }
+  }
 
   async function handleConnect() {
     setError('')
@@ -459,11 +514,63 @@ export function QuickBooksOnlinePanel({ commodity, style }) {
             )}
           </div>
 
-          {!conn.configured ? (
-            <div className="banner bad" style={{ marginTop: 12 }} data-qbo-not-configured="1">
-              QuickBooks Online OAuth credentials are not set in this environment. Set <code>QBO_CLIENT_ID</code> and <code>QBO_CLIENT_SECRET</code> before launching Simple Harvest (redirect URI: <code>{conn.redirectUri || 'http://127.0.0.1:43821/qbo/callback'}</code>).
+          <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border, #d8dde6)' }} data-qbo-credentials="1">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <h3 className="section-title" style={{ fontSize: '0.95rem', margin: 0 }}>Intuit OAuth app credentials</h3>
+              <span className="muted" data-qbo-credentials-status="1">
+                {conn.configured
+                  ? (conn.credentialSource === 'in-app' ? 'Credentials saved' : 'Credentials saved (from environment)')
+                  : 'Not set'}
+              </span>
             </div>
-          ) : null}
+            <p className="muted" style={{ marginTop: 4 }}>
+              Stored encrypted in the OS keychain (never in company data, exports, or logs). Redirect URI: <code>{conn.redirectUri || 'http://127.0.0.1:43821/qbo/callback'}</code>
+            </p>
+            <div className="form-grid" style={{ marginTop: 8 }}>
+              <div className="field">
+                <label>Client ID</label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  value={clientIdInput}
+                  placeholder={conn.configured ? 'Saved (enter new value to replace)' : 'Intuit Client ID'}
+                  data-qbo-client-id="1"
+                  onChange={(event) => setClientIdInput(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label>Client Secret</label>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={clientSecretInput}
+                  placeholder={conn.configured ? 'Saved (enter new value to replace)' : 'Intuit Client Secret'}
+                  data-qbo-client-secret="1"
+                  onChange={(event) => setClientSecretInput(event.target.value)}
+                />
+              </div>
+            </div>
+            <div className="btn-row" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={Boolean(busy) || !clientIdInput.trim() || !clientSecretInput.trim()}
+                data-qbo-save-credentials="1"
+                onClick={handleSaveCredentials}
+              >
+                {busy === 'save-creds' ? 'Saving…' : 'Save'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={Boolean(busy) || !conn.hasSavedCredentials}
+                data-qbo-clear-credentials="1"
+                onClick={handleClearCredentials}
+              >
+                {busy === 'clear-creds' ? 'Clearing…' : 'Clear'}
+              </button>
+            </div>
+          </div>
 
           <div className="btn-row" style={{ marginTop: 12 }}>
             {!conn.connected ? (

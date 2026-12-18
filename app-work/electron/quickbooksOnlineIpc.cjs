@@ -26,6 +26,31 @@ function register({ app, ipcMain, shell, safeStorage }) {
     }
   })
 
+  ipcMain.handle('hmc:qbo-save-credentials', (_e, payload) => {
+    try {
+      qbo.saveCredentials(userDataDir(), payload || {}, { safeStorage })
+      return {
+        ok: true,
+        ...qbo.publicConnectionStatus(userDataDir(), { safeStorage }),
+      }
+    } catch (error) {
+      const secret = payload?.clientSecret ? [String(payload.clientSecret)] : []
+      return { ok: false, message: qbo.sanitizeErrorMessage(error, secret) }
+    }
+  })
+
+  ipcMain.handle('hmc:qbo-clear-credentials', () => {
+    try {
+      qbo.clearCredentials(userDataDir())
+      return {
+        ok: true,
+        ...qbo.publicConnectionStatus(userDataDir(), { safeStorage }),
+      }
+    } catch (error) {
+      return failure(error)
+    }
+  })
+
   ipcMain.handle('hmc:qbo-connect', async (_e, payload) => {
     try {
       const status = await qbo.connectOAuth({

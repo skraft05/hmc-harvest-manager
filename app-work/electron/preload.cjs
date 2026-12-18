@@ -76,6 +76,8 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   seasonArchiveImport: () => ipcRenderer.invoke('hmc:season-archive-import'),
   seasonClearDisk: () => ipcRenderer.invoke('hmc:season-clear-disk'),
   qboStatus: () => ipcRenderer.invoke('hmc:qbo-status'),
+  qboSaveCredentials: (payload) => ipcRenderer.invoke('hmc:qbo-save-credentials', payload),
+  qboClearCredentials: () => ipcRenderer.invoke('hmc:qbo-clear-credentials'),
   qboConnect: (payload) => ipcRenderer.invoke('hmc:qbo-connect', payload),
   qboDisconnect: () => ipcRenderer.invoke('hmc:qbo-disconnect'),
   qboFetchLists: () => ipcRenderer.invoke('hmc:qbo-fetch-lists'),
