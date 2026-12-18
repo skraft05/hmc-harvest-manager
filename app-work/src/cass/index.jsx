@@ -1,6 +1,6 @@
 import { setReact } from './react.js'
 import { setDeps } from './deps.js'
-import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track } from './store.js'
+import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track, QbOnline } from './store.js'
 import { pdfToText } from './contractImport.cjs'
 import { printTestLabel, printCalibrationLabel } from './trackDevice.js'
 import LabelSettings from './labelSettings.cjs'
@@ -51,6 +51,11 @@ function install(deps) {
   setDeps(deps)
   if (deps.useStore && typeof deps.useStore.getState === 'function') {
     CheckoffStates.bindStateGetter(() => deps.useStore.getState()?.companyProfile?.state)
+  }
+  if (deps.useStore && typeof deps.useStore.setState === 'function') {
+    deps.useStore.setState({
+      allocateResellInvoiceNumber: (commodity = 'hmc') => QbOnline.allocateResellInvoiceNumber(deps.useStore, commodity),
+    })
   }
   settleExamples()
   bootstrapCmeMarket()

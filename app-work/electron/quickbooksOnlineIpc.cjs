@@ -80,9 +80,10 @@ function register({ app, ipcMain, shell, safeStorage }) {
   ipcMain.handle('hmc:qbo-fetch-lists', async () => {
     try {
       const ctx = { userDataDir: userDataDir(), safeStorage }
-      const [lists, info] = await Promise.all([
+      const [lists, info, invoiceSequence] = await Promise.all([
         qbo.fetchVendorsAndAccounts(ctx),
         qbo.fetchCompanyInfo(ctx).catch(() => ({})),
+        qbo.fetchNextInvoiceNumber(ctx).catch(() => null),
       ])
       return {
         ok: true,
@@ -92,6 +93,21 @@ function register({ app, ipcMain, shell, safeStorage }) {
         items: lists.items,
         companyName: info?.companyName || '',
         realmId: info?.realmId || '',
+        invoiceSequence,
+      }
+    } catch (error) {
+      return failure(error)
+    }
+  })
+
+  ipcMain.handle('hmc:qbo-next-invoice-number', async (_e, payload) => {
+    try {
+      const p = payload && typeof payload === 'object' ? payload : {}
+      const ctx = { userDataDir: userDataDir(), safeStorage }
+      const result = await qbo.fetchNextInvoiceNumber(ctx, { fallback: p.fallback })
+      return {
+        ok: true,
+        ...result,
       }
     } catch (error) {
       return failure(error)

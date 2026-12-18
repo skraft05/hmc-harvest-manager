@@ -682,6 +682,29 @@ async function fetchVendorsAndAccounts(ctx) {
   return { vendors, accounts, customers, items }
 }
 
+/**
+ * Queries recent QuickBooks Online Invoices to find the highest numeric DocNumber
+ * sequence (supporting plain numbers like `5000`, `1042`, or `SH5001-CS`) and
+ * returns `nextInvoiceNumber = max + 1`.
+ */
+async function fetchNextInvoiceNumber(ctx, { fallback } = {}) {
+  const tokens = await getValidTokens(ctx)
+  const sql = 'SELECT Id, DocNumber, TxnDate FROM Invoice ORDERBY MetaData.CreateTime DESC STARTPOSITION 1 MAXRESULTS 1000'
+  const { data } = await qboRequest({
+    ...ctx,
+    method: 'GET',
+    endpoint: 'query',
+    query: { query: sql },
+  })
+  const invoices = Array.isArray(data?.QueryResponse?.Invoice) ? data.QueryResponse.Invoice : []
+  const computed = QbOnline.computeNextInvoiceNumberFromDocNumbers(invoices, fallback)
+  return {
+    ...computed,
+    realmId: tokens.realmId,
+    environment: tokens.environment,
+  }
+}
+
 async function createQboVendor(ctx, displayName, contact) {
   const payload = QbOnline.buildVendorCreatePayload(displayName, contact)
   const { data } = await qboRequest({
@@ -1191,6 +1214,7 @@ module.exports = {
   qboRequest,
   fetchCompanyInfo,
   fetchVendorsAndAccounts,
+  fetchNextInvoiceNumber,
   createQboVendor,
   createQboCustomer,
   syncSettlements,

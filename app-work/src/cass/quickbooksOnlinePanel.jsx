@@ -92,6 +92,9 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
   const truckingCompanies = D.useStore((st) => st.truckingCompanies) || []
   const dairySettings = D.useStore((st) => st.dairySettings)
   const resellCustomers = D.useStore((st) => st.resellCustomers) || []
+  const resellSettings = D.useStore((st) => st.resellSettings) || {}
+  const setResellSettings = D.useStore((st) => st.setResellSettings)
+  const currentNextInvoiceSeq = QbOnline.normalizeInvoiceSequence(resellSettings.nextInvoiceNumber)
 
   const desktopQbo =
     typeof window !== 'undefined' &&
@@ -141,6 +144,21 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
   const [busy, setBusy] = R.useState('')
   const [note, setNote] = R.useState('')
   const [error, setError] = R.useState('')
+  const [nextInvoiceInput, setNextInvoiceInput] = R.useState(() => String(currentNextInvoiceSeq))
+  const [qboInvoiceSeq, setQboInvoiceSeq] = R.useState(null)
+
+  R.useEffect(() => {
+    setNextInvoiceInput(String(currentNextInvoiceSeq))
+  }, [currentNextInvoiceSeq])
+
+  function applyNextInvoiceSequence(rawValue) {
+    const parsed = QbOnline.normalizeInvoiceSequence(rawValue, currentNextInvoiceSeq)
+    if (typeof setResellSettings === 'function') {
+      setResellSettings({ nextInvoiceNumber: parsed })
+    }
+    setNextInvoiceInput(String(parsed))
+    return parsed
+  }
 
   function updateQboConfig(mutate) {
     updateCass((draft) => {
@@ -164,6 +182,14 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
             setCustomers(Array.isArray(lists.customers) ? lists.customers : [])
             setItems(Array.isArray(lists.items) ? lists.items : [])
             setListsLoaded(true)
+            if (lists.invoiceSequence && typeof lists.invoiceSequence === 'object') {
+              setQboInvoiceSeq(lists.invoiceSequence)
+              const qboNext = QbOnline.normalizeInvoiceSequence(lists.invoiceSequence.nextInvoiceNumber, 0)
+              const liveCurrent = QbOnline.normalizeInvoiceSequence(D.useStore.getState()?.resellSettings?.nextInvoiceNumber)
+              if (lists.invoiceSequence.found && qboNext > liveCurrent && typeof setResellSettings === 'function') {
+                setResellSettings({ nextInvoiceNumber: qboNext })
+              }
+            }
             if (lists.companyName) {
               setConn((prev) => ({ ...prev, companyName: lists.companyName }))
             }
@@ -176,6 +202,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
           setCustomers([])
           setItems([])
           setListsLoaded(false)
+          setQboInvoiceSeq(null)
         }
       }
     } catch (err) {
@@ -468,6 +495,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
         setCustomers([])
         setItems([])
         setListsLoaded(false)
+        setQboInvoiceSeq(null)
         setNote('Disconnected from QuickBooks Online and cleared local tokens.')
       } else {
         setError(res?.message || 'Could not disconnect QuickBooks Online.')
@@ -497,6 +525,44 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
       next[entry.id] = checked && !alreadyPosted && !blockedInactive
     }
     setSelectedIds(next)
+  }
+
+  async function handleSyncNextInvoiceFromQbo() {
+    setError('')
+    setNote('')
+    if (!desktopQbo || typeof window.hmcDesktop.qboNextInvoiceNumber !== 'function') {
+      setError('QuickBooks Online invoice sequence sync is available in the desktop app.')
+      return
+    }
+    if (!conn.connected) {
+      setError('Connect QuickBooks Online before syncing the invoice sequence.')
+      return
+    }
+    setBusy('invoice-seq')
+    try {
+      const res = await window.hmcDesktop.qboNextInvoiceNumber({ fallback: currentNextInvoiceSeq })
+      if (!res?.ok) {
+        setError(res?.message || 'Could not read QuickBooks Online invoice numbers.')
+        return
+      }
+      setQboInvoiceSeq(res)
+      if (res.found) {
+        const nextSeq = applyNextInvoiceSequence(res.nextInvoiceNumber)
+        const previewCommodity = commodity !== 'all' && commodity !== ALL ? commodity : 'corn_silage'
+        const preview = QbOnline.formatResellInvoiceNumber(nextSeq, previewCommodity)
+        setNote(
+          `Synced next invoice sequence from QuickBooks Online: highest QBO invoice ${res.highestDocNumber} → next set to ${nextSeq} (e.g. ${preview}).`,
+        )
+      } else {
+        setNote(
+          `No numbered invoices found in QuickBooks Online (${res.scannedCount || 0} checked). Keeping next sequence at ${currentNextInvoiceSeq}.`,
+        )
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not sync invoice sequence from QuickBooks Online.')
+    } finally {
+      setBusy('')
+    }
   }
 
   async function handleSync() {
@@ -813,6 +879,67 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
           Resell billing (AR){resellEntries.length ? ` (${resellEntries.length})` : ''}
         </button>
       </div>
+
+      {isResell ? (
+        <div
+          style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border, #d8dde6)' }}
+          data-qbo-resell-numbering="1"
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <h3 className="section-title" style={{ fontSize: '0.95rem', margin: 0 }}>Resell invoice numbering</h3>
+            <span className="muted" data-resell-invoice-preview="1">
+              {commodity !== 'all' && commodity !== ALL
+                ? `Next invoice #: ${QbOnline.formatResellInvoiceNumber(currentNextInvoiceSeq, commodity)}`
+                : `Preview: ${QbOnline.formatResellInvoiceNumber(currentNextInvoiceSeq, 'corn_silage')}, ${QbOnline.formatResellInvoiceNumber(currentNextInvoiceSeq, 'alfalfa_silage')}, ${QbOnline.formatResellInvoiceNumber(currentNextInvoiceSeq, 'hmc')}`}
+            </span>
+          </div>
+          <p className="muted" style={{ marginTop: 4 }}>
+            New resell invoices use <code>SH&lt;seq&gt;-&lt;CODE&gt;</code> (Simple Harvest prefix + QuickBooks sequence + commodity code). Existing invoice numbers are never changed.
+          </p>
+          <div className="form-grid" style={{ marginTop: 8, alignItems: 'end' }}>
+            <div className="field">
+              <label>Next invoice sequence #</label>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={nextInvoiceInput}
+                data-resell-next-invoice="1"
+                onChange={(event) => {
+                  const raw = event.target.value
+                  setNextInvoiceInput(raw)
+                  const parsed = Math.floor(Number(raw))
+                  if (Number.isFinite(parsed) && parsed >= 1 && typeof setResellSettings === 'function') {
+                    setResellSettings({ nextInvoiceNumber: parsed })
+                  }
+                }}
+                onBlur={() => applyNextInvoiceSequence(nextInvoiceInput)}
+              />
+            </div>
+            {desktopQbo && conn.connected ? (
+              <div className="field">
+                <label>QuickBooks Online sequence</label>
+                <div className="btn-row" style={{ marginTop: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={Boolean(busy)}
+                    data-qbo-sync-invoice-seq="1"
+                    onClick={handleSyncNextInvoiceFromQbo}
+                  >
+                    {busy === 'invoice-seq' ? 'Syncing…' : 'Sync next # from QBO'}
+                  </button>
+                  {qboInvoiceSeq?.found ? (
+                    <span className="muted" style={{ alignSelf: 'center' }} data-qbo-highest-invoice="1">
+                      QBO highest: {qboInvoiceSeq.highestDocNumber} (next {qboInvoiceSeq.nextInvoiceNumber})
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {!isResell ? (
         <div className="form-grid" style={{ marginTop: 12 }}>

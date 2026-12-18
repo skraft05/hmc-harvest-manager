@@ -1023,3 +1023,155 @@ test('syncDecompose preserves quickbooksOnline resell item mappings and postedIn
   const rehydrated = rehydrateCassState(entities, {})
   assert.deepEqual(rehydrated.quickbooksOnline, original.quickbooksOnline)
 })
+
+test('resellCommodityCode maps all Simple Harvest commodities and provides clean fallbacks for custom commodities', () => {
+  assert.equal(QbOnline.resellCommodityCode('corn_silage'), 'CS')
+  assert.equal(QbOnline.resellCommodityCode('alfalfa_silage'), 'AH')
+  assert.equal(QbOnline.resellCommodityCode('hmc'), 'HMC')
+  assert.equal(QbOnline.resellCommodityCode('sorghum_silage'), 'SS')
+  assert.equal(QbOnline.resellCommodityCode('small_grains_silage'), 'SG')
+  assert.equal(QbOnline.resellCommodityCode('dry_corn'), 'DC')
+
+  // Human-readable labels / aliases
+  assert.equal(QbOnline.resellCommodityCode('Corn Silage'), 'CS')
+  assert.equal(QbOnline.resellCommodityCode('Alfalfa Haylage'), 'AH')
+  assert.equal(QbOnline.resellCommodityCode('High Moisture Corn'), 'HMC')
+  assert.equal(QbOnline.resellCommodityCode('Sorghum Silage'), 'SS')
+  assert.equal(QbOnline.resellCommodityCode('Small Grains Silage'), 'SG')
+
+  // Custom commodities and empty fallback
+  assert.equal(QbOnline.resellCommodityCode('Wheat Straw'), 'WS')
+  assert.equal(QbOnline.resellCommodityCode('Sudan Grass Hay'), 'SGH')
+  assert.equal(QbOnline.resellCommodityCode('barley'), 'BAR')
+  assert.equal(QbOnline.resellCommodityCode('oats'), 'OATS')
+  assert.equal(QbOnline.resellCommodityCode(''), 'RS')
+  assert.equal(QbOnline.resellCommodityCode(null), 'RS')
+})
+
+test('formatResellInvoiceNumber formats SH<seq>-<CODE> and enforces QBO 21-char DocNumber limit', () => {
+  assert.equal(QbOnline.formatResellInvoiceNumber(5001, 'corn_silage'), 'SH5001-CS')
+  assert.equal(QbOnline.formatResellInvoiceNumber(5002, 'alfalfa_silage'), 'SH5002-AH')
+  assert.equal(QbOnline.formatResellInvoiceNumber(1043, 'hmc'), 'SH1043-HMC')
+  assert.equal(QbOnline.formatResellInvoiceNumber(77, 'sorghum_silage'), 'SH77-SS')
+  assert.equal(QbOnline.formatResellInvoiceNumber(88, 'small_grains_silage'), 'SH88-SG')
+  assert.equal(QbOnline.formatResellInvoiceNumber(99, 'dry_corn'), 'SH99-DC')
+  assert.equal(QbOnline.formatResellInvoiceNumber('invalid', 'corn_silage'), 'SH5001-CS')
+
+  // Oversized sequence must stay <= 21 chars while keeping SH prefix and commodity suffix
+  const longDoc = QbOnline.formatResellInvoiceNumber(9876543210987654, 'hmc')
+  assert.ok(longDoc.length <= QbOnline.QBO_DOC_NUMBER_MAX_LEN, `Expected <= 21 chars, got ${longDoc.length}: ${longDoc}`)
+  assert.ok(longDoc.startsWith('SH'))
+  assert.ok(longDoc.endsWith('-HMC'))
+})
+
+test('parseInvoiceSequenceNumber extracts numeric sequence from plain, SH, and prefixed QBO DocNumbers', () => {
+  assert.equal(QbOnline.parseInvoiceSequenceNumber('5000'), 5000)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber('1042'), 1042)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber('00123'), 123)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber('SH5001-CS'), 5001)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber('sh5002-ah'), 5002)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber('SH1043-HMC'), 1043)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber('INV-2050'), 2050)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber('2026-1042'), 1042)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber('DRAFT'), null)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber(''), null)
+  assert.equal(QbOnline.parseInvoiceSequenceNumber(null), null)
+})
+
+test('computeNextInvoiceNumberFromDocNumbers finds highest numeric sequence across mixed QBO DocNumbers', () => {
+  const res = QbOnline.computeNextInvoiceNumberFromDocNumbers([
+    { Id: '1', DocNumber: '1042' },
+    { Id: '2', DocNumber: '5000' },
+    { Id: '3', DocNumber: 'SH5001-CS' },
+    { Id: '4', DocNumber: 'DRAFT' },
+    { Id: '5', DocNumber: 'INV-4999' },
+  ])
+  assert.equal(res.found, true)
+  assert.equal(res.highestSequence, 5001)
+  assert.equal(res.highestDocNumber, 'SH5001-CS')
+  assert.equal(res.nextInvoiceNumber, 5002)
+  assert.equal(res.scannedCount, 5)
+
+  const empty = QbOnline.computeNextInvoiceNumberFromDocNumbers([], 6001)
+  assert.equal(empty.found, false)
+  assert.equal(empty.highestSequence, null)
+  assert.equal(empty.nextInvoiceNumber, 6001)
+})
+
+test('allocateResellInvoiceNumber increments sequence in store and preserves existing invoice numbers', () => {
+  let state = {
+    resellSettings: { nextBolNumber: 1001, nextInvoiceNumber: 5001, origin: { label: 'Yard' } },
+    setResellSettings(patch) {
+      state = {
+        ...state,
+        resellSettings: { ...state.resellSettings, ...patch },
+      }
+    },
+  }
+  const fakeStore = {
+    getState: () => state,
+    setState: (patch) => {
+      state = { ...state, ...patch }
+    },
+  }
+
+  const existingInvoices = [
+    { id: 'inv-old', number: '4999', amount: 1200 },
+  ]
+
+  const first = QbOnline.allocateResellInvoiceNumber(fakeStore, 'corn_silage')
+  const second = QbOnline.allocateResellInvoiceNumber(fakeStore, 'alfalfa_silage')
+  const third = QbOnline.allocateResellInvoiceNumber(fakeStore) // defaults to HMC
+
+  assert.equal(first, 'SH5001-CS')
+  assert.equal(second, 'SH5002-AH')
+  assert.equal(third, 'SH5003-HMC')
+  assert.equal(state.resellSettings.nextInvoiceNumber, 5004)
+  assert.equal(state.resellSettings.origin.label, 'Yard')
+  assert.equal(existingInvoices[0].number, '4999', 'Existing invoice numbers must remain untouched')
+})
+
+test('fetchNextInvoiceNumber queries QBO Invoice DocNumbers and returns max + 1', async () => {
+  const dir = tmpDir()
+  qboMain.saveTokens(dir, {
+    accessToken: 'live-access-token',
+    refreshToken: 'live-refresh-token',
+    realmId: '9130350000555555',
+    environment: 'sandbox',
+    accessTokenExpiresAt: Date.now() + 3600 * 1000,
+    refreshTokenExpiresAt: Date.now() + 86400 * 1000,
+  })
+
+  const urls = []
+  const fakeFetch = async (url) => {
+    urls.push(String(url))
+    return {
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          QueryResponse: {
+            Invoice: [
+              { Id: '301', DocNumber: '5000', TxnDate: '2026-10-01' },
+              { Id: '302', DocNumber: 'SH5004-CS', TxnDate: '2026-10-05' },
+              { Id: '303', DocNumber: '1042', TxnDate: '2026-09-15' },
+            ],
+          },
+        }),
+    }
+  }
+
+  const res = await qboMain.fetchNextInvoiceNumber({
+    userDataDir: dir,
+    fetchImpl: fakeFetch,
+  })
+
+  assert.equal(urls.length, 1)
+  assert.ok(urls[0].includes('/v3/company/9130350000555555/query'))
+  assert.ok(String(new URL(urls[0]).searchParams.get('query') || '').includes('FROM Invoice'))
+  assert.equal(res.found, true)
+  assert.equal(res.highestSequence, 5004)
+  assert.equal(res.highestDocNumber, 'SH5004-CS')
+  assert.equal(res.nextInvoiceNumber, 5005)
+  assert.equal(res.realmId, '9130350000555555')
+})

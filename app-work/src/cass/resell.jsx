@@ -276,6 +276,7 @@ function SaleDetail({ sale }) {
   const customers = D.useStore((st) => st.resellCustomers)
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   const company = D.useStore((st) => st.companyProfile)
+  const resellSettings = D.useStore((st) => st.resellSettings) || {}
   const [docView, openDoc] = useDocument()
   const [mode, setMode] = R.useState('')
   const [note, setNote] = R.useState('')
@@ -310,7 +311,7 @@ function SaleDetail({ sale }) {
   function makeInvoice() {
     const chosen = totals.unbilledLoads.filter((l) => billPick[l.id] !== false).map((l) => l.id)
     if (!chosen.length) return
-    const number = D.useStore.getState().allocateResellInvoiceNumber()
+    const number = D.useStore.getState().allocateResellInvoiceNumber(sale.commodity)
     const built = M.invoiceFor(sale, chosen)
     update((target) => {
       target.invoices = target.invoices || []
@@ -319,6 +320,8 @@ function SaleDetail({ sale }) {
     setBillPick({})
     setNote(`Invoice ${number} for ${fmtMoney(built.amount)}.`)
   }
+
+  const nextInvoicePreview = QbOnline.formatResellInvoiceNumber(resellSettings.nextInvoiceNumber, sale.commodity)
 
   const haulerName = (id) => truckingCompanies.find((t) => t.id === id)?.name || ''
   return (
@@ -465,7 +468,7 @@ function SaleDetail({ sale }) {
 
           <h3 className="cass-subhead">Billing</h3>
           <p className="muted">
-            {totals.unbilledLoads.length} unbilled load{totals.unbilledLoads.length === 1 ? '' : 's'}. Tick the loads above, then create the invoice from their net scale weights.
+            {totals.unbilledLoads.length} unbilled load{totals.unbilledLoads.length === 1 ? '' : 's'}. Tick the loads above, then create the invoice from their net scale weights. Next invoice #: <strong data-next-resell-invoice-preview="1">{nextInvoicePreview}</strong>.
           </p>
           <div className="btn-row" style={{ marginTop: 0 }}>
             <button type="button" className="btn btn-primary" disabled={!totals.unbilledLoads.some((l) => billPick[l.id] !== false)} onClick={makeInvoice}>

@@ -1,6 +1,6 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
-import { useCass, updateCass, programFor, M, QbIif } from './store.js'
+import { useCass, updateCass, programFor, M, QbIif, QbOnline } from './store.js'
 import { buildQuickBooksIifExport, buildQuickBooksResellIifExport } from './cassExport.js'
 import { fmtMoney } from './ui.jsx'
 
@@ -77,6 +77,9 @@ export function QuickBooksIifPanel({ commodity, style }) {
   const truckingCompanies = D.useStore((st) => st.truckingCompanies) || []
   const dairySettings = D.useStore((st) => st.dairySettings)
   const resellCustomers = D.useStore((st) => st.resellCustomers) || []
+  const resellSettings = D.useStore((st) => st.resellSettings) || {}
+  const setResellSettings = D.useStore((st) => st.setResellSettings)
+  const currentNextInvoiceSeq = QbOnline.normalizeInvoiceSequence(resellSettings.nextInvoiceNumber)
 
   const config = R.useMemo(() => QbIif.normalizeQbIifState(cass.quickbooksIif), [cass.quickbooksIif])
   const [entryType, setEntryType] = R.useState('check')
@@ -283,7 +286,27 @@ export function QuickBooksIifPanel({ commodity, style }) {
             <label>Transaction date</label>
             <input type="date" value={txnDate} data-qb-iif-date="1" onChange={(event) => setTxnDate(event.target.value)} />
           </div>
-        ) : null}
+        ) : (
+          <div className="field">
+            <label>
+              Next resell invoice sequence # (e.g.{' '}
+              <code>{QbOnline.formatResellInvoiceNumber(currentNextInvoiceSeq, commodity === ALL ? 'corn_silage' : commodity)}</code>)
+            </label>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={currentNextInvoiceSeq}
+              data-qb-iif-next-invoice="1"
+              onChange={(event) => {
+                const parsed = Math.floor(Number(event.target.value))
+                if (Number.isFinite(parsed) && parsed >= 1 && typeof setResellSettings === 'function') {
+                  setResellSettings({ nextInvoiceNumber: parsed })
+                }
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {!isResell ? (
