@@ -3,6 +3,198 @@
 const QbIif = require('./quickbooksIif.cjs')
 
 const DEFAULT_QBO_ENVIRONMENT = 'sandbox'
+const RESELL_INVOICE_PREFIX = 'SH'
+const DEFAULT_RESELL_NEXT_INVOICE_NUMBER = 5001
+const QBO_DOC_NUMBER_MAX_LEN = 21
+
+const RESELL_COMMODITY_CODES = {
+  corn_silage: 'CS',
+  alfalfa_silage: 'AH',
+  hmc: 'HMC',
+  sorghum_silage: 'SS',
+  small_grains_silage: 'SG',
+  dry_corn: 'DC',
+}
+
+const RESELL_COMMODITY_ALIASES = {
+  corn_silage: 'CS',
+  cornsilage: 'CS',
+  alfalfa_silage: 'AH',
+  alfalfa_haylage: 'AH',
+  alfalfa: 'AH',
+  hmc: 'HMC',
+  high_moisture_corn: 'HMC',
+  sorghum_silage: 'SS',
+  sorghum: 'SS',
+  small_grains_silage: 'SG',
+  small_grains: 'SG',
+  dry_corn: 'DC',
+  drycorn: 'DC',
+}
+
+function normalizeInvoiceSequence(value, fallback = DEFAULT_RESELL_NEXT_INVOICE_NUMBER) {
+  const n = Math.floor(Number(value))
+  if (Number.isFinite(n) && n >= 1 && n <= Number.MAX_SAFE_INTEGER) {
+    return n
+  }
+  const fb = Math.floor(Number(fallback))
+  return Number.isFinite(fb) && fb >= 1 && fb <= Number.MAX_SAFE_INTEGER
+    ? fb
+    : DEFAULT_RESELL_NEXT_INVOICE_NUMBER
+}
+
+/**
+ * Maps a Simple Harvest commodity ID or label to a compact uppercase invoice code
+ * (e.g. corn_silage -> CS, alfalfa_silage -> AH, hmc -> HMC), with a clean fallback
+ * for custom commodities.
+ */
+function resellCommodityCode(commodity) {
+  const raw = cleanText(commodity)
+  if (!raw) return 'RS'
+  const normalized = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  if (!normalized) return 'RS'
+  if (RESELL_COMMODITY_CODES[normalized]) return RESELL_COMMODITY_CODES[normalized]
+  if (RESELL_COMMODITY_ALIASES[normalized]) return RESELL_COMMODITY_ALIASES[normalized]
+
+  const words = raw
+    .split(/[^a-zA-Z0-9]+/)
+    .map((w) => w.replace(/[^a-zA-Z0-9]/g, ''))
+    .filter(Boolean)
+  if (!words.length) return 'RS'
+  if (words.length >= 2) {
+    return words
+      .slice(0, 4)
+      .map((w) => w[0].toUpperCase())
+      .join('')
+  }
+  const single = words[0].toUpperCase()
+  return single.length <= 4 ? single : single.slice(0, 3)
+}
+
+/**
+ * Formats a Simple Harvest resell invoice number as `SH<seq>-<CODE>` (e.g. `SH5001-CS`)
+ * while strictly staying within QuickBooks Online's 21-character DocNumber limit.
+ */
+function formatResellInvoiceNumber(sequence, commodity, options = {}) {
+  const prefix = cleanText(options.prefix || RESELL_INVOICE_PREFIX)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '') || RESELL_INVOICE_PREFIX
+  const maxLen = Math.max(8, Math.min(QBO_DOC_NUMBER_MAX_LEN, Number(options.maxLen) || QBO_DOC_NUMBER_MAX_LEN))
+  const seq = normalizeInvoiceSequence(sequence)
+  const code = resellCommodityCode(commodity)
+  const full = `${prefix}${seq}-${code}`
+  if (full.length <= maxLen) return full
+
+  // Preserve prefix and -CODE suffix within QBO's 21-char DocNumber limit
+  const suffix = `-${code}`
+  const availableForSeq = maxLen - prefix.length - suffix.length
+  if (availableForSeq >= 1) {
+    const seqStr = String(seq).slice(-availableForSeq)
+    return `${prefix}${seqStr}${suffix}`
+  }
+  return full.slice(0, maxLen)
+}
+
+/**
+ * Extracts the numeric invoice sequence from a QuickBooks DocNumber such as
+ * `"5000"`, `"1042"`, `"SH5001-CS"`, `"INV-2050"`, or `"2026-1042"`.
+ * Returns a positive integer, or `null` when no valid sequence is present.
+ */
+function parseInvoiceSequenceNumber(docNumber) {
+  const raw = cleanText(docNumber)
+  if (!raw) return null
+
+  const accept = (digits) => {
+    if (!digits || digits.length > 12) return null
+    const parsed = Number.parseInt(digits, 10)
+    if (!Number.isSafeInteger(parsed) || parsed < 1) return null
+    return parsed
+  }
+
+  if (/^\d+$/.test(raw)) {
+    return accept(raw)
+  }
+
+  const shMatch = /^SH(\d+)(?:-[A-Z0-9]+)?$/i.exec(raw)
+  if (shMatch) {
+    return accept(shMatch[1])
+  }
+
+  const groups = raw.match(/\d+/g)
+  if (!groups || !groups.length) return null
+  return accept(groups[groups.length - 1])
+}
+
+/**
+ * Scans QBO Invoice records (or raw DocNumber strings) and returns the highest
+ * numeric invoice sequence found along with `nextInvoiceNumber = max + 1`.
+ */
+function computeNextInvoiceNumberFromDocNumbers(docNumbers = [], fallback = DEFAULT_RESELL_NEXT_INVOICE_NUMBER) {
+  const fallbackSeq = normalizeInvoiceSequence(fallback)
+  let maxSeq = 0
+  let highestDocNumber = ''
+  let scannedCount = 0
+
+  for (const item of Array.isArray(docNumbers) ? docNumbers : []) {
+    const docNum =
+      item && typeof item === 'object'
+        ? cleanText(item.DocNumber ?? item.docNumber ?? '')
+        : cleanText(item)
+    if (!docNum) continue
+    scannedCount += 1
+    const seq = parseInvoiceSequenceNumber(docNum)
+    if (seq !== null && seq > maxSeq) {
+      maxSeq = seq
+      highestDocNumber = docNum
+    }
+  }
+
+  if (maxSeq > 0) {
+    return {
+      found: true,
+      highestSequence: maxSeq,
+      highestDocNumber,
+      nextInvoiceNumber: maxSeq + 1,
+      scannedCount,
+    }
+  }
+
+  return {
+    found: false,
+    highestSequence: null,
+    highestDocNumber: '',
+    nextInvoiceNumber: fallbackSeq,
+    scannedCount,
+  }
+}
+
+/**
+ * Allocates the next `SH<seq>-<CODE>` resell invoice number from the main Zustand store
+ * and increments `resellSettings.nextInvoiceNumber` by 1.
+ */
+function allocateResellInvoiceNumber(store, commodity = 'hmc') {
+  if (!store || typeof store.getState !== 'function' || typeof store.setState !== 'function') {
+    return formatResellInvoiceNumber(DEFAULT_RESELL_NEXT_INVOICE_NUMBER, commodity)
+  }
+  const state = store.getState() || {}
+  const currentSettings = state.resellSettings && typeof state.resellSettings === 'object' ? state.resellSettings : {}
+  const seq = normalizeInvoiceSequence(currentSettings.nextInvoiceNumber, DEFAULT_RESELL_NEXT_INVOICE_NUMBER)
+  const nextSeq = seq + 1
+  if (typeof state.setResellSettings === 'function') {
+    state.setResellSettings({ nextInvoiceNumber: nextSeq })
+  } else {
+    store.setState({
+      resellSettings: {
+        ...currentSettings,
+        nextInvoiceNumber: nextSeq,
+      },
+    })
+  }
+  return formatResellInvoiceNumber(seq, commodity)
+}
 
 function num(value) {
   const n = Number(value)
@@ -1195,9 +1387,19 @@ function prepareQboResellSyncPlan({
 
 module.exports = {
   DEFAULT_QBO_ENVIRONMENT,
+  RESELL_INVOICE_PREFIX,
+  DEFAULT_RESELL_NEXT_INVOICE_NUMBER,
+  QBO_DOC_NUMBER_MAX_LEN,
+  RESELL_COMMODITY_CODES,
   ACCOUNT_FIELDS: QbIif.ACCOUNT_FIELDS,
   collectCommodityEntries: QbIif.collectCommodityEntries,
   collectResellInvoiceEntries: QbIif.collectResellInvoiceEntries,
+  normalizeInvoiceSequence,
+  resellCommodityCode,
+  formatResellInvoiceNumber,
+  parseInvoiceSequenceNumber,
+  computeNextInvoiceNumberFromDocNumbers,
+  allocateResellInvoiceNumber,
   formatQboDate,
   defaultQbOnlineState,
   normalizeQbOnlineState,
