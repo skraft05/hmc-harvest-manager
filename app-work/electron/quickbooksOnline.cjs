@@ -814,6 +814,15 @@ async function syncSettlements({
   for (const item of plan.ready) {
     const { entry, expectedVendorName, existingBillId, sequence } = item
     const linesByAccount = QbOnline.summarizeLinesByAccount(entry.lines)
+    const entryLoads = Array.isArray(entry.loads)
+      ? entry.loads.map((l) => ({
+          loadId: String(l.loadId || ''),
+          baseLoadId: String(l.baseLoadId || l.loadId || ''),
+          ticketNumber: String(l.ticketNumber || l.baseLoadId || l.loadId || ''),
+          net: Number(l.net) || 0,
+        })).filter((l) => l.loadId)
+      : []
+    const loadIds = entryLoads.map((l) => l.loadId)
     let vendor = item.vendor
     try {
       if (!vendor) {
@@ -858,6 +867,7 @@ async function syncSettlements({
           net: entry.net,
           linesByAccount,
           sequence: sequence || 1,
+          ...(loadIds.length ? { loadIds, loads: entryLoads } : {}),
           vendorId: vendor.id,
           vendorName: vendor.displayName,
           payeeName: entry.payeeName,
@@ -919,6 +929,7 @@ async function syncSettlements({
             net: entry.net,
             linesByAccount,
             sequence: sequence || 1,
+            ...(loadIds.length ? { loadIds, loads: entryLoads } : {}),
             vendorId: vendor.id,
             vendorName: vendor.displayName,
             payeeName: entry.payeeName,
@@ -942,6 +953,7 @@ async function syncSettlements({
             net: entry.net,
             linesByAccount,
             sequence: sequence || 1,
+            ...(loadIds.length ? { loadIds, loads: entryLoads } : {}),
             vendorId: vendor.id,
             vendorName: vendor.displayName,
             payeeName: entry.payeeName,
