@@ -43,7 +43,683 @@ const DEFAULT_STATE = 'CO'
  * @property {boolean} needsVerification
  * @property {string} verificationNote
  * @property {string[]} sources
+ * @property {Array<{citation: string, title: string, url: string, source: 'official'|'mirror'|'secondary', covers: string[], quote: string}>} governingStatutes
+ * @property {'sourced'|'partial'|'none'} statuteSourcing
+ * @property {string} statuteNotes
  */
+
+/**
+ * Governing statute and regulation citations per checkoff state. Quotes are
+ * verbatim operative language from the cited text; `source` is 'official' for a
+ * state government site, 'mirror' for a third-party copy of the official text,
+ * and 'secondary' for a board or association document.
+ * `sourcing`: 'sourced' (statute/rule text covers rate, collection, and remittance),
+ * 'partial' (one or more elements not confirmed from official text).
+ */
+const GOVERNING_STATUTES = {
+  AL: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'Ala. Code § 2-8-241',
+        title: 'Collection of assessments; deductions by first purchaser; remittance',
+        url: 'https://alaleg.gov/code-of-alabama?section=2-8-241',
+        source: 'official',
+        covers: ['collection', 'remittance', 'deadline'],
+        quote: 'On or before the tenth day of each calendar month all assessments so deducted by the first purchaser shall be remitted to the Commissioner of Agriculture and Industries.',
+      },
+    ],
+    notes: 'The $0.01/bu rate and monthly form are from the Alabama Dept. of Agriculture & Industries Wheat & Feed Grains remittance form (agi.alabama.gov).',
+  },
+  AR: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'Ark. Code Ann. § 2-20-805(b)(1)',
+        title: 'Corn and grain sorghum assessment',
+        url: 'https://law.justia.com/codes/arkansas/title-2/subtitle-2/chapter-20/subchapter-8/section-2-20-805/',
+        source: 'mirror',
+        covers: ['assessment'],
+        quote: 'There is imposed and levied an assessment at the rate of one cent (1¢) per bushel on all corn and grain sorghum grown within the state.',
+      },
+      {
+        citation: 'Ark. Code Ann. § 2-20-805(c)(1)',
+        title: 'Collection by Department of Finance and Administration',
+        url: 'https://law.justia.com/codes/arkansas/title-2/subtitle-2/chapter-20/subchapter-8/section-2-20-805/',
+        source: 'mirror',
+        covers: ['collection'],
+        quote: 'The assessment imposed and levied by this section shall be collected by the Secretary of the Department of Finance and Administration from the buyer of corn or grain sorghum at the first point of sale or when the corn or grain sorghum enters the United States Department of Agriculture loan program.',
+      },
+    ],
+    notes: 'Monthly reports due by the 15th of the following month per the DFA Miscellaneous Tax Section (dfa.arkansas.gov); the statute requires buyer reports “at such time or times as the secretary may require” (§ 2-20-805(d)(4)).',
+  },
+  CO: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'C.R.S. § 35-28-113(2)',
+        title: 'Budgeting and collection of fees (Marketing Act of 1939)',
+        url: 'https://law.justia.com/codes/colorado/2024/title-35/marketing-and-sales/article-28/section-35-28-113/',
+        source: 'mirror',
+        covers: ['collection', 'remittance'],
+        quote: 'Every person engaged in the production, processing, distributing, or handling of any marketable agricultural product … shall pay, or collect and pay, to the commissioner at such time and in such manner as prescribed by the order as adopted an assessment …',
+      },
+      {
+        citation: 'Colorado Corn marketing order, § IV(b)',
+        title: 'Marketing Order Regulating the Handling of Corn Produced for Grain in Colorado — assessment',
+        url: 'https://www.coloradocorn.com',
+        source: 'secondary',
+        covers: ['assessment'],
+        quote: 'No assessments covering the budgets established by the Committee under this Order shall exceed one (1) cent per bushel for corn produced in any one fiscal year in Colorado.',
+      },
+      {
+        citation: 'Colorado Corn marketing order, § IV(c)(1)',
+        title: 'Marketing Order — collection of assessments',
+        url: 'https://www.coloradocorn.com',
+        source: 'secondary',
+        covers: ['collection', 'remittance'],
+        quote: 'Such assessments shall be collected from the producers by the first handler thereof, warehouse, or elevator operator, and such handler shall remit to the Commissioner upon demand all assessments so collected.',
+      },
+    ],
+    notes: 'The marketing order text was taken from a copy hosted by Colorado Corn (www.coloradocorn.com); confirm against the Department of Agriculture’s official copy and use the exact document link. The order sets remittance “upon demand”; the monthly CARF schedule is not stated in the order text quoted here.',
+  },
+  GA: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'Ga. Comp. R. & Regs. r. 124-1-.09',
+        title: 'Marketing Order for Corn — method of finance',
+        url: 'https://rules.sos.ga.gov/gac/124-1',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'an annual levy and assessment of one cent (1¢) per bushel on all corn that will be commercially sold for grain is hereby made.',
+      },
+      {
+        citation: 'Ga. Comp. R. & Regs. r. 124-1-.10(1)',
+        title: 'Marketing Order for Corn — method of collection',
+        url: 'https://rules.sos.ga.gov/gac/124-1',
+        source: 'official',
+        covers: ['collection', 'remittance'],
+        quote: 'handlers, sales agents, packers and processors shall deduct the amount of such levy and assessment from each payment made to the producer and they shall remit the same to the Commissioner of Agriculture for the account of the producer.',
+      },
+    ],
+    notes: 'Enabling authority is O.C.G.A. § 2-8-23 (cited in rules 124-1-.06 and 124-1-.07); the statute text itself was not retrieved. The rules set no remittance deadline; the commission’s corn assessment form asks handlers to remit at the end of each month that purchases are made.',
+  },
+  IA: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'Iowa Code § 185C.21(1)–(2)',
+        title: 'State assessment',
+        url: 'https://www.legis.iowa.gov/docs/code/185C.pdf',
+        source: 'official',
+        covers: ['assessment'],
+        quote: '… a state assessment shall not exceed one-quarter of one cent per bushel …',
+      },
+      {
+        citation: 'Iowa Code § 185C.23',
+        title: 'Deduction of state assessment',
+        url: 'https://www.legis.iowa.gov/docs/code/185C.pdf',
+        source: 'official',
+        covers: ['collection', 'remittance', 'deadline'],
+        quote: '… forwarded to the board by the first purchaser in the manner and at intervals determined by the board.',
+      },
+    ],
+    notes: 'The $0.01/bu rate is the board-set rate reported by the Iowa Legislative Services Agency. Because it is above the one-quarter-cent base cap in § 185C.21(1), it depends on a § 185C.21(2) special referendum; that referendum record was not retrieved. Remittance intervals are set by the board, so the due date stays flagged.',
+  },
+  IL: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: '505 ILCS 40/15',
+        title: 'Illinois Corn Marketing Act — assessments; first purchaser',
+        url: 'https://www.ilga.gov/legislation/ilcs/ilcs.asp',
+        source: 'official',
+        covers: ['assessment', 'collection'],
+        quote: 'The total assessment levied on the commodity of any affected producer shall be 1/4 cent per bushel … The corn marketing board shall require the first purchaser of corn to withhold and remit …',
+      },
+      {
+        citation: '505 ILCS 40/17',
+        title: 'Remittance of assessments',
+        url: 'https://www.ilga.gov/legislation/ilcs/ilcs.asp',
+        source: 'official',
+        covers: ['remittance', 'deadline'],
+        quote: '… due and payable … not more frequently than quarterly …',
+      },
+      {
+        citation: 'Ill. Adm. Code tit. 2, corn marketing program rules',
+        title: 'Corn marketing program — assessment rate',
+        url: 'https://www.ilga.gov/commission/jcar/admincode/',
+        source: 'official',
+        covers: ['assessment'],
+        quote: '… ⅝ cent per bushel …',
+      },
+    ],
+    notes: 'Rate conflict: the Illinois corn marketing rule text says ⅝¢ per bushel, but the rate used here is 7/8¢ ($0.00875). The statute caps the base rate at 1/4¢ unless a referendum raises it. Verify the rate before filing. The rule text also sets quarterly remittance by the 15th of the month after each quarter, with a 2% retention.',
+  },
+  IN: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'Ind. Code § 15-15-12-32(a)',
+        title: 'Corn assessment — rate and collection',
+        url: 'https://codes.findlaw.com/in/title-15-agriculture-and-animals/in-code-sect-15-15-12-32/',
+        source: 'mirror',
+        covers: ['assessment', 'collection'],
+        quote: 'An assessment of one-half cent ($0.005) per bushel must be collected on all corn sold in Indiana.',
+      },
+      {
+        citation: 'Ind. Code § 15-15-12-32(c)',
+        title: 'Remittance period and handling fee',
+        url: 'https://codes.findlaw.com/in/title-15-agriculture-and-animals/in-code-sect-15-15-12-32/',
+        source: 'mirror',
+        covers: ['remittance', 'deadline'],
+        quote: '… remit to the council all assessments collected during the period within thirty (30) days after the end of the period … three percent (3%) … as a handling fee.',
+      },
+    ],
+    notes: 'Quotes are from third-party copies of the Indiana Code; re-check against iga.in.gov before filing. The statute sets quarterly reporting periods under § 15-15-12-32(b).',
+  },
+  KS: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'K.S.A. 2-3007(a)',
+        title: 'Assessments; corn',
+        url: 'https://www.ksrevisor.gov/statutes/chapters/ch02/002_030_0007.html',
+        source: 'official',
+        covers: ['assessment', 'collection'],
+        quote: 'There is hereby levied an assessment upon corn marketed through commercial channels in the state of Kansas. The corn commission shall set the assessment at a rate of not more than 10 mills per bushel. … Such assessment shall be levied and assessed to the grower at the time of sale, and shall be shown as a deduction by the first purchaser from the price paid in settlement to the grower.',
+      },
+      {
+        citation: 'K.S.A. 2-3007(d)',
+        title: 'Suspension while a national checkoff is in effect',
+        url: 'https://www.ksrevisor.gov/statutes/chapters/ch02/002_030_0007.html',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'No assessments for any commodity shall be collected pursuant to subsection (a) while a national checkoff program for that commodity remains in effect.',
+      },
+      {
+        citation: 'K.S.A. 2-3008(a)',
+        title: 'Assessments; payment to the secretary',
+        url: 'https://www.kslegislature.gov/b2025_26/laws/002_000_0000_chapter/002_030_0000_article/002_030_0008_section/002_030_0008_k/',
+        source: 'official',
+        covers: ['remittance', 'deadline'],
+        quote: 'The assessment imposed pursuant to this act shall on or before the 20th day of the calendar month following the date of settlement be paid by the purchaser to the secretary.',
+      },
+    ],
+    notes: 'The 1¢ corn rate is set by the Kansas Corn Commission within the 10-mill cap; the commission’s rate order was not retrieved. Verify before filing whether the K.S.A. 2-3007(d) national-checkoff suspension currently applies to corn.',
+  },
+  KY: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'KRS 247.6017',
+        title: 'Matters determined before referendum; rate cap',
+        url: 'https://apps.legislature.ky.gov/law/statutes/statute.aspx?id=11737',
+        source: 'official',
+        covers: ['assessment'],
+        quote: '… 0.25% of the net marketed price per bushel …',
+      },
+      {
+        citation: 'KRS 247.6025',
+        title: 'Deduction of assessment from producer’s payment; remittance',
+        url: 'https://apps.legislature.ky.gov/law/statutes/statute.aspx?id=11741',
+        source: 'official',
+        covers: ['collection', 'remittance', 'deadline'],
+        quote: '… on or before the fifteenth day of the month following the end of the month in which the corn is sold … remitted by the purchaser to the duly certified association …',
+      },
+    ],
+    notes: 'KRS 247.6017 and 247.6025 state the basis as “net marketed price”; this app applies the rate to gross value. Confirm the basis before filing.',
+  },
+  LA: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'La. R.S. 3:3553(B)(1)',
+        title: 'Levy of assessment — wheat, corn, grain sorghum',
+        url: 'https://legis.la.gov/Legis/Law.aspx?d=86651',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'There is imposed and levied an assessment at the rate of one-half cent per bushel on all wheat, corn, and grain sorghum grown within the state.',
+      },
+      {
+        citation: 'La. R.S. 3:3553(C)',
+        title: 'Collection; buyer records and reports',
+        url: 'https://legis.la.gov/Legis/Law.aspx?d=86651',
+        source: 'official',
+        covers: ['collection', 'deadline'],
+        quote: 'The assessments imposed and levied by this Chapter shall be collected by the commissioner of agriculture from the buyer of soybeans or the wheat, corn, or grain sorghum at the first point of sale. … Every buyer, at such time or times as the commissioner may require, shall submit reports …',
+      },
+      {
+        citation: 'La. R.S. 3:3553(D)',
+        title: 'Quarterly settlement to the Board',
+        url: 'https://legis.la.gov/Legis/Law.aspx?d=86651',
+        source: 'official',
+        covers: ['remittance'],
+        quote: 'The quarterly settlement to the Louisiana Soybean and Grain Research and Promotion Board shall be made on or before the fifteenth day of the succeeding quarter …',
+      },
+    ],
+    notes: 'The monthly buyer report due by the 15th is LDAF office guidance (ldaf.la.gov), not statute text. The statute’s quarterly settlement is made by the commissioner, not the buyer.',
+  },
+  MD: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'Md. Code Ann., Agric. § 10-111(b)(1)',
+        title: 'Remittance to certified agency',
+        url: 'https://mgaleg.maryland.gov/2025RS/Statute_Web/gag/gag.pdf',
+        source: 'official',
+        covers: ['remittance'],
+        quote: 'The deducted assessment shall be remitted by the purchaser to the certified agency as directed by the Secretary.',
+      },
+    ],
+    notes: 'The statute does not state the rate or a filing schedule. The 0.5% rate is from Maryland Grain Producers Utilization Board materials (secondary). Filing frequency, due date, and remittance address remain unverified and are flagged.',
+  },
+  MI: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'MCL 290.655(c)',
+        title: 'Agricultural Commodities Marketing Act — collection by handlers',
+        url: 'https://www.legislature.mi.gov/Laws/MCL?objectName=mcl-290-655',
+        source: 'official',
+        covers: ['collection', 'remittance'],
+        quote: 'the processors, distributors, or handlers dealing with the producer shall collect the assessment from the producer by deducting the assessment from the gross amount owing to the producer and shall remit the assessment and data to the committee within a reasonable time period as established by the committee.',
+      },
+      {
+        citation: 'MCL 290.655(e)',
+        title: 'Trust funds; remittance frequency',
+        url: 'https://www.legislature.mi.gov/Laws/MCL?objectName=mcl-290-655',
+        source: 'official',
+        covers: ['deadline'],
+        quote: 'All assessments collected or deducted shall be considered trust funds and be remitted quarterly or more frequently if required by the marketing program to the appropriate committee.',
+      },
+    ],
+    notes: 'The statute does not set the $0.01/bu rate or the 30th-of-the-month report date. Both are from the Corn Marketing Program of Michigan assessment form (micorn.org, secondary).',
+  },
+  MN: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'Minn. Stat. § 17.53, subd. 8(b)',
+        title: 'Definitions — first purchaser (wheat, barley, corn)',
+        url: 'https://www.revisor.mn.gov/statutes/cite/17.53',
+        source: 'official',
+        covers: ['collection'],
+        quote: 'For wheat, barley, corn, and cultivated wild rice, “first purchaser” means a person who buys, receives delivery of, or provides storage for the agricultural commodity from a producer for movement into commercial channels …',
+      },
+      {
+        citation: 'Minn. Stat. § 17.59, subd. 2',
+        title: 'Payment of checkoff fees',
+        url: 'https://www.revisor.mn.gov/statutes/cite/17.59',
+        source: 'official',
+        covers: ['collection', 'remittance', 'deadline'],
+        quote: 'The checkoff fee shall be deducted by the first purchaser at the time of sale. The first purchaser shall submit to the council any checkoff fees so deducted once every 30 days in accordance with the commissioner’s rules.',
+      },
+    ],
+    notes: 'The $0.01/bu fee and the 10th-of-the-following-month deadline are from the Minnesota Corn Research & Promotion Council promotional order (mncorn.org, secondary copy). Confirm that order is current; the statute’s “once every 30 days” wording needs to be reconciled with it.',
+  },
+  MO: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'RSMo § 275.350.1',
+        title: 'Fees — collection by commodity council',
+        url: 'https://revisor.mo.gov/main/OneSection.aspx?section=275.350',
+        source: 'official',
+        covers: ['collection'],
+        quote: 'Any fee imposed under the commodity merchandising program shall be collected by the appropriate commodity council whether directly from the producers or indirectly from the handlers or processors as stipulated by the provision of the commodity merchandising program.',
+      },
+      {
+        citation: 'RSMo § 275.350.2',
+        title: 'Penalty on unpaid fees',
+        url: 'https://revisor.mo.gov/main/OneSection.aspx?section=275.350',
+        source: 'official',
+        covers: ['deadline'],
+        quote: 'If any merchandising fee is unpaid on the date on which the fee was due and payable, a penalty of one percent per month shall apply from and after that date until payment plus the penalty is received by the director.',
+      },
+    ],
+    notes: 'The section that sets the $0.01/bu corn fee was not located; the rate is from the Missouri Dept. of Agriculture Monthly Corn Assessment Report and a 2008 referendum news report (secondary). The MDA form sets the due date at the 15th of the month following purchase.',
+  },
+  MS: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'Miss. Code Ann. § 69-44-5(1)',
+        title: 'Assessment on corn grown in state',
+        url: 'https://law.justia.com/codes/mississippi/title-69/chapter-44/section-69-44-5/',
+        source: 'mirror',
+        covers: ['assessment'],
+        quote: 'there is imposed and levied an assessment at the rate of One Cent (1¢) per bushel on all corn grown within the State of Mississippi, and the assessment shall be deducted by the purchaser from the amount paid the producer at the first point of sale, whether within or without the state.',
+      },
+      {
+        citation: 'Miss. Code Ann. § 69-44-5(2)',
+        title: 'Collection by department',
+        url: 'https://law.justia.com/codes/mississippi/title-69/chapter-44/section-69-44-5/',
+        source: 'mirror',
+        covers: ['collection', 'remittance'],
+        quote: 'The assessment imposed and levied by this section shall be payable to and collected by the department from the purchaser of the corn at the first point of sale …',
+      },
+      {
+        citation: 'Miss. Code Ann. § 69-44-5(4)',
+        title: 'Records and sales slips',
+        url: 'https://law.justia.com/codes/mississippi/title-69/chapter-44/section-69-44-5/',
+        source: 'mirror',
+        covers: ['remittance'],
+        quote: 'Each purchaser or the Commodity Credit Corporation shall keep a complete and accurate record of all corn handled by him and shall furnish each producer with a signed sales slip showing the number of bushels purchased from him and the amount deducted by him for the Mississippi Corn Promotion Fund.',
+      },
+      {
+        citation: 'Miss. Code Ann. § 69-44-7(1), (4)',
+        title: 'Penalties; 1,000-bushel exemption',
+        url: 'https://law.justia.com/codes/mississippi/title-69/chapter-44/section-69-44-7/',
+        source: 'mirror',
+        covers: ['deadline'],
+        quote: 'a penalty of five percent (5%) of the assessment determined to be due, plus one percent (1%) of the amount for each month of delay … The provisions of this chapter shall not apply to any person who purchases one thousand (1,000) or fewer bushels of corn in any calendar year, provided he is not regularly engaged in the purchase of corn.',
+      },
+    ],
+    notes: 'The 20th-of-the-following-month report date is from the Mississippi Dept. of Agriculture & Commerce corn remittance form (official agency). Statute quotes are from third-party copies; re-check against the Mississippi Legislature site.',
+  },
+  NC: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'N.C. Gen. Stat. § 106-564.1',
+        title: 'Alternate method for collection of assessments',
+        url: 'https://www.ncleg.gov/EnactedLegislation/Statutes/HTML/BySection/Chapter_106/GS_106-564.1.html',
+        source: 'official',
+        covers: ['collection', 'remittance', 'deadline'],
+        quote: 'The assessment so deducted, shall, on or before the first day of June of each year following such deduction or at regular intervals during the year following such deductions, be remitted by such purchaser to the Commissioner of Agriculture of North Carolina …',
+      },
+      {
+        citation: 'N.C. Gen. Stat. § 106-564',
+        title: 'Collection of assessments; custody and use of funds',
+        url: 'https://www.ncleg.gov/EnactedLegislation/Statutes/HTML/ByArticle/Chapter_106/Article_50.html',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'In the event two thirds or more of the farmers eligible for participation in such referendum and voting therein shall vote in favor of such assessment …',
+      },
+    ],
+    notes: 'The statute does not state a rate. NCDA&CS’s Ag Review (Dec. 2023) reports the March 14, 2023 referendum set the assessment at 0.30% of settlement. The purchaser remits to the Commissioner of Agriculture, but the exact remittance address and schedule remain unverified and flagged.',
+  },
+  ND: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'N.D.C.C. § 4.1-04-10',
+        title: 'Corn Utilization Council — assessment',
+        url: 'https://ndlegis.gov/cencode/t04-1c04.pdf',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'Until the commissioner certifies that a national corn checkoff is in effect, an assessment at the rate of one-quarter of one percent of the value of a bushel must be imposed upon all corn purchased by the first designated handler in this state.',
+      },
+      {
+        citation: 'N.D.C.C. § 4.1-04-15(1)',
+        title: 'Submission of assessments to the council',
+        url: 'https://ndlegis.gov/cencode/t04-1c04.pdf',
+        source: 'official',
+        covers: ['remittance', 'deadline'],
+        quote: 'Each designated handler shall forward to the council all assessments collected by the designated handler within thirty days after the end of each calendar quarter.',
+      },
+    ],
+    notes: '§ 4.1-04-10 applies the assessment only “until the commissioner certifies that a national corn checkoff is in effect.” Verify that certification status before filing.',
+  },
+  NE: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'Neb. Rev. Stat. § 2-3623(1)(b)',
+        title: 'Sale of corn; fee',
+        url: 'https://nebraskalegislature.gov/laws/statutes.php?statute=2-3623',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'The following corn fee is levied upon all corn sold through commercial channels in Nebraska or delivered in Nebraska: … (b) Beginning October 1, 2024, one cent per bushel.',
+      },
+      {
+        citation: 'Neb. Rev. Stat. § 2-3623(2)',
+        title: 'Sale of corn; fee; when paid',
+        url: 'https://nebraskalegislature.gov/laws/statutes.php?statute=2-3623',
+        source: 'official',
+        covers: ['collection'],
+        quote: 'The fee shall be paid by the grower at the time of sale or delivery and shall be collected by the first purchaser.',
+      },
+      {
+        citation: 'Neb. Rev. Stat. § 2-3631(1)(a)',
+        title: 'First purchaser to deduct fee; records',
+        url: 'https://nebraskalegislature.gov/laws/statutes.php?statute=2-3631',
+        source: 'official',
+        covers: ['collection'],
+        quote: 'The first purchaser, at the time of settlement, shall deduct the corn fee and shall maintain the necessary record of the fee for each purchase of corn …',
+      },
+      {
+        citation: 'Neb. Rev. Stat. § 2-3631(2)',
+        title: 'Quarterly statement and remittance',
+        url: 'https://nebraskalegislature.gov/laws/statutes.php?statute=2-3631',
+        source: 'official',
+        covers: ['remittance', 'deadline'],
+        quote: 'The first purchaser shall render and have on file with the board by the last day of each January, April, July, and October … a statement of the number of bushels of corn purchased in Nebraska. At the time the statement is filed, the first purchaser shall pay and remit to the board the fee …',
+      },
+    ],
+    notes: 'Quarterly statement and payment are due by the last day of January, April, July, and October (§ 2-3631(2)).',
+  },
+  OH: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'Ohio Rev. Code § 924.09(C)',
+        title: 'Levying assessments — withholding and remittance',
+        url: 'https://codes.ohio.gov/ohio-revised-code/section-924.09',
+        source: 'official',
+        covers: ['collection', 'remittance'],
+        quote: 'The director may require a producer, processor, distributor, or handler of an agricultural commodity for which a marketing program has been established … to withhold assessments from any amounts that the producer, processor, distributor, or handler owes to producers of the commodity … and … to remit them to the operating committee.',
+      },
+      {
+        citation: 'Ohio Rev. Code § 924.09(B)(2)',
+        title: 'Levying assessments — cap',
+        url: 'https://codes.ohio.gov/ohio-revised-code/section-924.09',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'No operating committee shall levy any assessment: … That exceeds two cents per bushel of corn …',
+      },
+    ],
+    notes: 'The ¾¢ rate and the quarterly 15th-day remittance schedule come from the Ohio Dept. of Agriculture’s “Proposed Amendments to the Ohio Corn Marketing Program” (agri.ohio.gov). The adopted program text was not confirmed. OAC 901:4-7-07 covers wheat, barley, rye, and oats, not corn, so it is not cited.',
+  },
+  SC: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'S.C. Code Ann. § 46-17-310',
+        title: 'Levy of assessments',
+        url: 'https://www.scstatehouse.gov/code/t46c017.php',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'There is hereby levied, and the Commission shall collect, upon each affected unit of any agricultural commodity specified in any marketing agreement or order an annual assessment which shall be paid by the producer upon each unit sold or marketed by him.',
+      },
+      {
+        citation: 'S.C. Code Ann. § 46-17-330',
+        title: 'Payment and collection of assessments',
+        url: 'https://www.scstatehouse.gov/code/t46c017.php',
+        source: 'official',
+        covers: ['collection', 'deadline'],
+        quote: 'Each marketing order and agreement shall prescribe the time, place, and method for payment and collection of assessments …',
+      },
+      {
+        citation: 'Marketing Order #14 for South Carolina Corn, § IV(I)',
+        title: 'Assessments levied',
+        url: 'https://agriculture.sc.gov/wp-content/uploads/2024/04/Marketing-Order-14-for-South-Carolina-Corn_FINAL_04-12-24.pdf',
+        source: 'official',
+        covers: ['assessment'],
+        quote: '… an annual assessment of one-half of one percent of the net market price of corn at the first point of sale …',
+      },
+      {
+        citation: 'Marketing Order #14 for South Carolina Corn, § III(c)',
+        title: 'Remittance of assessments by first purchaser',
+        url: 'https://agriculture.sc.gov/wp-content/uploads/2024/04/Marketing-Order-14-for-South-Carolina-Corn_FINAL_04-12-24.pdf',
+        source: 'official',
+        covers: ['collection', 'remittance', 'deadline'],
+        quote: '… remit the Commission all assessments collected during the period within thirty (30) days after the end of the period …',
+      },
+    ],
+    notes: 'The Marketing Order sets the first purchaser’s quarterly accumulation (§ III(b)). The corn assessment form lists due dates of Apr 30, Jul 31, Oct 31, and Jan 31.',
+  },
+  SD: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'SDCL § 38-32-15',
+        title: 'Assessment on corn marketed to first purchaser',
+        url: 'https://sdlegislature.gov/Statutes/38-32',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'An assessment of one cent per bushel is imposed by the council upon all corn marketed to a first purchaser within the state.',
+      },
+      {
+        citation: 'SDCL § 38-32-16',
+        title: 'Deduction of assessment from purchase price',
+        url: 'https://sdlegislature.gov/Statutes/38-32',
+        source: 'official',
+        covers: ['collection'],
+        quote: 'Every first purchaser of corn shall collect the assessment imposed by this chapter by deducting the assessment from the purchase price of all corn subject to the assessment and purchased by the first purchaser.',
+      },
+      {
+        citation: 'SDCL § 38-32-18',
+        title: 'Report and remittance',
+        url: 'https://sdlegislature.gov/Statutes/38-32',
+        source: 'official',
+        covers: ['remittance'],
+        quote: 'The report and remittance of the assessment shall be made at the times and in the manner prescribed by the council pursuant to administrative rules promulgated pursuant to chapter 1-26.',
+      },
+      {
+        citation: 'ARSD 12:19:02:01',
+        title: 'Quarterly reports and remittance',
+        url: 'https://sdlegislature.gov/Rules/Administrative/12:19:02:01',
+        source: 'official',
+        covers: ['remittance', 'deadline'],
+        quote: 'Each first purchaser shall submit a quarterly report to the council within 30 days after the end of each calendar quarter … All checkoff fees collected or owed … shall be remitted',
+      },
+    ],
+    notes: 'Corn excludes sweet corn, popcorn, and seed corn under SDCL 38-32-1(2). The council’s form is payable to “South Dakota State Treasurer.” Refunds to growers are under SDCL 38-32-20.',
+  },
+  TN: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'Tenn. Code Ann. § 43-29-108(b)(2)',
+        title: 'Corn referendum question — assessment rate',
+        url: 'https://law.justia.com/codes/tennessee/2024/title-43/chapter-29/section-43-29-108/',
+        source: 'mirror',
+        covers: ['assessment'],
+        quote: 'Shall the producers of corn assess themselves at the rate of one cent ($0.01) per bushel of corn sold, … and paid over to the Tennessee corn promotion board to finance a program of research, education, market development, marketing, advertising, and other methods designed to promote the increased production, consumption, use, and sale of corn products?',
+      },
+      {
+        citation: 'Tenn. Code Ann. § 43-29-109',
+        title: 'Withholding and transfer of funds',
+        url: 'https://law.justia.com/codes/tennessee/2024/title-43/chapter-29/section-43-29-109/',
+        source: 'mirror',
+        covers: ['collection', 'remittance', 'deadline'],
+        quote: 'The assessed rate as approved by referendum shall be deducted by the purchaser from the amount paid to the producer at the first point of sale. Each purchaser shall submit to the department … the total amount of funds withheld from producers on or before a date specified by the commissioner. … On or before the twentieth day of January, April, July and October of each year, the commissioner shall pay to the promotion board …',
+      },
+    ],
+    notes: 'The statute sets the purchaser’s due date at a date specified by the commissioner, not a monthly date. Confirm the filing date with the Tennessee Department of Agriculture. Under § 43-29-109 the commissioner pays the board on the 20th of January, April, July, and October.',
+  },
+  TX: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'Tex. Agric. Code § 41.081(a)',
+        title: 'Collection of assessment by processor',
+        url: 'https://statutes.capitol.texas.gov/Docs/AG/htm/AG.41.htm',
+        source: 'official',
+        covers: ['collection'],
+        quote: 'The processor at a commodity process point determined by the board shall collect the assessment. … the processor at that point shall collect the assessment by deducting the appropriate amount from the purchase price of the commodity …',
+      },
+      {
+        citation: 'Tex. Agric. Code § 41.081(e)',
+        title: 'Monthly remittance',
+        url: 'https://statutes.capitol.texas.gov/Docs/AG/htm/AG.41.htm',
+        source: 'official',
+        covers: ['remittance', 'deadline'],
+        quote: 'Unless otherwise provided by the original referendum, no later than the 10th day of each month the processor shall remit the amount collected during the previous month to the secretary-treasurer of the board.',
+      },
+      {
+        citation: 'Texas Corn Producers Board, Assessment Notice (2026)',
+        title: 'Referendum result — corn and corn silage assessment',
+        url: 'https://texascorn.org/wp-content/uploads/2026/04/AssessmentNotice_2026web.pdf',
+        source: 'secondary',
+        covers: ['assessment'],
+        quote: 'established the statewide checkoff assessment-collection of two cents ($0.02) per bushel on all corn and $.148 per ton on all corn silage produced in Texas, effective June 1, 2024.',
+      },
+    ],
+    notes: 'Tex. Agric. Code § 41.206 (quarterly grain buyer remittance) belongs to the Texas Grain Producer Indemnity Board and is not the corn checkoff, so it is not cited. The rate is from the Texas Corn Producers Board notice (secondary).',
+  },
+  VA: {
+    sourcing: 'partial',
+    citations: [
+      {
+        citation: 'Va. Code § 3.2-1400',
+        title: 'Corn Board — definitions (handler)',
+        url: 'https://law.lis.virginia.gov/vacode/3.2-1400/',
+        source: 'official',
+        covers: ['collection'],
+        quote: '“Handler” means any processor, dealer, shipper, country buyer, exporter, or any other business entity that purchases corn from a producer …',
+      },
+      {
+        citation: 'Va. Code § 3.2-1412(A)',
+        title: 'Collection and disposition of assessment by handler',
+        url: 'https://law.lis.virginia.gov/vacode/3.2-1412/',
+        source: 'official',
+        covers: ['collection', 'remittance'],
+        quote: 'Every handler shall deduct from payments for corn made to a producer the amount of the assessment levied thereon, and shall remit such assessment to the Tax Commissioner pursuant to this chapter.',
+      },
+      {
+        citation: 'Va. Code § 3.2-1412(B)',
+        title: 'Reports and due date',
+        url: 'https://law.lis.virginia.gov/vacode/3.2-1412/',
+        source: 'official',
+        covers: ['deadline'],
+        quote: 'The Tax Commissioner shall set forth the filing date or dates for reports and assessments … The assessment levied on corn shall be due and payable by the handler on the same day as the report is due.',
+      },
+    ],
+    notes: 'The 1¢/bu rate and the quarterly due dates are from the Department of Taxation Form CO-1 and are not stated in the statute text quoted here. The on-farm livestock-feed exemption is not in the quoted sections; verify it before relying on it.',
+  },
+  WI: {
+    sourcing: 'sourced',
+    citations: [
+      {
+        citation: 'Wis. Admin. Code ATCP 143.06(1)',
+        title: 'Corn marketing order — assessment',
+        url: 'https://docs.legis.wisconsin.gov/code/admin_code/atcp/140/143/06',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'Affected producers shall be liable for an assessment of one-tenth of one cent per bushel on all corn grown in this state and sold into commercial channels.',
+      },
+      {
+        citation: 'Wis. Admin. Code ATCP 143.05(1)–(2)',
+        title: 'Applicability of order; exclusions',
+        url: 'https://docs.legis.wisconsin.gov/code/admin_code/atcp/140/143/01/1',
+        source: 'official',
+        covers: ['assessment'],
+        quote: 'This marketing order is applicable to all corn produced in the state and sold into commercial channels. … This marketing order does not include: … (b) Corn produced for the purpose of feeding the producer’s own livestock.',
+      },
+      {
+        citation: 'Wis. Admin. Code ATCP 143.06(2)',
+        title: 'Collection by handlers',
+        url: 'https://docs.legis.wisconsin.gov/code/admin_code/atcp/140/143/06',
+        source: 'official',
+        covers: ['collection'],
+        quote: 'Assessments shall be collected by handlers or deducted from amounts due affected producers and shall become due to the marketing board at the time title to the corn is transferred from affected producers to handlers.',
+      },
+      {
+        citation: 'Wis. Admin. Code ATCP 143.06(5)',
+        title: 'Payment deadline',
+        url: 'https://docs.legis.wisconsin.gov/code/admin_code/atcp/140/143/06',
+        source: 'official',
+        covers: ['remittance', 'deadline'],
+        quote: 'Assessments shall be payable to the marketing board within 15 days from the end of the month in which assessments became due in accordance with procedures specified by the marketing board.',
+      },
+    ],
+    notes: 'Enabling authority is Wis. Stat. ch. 96 (§§ 96.11–96.12); the chapter text is not quoted here. ATCP 143.06(1) sets the assessment at one-tenth of one cent per bushel.',
+  },
+}
 
 /** @type {StateCornCheckoff[]} */
 const CHECKOFF_STATES = [
@@ -591,13 +1267,13 @@ const CHECKOFF_STATES = [
     reportingFrequency: 'quarterly',
     dueDateDescription: 'Quarterly, due no later than 30 days after the end of each calendar quarter',
     timelyFilingRebatePct: 0,
-    exemptions: 'N.D.C.C. § 4.1-07-14; late submission subject to 10% penalty + 12% annual interest.',
-    notes: 'Assessed at 0.25% (0.0025) of the value of each bushel of corn.',
+    exemptions: 'N.D.C.C. ch. 4.1-04 (§§ 4.1-04-10, 4.1-04-11, 4.1-04-15); late submission subject to 10% penalty + 12% annual interest.',
+    notes: 'Assessed at 0.25% (0.0025) of the value of each bushel of corn. Assessment applies only until the commissioner certifies a national corn checkoff is in effect (N.D.C.C. § 4.1-04-10).',
     needsVerification: false,
     verificationNote: '',
     sources: [
       'https://ndcorncouncil.org/checkoff-programs/',
-      'https://codes.findlaw.com/nd/title-4-1-agriculture/nd-cent-code-sect-4-1-07-14/',
+      'https://ndlegis.gov/cencode/t04-1c04.pdf',
     ],
   },
   {
@@ -834,9 +1510,9 @@ const CHECKOFF_STATES = [
     name: 'Wisconsin',
     hasAssessment: true,
     rateType: 'per_bushel',
-    ratePerBu: 0.005,
+    ratePerBu: 0.001,
     ratePct: 0,
-    rateLabel: '$0.005 / bu (1/2¢)',
+    rateLabel: '$0.001 / bu (1/10¢)',
     silageRatePerTon: null,
     appliesTo: 'Corn grown in Wisconsin and sold into commercial channels',
     shortLabel: 'WI Checkoff',
@@ -854,7 +1530,7 @@ const CHECKOFF_STATES = [
     dueDateDescription: 'Monthly, payable within 15 days after the end of each month',
     timelyFilingRebatePct: 0,
     exemptions: 'Wis. Admin. Code ATCP 143.05(2) excludes seed corn, own-livestock feed, and direct producer-to-producer livestock feed sales. Refundable within 90 days.',
-    notes: 'Wis. Stat. ch. 96 & ATCP 143; current board assessment is $0.005/bu.',
+    notes: 'Wis. Stat. ch. 96 & ATCP 143; assessment is one-tenth of one cent ($0.001) per bushel under ATCP 143.06(1).',
     needsVerification: false,
     verificationNote: '',
     sources: [
@@ -864,6 +1540,13 @@ const CHECKOFF_STATES = [
     ],
   },
 ]
+
+for (const entry of CHECKOFF_STATES) {
+  const statutes = GOVERNING_STATUTES[entry.code]
+  entry.governingStatutes = statutes ? statutes.citations : []
+  entry.statuteSourcing = statutes ? statutes.sourcing : 'none'
+  entry.statuteNotes = statutes ? statutes.notes : ''
+}
 
 const NO_CHECKOFF_STATES_LIST = [
   ['AK', 'Alaska'],
@@ -924,6 +1607,9 @@ function makeNoCheckoffState(code, name) {
     needsVerification: false,
     verificationNote: '',
     sources: ['https://ncga.com/about-ncga/who-we-are/state-affiliates'],
+    governingStatutes: [],
+    statuteSourcing: 'none',
+    statuteNotes: '',
   }
 }
 
@@ -956,6 +1642,9 @@ const NONE_OPTION = {
   needsVerification: false,
   verificationNote: '',
   sources: [],
+  governingStatutes: [],
+  statuteSourcing: 'none',
+  statuteNotes: '',
 }
 
 /** @type {Record<string, StateCornCheckoff>} */
@@ -1105,7 +1794,20 @@ function getActiveConfig() {
   return BY_CODE[getActiveState()]
 }
 
+const ASSESSMENT_DISCLAIMER = "Disclaimer: Each company is responsible for verifying its state's corn checkoff and assessment laws, rates, filing requirements, and remittance details before filing or paying. Simple Harvest provides this information as a convenience and does not guarantee it is current or complete. If any information or forms need to be updated, please contact Simple Harvest at contact.simpleharvestmanager@gmail.com." // pragma: allowlist secret
+
+/**
+ * Statute citations to show for the selected state. Empty for NONE and for
+ * states without an assessment, so the UI renders nothing extra.
+ */
+function getGoverningStatutes(codeOrConfig) {
+  const cfg = getStateConfig(codeOrConfig)
+  return cfg.hasAssessment ? cfg.governingStatutes || [] : []
+}
+
 module.exports = {
+  ASSESSMENT_DISCLAIMER,
+  getGoverningStatutes,
   DEFAULT_STATE,
   BY_CODE,
   CHECKOFF_STATES,

@@ -323,14 +323,7 @@ function renderColoradoCarf(report, purchaser, includeInstructions) {
 </div>` : '')
 }
 
-/**
- * Render a printable remittance report HTML for any US state.
- *
- * @param {object} report
- * @param {object} purchaser
- * @param {{ includeInstructions?: boolean, stateCode?: string }} [opts]
- */
-function renderReportHtml(report, purchaser, opts = {}) {
+function renderReportBody(report, purchaser, opts = {}) {
   const cfg = States.getStateConfig(opts.stateCode ?? report?.stateCode ?? States.getActiveState())
   const includeInstructions = opts.includeInstructions !== false
 
@@ -456,6 +449,22 @@ function renderReportHtml(report, purchaser, opts = {}) {
   </ol>
   ${cfg.needsVerification ? `<p class="carf-instr-note"><strong>VERIFICATION NOTICE:</strong> ${escapeHtml(cfg.verificationNote)}</p>` : ''}
 </div>` : '')
+}
+
+/**
+ * Render a printable remittance report HTML for any US state. The assessment
+ * disclaimer is appended whenever the state has an assessment to report.
+ *
+ * @param {object} report
+ * @param {object} purchaser
+ * @param {{ includeInstructions?: boolean, stateCode?: string }} [opts]
+ */
+function renderReportHtml(report, purchaser, opts = {}) {
+  const cfg = States.getStateConfig(opts.stateCode ?? report?.stateCode ?? States.getActiveState())
+  const body = renderReportBody(report, purchaser, opts)
+  if (!cfg.hasAssessment) return body
+  return `${body}
+<p class="carf-disclaimer" data-assessment-disclaimer="1" style="margin:12px 0 0;font-size:8pt">${escapeHtml(States.ASSESSMENT_DISCLAIMER)}</p>`
 }
 
 function renderReportsHtml(reports, purchaser, opts = {}) {

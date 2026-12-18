@@ -2,6 +2,7 @@ import { h, Fragment } from './react.js'
 import { D } from './deps.js'
 import { updateCass, M } from './store.js'
 import States from './cornCheckoffStates.cjs'
+import { GoverningStatutes, AssessmentDisclaimer } from './assessmentStatutes.jsx'
 
 /**
  * Company state selector mounted in Company & Access (main bundle Vr()).
@@ -72,6 +73,8 @@ export function CompanyStateSelector() {
           </Fragment>
         )}
       </div>
+      <GoverningStatutes cfg={cfg} />
+      <AssessmentDisclaimer cfg={cfg} />
     </div>
   )
 }
