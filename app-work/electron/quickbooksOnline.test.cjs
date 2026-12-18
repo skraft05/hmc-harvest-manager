@@ -642,3 +642,48 @@ test('saves and clears encrypted in-app QBO credentials, enforces in-app > env p
     },
   )
 })
+
+test('uses http://localhost:43821/qbo/callback as default redirect URI and accepts OAuth callback on localhost', async () => {
+  assert.equal(qboMain.DEFAULT_REDIRECT_URI, 'http://localhost:43821/qbo/callback')
+  const parsed = qboMain.parseRedirectUri()
+  assert.equal(parsed.url, 'http://localhost:43821/qbo/callback')
+  assert.equal(parsed.hostname, 'localhost')
+  assert.equal(parsed.port, 43821)
+  assert.equal(parsed.pathname, '/qbo/callback')
+
+  const dir = tmpDir()
+  qboMain.saveCredentials(dir, { clientId: 'cid_localhost', clientSecret: 'csec_localhost' })
+
+  const port = 43829
+  const redirectUri = `http://localhost:${port}/qbo/callback`
+  const status = await qboMain.connectOAuth({
+    userDataDir: dir,
+    environment: 'sandbox',
+    env: { QBO_REDIRECT_URI: redirectUri },
+    openExternal: async (authUrl) => {
+      const u = new URL(authUrl)
+      assert.equal(u.searchParams.get('redirect_uri'), redirectUri)
+      const state = u.searchParams.get('state')
+      const res = await fetch(`${redirectUri}?code=test_auth_code&state=${encodeURIComponent(state)}&realmId=9130350000999999`)
+      assert.equal(res.status, 200)
+    },
+    fetchImpl: async (url) => {
+      if (url === qboMain.INTUIT_TOKEN_URL) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ access_token: 'acc_local', refresh_token: 'ref_local', expires_in: 3600 }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ CompanyInfo: { CompanyName: 'Localhost Sandbox Co' } }),
+      }
+    },
+  })
+
+  assert.equal(status.connected, true)
+  assert.equal(status.realmId, '9130350000999999')
+  assert.equal(status.companyName, 'Localhost Sandbox Co')
+})

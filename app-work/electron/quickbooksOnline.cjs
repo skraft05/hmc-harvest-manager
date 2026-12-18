@@ -21,7 +21,7 @@ const QbOnline = require('../src/cass/quickbooksOnline.cjs')
 
 const TOKEN_FILE_NAME = 'qbo-tokens.enc'
 const CREDENTIALS_FILE_NAME = 'qbo-credentials.enc'
-const DEFAULT_REDIRECT_URI = 'http://127.0.0.1:43821/qbo/callback'
+const DEFAULT_REDIRECT_URI = 'http://localhost:43821/qbo/callback'
 const INTUIT_AUTH_URL = 'https://appcenter.intuit.com/connect/oauth2'
 const INTUIT_TOKEN_URL = 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer'
 const INTUIT_REVOKE_URL = 'https://developer.api.intuit.com/v2/oauth2/tokens/revoke'
@@ -291,7 +291,7 @@ function parseRedirectUri(rawUri) {
   const port = Number(parsed.port) || 80
   return {
     url: parsed.toString(),
-    hostname: '127.0.0.1',
+    hostname: parsed.hostname,
     port,
     pathname: parsed.pathname || '/qbo/callback',
   }
