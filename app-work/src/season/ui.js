@@ -247,6 +247,7 @@ async function restoreArchive() {
       archive: read,
       selection: { modules, season: sel.season, cpht: sel.cpht, pgcil: sel.pgcil },
       blankCass: cassApi().blankState(),
+      cass: liveStates().cass,
     })
     applyPlan(plan)
     if (plan.scrubDisk && api.seasonClearDisk) await api.seasonClearDisk()

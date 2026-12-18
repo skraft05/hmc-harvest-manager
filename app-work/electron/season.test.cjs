@@ -406,6 +406,121 @@ test('seasonIpc exportFileName collapses repeated hyphens and trailing duplicate
   )
 })
 
+test('QuickBooks Online posting ledgers are archived, cleared on new season, and restored while mappings survive', () => {
+  const hmc = sampleHmc()
+  const cass = sampleCass()
+  cass.quickbooksIif = {
+    bankAccount: 'Checking',
+    expenseAccounts: { grower: 'Feed Purchases', hauler: 'Hauling Expense' },
+  }
+  cass.quickbooksOnline = {
+    mode: 'check',
+    bankAccountId: '35',
+    bankAccountName: 'Checking',
+    expenseAccountIds: { grower: '64', hauler: '65', chopper: '66' },
+    resellItemIds: { corn_silage: '19' },
+    vendorMap: { 'hauler:Haul Co': 'v-10' },
+    customerMap: { 'resell:rc1': 'c-20' },
+    posted: {
+      '934145:hauler:Haul Co': {
+        settlementId: 'hauler:Haul Co',
+        realmId: '934145',
+        postedTotal: 5137.3,
+        transactions: [{ kind: 'check', qboId: '201', docNumber: '145', amount: 5137.3 }],
+      },
+    },
+    postedInvoices: {
+      '934145:sale:s1': {
+        invoiceId: 'sale:s1',
+        realmId: '934145',
+        qboId: '301',
+        docNumber: 'INV-1001',
+        amount: 2400,
+      },
+    },
+  }
+  const beforePosted = JSON.parse(JSON.stringify(cass.quickbooksOnline.posted))
+  const beforePostedInvoices = JSON.parse(JSON.stringify(cass.quickbooksOnline.postedInvoices))
+  const beforeIif = JSON.parse(JSON.stringify(cass.quickbooksIif))
+
+  const { manifest, data } = core.buildArchive({
+    modules: ['cass', 'hmc'],
+    hmc,
+    cass,
+    label: 'Season 2026',
+  })
+  assert.deepEqual(data.cass.quickbooksOnline.posted, beforePosted, 'archive includes posted ledger')
+  assert.deepEqual(data.cass.quickbooksOnline.postedInvoices, beforePostedInvoices, 'archive includes postedInvoices ledger')
+  assert.equal(data.cass.quickbooksOnline.bankAccountId, undefined, 'QBO setup mappings are not archived as season data')
+  assert.equal(data.cass.quickbooksIif, undefined, 'quickbooksIif setup is not archived as season data')
+
+  const clearPlan = core.planClear({
+    modules: ['cass', 'hmc'],
+    options: {},
+    hmc,
+    cass,
+    blankCass: blankCass(),
+  })
+  applyPlan(clearPlan, hmc, cass)
+
+  assert.deepEqual(cass.quickbooksOnline.posted, {}, 'new season clears posted ledger')
+  assert.deepEqual(cass.quickbooksOnline.postedInvoices, {}, 'new season clears postedInvoices ledger')
+  assert.equal(cass.quickbooksOnline.bankAccountId, '35', 'QBO bank account mapping survives new season')
+  assert.deepEqual(cass.quickbooksOnline.expenseAccountIds, { grower: '64', hauler: '65', chopper: '66' }, 'QBO expense account mappings survive')
+  assert.deepEqual(cass.quickbooksOnline.resellItemIds, { corn_silage: '19' }, 'QBO item mappings survive')
+  assert.deepEqual(cass.quickbooksOnline.vendorMap, { 'hauler:Haul Co': 'v-10' }, 'QBO vendor mappings survive')
+  assert.deepEqual(cass.quickbooksOnline.customerMap, { 'resell:rc1': 'c-20' }, 'QBO customer mappings survive')
+  assert.deepEqual(cass.quickbooksIif, beforeIif, 'quickbooksIif setup survives new season')
+
+  const restorePlan = core.planRestore({
+    archive: { manifest, data },
+    selection: { modules: ['cass'], season: true },
+    blankCass: blankCass(),
+    cass,
+  })
+  applyPlan(restorePlan, hmc, cass)
+
+  assert.deepEqual(cass.quickbooksOnline.posted, beforePosted, 'restore brings back posted ledger')
+  assert.deepEqual(cass.quickbooksOnline.postedInvoices, beforePostedInvoices, 'restore brings back postedInvoices ledger')
+  assert.equal(cass.quickbooksOnline.bankAccountId, '35', 'restore preserves live QBO mappings')
+  assert.deepEqual(cass.quickbooksOnline.customerMap, { 'resell:rc1': 'c-20' }, 'restore preserves live QBO customer mappings')
+  assert.deepEqual(cass.quickbooksIif, beforeIif, 'restore preserves quickbooksIif setup')
+})
+
+test('hmc.resellCustomers is archived and restorable but kept on Start New Season', () => {
+  const hmc = sampleHmc()
+  const cass = sampleCass()
+  const originalCustomers = [{ id: 'rc1', name: 'Valley Dairy' }, { id: 'rc2', name: 'Ridge Feed' }]
+  hmc.resellCustomers = JSON.parse(JSON.stringify(originalCustomers))
+
+  const { manifest, data } = core.buildArchive({
+    modules: ['hmc'],
+    hmc,
+    cass,
+    label: 'Season 2026',
+  })
+  assert.deepEqual(data.hmc.resellCustomers, originalCustomers, 'archive includes resellCustomers')
+
+  const clearPlan = core.planClear({
+    modules: ['cass', 'hmc'],
+    options: {},
+    hmc,
+    cass,
+    blankCass: blankCass(),
+  })
+  applyPlan(clearPlan, hmc, cass)
+  assert.deepEqual(hmc.resellCustomers, originalCustomers, 'Start New Season keeps resellCustomers in live state')
+
+  hmc.resellCustomers = []
+  const restorePlan = core.planRestore({
+    archive: { manifest, data },
+    selection: { modules: ['hmc'], season: true },
+    blankCass: blankCass(),
+  })
+  applyPlan(restorePlan, hmc, cass)
+  assert.deepEqual(hmc.resellCustomers, originalCustomers, 'restore brings back archived resellCustomers')
+})
+
 test('Help tutorial video path, Updates error banner, and Archive UI/recall fixes are active', () => {
   const html = fs.readFileSync(path.join(__dirname, '../dist/index.html'), 'utf8')
   const mainName = html.match(/assets\/(main-[\w-]+\.js)/)?.[1]

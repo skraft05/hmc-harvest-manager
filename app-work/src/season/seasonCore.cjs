@@ -46,6 +46,7 @@ const KEYS = {
       'progressEmailLastSentByGrower',
       'lastPortalPublishedAt',
       'lastSelfCheckReport',
+      'resellCustomers',
     ],
     cpht: ['truckingCompanies', 'truckUnits', 'drivers'],
     pgcil: ['dairySettings'],
@@ -56,7 +57,16 @@ const KEYS = {
     pgcil: [],
   },
   cass: {
-    season: ['harvests', 'contracts', 'sales', 'fields', 'profileDismissals', 'importHistory'],
+    season: [
+      'harvests',
+      'contracts',
+      'sales',
+      'fields',
+      'profileDismissals',
+      'importHistory',
+      'quickbooksOnline.posted',
+      'quickbooksOnline.postedInvoices',
+    ],
     cpht: ['choppers', 'packers', 'pileScales'],
     pgcil: ['programs', 'pricing', 'parts'],
   },
@@ -105,7 +115,30 @@ function expandModules(list) {
 function pick(source, keys) {
   const out = {}
   for (const key of keys) {
-    if (source && Object.prototype.hasOwnProperty.call(source, key)) out[key] = clone(source[key])
+    if (!source || typeof source !== 'object') continue
+    if (!key.includes('.')) {
+      if (Object.prototype.hasOwnProperty.call(source, key)) out[key] = clone(source[key])
+      continue
+    }
+    const parts = key.split('.')
+    let cur = source
+    let found = true
+    for (const part of parts) {
+      if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, part)) {
+        cur = cur[part]
+      } else {
+        found = false
+        break
+      }
+    }
+    if (!found) continue
+    let dest = out
+    for (let i = 0; i < parts.length - 1; i++) {
+      const part = parts[i]
+      if (!dest[part] || typeof dest[part] !== 'object') dest[part] = {}
+      dest = dest[part]
+    }
+    dest[parts[parts.length - 1]] = clone(cur)
   }
   return out
 }
@@ -238,6 +271,18 @@ function planClear({ modules, options, hmc, cass, blankCass }) {
       profileFocus: null,
       importHistory: {},
     }
+    const liveQbo = cass && cass.quickbooksOnline && typeof cass.quickbooksOnline === 'object'
+      ? cass.quickbooksOnline
+      : blank.quickbooksOnline && typeof blank.quickbooksOnline === 'object'
+        ? blank.quickbooksOnline
+        : null
+    if (liveQbo) {
+      patch.quickbooksOnline = {
+        ...clone(liveQbo),
+        posted: {},
+        postedInvoices: {},
+      }
+    }
     if (opts.cpht) Object.assign(patch, { choppers: [], packers: [], pileScales: [] })
     if (opts.pgcil) Object.assign(patch, { programs: {}, pricing: blank.pricing, parts: blank.parts })
     else if (opts.cpht) {
@@ -263,7 +308,7 @@ function planClear({ modules, options, hmc, cass, blankCass }) {
  *   { modules: ['cass','hmc','audit'], season: true, cpht: bool, pgcil: bool }
  * Restoring replaces the chosen parts of the live data with the archived ones.
  */
-function planRestore({ archive, selection, blankCass }) {
+function planRestore({ archive, selection, blankCass, cass }) {
   const data = (archive && archive.data) || {}
   const parts = archiveParts(archive)
   const scope = validModules(selection && selection.modules)
@@ -293,6 +338,18 @@ function planRestore({ archive, selection, blankCass }) {
         harvests[id] = { ...harvests[id], ...clone((data.cass.harvests || {})[id] || {}) }
       }
       Object.assign(patch, pick(data.cass, ['contracts', 'sales', 'fields', 'profileDismissals', 'importHistory']), { harvests })
+      const archivedQbo = pick(data.cass, ['quickbooksOnline.posted', 'quickbooksOnline.postedInvoices']).quickbooksOnline
+      if (archivedQbo && Object.keys(archivedQbo).length) {
+        const baseQbo = (cass && cass.quickbooksOnline && typeof cass.quickbooksOnline === 'object')
+          ? cass.quickbooksOnline
+          : (blankCass.quickbooksOnline && typeof blankCass.quickbooksOnline === 'object')
+            ? blankCass.quickbooksOnline
+            : {}
+        patch.quickbooksOnline = {
+          ...clone(baseQbo),
+          ...archivedQbo,
+        }
+      }
     }
     if (wantCpht && parts.cpht.cass) Object.assign(patch, pick(data.cass, KEYS.cass.cpht))
     if (wantPgcil && parts.pgcil.cass) Object.assign(patch, pick(data.cass, KEYS.cass.pgcil))
