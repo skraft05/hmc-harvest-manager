@@ -7,6 +7,7 @@ import { buildRfvExportFiles } from './rfvExport.js'
 import { useArchivedActuals } from './rfvPricing.jsx'
 import { GrowerSummaryCard } from './growerSummaryPanel.jsx'
 import { QuickBooksIifPanel } from './quickbooksIifPanel.jsx'
+import { QuickBooksOnlinePanel } from './quickbooksOnlinePanel.jsx'
 
 const ALL = 'cass'
 
@@ -356,6 +357,7 @@ export function ExportScreen({ Hmc }) {
         <Fragment>
           {Hmc ? <Hmc /> : null}
           <QuickBooksIifPanel commodity="hmc" style={{ margin: 16 }} />
+          <QuickBooksOnlinePanel commodity="hmc" style={{ margin: 16 }} />
           <HmcPackerExport />
           <RfvScheduleExport />
           <GrowerSummaryCard style={{ margin: 16 }} />
@@ -364,6 +366,7 @@ export function ExportScreen({ Hmc }) {
         <Fragment>
           <CassExportPanel commodity={commodity} />
           <QuickBooksIifPanel commodity={commodity} style={{ margin: 16 }} />
+          <QuickBooksOnlinePanel commodity={commodity} style={{ margin: 16 }} />
           <RfvScheduleExport />
           <GrowerSummaryCard style={{ margin: 16 }} />
         </Fragment>

@@ -5,6 +5,7 @@ const {
   shell,
   dialog,
   Menu,
+  safeStorage,
 } = require('electron')
 const path = require('path')
 const fs = require('fs')
@@ -38,6 +39,7 @@ const labelPrint = require('./labelPrint.cjs')
 const demoLicense = require('./demoLicense.cjs')
 const companyMove = require('./companyMove.cjs')
 const syncEngine = require('./syncEngine.cjs')
+const quickbooksOnlineIpc = require('./quickbooksOnlineIpc.cjs')
 
 security.enableAppSandbox()
 
@@ -530,6 +532,7 @@ app.on('window-all-closed', () => {
 ipcMain.handle('hmc:get-version', () => APP_VERSION)
 
 seasonIpc.register({ app, ipcMain, dialog, getWindow: () => mainWindow })
+quickbooksOnlineIpc.register({ app, ipcMain, shell, safeStorage })
 legacyPins.register({ ipcMain, getWindow: () => mainWindow })
 demoLicense.register({
   ipcMain,

@@ -30,7 +30,7 @@ const FILE_NAMES = [
   'cme-quotes-cache.json',
 ]
 
-const SKIPPED_FILES = ['demo-license.json', 'github-token.txt', 'update-feed-url.txt']
+const SKIPPED_FILES = ['demo-license.json', 'github-token.txt', 'update-feed-url.txt', 'qbo-tokens.enc']
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
