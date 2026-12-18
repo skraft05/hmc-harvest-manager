@@ -280,3 +280,91 @@ test('patched main bundle & shared chunk wire CompanyStateSelector and state-dri
     States.setActiveState('CO')
   }
 })
+
+const ASSESSMENT_DISCLAIMER_TEXT = "Disclaimer: Each company is responsible for verifying its state's corn checkoff and assessment laws, rates, filing requirements, and remittance details before filing or paying. Simple Harvest provides this information as a convenience and does not guarantee it is current or complete. If any information or forms need to be updated, please contact Simple Harvest at contact.simpleharvestmanager@gmail.com." // pragma: allowlist secret
+
+test('each checkoff state cites governing statutes with quoted operative language and sourcing status', () => {
+  for (const s of States.listCheckoffStates()) {
+    assert.ok(['sourced', 'partial'].includes(s.statuteSourcing), `${s.code} statuteSourcing`)
+    assert.ok(Array.isArray(s.governingStatutes) && s.governingStatutes.length > 0, `${s.code} has governing statutes`)
+    assert.ok(s.governingStatutes.some((c) => c.covers.includes('collection') || c.covers.includes('remittance')), `${s.code} cites collection or remittance`)
+    for (const c of s.governingStatutes) {
+      assert.ok(c.citation.length > 0, `${s.code} citation`)
+      assert.ok(c.title.length > 0, `${s.code} ${c.citation} title`)
+      assert.match(c.url, /^https:\/\//, `${s.code} ${c.citation} url`)
+      assert.ok(['official', 'mirror', 'secondary'].includes(c.source), `${s.code} ${c.citation} source`)
+      assert.ok(Array.isArray(c.covers) && c.covers.length > 0, `${s.code} ${c.citation} covers`)
+      const words = c.quote.replace(/…/g, ' ').trim()
+      assert.ok(words.length >= 8, `${s.code} ${c.citation} quote is non-empty`)
+      assert.doesNotMatch(c.quote, /placeholder|lorem|TODO|verify current/i, `${s.code} ${c.citation} quote has no placeholder text`)
+    }
+    if (s.statuteSourcing === 'partial') {
+      assert.ok(s.statuteNotes.length > 0, `${s.code} partial sourcing explains what is unconfirmed`)
+    }
+  }
+})
+
+test('no-checkoff states and NONE have no governing statute block', () => {
+  for (const s of States.listStates()) {
+    if (s.hasAssessment) continue
+    assert.deepEqual(s.governingStatutes, [], `${s.code} has no statutes`)
+    assert.equal(s.statuteSourcing, 'none', `${s.code} sourcing none`)
+    assert.deepEqual(States.getGoverningStatutes(s.code), [], `${s.code} renders no governing statutes`)
+  }
+  assert.deepEqual(States.getGoverningStatutes('NONE'), [])
+  assert.ok(States.getGoverningStatutes('TX').length > 0, 'TX shows governing statutes')
+})
+
+test('Wisconsin assessment is one-tenth of one cent per bushel and North Dakota cites ch. 4.1-04', () => {
+  const wi = States.getStateConfig('WI')
+  assert.equal(wi.ratePerBu, 0.001)
+  assert.equal(wi.rateLabel, '$0.001 / bu (1/10¢)')
+  assert.ok(wi.governingStatutes.some((c) => c.citation.includes('ATCP 143.06(1)') && c.quote.includes('one-tenth of one cent per bushel')))
+
+  const nd = States.getStateConfig('ND')
+  assert.ok(nd.governingStatutes.some((c) => c.citation.includes('4.1-04-10')))
+  assert.doesNotMatch(JSON.stringify(States.listCheckoffStates()), /4\.1-07-14/)
+})
+
+test('assessment disclaimer uses the exact wording and is included in printed remittance reports for assessment states only', () => {
+  assert.equal(States.ASSESSMENT_DISCLAIMER, ASSESSMENT_DISCLAIMER_TEXT)
+
+  const purchaser = {
+    name: 'Cedar Ridge Grain, LLC',
+    mailingAddress: '400 Harvest Lane',
+    cityStateZip: 'Harrow Bend, CO 80500',
+    phone: '(970) 555-0148',
+    preparedBy: 'Alex Morgan',
+    email: 'office@cedarridge.example',
+  }
+  for (const code of ['CO', 'TX', 'WI', 'IL']) {
+    const reports = Report.buildReports(SAMPLE_GROWERS, SAMPLE_CONTRACTS, SAMPLE_LOADS, { stateCode: code })
+    assert.ok(reports.length > 0, `${code} builds reports`)
+    const html = Report.renderReportHtml(reports[0], purchaser, { stateCode: code })
+    assert.ok(html.includes(ASSESSMENT_DISCLAIMER_TEXT), `${code} report prints the disclaimer`)
+  }
+
+  const wyHtml = Report.renderReportHtml({}, purchaser, { stateCode: 'WY' })
+  assert.doesNotMatch(wyHtml, /Disclaimer: Each company/, 'no-assessment report prints no disclaimer')
+})
+
+test('assessment UI shows the Governing statutes heading and disclaimer from shared component', () => {
+  const srcDir = path.join(__dirname, '..', 'src', 'cass')
+  const component = fs.readFileSync(path.join(srcDir, 'assessmentStatutes.jsx'), 'utf8')
+  const selector = fs.readFileSync(path.join(srcDir, 'companyStateSelector.jsx'), 'utf8')
+  const dryCornSettings = fs.readFileSync(path.join(srcDir, 'dryCornSettings.jsx'), 'utf8')
+
+  assert.match(component, /<h4[^>]*>Governing statutes<\/h4>/)
+  assert.match(component, /if \(!cfg\.hasAssessment \|\| statutes\.length === 0\) return null/)
+  assert.match(component, /AssessmentDisclaimer\(\{ cfg \}\)[\s\S]*if \(!cfg\.hasAssessment\) return null/)
+  assert.match(selector, /<GoverningStatutes cfg=\{cfg\} \/>/)
+  assert.match(selector, /<AssessmentDisclaimer cfg=\{cfg\} \/>/)
+  assert.match(dryCornSettings, /<AssessmentDisclaimer cfg=\{stateCfg\} \/>/)
+
+  const dist = path.join(__dirname, '..', 'dist', 'assets')
+  const cassBundle = fs.readdirSync(dist).find((name) => /^cass[\w-]*\.js$/.test(name))
+  assert.ok(cassBundle, 'built cass bundle exists')
+  const bundle = fs.readFileSync(path.join(dist, cassBundle), 'utf8')
+  assert.ok(bundle.includes('data-governing-statutes'), 'built bundle renders governing statutes')
+  assert.ok(bundle.includes('Simple Harvest provides this information as a convenience'), 'built bundle includes the disclaimer')
+})

@@ -2,6 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { useCass, updateCass, M } from './store.js'
 import { Header } from './ui.jsx'
 import Checkoff from './cornCheckoffStates.cjs'
+import { AssessmentDisclaimer } from './assessmentStatutes.jsx'
 
 const DC = M.DC
 
@@ -115,6 +116,7 @@ export function DryCornSettings() {
             ? `Your company state is ${stateCfg.name} (${stateCfg.rateLabel}, remitted to ${stateCfg.councilName}). Turn it off or adjust the per-bushel rate below if your Dry Corn contracts handle it differently.`
             : `${stateCfg.name} does not have a statutory state corn checkoff assessment. Change your company state under Company & Access, or enable a custom rate below if needed.`}
         </p>
+        <AssessmentDisclaimer cfg={stateCfg} />
         <div className="field-grid cols-4">
           <label className="check-row" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <input type="checkbox" checked={draft.assessment.enabled} onChange={(event) => set('assessment', { ...draft.assessment, enabled: event.target.checked })} />
