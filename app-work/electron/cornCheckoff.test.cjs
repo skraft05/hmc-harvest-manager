@@ -166,6 +166,52 @@ test('remittance reports preserve Colorado CARF, adapt for Texas / Illinois / Ke
   assert.equal(Report.exportFolderName('WY'), '')
 })
 
+test('verified remittance details are present and unverified states print verification notice without placeholder text', () => {
+  const purchaser = {
+    name: 'Cedar Ridge Grain, LLC',
+    mailingAddress: '400 Harvest Lane',
+    cityStateZip: 'Harrow Bend, CO 80500',
+    phone: '(970) 555-0148',
+    preparedBy: 'Alex Morgan',
+    email: 'office@cedarridge.example',
+  }
+
+  // No catalog entry may contain placeholder text in remitAddress
+  for (const s of States.listCheckoffStates()) {
+    for (const line of s.remitAddress || []) {
+      assert.doesNotMatch(line, /verify|placeholder|confirm/i, `${s.code} remitAddress must not contain placeholder text`)
+    }
+  }
+
+  // Verified VA, LA, NE details
+  const va = States.getStateConfig('VA')
+  assert.equal(va.needsVerification, false)
+  assert.deepEqual(va.remitAddress, ['P.O. Box 2185', 'Richmond, VA 23218-2185'])
+  assert.equal(va.remitPhone, '(804) 786-2450')
+
+  const la = States.getStateConfig('LA')
+  assert.equal(la.needsVerification, false)
+  assert.equal(la.reportingFrequency, 'monthly')
+  assert.deepEqual(la.remitAddress, ['5825 Florida Blvd, Suite 5000', 'Baton Rouge, LA 70806'])
+  assert.equal(la.portalUrl, 'https://www.ldaf.la.gov/business/warehousing-distribution')
+
+  const ne = States.getStateConfig('NE')
+  assert.equal(ne.needsVerification, false)
+  assert.deepEqual(ne.remitAddress, ['P.O. Box 94947', 'Lincoln, NE 68509-4947'])
+  assert.equal(ne.remitPhone, '(402) 471-6819')
+
+  // Every needsVerification state prints the verification message instead of an address
+  for (const code of ['IA', 'MD', 'NC', 'TN']) {
+    const cfg = States.getStateConfig(code)
+    assert.equal(cfg.needsVerification, true, `${code} should be flagged needsVerification`)
+    const reports = Report.buildReports(SAMPLE_GROWERS, SAMPLE_CONTRACTS, SAMPLE_LOADS, { stateCode: code })
+    assert.ok(reports.length > 0, `${code} builds reports`)
+    const html = Report.renderReportHtml(reports[0], purchaser, { stateCode: code })
+    assert.match(html, /Verify remittance address with the state before sending/, `${code} prints verify message`)
+    assert.doesNotMatch(html, /verify current remittance address/i, `${code} has no placeholder text`)
+  }
+})
+
 test('Dry Corn calculates state-driven per-bushel, percent-of-value, and no-assessment withholding', () => {
   const base = DC.defaultSettings()
 
