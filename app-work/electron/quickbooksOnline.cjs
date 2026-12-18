@@ -812,7 +812,8 @@ async function syncSettlements({
   const createdVendorCache = new Map()
 
   for (const item of plan.ready) {
-    const { entry, expectedVendorName, existingBillId } = item
+    const { entry, expectedVendorName, existingBillId, sequence } = item
+    const linesByAccount = QbOnline.summarizeLinesByAccount(entry.lines)
     let vendor = item.vendor
     try {
       if (!vendor) {
@@ -853,7 +854,10 @@ async function syncSettlements({
           partial: false,
           postedAt: new Date().toISOString(),
           txnDate: plan.txnDate,
+          amount: entry.net,
           net: entry.net,
+          linesByAccount,
+          sequence: sequence || 1,
           vendorId: vendor.id,
           vendorName: vendor.displayName,
           payeeName: entry.payeeName,
@@ -911,7 +915,10 @@ async function syncSettlements({
             partial: false,
             postedAt: new Date().toISOString(),
             txnDate: plan.txnDate,
+            amount: entry.net,
             net: entry.net,
+            linesByAccount,
+            sequence: sequence || 1,
             vendorId: vendor.id,
             vendorName: vendor.displayName,
             payeeName: entry.payeeName,
@@ -931,7 +938,10 @@ async function syncSettlements({
             partial: true,
             postedAt: new Date().toISOString(),
             txnDate: plan.txnDate,
+            amount: entry.net,
             net: entry.net,
+            linesByAccount,
+            sequence: sequence || 1,
             vendorId: vendor.id,
             vendorName: vendor.displayName,
             payeeName: entry.payeeName,

@@ -275,18 +275,44 @@ function defaultQbOnlineState() {
   }
 }
 
-function normalizePostedRecord(raw, fallbackKey = '') {
+function normalizeLinesByAccount(raw) {
+  const out = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [k, v] of Object.entries(raw)) {
+    const key = cleanText(k)
+    if (!key) continue
+    const amt = money(v)
+    if (Math.abs(amt) >= 0.005) out[key] = amt
+  }
+  return out
+}
+
+function summarizeLinesByAccount(lines = []) {
+  const out = {}
+  for (const line of Array.isArray(lines) ? lines : []) {
+    const key = cleanText(line?.accountKey || '')
+    if (!key) continue
+    out[key] = money((out[key] || 0) + num(line.amount))
+  }
+  return normalizeLinesByAccount(out)
+}
+
+function isTransactionComplete(tx) {
+  if (!tx || tx.partial) return false
+  if (tx.entryType === 'bill') {
+    return Boolean(tx.qboBillId && tx.qboBillPaymentId)
+  }
+  return Boolean(tx.qboTxnId)
+}
+
+function normalizePostedTransaction(raw, fallbackSeq = 1) {
   if (!raw || typeof raw !== 'object') return null
-  const settlementId = cleanText(raw.settlementId || fallbackKey)
-  if (!settlementId) return null
   const qboTxnId = cleanText(raw.qboTxnId || raw.qboBillPaymentId || raw.qboBillId || '')
   const qboBillId = cleanText(raw.qboBillId || '')
   const qboBillPaymentId = cleanText(raw.qboBillPaymentId || '')
   if (!qboTxnId && !qboBillId && !qboBillPaymentId) return null
+  const seqNum = Math.floor(Number(raw.sequence))
   return {
-    settlementId,
-    realmId: cleanText(raw.realmId || ''),
-    environment: raw.environment === 'production' ? 'production' : 'sandbox',
     entryType: raw.entryType === 'bill' ? 'bill' : 'check',
     qboTxnId,
     qboBillId,
@@ -294,7 +320,50 @@ function normalizePostedRecord(raw, fallbackKey = '') {
     partial: Boolean(raw.partial),
     postedAt: cleanText(raw.postedAt || ''),
     txnDate: formatQboDate(raw.txnDate || ''),
-    net: money(raw.net),
+    amount: money(raw.amount !== undefined ? raw.amount : raw.net),
+    linesByAccount: normalizeLinesByAccount(raw.linesByAccount),
+    sequence: Number.isFinite(seqNum) && seqNum >= 1 ? seqNum : fallbackSeq,
+  }
+}
+
+function normalizePostedRecord(raw, fallbackKey = '') {
+  if (!raw || typeof raw !== 'object') return null
+  const settlementId = cleanText(raw.settlementId || fallbackKey)
+  if (!settlementId) return null
+
+  const transactions = []
+  if (Array.isArray(raw.transactions) && raw.transactions.length > 0) {
+    for (let i = 0; i < raw.transactions.length; i += 1) {
+      const tx = normalizePostedTransaction(raw.transactions[i], i + 1)
+      if (tx) transactions.push(tx)
+    }
+  } else {
+    // Migrate legacy single-record v1 entry into a one-element transactions array
+    const single = normalizePostedTransaction(raw, 1)
+    if (single) transactions.push(single)
+  }
+
+  if (!transactions.length) return null
+
+  const completed = transactions.filter(isTransactionComplete)
+  const pendingPartial = [...transactions].reverse().find((t) => t.partial && t.qboBillId) || null
+  const postedTotal = money(completed.reduce((sum, t) => sum + money(t.amount), 0))
+  const latest = transactions[transactions.length - 1]
+
+  return {
+    settlementId,
+    realmId: cleanText(raw.realmId || ''),
+    environment: raw.environment === 'production' ? 'production' : 'sandbox',
+    entryType: latest.entryType,
+    qboTxnId: latest.qboTxnId,
+    qboBillId: latest.qboBillId,
+    qboBillPaymentId: latest.qboBillPaymentId,
+    partial: Boolean(pendingPartial),
+    postedAt: latest.postedAt,
+    txnDate: latest.txnDate,
+    net: postedTotal > 0 ? postedTotal : money(latest.amount),
+    postedTotal,
+    transactions,
     vendorId: cleanText(raw.vendorId || ''),
     vendorName: cleanText(raw.vendorName || ''),
     payeeName: cleanText(raw.payeeName || ''),
@@ -424,28 +493,264 @@ function findPostedRecord(postedMap, settlementId, realmId = '') {
 }
 
 /**
- * Returns true if the settlement is completely posted (not just a partial bill without payment).
+ * Computes the posted vs. remaining balance for a settlement against the ledger.
+ * Handles initial posts, incremental deltas when new loads are added, partial
+ * Bill-without-BillPayment retries, and overposted warnings if loads are reduced.
  */
-function isSettlementPosted(postedMap, settlementId, realmId = '') {
-  const rec = findPostedRecord(postedMap, settlementId, realmId)
-  if (!rec) return false
-  if (rec.partial) return false
-  if (rec.entryType === 'bill') {
-    return Boolean(rec.qboBillId && rec.qboBillPaymentId)
+function computeSettlementBalance(postedMap, entry, realmId = '') {
+  const currentNet = money(entry?.net)
+  const record = entry?.id ? findPostedRecord(postedMap, entry.id, realmId) : null
+  const normalized = record ? normalizePostedRecord(record, entry?.id) : null
+  const transactions = normalized ? normalized.transactions : []
+  const completed = transactions.filter(isTransactionComplete)
+  const pendingPartial = [...transactions].reverse().find((t) => t.partial && t.qboBillId) || null
+  const postedTotal = normalized ? money(normalized.postedTotal) : 0
+  const remaining = money(currentNet - postedTotal)
+  const nextSequence = completed.length + 1
+
+  if (pendingPartial) {
+    const partialAmount = money(pendingPartial.amount > 0 ? pendingPartial.amount : remaining)
+    return {
+      currentNet,
+      postedTotal,
+      remaining,
+      toPost: partialAmount > 0 ? partialAmount : 0,
+      overpostedBy: remaining < -0.005 ? money(-remaining) : 0,
+      status: 'partial',
+      canPost: partialAmount > 0,
+      isDelta: completed.length > 0,
+      pendingPartial,
+      record: normalized,
+      nextSequence: pendingPartial.sequence || nextSequence,
+    }
   }
-  return Boolean(rec.qboTxnId)
+
+  if (remaining < -0.005) {
+    return {
+      currentNet,
+      postedTotal,
+      remaining,
+      toPost: 0,
+      overpostedBy: money(-remaining),
+      status: 'overposted',
+      canPost: false,
+      isDelta: false,
+      pendingPartial: null,
+      record: normalized,
+      nextSequence,
+    }
+  }
+
+  if (Math.abs(remaining) < 0.005) {
+    return {
+      currentNet,
+      postedTotal,
+      remaining: 0,
+      toPost: 0,
+      overpostedBy: 0,
+      status: postedTotal > 0 ? 'posted' : 'zero',
+      canPost: false,
+      isDelta: false,
+      pendingPartial: null,
+      record: normalized,
+      nextSequence,
+    }
+  }
+
+  return {
+    currentNet,
+    postedTotal,
+    remaining,
+    toPost: remaining,
+    overpostedBy: 0,
+    status: postedTotal > 0 ? 'delta' : 'unposted',
+    canPost: true,
+    isDelta: postedTotal > 0,
+    pendingPartial: null,
+    record: normalized,
+    nextSequence,
+  }
 }
 
 /**
- * Records a posted settlement in a copy of the posted map.
+ * Returns true if the settlement is completely posted (not partial, and when
+ * currentNet is supplied, no positive remaining balance left to post).
+ */
+function isSettlementPosted(postedMap, settlementId, realmId = '', currentNet = null) {
+  const rec = findPostedRecord(postedMap, settlementId, realmId)
+  if (!rec) return false
+  const normalized = normalizePostedRecord(rec, settlementId)
+  if (!normalized) return false
+  if (normalized.partial) return false
+  const hasComplete = normalized.transactions.some(isTransactionComplete)
+  if (!hasComplete) return false
+  if (currentNet !== null && currentNet !== undefined && Number.isFinite(Number(currentNet))) {
+    const remaining = money(num(currentNet) - normalized.postedTotal)
+    return remaining < 0.005
+  }
+  return true
+}
+
+/**
+ * Records a posted settlement transaction in a copy of the posted map.
+ * Appends new delta transactions to `transactions`, or completes an existing
+ * partial Bill record in place when `qboBillId` matches.
  */
 function recordPostedSettlement(postedMap, record) {
-  const normalized = normalizePostedRecord(record)
-  if (!normalized) return { ...postedMap }
-  const key = postedLedgerKey(normalized.settlementId, normalized.realmId)
+  if (!record || typeof record !== 'object') return { ...postedMap }
+  const settlementId = cleanText(record.settlementId || '')
+  if (!settlementId) return { ...postedMap }
+  const realmId = cleanText(record.realmId || '')
+  const key = postedLedgerKey(settlementId, realmId)
+
+  const existingRaw = findPostedRecord(postedMap, settlementId, realmId)
+  const existing = existingRaw ? normalizePostedRecord(existingRaw, settlementId) : null
+
+  if (Array.isArray(record.transactions) && record.transactions.length > 0 && !existing) {
+    const normalizedFull = normalizePostedRecord(record, settlementId)
+    if (!normalizedFull) return { ...postedMap }
+    return { ...postedMap, [key]: normalizedFull }
+  }
+
+  const nextTx = normalizePostedTransaction(
+    record,
+    existing ? existing.transactions.filter(isTransactionComplete).length + 1 : 1,
+  )
+  if (!nextTx) return { ...postedMap }
+
+  const transactions = existing ? existing.transactions.map((t) => ({ ...t })) : []
+  let replaced = false
+
+  if (nextTx.qboBillId) {
+    const partialIdx = transactions.findIndex((t) => t.partial && t.qboBillId === nextTx.qboBillId)
+    if (partialIdx >= 0) {
+      transactions[partialIdx] = {
+        ...transactions[partialIdx],
+        ...nextTx,
+        sequence: transactions[partialIdx].sequence || nextTx.sequence,
+      }
+      replaced = true
+    }
+  }
+
+  if (!replaced) {
+    const sameIdx = transactions.findIndex(
+      (t) =>
+        t.qboTxnId === nextTx.qboTxnId &&
+        t.qboBillId === nextTx.qboBillId &&
+        t.qboBillPaymentId === nextTx.qboBillPaymentId,
+    )
+    if (sameIdx >= 0) {
+      transactions[sameIdx] = { ...transactions[sameIdx], ...nextTx }
+    } else {
+      transactions.push(nextTx)
+    }
+  }
+
+  const merged = normalizePostedRecord(
+    {
+      ...existing,
+      ...record,
+      settlementId,
+      realmId,
+      transactions,
+    },
+    settlementId,
+  )
+  if (!merged) return { ...postedMap }
+
   return {
     ...postedMap,
-    [key]: normalized,
+    [key]: merged,
+  }
+}
+
+/**
+ * Builds the effective settlement entry to send to QuickBooks Online:
+ * - Initial post: returns the original entry unchanged (sequence 1).
+ * - Additional / delta post: builds a delta entry for `balance.toPost` only,
+ *   computing per-account line deltas when prior line totals are tracked, and
+ *   tagging the memo as an additional payout with sequence `n`.
+ */
+function buildDeltaEntry(entry, balance) {
+  if (!entry || !balance) return entry
+  if (!balance.isDelta && balance.status !== 'partial') {
+    return {
+      ...entry,
+      sequence: 1,
+    }
+  }
+
+  const deltaNet = money(balance.toPost)
+  const completedTxns = (balance.record?.transactions || []).filter(isTransactionComplete)
+  const hasTrackedLines = completedTxns.length > 0 && completedTxns.every((t) => Object.keys(t.linesByAccount || {}).length > 0)
+
+  let deltaLines = []
+  const rawLines = Array.isArray(entry.lines) ? entry.lines : []
+
+  if (hasTrackedLines && rawLines.length > 0) {
+    const postedByAccount = {}
+    for (const tx of completedTxns) {
+      for (const [k, v] of Object.entries(tx.linesByAccount || {})) {
+        postedByAccount[k] = money((postedByAccount[k] || 0) + num(v))
+      }
+    }
+    const currentByAccount = new Map()
+    for (const line of rawLines) {
+      const key = cleanText(line.accountKey || '')
+      if (!key) continue
+      const existingLine = currentByAccount.get(key)
+      if (existingLine) {
+        existingLine.amount = money(existingLine.amount + num(line.amount))
+      } else {
+        currentByAccount.set(key, {
+          accountKey: key,
+          amount: money(line.amount),
+          memo: cleanText(line.memo || ''),
+        })
+      }
+    }
+    for (const [key, item] of currentByAccount.entries()) {
+      const prevAmt = postedByAccount[key] || 0
+      const diff = money(item.amount - prevAmt)
+      if (Math.abs(diff) >= 0.005) {
+        deltaLines.push({
+          accountKey: key,
+          amount: diff,
+          memo: item.memo ? `${item.memo} (additional payout)` : 'Additional payout',
+        })
+      }
+    }
+  }
+
+  if (!deltaLines.length && rawLines.length > 0) {
+    const primary = rawLines.find((l) => num(l.amount) > 0) || rawLines[0]
+    deltaLines = [
+      {
+        accountKey: primary.accountKey,
+        amount: deltaNet,
+        memo: primary.memo ? `${cleanText(primary.memo)} (additional payout)` : 'Additional payout',
+      },
+    ]
+  }
+
+  if (deltaLines.length > 0) {
+    const sum = money(deltaLines.reduce((acc, l) => acc + money(l.amount), 0))
+    const diff = money(deltaNet - sum)
+    if (Math.abs(diff) >= 0.01) {
+      deltaLines[0].amount = money(deltaLines[0].amount + diff)
+    }
+  }
+
+  const baseMemo = cleanText(entry.memo || `${entry.commodityName || ''} ${entry.role || ''} settlement`)
+  const deltaMemo = /additional payout/i.test(baseMemo) ? baseMemo : `${baseMemo} (additional payout)`
+
+  return {
+    ...entry,
+    net: deltaNet,
+    memo: deltaMemo,
+    lines: deltaLines,
+    sequence: balance.nextSequence || 2,
   }
 }
 
@@ -768,7 +1073,8 @@ function buildAccountExpenseLines(entry, expenseAccounts = {}) {
 function buildPrivateNote(entry) {
   const base = cleanText(entry?.memo || `${entry?.commodityName || ''} ${entry?.role || ''} settlement`)
   const sid = cleanText(entry?.id || '')
-  const tag = sid ? `[SH:${sid}]` : ''
+  const seq = Math.floor(Number(entry?.sequence))
+  const tag = sid ? (Number.isFinite(seq) && seq > 1 ? `[SH:${sid}#${seq}]` : `[SH:${sid}]`) : ''
   const combined = [base, tag].filter(Boolean).join(' ')
   return combined.slice(0, 4000)
 }
@@ -917,20 +1223,34 @@ function prepareQboSyncPlan({
   const resolvedAccounts = resolveQboAccounts({ qboAccounts, qboConfig: qboCfg, iifConfig: iifCfg })
 
   const skipped = []
-  const pending = []
+  const overposted = []
+  const pendingItems = []
 
   for (const entry of Array.isArray(entries) ? entries : []) {
     if (!entry || !(num(entry.net) > 0)) continue
-    if (isSettlementPosted(qboCfg.posted, entry.id, realmId)) {
+    const balance = computeSettlementBalance(qboCfg.posted, entry, realmId)
+    if (balance.status === 'posted') {
       skipped.push({
         entry,
-        existing: findPostedRecord(qboCfg.posted, entry.id, realmId),
+        existing: balance.record,
+        balance,
       })
-    } else {
-      pending.push(entry)
+    } else if (balance.status === 'overposted') {
+      overposted.push({
+        entry,
+        existing: balance.record,
+        balance,
+      })
+    } else if (balance.canPost) {
+      pendingItems.push({
+        sourceEntry: entry,
+        deltaEntry: buildDeltaEntry(entry, balance),
+        balance,
+      })
     }
   }
 
+  const pending = pendingItems.map((item) => item.deltaEntry)
   const vendorMatch = matchVendorsByExactName(pending, qboVendors, iifCfg.vendors)
 
   const missingAccounts = []
@@ -960,6 +1280,11 @@ function prepareQboSyncPlan({
   }
 
   const errors = []
+  for (const item of overposted) {
+    errors.push(
+      `${item.entry.payeeName}: Overposted by $${item.balance.overpostedBy.toFixed(2)}. Adjust or void in QuickBooks Online.`,
+    )
+  }
   for (const acct of missingAccounts) {
     errors.push(`Missing QuickBooks Online account mapping: ${acct.label}`)
   }
@@ -977,17 +1302,20 @@ function prepareQboSyncPlan({
 
   const ready = []
   if (errors.length === 0) {
-    for (const entry of pending) {
-      const pKey = entry.payeeKey || QbIif.payeeKey(entry.role, entry.payeeName)
+    for (const item of pendingItems) {
+      const { deltaEntry, sourceEntry, balance } = item
+      const pKey = deltaEntry.payeeKey || QbIif.payeeKey(deltaEntry.role, deltaEntry.payeeName)
       const vendor = vendorMatch.matchedByPayeeKey[pKey] || null
-      const expectedVendorName = expectedVendorNameForEntry(entry, iifCfg.vendors)
-      const partialExisting = findPostedRecord(qboCfg.posted, entry.id, realmId)
+      const expectedVendorName = expectedVendorNameForEntry(deltaEntry, iifCfg.vendors)
       ready.push({
-        entry,
+        entry: deltaEntry,
+        sourceEntry,
+        balance,
         vendor,
         expectedVendorName,
         needsCreateVendor: !vendor,
-        existingBillId: partialExisting?.partial && partialExisting?.qboBillId ? partialExisting.qboBillId : '',
+        existingBillId: balance.pendingPartial?.qboBillId || '',
+        sequence: deltaEntry.sequence || balance.nextSequence || 1,
       })
     }
   }
@@ -998,6 +1326,7 @@ function prepareQboSyncPlan({
     txnDate: formatQboDate(txnDate || new Date()),
     ready,
     skipped,
+    overposted,
     unmatchedVendors: vendorMatch.unmatched,
     vendorsToCreate,
     missingAccounts,
@@ -1402,9 +1731,13 @@ module.exports = {
   allocateResellInvoiceNumber,
   formatQboDate,
   defaultQbOnlineState,
+  normalizePostedRecord,
   normalizeQbOnlineState,
+  summarizeLinesByAccount,
   postedLedgerKey,
   findPostedRecord,
+  computeSettlementBalance,
+  buildDeltaEntry,
   isSettlementPosted,
   recordPostedSettlement,
   postedInvoiceLedgerKey,
