@@ -47,10 +47,10 @@ function ReviewRow({ item, row, reason, loads, onDone }) {
   return (
     <tr data-lab-review={item.key}>
       <ResultCells result={result} />
-      <td>{reason}</td>
-      <td style={{ minWidth: 300 }}>
+      <td style={{ minWidth: 150 }}>{reason}</td>
+      <td style={{ width: 280, minWidth: 220 }}>
         <input type="search" aria-label={`Find a load for ${result.sampleId || result.labNumber}`} placeholder="Find ticket or customer" value={find} onChange={(e) => setFind(e.target.value)} />
-        <select aria-label={`Load for ${result.sampleId || result.labNumber}`} value={load ? pick : ''} onChange={(e) => setPick(e.target.value)}>
+        <select aria-label={`Load for ${result.sampleId || result.labNumber}`} style={{ width: '100%', maxWidth: 280, marginTop: 6 }} value={load ? pick : ''} onChange={(e) => setPick(e.target.value)}>
           <option value="">{options.length ? 'Choose a load' : 'No load found'}</option>
           {options.map((option) => <option key={option.id} value={option.id}>{loadName(option)}</option>)}
         </select>
