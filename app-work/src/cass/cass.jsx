@@ -385,11 +385,23 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       const warnings = built.warnings || []
       const hmc = (mixed && built.hmcTickets) || []
       const store = D.useStore.getState()
+      const importedLoads = [
+        ...hmc,
+        ...(mixed ? Object.values(built.commodities || {}).flatMap((result) => result.loads || []) : built.loads || []),
+      ]
+      Scale.ensureScaleHaulers(importedLoads, {
+        companies: store.truckingCompanies,
+        units: store.truckUnits,
+        addCompany: store.addTruckingCompany,
+        addUnit: store.addTruckUnit,
+        updateUnit: store.updateTruckUnit,
+      })
+      const fresh = D.useStore.getState()
       let hmcFill = []
       updateCass((d) => {
         let hmcNote = ''
         if (hmc.length) {
-          const result = Scale.importHmc(d, hmc, { hmcLoads: store.loads, growers: store.growers, newId })
+          const result = Scale.importHmc(d, hmc, { hmcLoads: fresh.loads, growers: fresh.growers, companies: fresh.truckingCompanies, units: fresh.truckUnits, newId })
           hmcFill = result.fill
           hmcNote = ` ${Scale.hmcText(result)}`
         }
