@@ -415,10 +415,26 @@ function chopperFor(ctx, field, assigned) {
   return ctx.pricing.defaultChopperId || ''
 }
 
-/** Pair each scale load with its lab sample (or the moisture already on the load). */
+/**
+ * Pair each scale load with its lab sample (or the moisture already on the load).
+ * A sample saved for one ticket (Lab Import) is that load's sample and no other's.
+ */
 function matchedLoads(harvest) {
+  const excluded = harvest?.excluded || {}
+  const byTicket = new Map(
+    (harvest?.samples || [])
+      .filter((sample) => sample.ticketNumber && !excluded[sample.sampleId] && !excluded[sample.labNumber])
+      .map((sample) => [String(sample.ticketNumber).trim(), sample]),
+  )
+  return customerMatchedLoads(harvest).map((pair) => {
+    const sample = byTicket.get(String(pair.load.ticketNumber || '').trim())
+    return sample ? { load: pair.load, sample, gapMinutes: null } : pair
+  })
+}
+
+function customerMatchedLoads(harvest) {
   const base = harvest?.loads || []
-  const samples = harvest?.samples || []
+  const samples = (harvest?.samples || []).filter((sample) => !sample.ticketNumber)
   const excluded = Object.keys(harvest?.excluded || {}).filter((id) => harvest.excluded[id])
   const tagged = samples.some((sample) => sample.customer)
   if (!tagged) {
@@ -474,12 +490,12 @@ function typedMoistureSources(pairs) {
     report: null,
     pairs: pairs.map((pair) => {
       const missing = typedMoisture(pair.load, pair.sample) == null
-      const gac = !missing && DS.sourceOf(pair.load) === 'gac'
+      const source = missing ? 'none' : DS.sourceOf(pair.load) || 'typed'
       return {
         ...pair,
         moisture: {
-          source: missing ? 'none' : gac ? 'gac' : 'typed',
-          label: missing ? 'Moisture needed' : gac ? DS.sourceText(pair.load) : 'Typed on the load',
+          source,
+          label: missing ? 'Moisture needed' : source === 'typed' ? 'Typed on the load' : DS.sourceText(pair.load),
           needed: missing,
           reason: missing ? 'Type the moisture on the load, or apply a GAC reading with the ticket as its Sample ID.' : '',
           overridden: false,

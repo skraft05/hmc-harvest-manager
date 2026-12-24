@@ -323,11 +323,15 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
   function applyImportedHarvest(draft, id, built, paths, extraNote = '') {
     const hv = draft.harvests[id]
     const merged = Scale.mergeLoads(hv, (built.loads || []).map((load) => Scale.loadFromTicket({ ...load, tons: load.wetTons, commodity: load.profileId }, fmtWhen)))
-    hv.samples = mergeImported(
-      hv.samples,
-      built.samples || [],
-      (sample) => String(sample.sampleId || sample.labNumber || '').trim(),
-    )
+    const forOneTicket = (hv.samples || []).filter((sample) => sample.ticketNumber)
+    hv.samples = [
+      ...mergeImported(
+        (hv.samples || []).filter((sample) => !sample.ticketNumber),
+        built.samples || [],
+        (sample) => String(sample.sampleId || sample.labNumber || '').trim(),
+      ),
+      ...forOneTicket,
+    ]
     hv.paths = paths
     const truckCount = new Set(hv.loads.map((load) => load.truckNumber).filter(Boolean)).size
     const haulerCount = new Set(hv.loads.map((load) => load.haulerName).filter(Boolean)).size
@@ -820,9 +824,9 @@ function LabSamples({ commodity }) {
               {active.map((sample) => {
                 const id = sampleKey(sample)
                 return (
-                  <tr key={id}>
+                  <tr key={`${id}|${sample.ticketNumber || ''}`}>
                     <td>{id}</td>
-                    <td>{sample.customer || '—'}</td>
+                    <td>{sample.customer || (sample.ticketNumber ? `Ticket ${sample.ticketNumber}` : '—')}</td>
                     <td>{fmtWhen(sample.sampledAt)}</td>
                     <td>{fmtPct(sample.moisturePct)}</td>
                     <td>{fmtPct(sample.dryMatterPct)}</td>
@@ -845,7 +849,7 @@ function LabSamples({ commodity }) {
           {aside.map((sample) => {
             const id = sampleKey(sample)
             return (
-              <button key={id} type="button" className="chip" onClick={() => restoreLabTest(commodity, id)}>
+              <button key={`${id}|${sample.ticketNumber || ''}`} type="button" className="chip" onClick={() => restoreLabTest(commodity, id)}>
                 Restore {id}
               </button>
             )

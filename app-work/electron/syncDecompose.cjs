@@ -214,6 +214,11 @@ function decomposeCassState(cassState) {
   if (isPlainObject(cassState.quickbooksIif)) setSettingsDoc(map, 'cass:quickbooks_iif', cassState.quickbooksIif)
   if (isPlainObject(cassState.quickbooksOnline)) setSettingsDoc(map, 'cass:quickbooks_online', cassState.quickbooksOnline)
 
+  setSettingsDoc(map, 'cass:lab_review', {
+    items: Array.isArray(cassState.labReview) ? cassState.labReview : [],
+    names: isPlainObject(cassState.labNames) ? cassState.labNames : {},
+  })
+
   setSettingsDoc(map, 'cass:math', {
     mathOverrides: isPlainObject(cassState.mathOverrides) ? cassState.mathOverrides : {},
     mathLog: Array.isArray(cassState.mathLog) ? cassState.mathLog : [],
@@ -356,6 +361,8 @@ function rehydrateCassState(entities, localCassState = {}) {
     packers: [],
     contracts: [],
     importHistory: {},
+    labReview: [],
+    labNames: {},
     harvests: {},
     sales: [],
     profileDismissals: [],
@@ -457,6 +464,10 @@ function rehydrateCassState(entities, localCassState = {}) {
         else if (ent.entityId === 'cass:home_location') next.homeLocation = { ...p }
         else if (ent.entityId === 'cass:rfv') next.rfv = { ...p }
         else if (ent.entityId === 'cass:cme_market') next.cmeMarket = { ...p }
+        else if (ent.entityId === 'cass:lab_review') {
+          next.labReview = Array.isArray(p.items) ? p.items : []
+          next.labNames = isPlainObject(p.names) ? p.names : {}
+        }
         else if (ent.entityId === 'cass:math') {
           next.mathOverrides = isPlainObject(p.mathOverrides) ? p.mathOverrides : {}
           next.mathLog = Array.isArray(p.mathLog) ? p.mathLog : []
