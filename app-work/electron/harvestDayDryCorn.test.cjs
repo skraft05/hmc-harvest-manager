@@ -25,7 +25,7 @@ test('Dry Corn is a Harvest Day commodity: its data stays in the CASS book but n
   )
 })
 
-test('the CASS commodity picker, dashboard, export, analytics, and growers table skip Dry Corn', () => {
+test('the CASS commodity picker, dashboard, export, printed statement, and growers table skip Dry Corn', () => {
   assert.match(src('ui.jsx'), /include \? M\.COMMODITIES : M\.CASS_SCREEN_COMMODITIES/)
   assert.match(src('cass.jsx'), /include=\{M\.CASS_SCREEN_IDS\}/)
   assert.match(src('dashboard.jsx'), /for \(const id of M\.CASS_SCREEN_IDS\)/)

@@ -4,8 +4,9 @@
  * A scale-house agent can key a load before the grower is set up. That load is
  * parked in its commodity's `held` list, flagged "Needs grower / field", and is
  * not part of the real loads yet. Because it is not in `loads`, no settlement,
- * export, dashboard, Audit all, Dairy Analytics, or Math Check ever sees it. The
- * office assigns a grower (and field) later; assigning moves the load into the
+ * export, dashboard, Audit all, or Math Check ever sees it. Dairy Analytics
+ * counts its tons, with no dollars, and says it is waiting (dairyAnalytics.cjs).
+ * The office assigns a grower (and field) later; assigning moves the load into the
  * real loads exactly as if it had been entered with them.
  *
  * Pure functions on one commodity's harvest object (a store draft). CASS
