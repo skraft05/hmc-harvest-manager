@@ -118,6 +118,9 @@ function routeTickets(tickets, choices = {}) {
   }
 }
 
+/** One saved load, however its ticket was typed. */
+const savedKey = (commodity, ticketNumber) => `${commodity}:${hmcKey(ticketNumber)}`
+
 const selectionKey = (ticket) => `${ticket.commodity}:${ticket.ticketNumber}`
 
 /** The routed tickets without the ones unticked on screen. */
@@ -264,75 +267,11 @@ function savedElsewhere(cass, byCommodity) {
 }
 
 /**
- * Create hauler company and truck profiles for names/numbers present in the
- * imported tickets that do not already match an active profile. Deduplicates
- * across rows and on re-import, and associates each truck with its hauler
- * company when both are present on the row.
- */
-function ensureScaleHaulers(tickets, { companies = [], units = [], addCompany, addUnit, updateUnit } = {}) {
-  const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim()
-  const live = (item) => item && item.active !== false
-  const knownCompanies = [...(companies || [])]
-  const knownUnits = [...(units || [])]
-  const createdCompanies = []
-  const createdUnits = []
-
-  const findCompany = (name) => knownCompanies.find((item) => live(item) && M.isNamed(item, name)) || null
-
-  for (const ticket of tickets || []) {
-    const name = clean(ticket?.haulerName)
-    if (!name || findCompany(name)) continue
-    const created = typeof addCompany === 'function' ? addCompany({ name }) : null
-    if (created) {
-      knownCompanies.push(created)
-      createdCompanies.push(created)
-    }
-  }
-
-  const withHauler = []
-  const withoutHauler = []
-  for (const ticket of tickets || []) {
-    const truckNumber = clean(ticket?.truckNumber)
-    if (!truckNumber) continue
-    const haulerName = clean(ticket?.haulerName)
-    if (haulerName) withHauler.push({ truckNumber, haulerName })
-    else withoutHauler.push({ truckNumber, haulerName: '' })
-  }
-
-  for (const { truckNumber, haulerName } of [...withHauler, ...withoutHauler]) {
-    const company = haulerName ? findCompany(haulerName) : null
-    const companyId = company?.id || ''
-    if (companyId) {
-      if (knownUnits.some((unit) => live(unit) && unit.companyId === companyId && M.isTruck(unit, truckNumber))) continue
-      const unassigned = knownUnits.find((unit) => live(unit) && !unit.companyId && M.isTruck(unit, truckNumber))
-      if (unassigned) {
-        if (typeof updateUnit === 'function') updateUnit(unassigned.id, { companyId })
-        unassigned.companyId = companyId
-        continue
-      }
-      const created = typeof addUnit === 'function' ? addUnit({ companyId, truckNumber }) : null
-      if (created) {
-        knownUnits.push(created)
-        createdUnits.push(created)
-      }
-      continue
-    }
-    if (knownUnits.some((unit) => live(unit) && M.isTruck(unit, truckNumber))) continue
-    const created = typeof addUnit === 'function' ? addUnit({ companyId: '', truckNumber }) : null
-    if (created) {
-      knownUnits.push(created)
-      createdUnits.push(created)
-    }
-  }
-
-  return { companies: createdCompanies, units: createdUnits }
-}
-
-/**
  * The one save: every selected ticket of every commodity, each onto its own
- * list (a store draft). `fill` is what the main store's applyScaleTons takes.
+ * list (a store draft). `fill` is what the main store's applyScaleTons takes, and
+ * `saved` says which loads are the file's, as savedKey.
  */
-function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], companies = [], units = [], newId, now = new Date(), whenText, fileName = '' }) {
+function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, now = new Date(), whenText, fileName = '' }) {
   const elsewhere = savedElsewhere(draft, byCommodity)
   const own = selectedTickets(byCommodity, elsewhere)
   const listed = importCass(draft, own, { whenText, fileName, growers })
@@ -342,13 +281,14 @@ function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], companie
     if (!byCommodity[id]) continue
     let result = listed[id]
     if (!cass) {
-      result = importHmc(draft, own[id] || [], { hmcLoads, growers, companies, units, newId, now })
+      result = importHmc(draft, own[id] || [], { hmcLoads, growers, newId, now })
       fill = result.fill
     }
     const kept = byCommodity[id].map((ticket) => elsewhere.get(selectionKey(ticket))).filter(Boolean)
     results[id] = { added: 0, updated: 0, settled: 0, ...result, elsewhere: kept.length, elsewhereIn: [...new Set(kept)] }
   }
-  return { results, fill }
+  const saved = new Set(Object.entries(byCommodity).flatMap(([id, tickets]) => tickets.map((ticket) => savedKey(elsewhere.get(selectionKey(ticket)) || id, ticket.ticketNumber))))
+  return { results, fill, saved }
 }
 
 function resultText(id, result) {
@@ -390,21 +330,9 @@ function hmcScaleFields(ticket, now) {
  * The tons each import filled are remembered, so tons a person corrected after
  * it are told apart and kept.
  */
-function importHmc(draft, tickets, { hmcLoads = [], growers = [], companies = [], units = [], newId, now = new Date() }) {
+function importHmc(draft, tickets, { hmcLoads = [], growers = [], newId, now = new Date() }) {
   const harvest = draft.harvests.hmc
   if (!harvest.assign) harvest.assign = {}
-  const live = (item) => item && item.active !== false
-  const linkHauler = (ticket) => {
-    const company = ticket.haulerName ? (companies || []).find((item) => live(item) && M.isNamed(item, ticket.haulerName)) : null
-    const unit = ticket.truckNumber
-      ? (units || []).find((item) => live(item) && M.isTruck(item, ticket.truckNumber) && (!company || item.companyId === company.id)) ||
-        (units || []).find((item) => live(item) && M.isTruck(item, ticket.truckNumber))
-      : null
-    return {
-      ...(company ? { truckingCompanyId: company.id, truckingCompanyName: company.name } : {}),
-      ...(unit ? { truckUnitId: unit.id } : {}),
-    }
-  }
   const saved = new Map(hmcLoads.map((load) => [hmcKey(load.ticketNumber), load]))
   const waiting = new Map((harvest.held || []).map((entry) => [hmcKey(entry.ticketNumber), entry]))
   const out = { fill: [], filled: 0, kept: 0, settled: 0, added: 0, updated: 0 }
@@ -424,9 +352,10 @@ function importHmc(draft, tickets, { hmcLoads = [], growers = [], companies = []
       }
       continue
     }
-    const fields = { ...hmcScaleFields(ticket, now), ...linkHauler(ticket) }
+    const fields = hmcScaleFields(ticket, now)
     if (entry) {
       const { date, timeArrived, createdAt, ...rest } = fields
+      if (entry.load?.truckingCompanyId) delete rest.truckingCompanyName
       const scale = { ...(ticket.arrivedAt ? { date, timeArrived, createdAt } : {}), ...rest }
       const typed = entry.typed || !entry.fromScale
       entry.load = typed ? M.Held.withScale({ load: scale }, entry.load) : { ...entry.load, ...scale }
@@ -468,6 +397,7 @@ module.exports = {
   readScaleFile,
   readScaleSheets,
   routeTickets,
+  savedKey,
   selectionKey,
   selectedTickets,
   loadFromTicket,
@@ -478,6 +408,5 @@ module.exports = {
   hmcKey,
   importHmc,
   hmcText,
-  ensureScaleHaulers,
   saveTickets,
 }

@@ -5,6 +5,7 @@ import { fmtWhen } from './ui.jsx'
 import Entry from './harvestDayEntry.cjs'
 import Commodities from './commodities.cjs'
 import Info from './missingInfo.cjs'
+import { truckOf } from './scaleHaulers.jsx'
 import { openLoads, scrollToList } from './openLoads.js'
 
 const SHOWN = 100
@@ -93,7 +94,7 @@ const ANSWER = {
   },
   trucks(item, { id, name, companyId }) {
     const store = D.useStore.getState()
-    const unit = store.truckUnits.find((row) => row.id === id) || store.truckUnits.find((row) => live(row) && row.companyId === companyId && M.isTruck(row, name)) || store.addTruckUnit({ companyId, truckNumber: name })
+    const unit = store.truckUnits.find((row) => row.id === id) || truckOf(companyId, name)
     store.updateTruckUnit(unit.id, { scaleAliases: M.isTruck(unit, item.name) ? unit.scaleAliases || [] : [...(unit.scaleAliases || []), item.name] })
     saveAnswer(Info.setTruck, item, unit)
   },

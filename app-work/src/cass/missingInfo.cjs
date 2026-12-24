@@ -2,7 +2,8 @@
  * What saved scale loads still need: hauler companies, growers, fields, and
  * trucks the app does not have, and the values the scale does not know. Each
  * distinct thing is asked once, however many loads and commodities it is on.
- * Nothing is created from here; a person adds or matches each one.
+ * Nothing is created from here; a person adds or matches each one. Haulers and
+ * trucks the file names already have profiles by then (scaleHaulers.cjs).
  *
  * A match is kept as `scaleAliases` on the grower, company, truck, or field, so
  * the same spelling is known on every load and in the next file (cassMath.cjs).

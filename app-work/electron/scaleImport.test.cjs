@@ -300,64 +300,6 @@ test('the CASS file readers sort the same columns', () => {
   })
 })
 
-test('auto-creates hauler companies and trucks from scale tickets without duplicates and links them to loads', () => {
-  const Info = require('../src/cass/missingInfo.cjs')
-  const companies = [{ id: 'c-existing', name: 'Known Hauling', scaleAliases: ['Known H.'], active: true }]
-  const units = [{ id: 'u-existing', companyId: 'c-existing', truckNumber: '99', active: true }]
-  let seq = 0
-  const addCompany = ({ name }) => {
-    const created = { id: `c-${(seq += 1)}`, name, active: true }
-    companies.push(created)
-    return created
-  }
-  const addUnit = ({ companyId, truckNumber }) => {
-    const created = { id: `u-${(seq += 1)}`, companyId, truckNumber, active: true }
-    units.push(created)
-    return created
-  }
-  const updateUnit = (id, patch) => {
-    const found = units.find((u) => u.id === id)
-    if (found) Object.assign(found, patch)
-  }
-
-  const tickets = [
-    { ticketNumber: '2001', commodity: 'corn_silage', customer: 'Willow Farm North', haulerName: 'Prairie Transport', truckNumber: '12', tons: 25 },
-    { ticketNumber: '2002', commodity: 'sorghum_silage', customer: 'Willow Farm South', haulerName: 'Prairie Transport', truckNumber: '12', tons: 24 },
-    { ticketNumber: '2003', commodity: 'dry_corn', customer: 'Willow Farm North', haulerName: 'Prairie Transport', truckNumber: '14', tons: 26 },
-    { ticketNumber: '2004', commodity: 'hmc', customer: 'Willow Farm North', haulerName: 'Known H.', truckNumber: '99', tons: 23 },
-    { ticketNumber: '2005', commodity: 'hmc', customer: 'Willow Farm North', haulerName: '', truckNumber: '', tons: 22 },
-  ]
-
-  const first = Scale.ensureScaleHaulers(tickets, { companies, units, addCompany, addUnit, updateUnit })
-  assert.deepEqual(first.companies.map((c) => c.name), ['Prairie Transport'])
-  assert.deepEqual(first.units.map((u) => [u.truckNumber, u.companyId]), [['12', first.companies[0].id], ['14', first.companies[0].id]])
-
-  const second = Scale.ensureScaleHaulers(tickets, { companies, units, addCompany, addUnit, updateUnit })
-  assert.deepEqual(second.companies, [])
-  assert.deepEqual(second.units, [])
-  assert.equal(companies.length, 2)
-  assert.equal(units.length, 3)
-
-  const draft = { harvests: Object.fromEntries(M.COMMODITIES.map((item) => [item.id, harvest()])), fields: [], contracts: [], pricing: {} }
-  const byCommodity = Scale.routeTickets(tickets).byCommodity
-  Scale.saveTickets(draft, byCommodity, { hmcLoads: [], growers: [], companies, units, newId: () => `id-${(seq += 1)}`, whenText: () => '' })
-
-  const hmcLinked = draft.harvests.hmc.held.find((entry) => entry.ticketNumber === '2004')
-  assert.equal(hmcLinked.load.truckingCompanyId, 'c-existing')
-  assert.equal(hmcLinked.load.truckUnitId, 'u-existing')
-
-  const cornPresented = M.presentHarvest({ commodity: 'corn_silage', harvest: draft.harvests.corn_silage, pricing: M.defaultPricing('corn_silage'), contracts: [], growers: [], fields: [], truckingCompanies: companies, truckUnits: units })
-  assert.equal(cornPresented.lines[0].truckingCompanyId, first.companies[0].id)
-
-  const gaps = M.profileGaps({ loads: draft.harvests.corn_silage.loads, truckingCompanies: companies, truckUnits: units })
-  assert.deepEqual(gaps.haulers.map((h) => [h.name, h.started]), [['Prairie Transport', true]])
-
-  const missing = Info.missingInfo(Info.savedRows(draft), { fields: draft.fields, contracts: draft.contracts, pricing: draft.pricing, companies, units, growers: [] })
-  assert.deepEqual(missing.haulers.map((h) => [h.name, Boolean(h.unnamed)]), [['', true]])
-  assert.deepEqual(missing.trucks, [])
-  assert.equal(missing.growers.length, 1)
-})
-
 test('the shipped window draws the all-commodity Scale Import', () => {
   const dist = path.join(__dirname, '../dist')
   const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
