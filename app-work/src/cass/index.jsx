@@ -9,6 +9,7 @@ import { labelFlow } from './labelFlow.js'
 import LabelLayout from './labelLayout.cjs'
 import { CassScreen, Facilities } from './cass.jsx'
 import { HaulersScreen, ScaleImportScreen } from './haulers.jsx'
+import { LabImport } from './labImport.jsx'
 import { DashboardScreen } from './dashboard.jsx'
 import { PgcilScreen, PricingScreen } from './pgcil.jsx'
 import { GrowersScreen } from './growers.jsx'
@@ -64,6 +65,7 @@ function install(deps) {
     Dashboard: DashboardScreen,
     Haulers: HaulersScreen,
     ScaleImport: ScaleImportScreen,
+    LabImport,
     Pgcil: PgcilScreen,
     Pricing: PricingScreen,
     RfvPricing: RfvPricingScreen,

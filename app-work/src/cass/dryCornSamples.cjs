@@ -13,7 +13,7 @@
 const Track = require('./simpleTrack.cjs')
 
 /** Load fields that say where a moisture came from. Kept when a scale file is imported again. */
-const DEVICE_FIELDS = ['moistureSource', 'gacReadingId', 'gacSampleId', 'gacUnit', 'testWeightLbsBu', 'temperatureF', 'sampleDate', 'sampleTime', 'sampledAt']
+const DEVICE_FIELDS = ['moistureSource', 'gacReadingId', 'gacSampleId', 'gacUnit', 'testWeightLbsBu', 'temperatureF', 'sampleDate', 'sampleTime', 'sampledAt', 'labKey', 'labNumber']
 
 /** Same ticket cleanup as the HMC side of Harvest Day: spaces do not count. */
 function ticketKey(value) {
@@ -58,6 +58,8 @@ function applyReading(load, reading) {
   const next = { ...load }
   next.moisturePct = positive(reading.moisturePct)
   next.testWeightLbsBu = positive(reading.testWeightLbsBu)
+  delete next.labKey
+  delete next.labNumber
   next.moistureSource = 'gac'
   next.gacReadingId = reading.id || ''
   next.gacSampleId = ticketKey(reading.sampleId)
@@ -69,6 +71,13 @@ function applyReading(load, reading) {
   next.sampleTime = String(reading.time || '')
   next.sampledAt = String(reading.receivedAt || '')
   return next
+}
+
+/** The load with a lab result's moisture on it. A test weight the lab did not measure stays as it was. */
+function applyLabResult(load, patch, result) {
+  const next = { ...load }
+  for (const key of DEVICE_FIELDS) if (key !== 'testWeightLbsBu') delete next[key]
+  return { ...next, ...patch, moistureSource: 'lab', sampledAt: result.sampledAt || result.reportedAt || '' }
 }
 
 /** A hand-typed moisture replaces a device reading and says so. An empty box clears the moisture. */
@@ -89,12 +98,13 @@ function typeMoisture(load, text) {
 /** Where a load's moisture came from, for the screen and for labels. */
 function sourceOf(load) {
   if (!load || !positive(load.moisturePct)) return null
-  return load.moistureSource === 'gac' ? 'gac' : 'typed'
+  return ['gac', 'lab'].includes(load.moistureSource) ? load.moistureSource : 'typed'
 }
 
 function sourceText(load) {
   const source = sourceOf(load)
   if (source === 'gac') return `${load.gacUnit || 'GAC'} sample ${load.gacSampleId || load.ticketNumber || ''}`.trim()
+  if (source === 'lab') return `Lab result ${load.labNumber || ''}`.trim()
   if (source === 'typed') return 'typed'
   return ''
 }
@@ -161,6 +171,7 @@ module.exports = {
   pendingForLoads,
   pendingElsewhere,
   applyReading,
+  applyLabResult,
   typeMoisture,
   sourceOf,
   sourceText,
