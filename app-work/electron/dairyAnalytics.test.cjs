@@ -66,7 +66,9 @@ test('every commodity on the list shows its imported loads and tons, with nothin
     assert.equal(A.missingText(row.counts.avgMoisture), '2 of 2 loads missing moisture')
     assert.deepEqual([row.costs.grower.value, row.costs.allIn.value, row.costs.allIn.missing], [null, null, 2], row.id)
   }
-  assert.equal(rows.find((row) => row.id === 'hmc').counts.waiting, 2)
+  const hmc = rows.find((row) => row.id === 'hmc')
+  assert.equal(hmc.counts.waiting, 2)
+  assert.equal(A.missingText(hmc.costs.allIn), '2 of 2 loads still on the waiting list')
   assert.deepEqual([total.counts.loads, total.counts.tons.value], [14, 350])
 })
 

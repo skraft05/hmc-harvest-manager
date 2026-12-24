@@ -21,16 +21,16 @@ const { hmcRuleContractPriced, hmcRuleEntryFraction } = require('./hmcRules.cjs'
 
 const NOT_ENTERED = 'Not entered'
 
-/** What a load can be missing, in the words shown on screen. */
+/** Why a figure leaves a load out, in the words shown on screen. */
 const REASONS = {
-  tons: 'tons',
-  moisture: 'moisture',
-  bushelWeight: 'bushel weight',
-  payRule: 'a pay ton rule for the commodity',
-  price: 'a contract price',
-  miles: 'field miles',
-  acres: 'field acres',
-  waiting: 'a finished load (still on the waiting list)',
+  tons: 'missing tons',
+  moisture: 'missing moisture',
+  bushelWeight: 'missing bushel weight',
+  payRule: 'missing a pay ton rule for the commodity',
+  price: 'missing a contract price',
+  miles: 'missing field miles',
+  acres: 'missing field acres',
+  waiting: 'still on the waiting list',
 }
 
 const COSTS = ['grower', 'chopping', 'trucking', 'pgcil', 'other']
@@ -218,8 +218,8 @@ function missingText(figure) {
   const count = (n) => n.toLocaleString('en-US')
   const start = `${count(figure.missing)} of ${count(figure.of)} load${figure.of === 1 ? '' : 's'}`
   const reasons = Object.entries(figure.reasons)
-  if (reasons.length === 1) return `${start} missing ${REASONS[reasons[0][0]]}`
-  return `${start} left out: ${reasons.map(([key, n]) => `${count(n)} missing ${REASONS[key]}`).join(', ')}`
+  if (reasons.length === 1) return `${start} ${REASONS[reasons[0][0]]}`
+  return `${start} left out: ${reasons.map(([key, n]) => `${count(n)} ${REASONS[key]}`).join(', ')}`
 }
 
 /** A figure from the loads that have every value it needs, null when none do. */
