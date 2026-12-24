@@ -57,14 +57,26 @@ function resultLines(id, result) {
   ]
 }
 
+function createdLine(created) {
+  const companies = created?.companies?.length || 0
+  const units = created?.units?.length || 0
+  if (!companies && !units) return ''
+  const parts = []
+  if (companies) parts.push(`${companies.toLocaleString('en-US')} new hauler ${companies === 1 ? 'company' : 'companies'}`)
+  if (units) parts.push(`${units.toLocaleString('en-US')} new ${units === 1 ? 'truck' : 'trucks'}`)
+  return `Created ${parts.join(' and ')} from the file.`
+}
+
 function Saved({ saved }) {
   const box = R.useRef(null)
   R.useEffect(() => scrollToList(box.current), [])
   const rows = Object.entries(saved.results)
   const total = rows.reduce((sum, [, result]) => sum + result.added + result.updated + (result.filled || 0), 0)
+  const profiles = createdLine(saved.created)
   return (
     <section ref={box} className="panel panel-pad" data-import-result="1">
       <div className="banner ok" role="status">{plural(total, 'load')} saved from {saved.name}.</div>
+      {profiles ? <p className="muted" data-created-profiles="1">{profiles}</p> : null}
       <table className="data-table">
         <thead><tr><th>Commodity</th><th>Loads saved</th><th>What happened</th><th /></tr></thead>
         <tbody>
@@ -167,13 +179,29 @@ export function ScaleImport({ xlsx }) {
 
   function save() {
     const store = D.useStore.getState()
+    const created = Scale.ensureScaleHaulers(Object.values(chosen).flat(), {
+      companies: store.truckingCompanies,
+      units: store.truckUnits,
+      addCompany: store.addTruckingCompany,
+      addUnit: store.addTruckUnit,
+      updateUnit: store.updateTruckUnit,
+    })
+    const fresh = D.useStore.getState()
     let out = { results: {}, fill: [] }
     updateCass((draft) => {
-      out = Scale.saveTickets(draft, chosen, { hmcLoads: store.loads, growers: store.growers, newId, whenText: fmtWhen, fileName: file.name })
-      Entry.settleProvisional(draft, { growers: store.growers })
+      out = Scale.saveTickets(draft, chosen, {
+        hmcLoads: fresh.loads,
+        growers: fresh.growers,
+        companies: fresh.truckingCompanies,
+        units: fresh.truckUnits,
+        newId,
+        whenText: fmtWhen,
+        fileName: file.name,
+      })
+      Entry.settleProvisional(draft, { growers: fresh.growers })
     })
-    if (out.fill.length) store.applyScaleTons(out.fill)
-    change({ ...EMPTY, saved: { name: file.name, results: out.results, leftOut: file.tickets.length - picked } })
+    if (out.fill.length) fresh.applyScaleTons(out.fill)
+    change({ ...EMPTY, saved: { name: file.name, results: out.results, created, leftOut: file.tickets.length - picked } })
   }
 
   const drop = {
