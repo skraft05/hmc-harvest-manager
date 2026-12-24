@@ -27,7 +27,7 @@ const CASS_IDS = COMMODITIES.filter((c) => c.cass).map((c) => c.id)
 /**
  * Dry Corn keeps its loads, contracts, and pricing in the CASS book, but it is
  * worked on the Harvest Day screen. The CASS pickers, dashboard, export, and
- * analytics list only these.
+ * printed statement list only these. Dairy Analytics lists every commodity.
  */
 const HARVEST_DAY_IDS = COMMODITIES.filter((c) => c.cass && c.opens?.screen === 'harvest').map((c) => c.id)
 const CASS_SCREEN_IDS = CASS_IDS.filter((id) => !HARVEST_DAY_IDS.includes(id))

@@ -4,11 +4,8 @@ import { useCass, programFor, M } from './store.js'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, fmtPct, Empty, useDocument } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
+import Analytics from './dairyAnalytics.cjs'
 import { commodityStatementSheet, commodityStatementBoard, statementFile } from './docs.js'
-
-function perTon(value, tons) {
-  return tons > 0 ? value / tons : null
-}
 
 function statementOptions(settings) {
   return {
@@ -101,7 +98,7 @@ function StatementActions({ sheets, company, dairySettings }) {
     <section className="panel panel-pad cass-section">
       <h2 className="section-title">Commodity statement</h2>
       <p className="muted">
-        Each commodity, including high moisture corn, prints on its own settlement sheet. All commodities also print on one sheet with a total row at the bottom. Shrink and interest come from Dairy settings. Print saves a PDF, Save downloads the sheet, and Send opens a mail draft.
+        Each commodity, including high moisture corn, prints on its own settlement sheet. All commodities also print on one sheet with a total row at the bottom. These sheets list finished loads only, not loads on a waiting list. Shrink and interest come from Dairy settings. Print saves a PDF, Save downloads the sheet, and Send opens a mail draft.
       </p>
       <div className="btn-row">
         <button type="button" className="btn btn-primary" onClick={() => openDoc(togetherTitle, togetherHtml(), 'settlement')}>
@@ -135,157 +132,151 @@ function StatementActions({ sheets, company, dairySettings }) {
   )
 }
 
-function CommodityAnalytics({ commodity }) {
-  const { lines, program } = useHarvestLines(commodity)
-  const growers = D.useStore((st) => st.growers)
-  const company = D.useStore((st) => st.companyProfile)
-  const dairySettings = D.useStore((st) => st.dairySettings)
-  const t = M.summarize(lines)
-  const byGrower = [...M.groupBy(lines, (l) => l.growerId || `?${l.customer}`).entries()]
-    .map(([key, list]) => ({
-      key,
-      name: key.startsWith('?') ? `${key.slice(1)} (no contract)` : growers.find((g) => g.id === key)?.name || key,
-      t: M.summarize(list),
-    }))
-    .sort((a, b) => b.t.payTons - a.t.payTons)
-  const byDay = [...M.groupBy(lines, (l) => String(l.arrivedAt).slice(0, 10)).entries()]
-    .map(([day, list]) => ({ day, t: M.summarize(list) }))
-    .sort((a, b) => a.day.localeCompare(b.day))
-  const costRows = [
-    ['Grower', t.growerTotal],
-    ['Chopping', t.chopping],
-  ]
-  if (commodity === 'alfalfa_silage') {
-    costRows.push(['Swathing', t.swathing], ['Merging', t.merging])
-  }
-  if ((program.extras || []).some((row) => row.name || row.rate || row.perMile) || t.other) costRows.push(['Other', t.other])
-  costRows.push(
-    ['Trucking', t.trucking],
-    ['Fuel surcharge', t.fuelSurcharge],
-    ['Packing', t.packing],
-    ['Cover', t.cover],
-    ['Inoculant', t.inoculant],
-    ['Labour', t.labour],
-  )
-  if (!lines.length) return <Empty>No {M.commodityLabel(commodity).toLowerCase()} loads on CASS yet.</Empty>
+/** A figure with, under it, how many loads it leaves out and why. */
+function Figure({ value, of }) {
+  const note = Analytics.missingText(of)
   return (
     <Fragment>
-      <StatementActions sheets={[{ commodity, lines }]} company={company} dairySettings={dairySettings} />
-      <Results
-        cells={[
-          ['Loads', String(t.loads)],
-          ['Wet tons', fmtTons(t.wetTons)],
-          ['Pay tons', fmtTons(t.payTons)],
-          ['Avg moisture', fmtPct(t.avgMoisturePct)],
-          ['Over cap', String(t.overCap), t.overCap ? 'is-warn' : ''],
-          ['All-in cost', fmtMoney(t.allIn)],
-          ['$ / pay ton', fmtMoney(t.perPayTon)],
-          ['$ / wet ton', fmtMoney(t.perWetTon)],
-        ]}
-      />
-      <section className="panel panel-pad cass-section">
-        <h2 className="section-title">Cost per ton</h2>
-        <div className="dairy-table-scroll">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Line</th>
-                <th>Total</th>
-                <th>$ / pay ton</th>
-                <th>$ / wet ton</th>
-                <th>Share</th>
-              </tr>
-            </thead>
-            <tbody>
-              {costRows.map(([label, value]) => (
-                <tr key={label}>
-                  <td>{label}</td>
-                  <td>{fmtMoney(value)}</td>
-                  <td>{fmtMoney(perTon(value, t.payTons))}</td>
-                  <td>{fmtMoney(perTon(value, t.wetTons))}</td>
-                  <td>{t.allIn > 0 ? fmtPct((value / t.allIn) * 100) : '—'}</td>
-                </tr>
-              ))}
-              <tr>
-                <td><strong>All in</strong></td>
-                <td><strong>{fmtMoney(t.allIn)}</strong></td>
-                <td><strong>{fmtMoney(t.perPayTon)}</strong></td>
-                <td><strong>{fmtMoney(t.perWetTon)}</strong></td>
-                <td>100%</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-      <section className="panel panel-pad cass-section">
-        <h2 className="section-title">By grower</h2>
-        <div className="dairy-table-scroll">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Grower</th>
-                <th>Loads</th>
-                <th>Wet tons</th>
-                <th>Pay tons</th>
-                <th>Avg moisture</th>
-                <th>Over cap</th>
-                <th>Grower $</th>
-                <th>All-in $ / pay ton</th>
-              </tr>
-            </thead>
-            <tbody>
-              {byGrower.map((row) => (
-                <tr key={row.key}>
-                  <td>{row.name}</td>
-                  <td>{row.t.loads}</td>
-                  <td>{fmtTons(row.t.wetTons)}</td>
-                  <td>{fmtTons(row.t.payTons)}</td>
-                  <td>{fmtPct(row.t.avgMoisturePct)}</td>
-                  <td>{row.t.overCap}</td>
-                  <td>{fmtMoney(row.t.growerTotal)}</td>
-                  <td>{fmtMoney(row.t.perPayTon)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-      <section className="panel panel-pad cass-section">
-        <h2 className="section-title">By day</h2>
-        <div className="dairy-table-scroll">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Day</th>
-                <th>Loads</th>
-                <th>Wet tons</th>
-                <th>Pay tons</th>
-                <th>Avg moisture</th>
-                <th>Over cap</th>
-                <th>All-in $</th>
-              </tr>
-            </thead>
-            <tbody>
-              {byDay.map((row) => (
-                <tr key={row.day}>
-                  <td>{row.day || '—'}</td>
-                  <td>{row.t.loads}</td>
-                  <td>{fmtTons(row.t.wetTons)}</td>
-                  <td>{fmtTons(row.t.payTons)}</td>
-                  <td>{fmtPct(row.t.avgMoisturePct)}</td>
-                  <td>{row.t.overCap}</td>
-                  <td>{fmtMoney(row.t.allIn)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      {value}
+      {note ? <div className="muted dairy-missing">{note}</div> : null}
     </Fragment>
   )
 }
 
-function AllAnalytics() {
+const count = (n) => n.toLocaleString('en-US')
+const perPound = (value) => (value == null ? '—' : `$${value.toFixed(4)}`)
+
+function useAnalyticsInput() {
+  const s = useCass()
+  const hmcLoads = D.useStore((st) => st.loads)
+  const hmcContracts = D.useStore((st) => st.contracts)
+  const growers = D.useStore((st) => st.growers)
+  const dairySettings = D.useStore((st) => st.dairySettings)
+  const truckUnits = D.useStore((st) => st.truckUnits)
+  const truckingCompanies = D.useStore((st) => st.truckingCompanies)
+  return R.useMemo(
+    () => ({ cass: s, hmcLoads, hmcContracts, growers, dairySettings, truckUnits, truckingCompanies, programFor: (id) => programFor(s, id), statementOptions: statementOptions(dairySettings) }),
+    [s, hmcLoads, hmcContracts, growers, dairySettings, truckUnits, truckingCompanies],
+  )
+}
+
+function countCells(counts, costs) {
+  return [
+    ['Loads', <Fragment>{count(counts.loads)}{counts.waiting ? <div className="muted dairy-missing">{count(counts.waiting)} on the waiting list</div> : null}</Fragment>],
+    ['Delivered tons', <Figure value={fmtTons(counts.tons.value)} of={counts.tons} />],
+    ['Pay tons', <Figure value={fmtTons(counts.payTons.value)} of={counts.payTons} />],
+    ['Avg moisture', <Figure value={fmtPct(counts.avgMoisture.value)} of={counts.avgMoisture} />],
+    ['Avg dry matter', <Figure value={fmtPct(counts.avgDryMatter.value)} of={counts.avgDryMatter} />],
+    ...(counts.grain
+      ? [
+          ['Corrected bushels', <Figure value={fmtTons(counts.bushels.value, 0)} of={counts.bushels} />],
+          ['Avg bushel weight', <Figure value={counts.avgBushelWeight.value == null ? '—' : `${fmtTons(counts.avgBushelWeight.value, 1)} lb`} of={counts.avgBushelWeight} />],
+        ]
+      : []),
+    ...(counts.overCap ? [['Over cap', count(counts.overCap), 'is-warn']] : []),
+    ['Grower $', <Figure value={fmtMoney(costs.grower.value)} of={costs.grower} />],
+    ['All-in $', <Figure value={fmtMoney(costs.allIn.value)} of={costs.allIn} />],
+    ['All-in $ / pay ton', <Figure value={fmtMoney(costs.allIn.perPayTon)} of={costs.allIn} />],
+  ]
+}
+
+const GROUPS = [
+  ['grower', 'Grower'],
+  ['field', 'Field'],
+  ['hauler', 'Hauler'],
+  ['truck', 'Truck'],
+  ['day', 'Day'],
+]
+
+function GroupTable({ by, label, commodity, loads, input }) {
+  const rows = R.useMemo(() => Analytics.groupLoads(commodity, loads, by, input), [commodity, loads, by, input])
+  return (
+    <section className="panel panel-pad cass-section" data-dairy-group={by}>
+      <h2 className="section-title">By {label.toLowerCase()}</h2>
+      <div className="dairy-table-scroll">
+        <table className="data-table">
+          <thead>
+            <tr>{[label, 'Loads', 'Delivered tons', 'Pay tons', 'Avg moisture', 'Grower $', 'All-in $ / pay ton'].map((name) => <th key={name}>{name}</th>)}</tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.key || 'none'}>
+                <td>{row.known ? row.label : <em>{row.label}</em>}</td>
+                <td>{count(row.counts.loads)}</td>
+                <td><Figure value={fmtTons(row.counts.tons.value)} of={row.counts.tons} /></td>
+                <td>{fmtTons(row.counts.payTons.value)}</td>
+                <td><Figure value={fmtPct(row.counts.avgMoisture.value)} of={row.counts.avgMoisture} /></td>
+                <td><Figure value={fmtMoney(row.costs.grower.value)} of={row.costs.grower} /></td>
+                <td><Figure value={fmtMoney(row.costs.allIn.perPayTon)} of={row.costs.allIn} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+function CostTable({ loads }) {
+  const { lines, allIn } = R.useMemo(() => Analytics.costLines(loads), [loads])
+  return (
+    <section className="panel panel-pad cass-section">
+      <h2 className="section-title">Cost per ton</h2>
+      <p className="muted">Each line uses the loads its cost is known for. All in uses only loads with every cost known.</p>
+      <div className="dairy-table-scroll">
+        <table className="data-table">
+          <thead>
+            <tr><th>Line</th><th>Total</th><th>$ / pay ton</th><th>$ / wet ton</th><th>Share</th></tr>
+          </thead>
+          <tbody>
+            {lines.filter((line) => !line.optional || line.value).map((line) => (
+              <tr key={line.label}>
+                <td>{line.label}</td>
+                <td><Figure value={fmtMoney(line.value)} of={line} /></td>
+                <td>{fmtMoney(line.perPayTon)}</td>
+                <td>{fmtMoney(line.perWetTon)}</td>
+                <td>{fmtPct(line.share)}</td>
+              </tr>
+            ))}
+            <tr>
+              <td><strong>All in</strong></td>
+              <td><Figure value={<strong>{fmtMoney(allIn.value)}</strong>} of={allIn} /></td>
+              <td><strong>{fmtMoney(allIn.perPayTon)}</strong></td>
+              <td><strong>{fmtMoney(allIn.perWetTon)}</strong></td>
+              <td>{allIn.value > 0 ? '100%' : '—'}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+/** One commodity: every load it has, finished or waiting. */
+function CommodityAnalytics({ commodity }) {
+  const input = useAnalyticsInput()
+  const loads = R.useMemo(() => Analytics.loadsOf(commodity, input), [commodity, input])
+  const counts = R.useMemo(() => Analytics.countsOf(loads), [loads])
+  const costs = R.useMemo(() => Analytics.costsOf(commodity, loads, input), [commodity, loads, input])
+  if (!loads.length) return <Empty>No {M.commodityLabel(commodity).toLowerCase()} loads yet.</Empty>
+  return (
+    <Fragment>
+      <Results cells={countCells(counts, costs)} />
+      {M.isCass(commodity) ? <CostTable loads={loads} /> : null}
+      {GROUPS.map(([by, label]) => <GroupTable key={by} by={by} label={label} commodity={commodity} loads={loads} input={input} />)}
+    </Fragment>
+  )
+}
+
+/** The printed statement of one CASS commodity: finished loads only. */
+function CassStatementBar({ commodity }) {
+  const { lines } = useHarvestLines(commodity)
+  const company = D.useStore((st) => st.companyProfile)
+  const dairySettings = D.useStore((st) => st.dairySettings)
+  return <StatementActions sheets={[{ commodity, lines }]} company={company} dairySettings={dairySettings} />
+}
+
+function AllStatementBar() {
   const s = useCass()
   const hmcLoads = D.useStore((st) => st.loads)
   const contracts = D.useStore((st) => st.contracts)
@@ -294,7 +285,6 @@ function AllAnalytics() {
   const dairySettings = D.useStore((st) => st.dairySettings)
   const truckUnits = D.useStore((st) => st.truckUnits)
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
-  const asOf = new Date().toISOString().slice(0, 10)
   const rows = R.useMemo(
     () =>
       M.CASS_SCREEN_IDS.map((id) => {
@@ -312,108 +302,100 @@ function AllAnalytics() {
           pileScales: s.pileScales,
           homeLocation: s.homeLocation,
         })
-        return { id, lines, statement: M.commodityStatement(lines, statementOptions(dairySettings)) }
+        return { commodity: id, lines }
       }),
-    [s, growers, truckUnits, truckingCompanies, dairySettings],
+    [s, growers, truckUnits, truckingCompanies],
   )
-  const hmc = R.useMemo(
-    () => M.hmcCommodityStatement({ loads: hmcLoads, contracts, growers, settings: dairySettings, asOf }),
-    [hmcLoads, contracts, growers, dairySettings, asOf],
-  )
-  const total = M.combineCommodityStatements([hmc, ...rows.map((row) => row.statement)])
-  const sheets = [
-    { commodity: 'hmc', hmc: { loads: hmcLoads, contracts, growers } },
-    ...rows.map((row) => ({ commodity: row.id, lines: row.lines })),
+  return <StatementActions sheets={[{ commodity: 'hmc', hmc: { loads: hmcLoads, contracts, growers } }, ...rows]} company={company} dairySettings={dairySettings} />
+}
+
+const COST_HEADS = [
+  ['grower', 'Grower $'],
+  ['chopping', 'Chopping $'],
+  ['trucking', 'Trucking $'],
+  ['pgcil', 'PGCIL $'],
+  ['other', 'Other $'],
+  ['shrink', 'Shrink $'],
+  ['interest', 'Interest $'],
+  ['allIn', 'All-in $'],
+]
+
+function MissingCounts({ rows }) {
+  const heads = [
+    ['Moisture', ({ counts }) => counts.avgMoisture.reasons.moisture],
+    ['Bushel weight', ({ counts }) => (counts.grain ? counts.avgBushelWeight.reasons.bushelWeight : null)],
+    ['Tons', ({ counts }) => counts.tons.missing],
+    ['Grower', ({ counts }) => counts.notEntered.grower],
+    ['Field', ({ counts }) => counts.notEntered.field],
+    ['Hauler', ({ counts }) => counts.notEntered.hauler],
+    ['Truck', ({ counts }) => counts.notEntered.truck],
   ]
-  const tableRows = [{ id: 'hmc', statement: hmc }, ...rows.map((row) => ({ id: row.id, statement: row.statement }))]
+  return (
+    <section className="panel panel-pad cass-section" data-dairy-missing="1">
+      <h2 className="section-title">Loads missing information</h2>
+      <p className="muted">These loads still count in loads and tons. Loads missing a value are left out of the averages and dollars that need it, never counted as zero.</p>
+      <div className="dairy-table-scroll">
+        <table className="data-table">
+          <thead><tr>{['Commodity', 'Loads', ...heads.map(([name]) => name)].map((name) => <th key={name}>{name}</th>)}</tr></thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id}>
+                <td>{M.commodityLabel(row.id)}</td>
+                <td>{count(row.counts.loads)}</td>
+                {heads.map(([name, read]) => <td key={name}>{read(row) === null ? '—' : count(read(row) || 0)}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+function AllAnalytics() {
+  const input = useAnalyticsInput()
+  const { rows, total } = R.useMemo(() => Analytics.analyze(input), [input])
+  const cells = ({ counts, costs }, strong) => {
+    const show = (value) => (strong ? <strong>{value}</strong> : value)
+    return (
+      <Fragment>
+        <td>{show(count(counts.loads))}{counts.waiting ? <div className="muted dairy-missing">{count(counts.waiting)} on the waiting list</div> : null}</td>
+        <td><Figure value={show(fmtTons(counts.tons.value))} of={counts.tons} /></td>
+        <td><Figure value={show(fmtPct(counts.avgMoisture.value))} of={counts.avgMoisture} /></td>
+        <td>{show(fmtTons(counts.payTons.value))}</td>
+        <td>{show(count(counts.days))}</td>
+        <td>{show(count(counts.growers))}</td>
+        <td>{show(count(counts.trucks))}</td>
+        {COST_HEADS.map(([key]) => (
+          <td key={key} title={Analytics.missingText(costs[key])}>
+            {show(fmtMoney(costs[key].value))}
+            {costs[key].missing ? <div className="muted dairy-missing">{count(costs[key].missing)} load{costs[key].missing === 1 ? '' : 's'} left out</div> : null}
+          </td>
+        ))}
+        <td>{show(fmtMoney(costs.allIn.perPayTon))}</td>
+        <td>{show(perPound(costs.allIn.perDmPound))}</td>
+      </Fragment>
+    )
+  }
   return (
     <Fragment>
-      <Results
-        cells={[
-          ['Loads, every commodity', String(total.loads)],
-          ['Delivered tons', fmtTons(total.wetTons)],
-          ['Pay tons', fmtTons(total.payTons)],
-          ['Grower $', fmtMoney(total.grower.total)],
-          ['Chopping $', fmtMoney(total.chopping.total)],
-          ['Trucking $', fmtMoney(total.trucking.total)],
-          ['PGCIL $', fmtMoney(total.pgcil.total)],
-          ['All-in $', fmtMoney(total.allIn.total)],
-        ]}
-      />
-      <StatementActions sheets={sheets} company={company} dairySettings={dairySettings} />
-      <section className="panel panel-pad cass-section">
+      <Results cells={countCells(total.counts, total.costs)} />
+      <section className="panel panel-pad cass-section" data-dairy-all="1">
         <h2 className="section-title">Every commodity together</h2>
         <div className="dairy-table-scroll">
           <table className="data-table">
             <thead>
-              <tr>
-                <th>Commodity</th>
-                <th>Loads</th>
-                <th>Days</th>
-                <th>Growers</th>
-                <th>Trucks</th>
-                <th>Wet tons</th>
-                <th>Pay tons</th>
-                <th>Avg moisture</th>
-                <th>Grower $</th>
-                <th>Chopping $</th>
-                <th>Trucking $</th>
-                <th>PGCIL $</th>
-                <th>Other $</th>
-                <th>Shrink $</th>
-                <th>Interest $</th>
-                <th>All-in $</th>
-                <th>$ / pay ton</th>
-                <th>$ / DM lb</th>
-              </tr>
+              <tr>{['Commodity', 'Loads', 'Delivered tons', 'Avg moisture', 'Pay tons', 'Days', 'Growers', 'Trucks', ...COST_HEADS.map(([, label]) => label), 'All-in $ / pay ton', 'All-in $ / DM lb'].map((name) => <th key={name}>{name}</th>)}</tr>
             </thead>
             <tbody>
-              {tableRows.map((row) => (
-                <tr key={row.id}>
-                  <td>{M.commodityLabel(row.id)}</td>
-                  <td>{row.statement.loads}</td>
-                  <td>{row.statement.days}</td>
-                  <td>{row.statement.growers}</td>
-                  <td>{row.statement.trucks}</td>
-                  <td>{fmtTons(row.statement.wetTons)}</td>
-                  <td>{fmtTons(row.statement.payTons)}</td>
-                  <td>{fmtPct(row.statement.avgMoisturePct)}</td>
-                  <td>{fmtMoney(row.statement.grower.total)}</td>
-                  <td>{fmtMoney(row.statement.chopping.total)}</td>
-                  <td>{fmtMoney(row.statement.trucking.total)}</td>
-                  <td>{fmtMoney(row.statement.pgcil.total)}</td>
-                  <td>{fmtMoney(row.statement.other.total)}</td>
-                  <td>{fmtMoney(row.statement.shrink.total)}</td>
-                  <td>{fmtMoney(row.statement.interest.total)}</td>
-                  <td>{fmtMoney(row.statement.allIn.total)}</td>
-                  <td>{fmtMoney(row.statement.allIn.perPayTon)}</td>
-                  <td>{row.statement.allIn.perDmPound == null ? '—' : `$${row.statement.allIn.perDmPound.toFixed(4)}`}</td>
-                </tr>
-              ))}
-              <tr>
-                <td><strong>Total</strong></td>
-                <td><strong>{total.loads}</strong></td>
-                <td><strong>{total.days}</strong></td>
-                <td><strong>{total.growers}</strong></td>
-                <td><strong>{total.trucks}</strong></td>
-                <td><strong>{fmtTons(total.wetTons)}</strong></td>
-                <td><strong>{fmtTons(total.payTons)}</strong></td>
-                <td><strong>{fmtPct(total.avgMoisturePct)}</strong></td>
-                <td><strong>{fmtMoney(total.grower.total)}</strong></td>
-                <td><strong>{fmtMoney(total.chopping.total)}</strong></td>
-                <td><strong>{fmtMoney(total.trucking.total)}</strong></td>
-                <td><strong>{fmtMoney(total.pgcil.total)}</strong></td>
-                <td><strong>{fmtMoney(total.other.total)}</strong></td>
-                <td><strong>{fmtMoney(total.shrink.total)}</strong></td>
-                <td><strong>{fmtMoney(total.interest.total)}</strong></td>
-                <td><strong>{fmtMoney(total.allIn.total)}</strong></td>
-                <td><strong>{fmtMoney(total.allIn.perPayTon)}</strong></td>
-                <td><strong>{total.allIn.perDmPound == null ? '—' : `$${total.allIn.perDmPound.toFixed(4)}`}</strong></td>
-              </tr>
+              {rows.map((row) => <tr key={row.id} data-dairy-commodity={row.id}><td>{M.commodityLabel(row.id)}</td>{cells(row)}</tr>)}
+              <tr data-dairy-commodity="total"><td><strong>Total</strong></td>{cells(total, true)}</tr>
             </tbody>
           </table>
         </div>
       </section>
+      <MissingCounts rows={rows} />
+      <AllStatementBar />
     </Fragment>
   )
 }
@@ -437,20 +419,18 @@ export function DairyScreen({ Hmc }) {
   const [commodity, setCommodity] = useView('dairy', 'all')
   return (
     <div className="page cass-page">
-      <CommodityBar note="Analyze one commodity, or every commodity together.">
-        <CommodityPicker value={commodity} onChange={setCommodity} allowAll label="Analyze" />
+      <CommodityBar note="Analyze one commodity, or every commodity together. Every load counts, even with information missing.">
+        <CommodityPicker value={commodity} onChange={setCommodity} include={M.COMMODITIES.map((item) => item.id)} allowAll label="Analyze" />
       </CommodityBar>
+      <Header kicker="Dairy analytics" title={commodity === 'all' ? 'Dairy Analytics — all commodities' : `Dairy Analytics — ${M.commodityLabel(commodity)}`} />
+      {commodity === 'all' ? <AllAnalytics /> : <CommodityAnalytics commodity={commodity} />}
       {commodity === 'hmc' ? (
         <Fragment>
           {Hmc ? <Hmc /> : null}
           <HmcStatementBar />
         </Fragment>
-      ) : (
-        <Fragment>
-          <Header kicker="Dairy analytics" title={commodity === 'all' ? 'Dairy Analytics — all commodities' : `Dairy Analytics — ${M.commodityLabel(commodity)}`} />
-          {commodity === 'all' ? <AllAnalytics /> : <CommodityAnalytics commodity={commodity} />}
-        </Fragment>
-      )}
+      ) : null}
+      {M.CASS_SCREEN_IDS.includes(commodity) ? <CassStatementBar commodity={commodity} /> : null}
     </div>
   )
 }
