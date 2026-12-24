@@ -28,7 +28,7 @@ function ResultCells({ result }) {
 const RESULT_HEADS = ['Sample ID', 'Lab number', 'Commodity', 'Sampled', 'Moisture', 'Bushel weight']
 
 /** One result on the review list, with the loads it could go to. */
-function ReviewRow({ item, row, reason, loads, onDone }) {
+function ReviewRow({ item, row, reason, loads, onDone, chosen, onChoose }) {
   const [find, setFind] = R.useState('')
   const [pick, setPick] = R.useState('')
   const result = { ...item.result, key: item.key }
@@ -46,6 +46,7 @@ function ReviewRow({ item, row, reason, loads, onDone }) {
 
   return (
     <tr data-lab-review={item.key}>
+      <td><input type="checkbox" aria-label={`Select ${result.sampleId || result.labNumber || result.ticket}`} checked={chosen} onChange={(e) => onChoose(item.key, e.target.checked)} /></td>
       <ResultCells result={result} />
       <td style={{ minWidth: 150 }}>{reason}</td>
       <td style={{ width: 280, minWidth: 220 }}>
@@ -65,46 +66,74 @@ function ReviewRow({ item, row, reason, loads, onDone }) {
           {row?.status === 'conflict' && row.customer ? (
             <button type="button" className="btn btn-primary btn-sm" onClick={() => match((draft) => Lab.replaceFieldResult(draft, result, row.customer), 'The new lab value is saved.')}>Use new value</button>
           ) : null}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => updateCass((draft) => Lab.setAside(draft, item.key))}>Set aside</button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => updateCass((draft) => Lab.setAside(draft, [result]))}>Set aside</button>
         </div>
       </td>
     </tr>
   )
 }
 
-/** Field names the scale spells another way. Picked once, then remembered. */
-function FieldNames({ rows, loads }) {
+/** Field names the scale spells another way. A person picks or confirms each once, then it is remembered. */
+function FieldNames({ rows, loads, names }) {
   const groups = new Map()
+  const picked = new Map()
   for (const row of rows) {
-    if (row.status !== 'review' || !row.field) continue
     const key = Lab.nameKey(row.result)
-    groups.set(key, { ...row, count: (groups.get(key)?.count || 0) + 1 })
+    if (row.status === 'review' && row.field) groups.set(key, { ...row, results: [...(groups.get(key)?.results || []), row.result] })
+    else if (row.status === 'save' && names?.[key]) picked.set(key, { result: row.result, customer: names[key] })
   }
-  if (!groups.size) return null
+  if (!groups.size && !picked.size) return null
+  const name = (result, customer) => updateCass((draft) => Lab.nameField(draft, result, customer))
   return (
     <section className="panel panel-pad" data-lab-fields="1">
-      <h2 className="section-title">Field names to match ({groups.size})</h2>
-      <p className="muted">Choose the scale customer each lab name means. It is remembered for the next file. Each load then takes the nearest result in time from its field.</p>
-      <table className="data-table">
-        <thead><tr><th>Name on the lab file</th><th>Commodity</th><th>Results</th><th>Scale customer</th></tr></thead>
-        <tbody>
-          {[...groups].map(([key, row]) => (
-            <tr key={key}>
-              <td>{row.field}</td>
-              <td>{M.commodityLabel(row.result.commodity)}</td>
-              <td>{row.count}</td>
-              <td>
-                <select aria-label={`Scale customer for ${row.field}`} value="" onChange={(e) => updateCass((draft) => Lab.nameField(draft, row.result, e.target.value))}>
-                  <option value="">Choose a customer</option>
-                  {Lab.customersOf(loads, row.result.commodity).map((name) => <option key={name} value={name}>{name}</option>)}
-                </select>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <h2 className="section-title">Field names to match{groups.size ? ` (${groups.size})` : ''}</h2>
+      <p className="muted">Choose the scale customer each lab name means, or confirm a suggestion. It is remembered for the next file. Each load then takes the nearest result in time from its field.</p>
+      {groups.size ? (
+        <table className="data-table">
+          <thead><tr><th>Name on the lab file</th><th>Commodity</th><th>Results</th><th>Scale customer</th><th /></tr></thead>
+          <tbody>
+            {[...groups].map(([key, row]) => {
+              const customers = Lab.customersOf(loads, row.result.commodity)
+              const suggested = Lab.suggestCustomers(row.field, customers)
+              return (
+                <tr key={key} data-lab-field={row.field}>
+                  <td>{row.field}</td>
+                  <td>{M.commodityLabel(row.result.commodity)}</td>
+                  <td>{row.results.length}</td>
+                  <td>
+                    {suggested.length ? (
+                      <div className="btn-row" style={{ marginBottom: 6 }} data-lab-suggested="1">
+                        <span className="muted">{suggested.length > 1 ? 'Could be:' : 'Is it:'}</span>
+                        {suggested.map((customer) => <button key={customer} type="button" className="btn btn-secondary btn-sm" onClick={() => name(row.result, customer)}>{customer}</button>)}
+                      </div>
+                    ) : null}
+                    <select aria-label={`Scale customer for ${row.field}`} value="" onChange={(e) => name(row.result, e.target.value)}>
+                      <option value="">Choose a customer</option>
+                      {customers.map((customer) => <option key={customer} value={customer}>{customer}</option>)}
+                    </select>
+                  </td>
+                  <td><button type="button" className="btn btn-secondary btn-sm" onClick={() => updateCass((draft) => Lab.setAside(draft, row.results))}>Set aside</button></td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      ) : null}
+      {[...picked].map(([key, { result, customer }]) => (
+        <div key={key} className="btn-row" style={{ marginTop: 8 }} data-lab-picked="1">
+          <span>{key.split('|')[1]} is {customer}</span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => name(result, '')}>Undo</button>
+        </div>
+      ))}
     </section>
   )
+}
+
+/** [file name, its results] for each lab file. */
+function byFile(results) {
+  const files = new Map()
+  for (const result of results) files.set(result.fileName || 'Lab file', [...(files.get(result.fileName || 'Lab file') || []), result])
+  return [...files]
 }
 
 /** Lab Import: any number of files, every commodity. `xlsx` is the main window's SheetJS. */
@@ -117,6 +146,7 @@ export function LabImport({ xlsx }) {
   const [error, setError] = R.useState('')
   const [done, setDone] = R.useState([])
   const [note, setNote] = R.useState('')
+  const [chosen, setChosen] = R.useState([])
 
   const review = cass.labReview || []
   const plan = R.useMemo(() => Lab.planImport({ results: files?.results, review, names: cass.labNames, cass, hmcLoads, growers }), [files, cass, hmcLoads, growers])
@@ -127,6 +157,15 @@ export function LabImport({ xlsx }) {
   const open = review.filter((item) => !item.dismissed)
   const aside = review.filter((item) => item.dismissed)
   const listed = open.filter((item) => planned.get(item.key)?.status !== 'save')
+
+  const stored = (items) => items.map((item) => ({ ...item.result, key: item.key }))
+  const marked = listed.filter((item) => chosen.includes(item.key))
+  // A result already on a load is not part of what can be set aside.
+  const canSkip = (files ? plan.rows : []).filter((row) => row.status !== 'already' && row.status !== 'aside' && files.results.includes(row.result)).map((row) => row.result)
+  const putAside = (results, dismissed = true) => {
+    updateCass((draft) => Lab.setAside(draft, results, dismissed))
+    setChosen([])
+  }
 
   async function choose(picked) {
     if (!picked.length) return
@@ -220,6 +259,11 @@ export function LabImport({ xlsx }) {
             {preview.length > SHOWN ? ` · Showing the first ${SHOWN}. All of them are saved or kept.` : ''}
           </p>
           {plan.changed ? <div className="banner warn" data-lab-changed="1">{plural(plan.changed, 'load')} already {plan.changed === 1 ? 'has' : 'have'} a lab moisture and will take a nearer result.</div> : null}
+          {canSkip.length ? (
+            <div className="btn-row" style={{ marginBottom: 12 }}>
+              {byFile(canSkip).map(([name, results]) => <button key={name} type="button" className="btn btn-secondary btn-sm" data-lab-skip-file={name} onClick={() => putAside(results)}>Set aside all of {name} ({results.length})</button>)}
+            </div>
+          ) : null}
           <div className="dairy-table-scroll">
             <table className="data-table">
               <thead><tr>{[...RESULT_HEADS, 'Load', 'Result'].map((name) => <th key={name}>{name}</th>)}</tr></thead>
@@ -237,28 +281,44 @@ export function LabImport({ xlsx }) {
         </section>
       ) : null}
 
-      <FieldNames rows={plan.rows} loads={plan.loads} />
+      <FieldNames rows={plan.rows} loads={plan.loads} names={cass.labNames} />
 
-      {!files && (listed.length || aside.length || note) ? (
+      {(files ? aside.length : listed.length || aside.length || note) ? (
         <section className="panel panel-pad" data-lab-review-list="1">
-          <h2 className="section-title">Results to match to a load{listed.length ? ` (${listed.length})` : ''}</h2>
+          <h2 className="section-title">{files || !listed.length ? 'Lab results set aside' : `Results to match to a load (${listed.length})`}</h2>
           {note ? <p className="muted" data-lab-note="1">{note}</p> : null}
-          {listed.length ? (
+          {!files && listed.length ? (
+            <div className="btn-row" style={{ marginBottom: 12 }}>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={!marked.length} data-lab-aside-chosen="1" onClick={() => putAside(stored(marked))}>Set aside selected{marked.length ? ` (${marked.length})` : ''}</button>
+              {byFile(stored(listed)).map(([name, results]) => <button key={name} type="button" className="btn btn-secondary btn-sm" data-lab-aside-file={name} onClick={() => putAside(results)}>Set aside all from {name} ({results.length})</button>)}
+            </div>
+          ) : null}
+          {!files && listed.length ? (
             <div className="dairy-table-scroll">
               <table className="data-table">
-                <thead><tr>{[...RESULT_HEADS, 'Why', 'Goes to'].map((name) => <th key={name}>{name}</th>)}</tr></thead>
+                <thead>
+                  <tr>
+                    <th><input type="checkbox" aria-label="Select every result" checked={marked.length === listed.length} onChange={(e) => setChosen(e.target.checked ? listed.map((item) => item.key) : [])} /></th>
+                    {[...RESULT_HEADS, 'Why', 'Goes to'].map((name) => <th key={name}>{name}</th>)}
+                  </tr>
+                </thead>
                 <tbody>
-                  {listed.map((item) => <ReviewRow key={item.key} item={item} row={planned.get(item.key)} reason={planned.get(item.key)?.reason || item.reason} loads={plan.loads} onDone={setNote} />)}
+                  {listed.map((item) => <ReviewRow key={item.key} item={item} row={planned.get(item.key)} reason={planned.get(item.key)?.reason || item.reason} loads={plan.loads} onDone={setNote} chosen={chosen.includes(item.key)} onChoose={(key, on) => setChosen((keys) => (on ? [...keys, key] : keys.filter((other) => other !== key)))} />)}
                 </tbody>
               </table>
             </div>
           ) : null}
           {aside.length ? (
-            <details>
+            <details data-lab-aside="1">
               <summary>{plural(aside.length, 'result')} set aside</summary>
-              <div className="btn-row">
-                {aside.map((item) => <button key={item.key} type="button" className="chip" onClick={() => updateCass((draft) => Lab.setAside(draft, item.key, false))}>Put back {item.result.sampleId || item.result.labNumber || item.result.ticket}</button>)}
-              </div>
+              {byFile(stored(aside)).map(([name, results]) => (
+                <div key={name} style={{ marginTop: 10 }}>
+                  <button type="button" className="btn btn-secondary btn-sm" data-lab-put-back-file={name} onClick={() => putAside(results, false)}>Put back all from {name} ({results.length})</button>
+                  <div className="btn-row" style={{ marginTop: 6 }}>
+                    {results.map((result) => <button key={result.key} type="button" className="chip" onClick={() => putAside([result], false)}>Put back {result.sampleId || result.labNumber || result.ticket}</button>)}
+                  </div>
+                </div>
+              ))}
             </details>
           ) : null}
         </section>

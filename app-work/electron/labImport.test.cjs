@@ -319,3 +319,29 @@ test('several files at once save a repeated result once and ask for a name once'
   Lab.nameField(state.cass, plan.rows[0].result, 'Test Farm Home')
   assert.deepEqual(save(state, results), { saved: { corn_silage: 2, sorghum_silage: 1 }, already: 0, aside: 0, review: 0 })
 })
+
+test('a whole file can be set aside before or after saving, and put back', () => {
+  const state = stores()
+  const results = readRows([FEED_LAB, feedRow('C1', 'CORN SILAGE', 'TST FRM 9:00 AM', 60), feedRow('C2', 'CORN SILAGE', 'SAMPLE 7003', 64)])
+  Lab.setAside(state.cass, results)
+  assert.deepEqual(statuses(planOf(state, results)), ['aside', 'aside'], 'also a result that had its load')
+  assert.deepEqual(save(state, results), { saved: {}, already: 0, aside: 2, review: 0 })
+  assert.deepEqual(planOf(state).rows, [], 'nothing is asked again')
+  Lab.setAside(state.cass, results, false)
+  assert.deepEqual(save(state), { saved: { corn_silage: 1 }, already: 0, aside: 0, review: 1 })
+  Lab.setAside(state.cass, [state.cass.labReview[0].result])
+  assert.deepEqual(statuses(planOf(state, results)), ['aside', 'already'], 'the same file again does not ask either')
+})
+
+test('a misspelled field name gets suggestions and is never matched by them', () => {
+  const customers = ['Pat Maple Lakeview Town', 'Pat Maple Creekside', 'Pat Maple Orchard', 'Lee Birchwood East', 'Lee Birchwood Hill', 'Cedar South Harber', 'Cedar Middle Harber', 'Joe Home']
+  assert.deepEqual(Lab.suggestCustomers('MAPLE LAKEVEIW', customers), ['Pat Maple Lakeview Town'])
+  assert.deepEqual(Lab.suggestCustomers('BIRCHWOOD XYZ', customers), ['Lee Birchwood East', 'Lee Birchwood Hill'], 'both that fit are offered')
+  assert.deepEqual(Lab.suggestCustomers('S HARBOR', customers), ['Cedar South Harber'])
+  assert.deepEqual(Lab.suggestCustomers('ZZ FARMS 22', customers), [])
+  assert.deepEqual(Lab.suggestCustomers('QQQQ HOME', customers), [], 'a common word alone says nothing')
+  const state = stores()
+  state.cass.harvests.corn_silage.loads.push(cassLoad('7060', { customer: 'Pat Maple Lakeview Town' }))
+  const plan = planOf(state, readRows([FEED_LAB, feedRow('D1', 'CORN SILAGE', 'MAPLE LAKEVEIW 9:00 AM', 60)]))
+  assert.deepEqual([plan.rows[0].status, plan.rows[0].customer], ['review', undefined])
+})

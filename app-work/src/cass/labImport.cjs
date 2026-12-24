@@ -583,8 +583,17 @@ function dropReview(draft, key) {
   draft.labReview = reviewList(draft).filter((item) => item.key !== key)
 }
 
-function setAside(draft, key, dismissed = true) {
-  draft.labReview = reviewList(draft).map((item) => (item.key === key ? { ...item, dismissed } : item))
+/**
+ * Set results aside so they stop asking for a load, or put them back. They stay
+ * on the review list either way, also when they come from a file not saved yet.
+ */
+function setAside(draft, results, dismissed = true, now = new Date()) {
+  const review = new Map(reviewList(draft).map((item) => [item.key, item]))
+  for (const result of results) {
+    if (!dismissed && !review.has(result.key)) continue
+    review.set(result.key, { savedAt: now.toISOString(), key: result.key, result, reason: '', ...review.get(result.key), dismissed })
+  }
+  draft.labReview = [...review.values()]
 }
 
 /** Save the whole plan: matched results onto their loads, the rest onto the review list. */
@@ -644,6 +653,49 @@ function suggestLoads(result, loads, find = '') {
     .map((item) => item.load)
 }
 
+/** Words many fields share. Alone they do not make two names alike. */
+const COMMON_WORDS = new Set(['FARM', 'FARMS', 'HOME', 'NORTH', 'SOUTH', 'EAST', 'WEST', 'MIDDLE', 'FIELD', 'PIVOT', 'BROS', 'DAIRY', 'SILAGE', 'CORN', 'SORGHUM', 'HAYLAGE'])
+const ALIKE = 0.7
+const MAX_SUGGESTIONS = 3
+
+function editDistance(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i += 1) {
+    const next = [i]
+    for (let j = 1; j <= b.length; j += 1) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+    row = next
+  }
+  return row[b.length]
+}
+
+/**
+ * Scale customers a lab's field name could be a misspelling of, for a person to
+ * confirm. Every customer that fits about as well as the best is offered; when
+ * that is more than a few, the name says too little to suggest any.
+ */
+function suggestCustomers(field, customers) {
+  const words = plain(field).split(' ').filter(Boolean)
+  const scored = customers.map((customer) => {
+    const have = plain(customer).split(' ')
+    let score = 0
+    let known = false
+    for (const word of words) {
+      if (word.length === 1) {
+        if (/[A-Z]/.test(word) && have.some((other) => other.startsWith(word))) score += 0.5
+        continue
+      }
+      const best = Math.max(...have.map((other) => 1 - editDistance(word, other) / Math.max(word.length, other.length)))
+      if (best < ALIKE) continue
+      score += best
+      if (word.length >= 4 && /^[A-Z]+$/.test(word) && !COMMON_WORDS.has(word)) known = true
+    }
+    return { customer, score: known ? score : 0 }
+  })
+  const top = Math.max(0, ...scored.map((item) => item.score))
+  const close = scored.filter((item) => item.score > 0 && item.score >= top - 0.25).sort((a, b) => b.score - a.score)
+  return close.length <= MAX_SUGGESTIONS ? close.map((item) => item.customer) : []
+}
+
 /** Remember which scale customer a lab's field name means. An empty customer forgets it. */
 function nameField(draft, result, customer) {
   const names = { ...draft.labNames }
@@ -662,7 +714,7 @@ function replaceFieldResult(draft, result, customer) {
 /** The load's own values stay. A blank one is filled, and the result is set aside so it does not ask again. */
 function keepLoadValues(draft, result, load, options) {
   const done = saveResult(draft, result, load, { ...options, replace: false })
-  if (done.ok) setAside(draft, result.key)
+  if (done.ok) setAside(draft, [result])
   return done
 }
 
@@ -680,6 +732,7 @@ module.exports = {
   keepLoadValues,
   setAside,
   suggestLoads,
+  suggestCustomers,
   customersOf,
   nameKey,
   nameField,
