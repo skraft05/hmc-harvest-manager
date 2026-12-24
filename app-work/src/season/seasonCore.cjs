@@ -64,6 +64,8 @@ const KEYS = {
       'fields',
       'profileDismissals',
       'importHistory',
+      'labReview',
+      'labNames',
       'quickbooksOnline.posted',
       'quickbooksOnline.postedInvoices',
     ],
@@ -270,6 +272,8 @@ function planClear({ modules, options, hmc, cass, blankCass }) {
       profileDismissals: [],
       profileFocus: null,
       importHistory: {},
+      labReview: [],
+      labNames: {},
     }
     const liveQbo = cass && cass.quickbooksOnline && typeof cass.quickbooksOnline === 'object'
       ? cass.quickbooksOnline
@@ -337,7 +341,7 @@ function planRestore({ archive, selection, blankCass, cass }) {
       for (const id of Object.keys(harvests)) {
         harvests[id] = { ...harvests[id], ...clone((data.cass.harvests || {})[id] || {}) }
       }
-      Object.assign(patch, pick(data.cass, ['contracts', 'sales', 'fields', 'profileDismissals', 'importHistory']), { harvests })
+      Object.assign(patch, pick(data.cass, ['contracts', 'sales', 'fields', 'profileDismissals', 'importHistory', 'labReview', 'labNames']), { harvests })
       const archivedQbo = pick(data.cass, ['quickbooksOnline.posted', 'quickbooksOnline.postedInvoices']).quickbooksOnline
       if (archivedQbo && Object.keys(archivedQbo).length) {
         const baseQbo = (cass && cass.quickbooksOnline && typeof cass.quickbooksOnline === 'object')

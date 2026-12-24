@@ -9,19 +9,9 @@
 const { matchOneLoad } = require('./moistureMatch.cjs')
 const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
 const { commodityInCustomer } = require('../src/cass/commodities.cjs')
+const { nameTokens, tokenEquals, customerMatchesSample } = require('./labNames.cjs')
 const { columnMap, readRow, readSheets, scaleTimeToIso } = require('./scaleRows.cjs')
 const { readSheetFile } = require('./sheetFile.cjs')
-
-const DIRECTION_TOKENS = new Set([
-  'NORTH',
-  'SOUTH',
-  'EAST',
-  'WEST',
-  'NE',
-  'NW',
-  'SE',
-  'SW',
-])
 
 /**
  * @param {unknown} value
@@ -40,55 +30,6 @@ function text(value) {
  */
 function excelSerialToLocalIso(serial) {
   return scaleTimeToIso(serial)
-}
-
-/**
- * @param {string} value
- * @returns {string[]}
- */
-function nameTokens(value) {
-  return String(value || '')
-    .toUpperCase()
-    .replace(/&/g, ' AND ')
-    .replace(/[^A-Z0-9]+/g, ' ')
-    .split(/\s+/)
-    .filter((token) => token.length >= 2 && !DIRECTION_TOKENS.has(token))
-}
-
-/**
- * One-character substitution for names like SCHLONTZ / SCHLUNTZ.
- * Short tokens such as 3T must match exactly.
- * @param {string} a
- * @param {string} b
- * @returns {boolean}
- */
-function tokenEquals(a, b) {
-  if (a === b) return true
-  if (a.length < 6 || a.length !== b.length) return false
-  let diffs = 0
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) diffs++
-    if (diffs > 1) return false
-  }
-  return diffs === 1
-}
-
-/**
- * Scale customer strings carry the field ("Nick Meeks Schluntz",
- * "Bernie Hoogland 3T"). Every grower and field token from the lab
- * Sample ID has to show up in that customer name.
- * @param {string} customer
- * @param {{ growerHint?: string, fieldHint?: string }} [parsedId]
- * @returns {boolean}
- */
-function customerMatchesSample(customer, parsedId) {
-  const cust = nameTokens(customer)
-  const need = [
-    ...nameTokens(parsedId?.growerHint || ''),
-    ...nameTokens(parsedId?.fieldHint || ''),
-  ]
-  if (!cust.length || !need.length) return false
-  return need.every((token) => cust.some((have) => tokenEquals(have, token)))
 }
 
 /**

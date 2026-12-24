@@ -41,6 +41,8 @@ export function blankState() {
     packers: [],
     contracts: [],
     importHistory: {},
+    labReview: [],
+    labNames: {},
     harvests,
     sales: [],
     profileDismissals: [],
@@ -105,6 +107,8 @@ function load() {
   next.homeLocation = normalizeHome(saved.homeLocation)
   next.profileDismissals = Array.isArray(saved.profileDismissals) ? saved.profileDismissals : []
   next.profileFocus = null
+  next.labReview = Array.isArray(saved.labReview) ? saved.labReview : []
+  next.labNames = saved.labNames && typeof saved.labNames === 'object' ? saved.labNames : {}
   next.importHistory = normalizeHistory(saved.importHistory, saved.contracts)
   next.rfv = Rfv.normalizeRfvState(saved.rfv)
   next.cmeMarket = CmeSync.normalizeCmeMarket(saved.cmeMarket)
@@ -177,6 +181,8 @@ function applySyncedCassState(merged) {
   next.profileFocus = state.profileFocus
   next.commodity = state.commodity
   next.views = state.views
+  next.labReview = Array.isArray(merged.labReview) ? merged.labReview : []
+  next.labNames = merged.labNames && typeof merged.labNames === 'object' ? merged.labNames : {}
   next.importHistory = normalizeHistory(merged.importHistory, merged.contracts)
   next.rfv = Rfv.normalizeRfvState(merged.rfv)
   next.cmeMarket = CmeSync.normalizeCmeMarket(merged.cmeMarket)
