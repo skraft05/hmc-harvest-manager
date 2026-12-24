@@ -628,3 +628,75 @@
 }
 
 
+
+.scale-drop.is-over {
+  outline: 2px dashed var(--accent, #2f6b3a);
+  outline-offset: -6px;
+}
+
+.scale-save {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+  background: var(--panel, #fff);
+  border: 1px solid var(--line, #d5d0c4);
+  border-radius: 10px;
+  box-shadow: 0 -4px 16px rgb(0 0 0 / 10%);
+}
+
+.missing-info {
+  scroll-margin-top: 12px;
+}
+
+.missing-info .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.missing-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.4fr) repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  align-items: end;
+  padding: 12px 0;
+  border-top: 1px solid var(--line, #d5d0c4);
+}
+
+.missing-what {
+  align-self: center;
+}
+
+.missing-actions {
+  margin-top: 0;
+}
+
+.missing-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.cass-held .cass-moisture-input {
+  display: inline-block;
+  width: 84px;
+}
+
+.cass-held td:first-child {
+  min-width: 170px;
+}
+
+.cass-held td:nth-child(2),
+.cass-held td:nth-child(4),
+.cass-held td:nth-child(5) {
+  white-space: nowrap;
+}

@@ -831,12 +831,5 @@ export function HaulersScreen() {
 }
 
 export function ScaleImportScreen({ xlsx }) {
-  return (
-    <Fragment>
-      <ScaleImport xlsx={xlsx} />
-      <div className="page cass-page" style={{ paddingTop: 0 }}>
-        <ProfileFlags />
-      </div>
-    </Fragment>
-  )
+  return <ScaleImport xlsx={xlsx} />
 }

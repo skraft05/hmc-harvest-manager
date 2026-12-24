@@ -26,6 +26,7 @@ const COLUMN_PATTERNS = [
   ['truck', [/^truck (number|num|no|id)\b/, /^truck$/, /^truck (?!driver|company|type)/, /^(unit|vehicle) (number|num|no|id)\b/, /^vehicle$/]],
   ['customer', [/^customer( name)?$/, /^customer (or )?(grower|producer)( name)?$/, /^customer (?!number|num|no|id|code)/]],
   ['grower', [/^(grower|producer|farmer)( name)?$/, /^(grower|producer) (or )?customer( name)?$/, /^account( name)?$/]],
+  ['field', [/^field( name)?$/, /^(farm|pivot|field|quarter) (?!number|num|no|id|code|date|time|rep)/, /^field (number|num|no|id)$/]],
   ['product', [/^product( name)?$/, /^(commodity|crop)( name)?$/, /^(product|commodity|crop) (?!number|num|no|id|code)/, /^(material|item)( name)?$/, /^(product |item )?description$/]],
   ['tons', [/^(net|delivered|wet) tons?\b/, /^tons?$/, /^tonnage$/, /^tons? (net|delivered)$/]],
   ['gross', [/^gross$/, /^gross (?!tons?\b)/]],
@@ -176,6 +177,7 @@ function readRow(cells, columns) {
     haulerName: text(cell('hauler')),
     driverName: text(cell('driver')),
     customer,
+    fieldName: idText(cell('field')),
     product,
     grossLb: gross,
     tareLb: tare,
@@ -189,6 +191,12 @@ function readRow(cells, columns) {
 
 function isTicketNumber(value) {
   return /\d/.test(value) && !/\b(total|count|page|average|report)/i.test(value) && (/^\d+$/.test(value) || value.replace(/\D/g, '').length >= 3)
+}
+
+/** The line under the tickets: a ticket count and total weights, with nothing that says whose load it is. */
+function isTotalsRow(cells, columns) {
+  const named = ['arrived', 'date', 'truck', 'hauler', 'customer', 'grower', 'product'].filter((field) => columns[field] != null)
+  return named.length > 1 && named.every((field) => text(cells[columns[field]]) === '')
 }
 
 /**
@@ -225,7 +233,9 @@ function readSheets(sheets) {
   const tickets = []
   let noTicket = 0
   for (const sheet of use) {
-    for (const row of sheet.rows.slice(sheet.at + 1)) {
+    const last = sheet.rows.findLastIndex((row) => (row || []).some((value) => text(value) !== ''))
+    for (const [index, row] of sheet.rows.entries()) {
+      if (index <= sheet.at || (index === last && isTotalsRow(row || [], sheet.columns))) continue
       const ticket = readRow(row || [], sheet.columns)
       if (!ticket) continue
       if (isTicketNumber(ticket.ticketNumber)) tickets.push(ticket)
@@ -240,17 +250,4 @@ function readSheets(sheets) {
   }
 }
 
-/**
- * @param {{ read: Function, utils: object }} XLSX
- * @param {unknown} data
- * @param {string} type
- */
-function workbookSheets(XLSX, data, type) {
-  const book = XLSX.read(data, { type, cellDates: false })
-  return book.SheetNames.map((name) => ({
-    name,
-    rows: XLSX.utils.sheet_to_json(book.Sheets[name], { header: 1, raw: true, defval: '' }),
-  }))
-}
-
-module.exports = { columnMap, readRow, readSheets, workbookSheets, scaleTimeToIso }
+module.exports = { columnMap, readRow, readSheets, scaleTimeToIso }

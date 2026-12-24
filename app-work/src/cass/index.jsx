@@ -1,5 +1,5 @@
 import { setReact } from './react.js'
-import { setDeps } from './deps.js'
+import { D, setDeps } from './deps.js'
 import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track, QbOnline } from './store.js'
 import { pdfToText } from './contractImport.cjs'
 import { printTestLabel, printCalibrationLabel } from './trackDevice.js'
@@ -23,6 +23,7 @@ import { AuditAllScreen } from './auditAll.jsx'
 import { MathCheckScreen } from './mathCheck.jsx'
 import { SimpleTrackScreen } from './simpleTrack.jsx'
 import { HarvestDayScreen } from './dryCornDay.jsx'
+import { HmcWaiting } from './heldLoads.jsx'
 import { useHarvestDayEntry } from './harvestDayEntry.jsx'
 import Formulas from './mathFormulas.cjs'
 import { RfvPricingScreen } from './rfvPricing.jsx'
@@ -37,6 +38,17 @@ import CheckoffReport from './cornCheckoffReport.cjs'
 const checkoffApi = {
   ...CheckoffStates,
   ...CheckoffReport,
+}
+
+/** An HMC load typed for a ticket the scale already brought in takes what the form left blank from that ticket. */
+function carryScale(ticket) {
+  const store = D.useStore.getState()
+  const entry = M.Held.heldList(getCass().harvests.hmc).find((item) => String(item.ticketNumber).trim() === ticket)
+  const load = store.loads.find((item) => String(item.ticketNumber).trim() === ticket)
+  const patch = entry?.fromScale && load ? M.Held.scaleBlanks(entry, load) : {}
+  const { deliveredTons, tonsConvertedFromLb, ...rest } = patch
+  if (Object.keys(rest).length) D.useStore.setState({ loads: store.loads.map((item) => (item === load ? { ...item, ...rest } : item)) })
+  if (deliveredTons) store.applyScaleTons([{ ticketNumber: load.ticketNumber, deliveredTons, tonsConvertedFromLb }])
 }
 
 let installed = null
@@ -76,6 +88,7 @@ function install(deps) {
     MathCheck: MathCheckScreen,
     SimpleTrack: SimpleTrackScreen,
     HarvestDay: HarvestDayScreen,
+    HmcWaiting,
     Facilities,
     CmeSettings: CmeSettingsPanel,
     CompanyStateSelector,
@@ -130,12 +143,13 @@ window.HmcCass = {
   holdHmcLoad(load) {
     let result = { ok: false, message: 'Could not save the load.' }
     updateCass((draft) => {
-      result = M.Held.holdLoad(draft.harvests.hmc, { ticketNumber: load.ticketNumber, growerId: load.growerId || '', contractId: load.contractId || '', fieldId: load.fieldId || '', load }, newId)
+      result = M.Held.holdTyped(draft.harvests.hmc, load, newId)
     })
     return { ok: result.ok, message: result.message }
   },
   dropHeldTicket(commodity, ticket) {
     const want = String(ticket || '').trim()
+    if (commodity === 'hmc') carryScale(want)
     updateCass((draft) => {
       const harvest = draft.harvests[commodity]
       if (harvest) harvest.held = (harvest.held || []).filter((item) => String(item.ticketNumber).trim() !== want)

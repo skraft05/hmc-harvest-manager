@@ -44,7 +44,59 @@ function missingParts(entry) {
   const parts = []
   if (!text(entry && entry.growerId)) parts.push('grower')
   if (!text(entry && entry.fieldId)) parts.push('field')
+  return [...parts, ...missingTests(entry)]
+}
+
+/**
+ * The tests a waiting HMC ticket still needs. A ticket from the scale file has
+ * tons but no moisture or bushel weight, and those are never guessed.
+ */
+function missingTests(entry) {
+  const load = entry && entry.load
+  if (!load) return []
+  const parts = []
+  if (!(Number(load.testedMoisture) > 0)) parts.push('moisture')
+  if (!(Number(load.testedBushelWeight) > 0)) parts.push('bushel weight')
   return parts
+}
+
+/** "Needs moisture and bushel weight", or '' when both are entered. */
+function testFlagText(entry) {
+  const parts = missingTests(entry)
+  return parts.length ? `Needs ${parts.join(' and ')}` : ''
+}
+
+/** What the scale already gave a waiting HMC ticket, under a load typed for the same ticket. */
+function withScale(entry, load) {
+  const scale = (entry && entry.load) || {}
+  const typed = Object.fromEntries(Object.entries(load || {}).filter(([, value]) => value != null && value !== '' && value !== 0))
+  return { ...scale, ...typed }
+}
+
+/** Park a load from the HMC form. A ticket the scale already brought in keeps what the form left blank. */
+function holdTyped(harvest, load, newId) {
+  const entry = heldList(harvest).find((item) => text(item.ticketNumber) === text(load.ticketNumber))
+  const growerId = text(load.growerId) || text(entry && entry.growerId)
+  return holdLoad(
+    harvest,
+    {
+      ticketNumber: load.ticketNumber,
+      growerId,
+      contractId: load.contractId || '',
+      fieldId: load.fieldId || '',
+      ...(entry && entry.fromScale ? { fromScale: true } : {}),
+      typed: true,
+      load: { ...withScale(entry, load), growerId },
+    },
+    newId,
+  )
+}
+
+/** What a saved HMC load is missing that its scale ticket has. */
+function scaleBlanks(entry, load) {
+  const scale = (entry && entry.load) || {}
+  const keys = ['deliveredTons', 'tonsConvertedFromLb', 'truckNumber', 'truckUnitId', 'truckingCompanyId', 'truckingCompanyName', 'haulerName', 'driverName', 'scaleCustomer', 'product', 'grossLb', 'tareLb', 'netLb']
+  return Object.fromEntries(keys.filter((key) => !load[key] && scale[key]).map((key) => [key, scale[key]]))
 }
 
 function flagText() {
@@ -101,7 +153,7 @@ function releaseCassLoad(harvest, id, { customer, contractId, fieldId }) {
 
 /** The main-store HMC load a parked entry becomes once a grower, contract, and field are chosen. */
 function hmcLoadFrom(entry, { growerId, contractId, fieldId }) {
-  const { needsAssignment: _drop, ...load } = entry.load || {}
+  const { needsAssignment: _drop, scaleFieldId: _field, scaleFieldName: _name, ...load } = entry.load || {}
   return { ...load, growerId, contractId, fieldId: fieldId || '' }
 }
 
@@ -124,6 +176,11 @@ module.exports = {
   findHeld,
   hasTicket,
   missingParts,
+  missingTests,
+  testFlagText,
+  withScale,
+  holdTyped,
+  scaleBlanks,
   holdLoad,
   removeHeld,
   releaseCassLoad,
