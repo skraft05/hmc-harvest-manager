@@ -1,4 +1,5 @@
 import { h, Fragment, R } from './react.js'
+import { ScaleImport } from './scaleImport.jsx'
 import { D } from './deps.js'
 import { useCass, updateCass, M } from './store.js'
 import { Header, Text, Select, Empty } from './ui.jsx'
@@ -829,10 +830,10 @@ export function HaulersScreen() {
   )
 }
 
-export function ScaleImportScreen({ Hmc }) {
+export function ScaleImportScreen({ xlsx }) {
   return (
     <Fragment>
-      {Hmc ? <Hmc /> : null}
+      <ScaleImport xlsx={xlsx} />
       <div className="page cass-page" style={{ paddingTop: 0 }}>
         <ProfileFlags />
       </div>

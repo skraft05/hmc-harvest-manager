@@ -10,24 +10,8 @@ import { HeldLoads, useHeldCount } from './heldLoads.jsx'
 import { InhouseMoisture } from './inhouseMoisture.jsx'
 import { takeCassFocus } from './auditFocus.js'
 import Checkoff from './cornCheckoffStates.cjs'
-
-/** A named hauler on the scale file becomes a trucking company, and its truck numbers are linked to it. */
-function linkScaleHaulers(loads) {
-  if (typeof D.useStore.getState !== 'function') return
-  const store = D.useStore.getState()
-  if (!store.ensureTruckingCompany) return
-  const seen = new Set()
-  for (const load of loads || []) {
-    const name = String(load.haulerName || '').trim()
-    if (!name) continue
-    const truck = String(load.truckNumber || '').trim()
-    const key = `${name.toLowerCase()}|${truck.toLowerCase()}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    const company = store.ensureTruckingCompany(name)
-    if (company?.id && truck && store.ensureTruckUnit) store.ensureTruckUnit(company.id, truck)
-  }
-}
+import Scale from './scaleImport.cjs'
+import { linkScaleHaulers } from './scaleHaulers.js'
 
 export function useHarvestLines(commodity) {
   const s = useCass()
@@ -320,24 +304,6 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     })
   }
 
-  function importedLoads(built) {
-    return (built.loads || []).map((load) => ({
-      ticketNumber: load.ticketNumber,
-      customer: load.customer,
-      arrivedAt: load.arrivedAt,
-      arrivedWall: fmtWhen(load.arrivedAt),
-      wetTons: load.wetTons,
-      truckNumber: load.truckNumber || '',
-      haulerName: load.haulerName || '',
-      driverName: load.driverName || '',
-      grossLb: load.grossLb ?? null,
-      tareLb: load.tareLb ?? null,
-      netLb: load.netLb ?? null,
-      product: load.product || '',
-      importCommodity: load.profileId || '',
-    }))
-  }
-
   function mergeImported(existing, incoming, keyOf) {
     const keyed = new Map()
     const unkeyed = []
@@ -356,9 +322,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
 
   function applyImportedHarvest(draft, id, built, paths, extraNote = '') {
     const hv = draft.harvests[id]
-    const earlier = new Map((hv.loads || []).map((load) => [String(load.ticketNumber || '').trim(), load]))
-    const imported = importedLoads(built).map((load) => M.DS.keepDeviceFields(load, earlier.get(String(load.ticketNumber || '').trim())))
-    hv.loads = mergeImported(hv.loads, imported, (load) => String(load.ticketNumber || '').trim())
+    const merged = Scale.mergeLoads(hv, (built.loads || []).map((load) => Scale.loadFromTicket({ ...load, tons: load.wetTons, commodity: load.profileId }, fmtWhen)))
     hv.samples = mergeImported(
       hv.samples,
       built.samples || [],
@@ -367,8 +331,8 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     hv.paths = paths
     const truckCount = new Set(hv.loads.map((load) => load.truckNumber).filter(Boolean)).size
     const haulerCount = new Set(hv.loads.map((load) => load.haulerName).filter(Boolean)).size
-    hv.fileNote = `${imported.length} imported or updated; ${hv.loads.length} scale loads, ${hv.samples.length} lab samples, ${built.matchedLoads || 0} newly lab-matched, ${built.unmatchedLoads || 0} needing a sample, ${truckCount} truck numbers${haulerCount ? `, ${haulerCount} haulers` : ''} for ${M.commodityLabel(id)}.${extraNote ? ` ${extraNote}` : ''}`
-    return imported
+    hv.fileNote = `${merged.added + merged.updated} imported or updated;${merged.settled ? ` ${merged.settled} settled and not changed;` : ''} ${hv.loads.length} scale loads, ${hv.samples.length} lab samples, ${built.matchedLoads || 0} newly lab-matched, ${built.unmatchedLoads || 0} needing a sample, ${truckCount} truck numbers${haulerCount ? `, ${haulerCount} haulers` : ''} for ${M.commodityLabel(id)}.${extraNote ? ` ${extraNote}` : ''}`
+    return merged.loads
   }
 
   async function importFiles(withLab, mixed = false) {
@@ -401,6 +365,8 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       const paths = { scalePath: scale.path, labPath }
       const warnings = built.warnings || []
       const allLoads = []
+      const hmc = (mixed && built.hmcTickets) || []
+      const hmcNote = hmc.length ? ` ${Scale.hmcText(D.useStore.getState().applyScaleTons(Scale.hmcTonRows(hmc)), hmc.length)}` : ''
       updateCass((d) => {
         if (mixed) {
           for (const [id, result] of Object.entries(built.commodities || {})) {
@@ -409,10 +375,10 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           const loaded = Object.keys(built.commodities || {})
           const review = warnings.length ? ` ${warnings.length} row${warnings.length === 1 ? '' : 's'} left out for review.` : ''
           d.harvests[commodity].fileNote = loaded.length
-            ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${review}`
-            : `No CASS commodity loads were found.${review}`
+            ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${hmcNote}${review}`
+            : `No CASS commodity loads were found.${hmcNote}${review}`
         } else {
-          allLoads.push(...applyImportedHarvest(d, commodity, built, paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out.` : ''))
+          allLoads.push(...applyImportedHarvest(d, commodity, built, paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out. Use Scale import to bring in every commodity.` : ''))
         }
         if (d.harvests.dry_corn) Entry.settleProvisional(d, { growers })
       })
@@ -494,7 +460,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           </p>
         ) : (
         <p className="muted" style={{ marginBottom: 0 }}>
-          A mixed import sorts only rows with an explicit commodity/product or lab feedstuff. “Silage” rows use the commodity selected above. It updates only commodities found in that import and leaves other commodities already in progress alone. A lab sample must match one scale customer inside the same commodity; ambiguous or unidentified rows are left out for review instead of guessed.
+          A mixed import sorts only rows with an explicit commodity/product or lab feedstuff. HMC tickets fill tons on their Harvest Day loads. “Silage” rows use the commodity selected above. It updates only commodities found in that import and leaves other commodities already in progress alone. A lab sample must match one scale customer inside the same commodity; ambiguous or unidentified rows are left out for review instead of guessed.
         </p>
         )}
       </section>

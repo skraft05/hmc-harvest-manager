@@ -112,15 +112,16 @@ function buildHarvestDay(opts) {
     ok: true,
     ...built,
     loads: built.harvestLoads,
-    warnings: scale.harvestLoads
-      .filter((load) => load.profileId !== profileId)
+    warnings: scale.tickets
+      .filter((load) => load.profileId && load.profileId !== profileId)
       .map((load) => `Skipped ticket ${load.ticketNumber || 'without a ticket'} (${load.product || 'unknown product'}): it belongs to another commodity.`),
   }
 }
 
 /**
  * Parse one mixed scale download and one mixed lab export. Explicit product
- * and feedstuff names decide the commodity. Generic "Silage" rows go only to
+ * and feedstuff names decide the commodity. HMC tickets come back as
+ * `hmcTickets`, for the Harvest Day loads with the same number. Generic "Silage" rows go only to
  * the operator-selected fallback commodity; all other unknown rows are left
  * out rather than guessed.
  */
@@ -135,21 +136,20 @@ function buildMixedHarvestDaysFromParsed({ scale, lab, opts }) {
       loads: built.harvestLoads,
     }
   }
-  const unknownScale = scale.tickets.filter((ticket) => {
-    if (!ticket.harvest && ticket.profileId !== 'hmc') return false
-    return !CASS_PROFILE_IDS.includes(ticket.profileId)
-  })
+  const hmcTickets = scale.tickets
+    .filter((ticket) => ticket.profileId === 'hmc' && ticket.ticketNumber && ticket.tons)
+    .map((ticket) => ({ ticketNumber: ticket.ticketNumber, tons: ticket.tons, tonsConvertedFromLb: ticket.tonsConvertedFromLb }))
   const unknownLab = lab.samples.filter((sample) => {
     const profileId = profileForSample(sample)
     return !CASS_PROFILE_IDS.includes(profileId)
   })
   const warnings = [
-    ...unknownScale.map((ticket) => `Skipped ticket ${ticket.ticketNumber || 'without a ticket'} (${ticket.product || 'unknown product'}): no CASS commodity was identified.`),
     ...unknownLab.map((sample) => `Skipped lab sample ${sample.sampleId || sample.labNumber || 'without an ID'} (${sample.feedstuff || 'unknown feedstuff'}): no CASS commodity was identified.`),
   ]
   return {
     ok: true,
     commodities,
+    hmcTickets,
     warnings,
     scaleLoads: scale.harvestLoads.length,
     labSamples: lab.samples.length,
