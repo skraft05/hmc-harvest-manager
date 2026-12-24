@@ -7,9 +7,10 @@
 const { parseLabMoistureFile } = require('./labMoisture.cjs')
 const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
 const { parseScaleXls, matchScaleLoads, catalogLabSamples } = require('./scaleTickets.cjs')
+const { COMMODITIES } = require('../src/cass/commodities.cjs')
 const { settleHarvestLoad, summarizeSettlement } = require('./silageSettlement.cjs')
 
-const CASS_PROFILE_IDS = ['corn_silage', 'alfalfa_silage', 'sorghum_silage', 'small_grains_silage', 'dry_corn']
+const CASS_PROFILE_IDS = COMMODITIES.filter((item) => item.cass).map((item) => item.id)
 
 function profileForSample(sample) {
   return resolveHarvestProfile({ feedstuff: sample?.feedstuff })?.id || null
@@ -86,6 +87,7 @@ function buildProfile({ profileId, scaleLoads, labSamples, opts }) {
       tareLb: load.tareLb,
       netLb: load.netLb,
       product: load.product,
+      fieldName: load.fieldName || '',
       profileId,
     })),
   }
@@ -138,7 +140,6 @@ function buildMixedHarvestDaysFromParsed({ scale, lab, opts }) {
   }
   const hmcTickets = scale.tickets
     .filter((ticket) => ticket.profileId === 'hmc' && ticket.ticketNumber && ticket.tons)
-    .map((ticket) => ({ ticketNumber: ticket.ticketNumber, tons: ticket.tons, tonsConvertedFromLb: ticket.tonsConvertedFromLb }))
   const unknownLab = lab.samples.filter((sample) => {
     const profileId = profileForSample(sample)
     return !CASS_PROFILE_IDS.includes(profileId)

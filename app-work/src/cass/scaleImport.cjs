@@ -1,24 +1,35 @@
 /**
  * Scale Import for every commodity in the program.
  *
- * Each ticket goes to the commodity its product names. HMC tickets fill tons on
- * the Harvest Day loads with the same number (an HMC load needs its moisture and
- * bushel weight first). Every other commodity keeps the ticket as a load on its
- * own list. A product that names no commodity is never guessed or dropped
- * quietly: it is listed so a person can choose where it goes.
+ * Each ticket goes to the commodity its product names. An HMC ticket fills tons on
+ * the Harvest Day load with the same number. Without one it waits on Harvest Day,
+ * flagged for the moisture and bushel weight the scale does not know, and stays
+ * out of the real loads until they are entered. Every other commodity keeps the
+ * ticket as a load on its own list. A product that names no commodity is listed so a
+ * person can choose where it goes; plain "Silage" starts on Corn Silage, or on the
+ * commodity its customer names.
+ *
+ * Reading the same file again never adds a ticket twice and never replaces a value
+ * a person typed.
  */
 
 'use strict'
 
 const M = require('./cassMath.cjs')
-const { readSheets, workbookSheets } = require('../../electron/scaleRows.cjs')
+const { COMMODITIES, commodityById, commodityInCustomer, commodityOfPlainName } = require('./commodities.cjs')
+const Missing = require('./missingInfo.cjs')
+const { readSheets } = require('../../electron/scaleRows.cjs')
+const { readSheetFile } = require('../../electron/sheetFile.cjs')
 const { resolveHarvestProfile } = require('../../electron/harvestProfiles.cjs')
 
-const PROGRAM_IDS = M.COMMODITIES.map((item) => item.id)
+const PROGRAM_IDS = COMMODITIES.map((item) => item.id)
 const NO_PRODUCT = '(no product)'
 
 /** Fields a scale file can leave blank without erasing what the load already has. */
-const SCALE_FIELDS = ['customer', 'arrivedAt', 'arrivedWall', 'wetTons', 'truckNumber', 'haulerName', 'driverName', 'grossLb', 'tareLb', 'netLb', 'product']
+const SCALE_FIELDS = ['customer', 'arrivedAt', 'arrivedWall', 'wetTons', 'truckNumber', 'haulerName', 'driverName', 'grossLb', 'tareLb', 'netLb', 'product', 'fieldName']
+
+/** Weights belong together, so a typed one keeps the whole set. */
+const WEIGHT_FIELDS = ['wetTons', 'grossLb', 'tareLb', 'netLb']
 
 const ticketKey = (value) => String(value ?? '').trim()
 const productKey = (product) => String(product || '').trim().toLowerCase()
@@ -26,15 +37,22 @@ const productKey = (product) => String(product || '').trim().toLowerCase()
 /** HMC loads are saved by the digits of the ticket. */
 const hmcTicket = (ticket) => ticketKey(ticket).replace(/\D/g, '') || ticketKey(ticket)
 
+/** The same ticket however it was typed: "T-50001" and "50001". The main window's own rule. */
+function hmcKey(ticket) {
+  const plain = ticketKey(ticket).replace(/\s+/g, '')
+  const digits = plain.replace(/\D/g, '')
+  return digits.length >= 3 && digits.length >= plain.length - 2 ? digits : plain.toLowerCase()
+}
+
 /** The program commodity a product names, or '' when it does not say. */
 function commodityOf(product) {
   const id = resolveHarvestProfile({ commodity: product })?.id || ''
   return PROGRAM_IDS.includes(id) ? id : ''
 }
 
-/** Read a workbook's bytes with the SheetJS copy the main window already has. */
+/** Read a CSV, XLS, or XLSX file's bytes with the SheetJS copy the main window already has. */
 function readScaleFile(XLSX, bytes) {
-  return readScaleSheets(workbookSheets(XLSX, bytes, 'array'))
+  return readScaleSheets(readSheetFile(XLSX, bytes))
 }
 
 function readScaleSheets(sheets) {
@@ -57,25 +75,40 @@ function readScaleSheets(sheets) {
   }
 }
 
+/** Where a ticket whose product names no commodity goes unless a person says otherwise. */
+function suggestedCommodity(ticket) {
+  const plain = commodityOfPlainName(ticket.product)
+  const stated = plain || !productKey(ticket.product) ? commodityInCustomer(ticket.customer) : ''
+  return { stated, suggested: stated || plain }
+}
+
 /**
- * Sort tickets by commodity. `choices` maps a product that names no commodity
- * to the one picked for it on screen. A ticket listed twice counts once, and
- * the last row wins.
+ * Sort tickets by commodity. A product that names none is a row in `unmatched`,
+ * one for each commodity its customers name; `choices` maps the row's key to the
+ * commodity picked on screen, or to '' to leave it out. A ticket listed twice
+ * counts once, and the last row wins.
  */
 function routeTickets(tickets, choices = {}) {
   const byCommodity = {}
   const unmatched = new Map()
+  const rowFor = new Map()
   for (const ticket of tickets || []) {
-    const key = productKey(ticket.product)
-    const chosen = PROGRAM_IDS.includes(choices[key]) ? choices[key] : ''
-    const commodity = ticket.commodity || chosen
-    if (!ticket.commodity) {
-      const row = unmatched.get(key) || { key, product: ticket.product || NO_PRODUCT, count: 0, commodity: chosen }
+    let commodity = ticket.commodity
+    if (!commodity) {
+      const seen = `${productKey(ticket.product)}|${ticket.customer || ''}`
+      if (!rowFor.has(seen)) {
+        const { stated, suggested } = suggestedCommodity(ticket)
+        const key = `${productKey(ticket.product)}|${stated}`
+        const chosen = choices[key]
+        if (!unmatched.has(key)) unmatched.set(key, { key, product: ticket.product || NO_PRODUCT, stated, count: 0, commodity: chosen === '' || PROGRAM_IDS.includes(chosen) ? chosen : suggested })
+        rowFor.set(seen, unmatched.get(key))
+      }
+      const row = rowFor.get(seen)
       row.count += 1
-      unmatched.set(key, row)
+      commodity = row.commodity
     }
     if (!commodity) continue
-    const ticketNumber = commodity === 'hmc' ? hmcTicket(ticket.ticketNumber) : ticketKey(ticket.ticketNumber)
+    const ticketNumber = commodityById(commodity).cass ? ticketKey(ticket.ticketNumber) : hmcTicket(ticket.ticketNumber)
     if (!byCommodity[commodity]) byCommodity[commodity] = new Map()
     byCommodity[commodity].set(ticketNumber, { ...ticket, ticketNumber, commodity })
   }
@@ -83,6 +116,17 @@ function routeTickets(tickets, choices = {}) {
     byCommodity: Object.fromEntries(PROGRAM_IDS.filter((id) => byCommodity[id]).map((id) => [id, [...byCommodity[id].values()]])),
     unmatched: [...unmatched.values()].sort((a, b) => b.count - a.count),
   }
+}
+
+const selectionKey = (ticket) => `${ticket.commodity}:${ticket.ticketNumber}`
+
+/** The routed tickets without the ones unticked on screen. */
+function selectedTickets(byCommodity, skipped) {
+  return Object.fromEntries(
+    Object.entries(byCommodity)
+      .map(([id, tickets]) => [id, tickets.filter((ticket) => !skipped.has(selectionKey(ticket)))])
+      .filter(([, tickets]) => tickets.length),
+  )
 }
 
 /** The load a CASS list keeps for a scale ticket. */
@@ -100,16 +144,26 @@ function loadFromTicket(ticket, whenText) {
     tareLb: ticket.tareLb ?? null,
     netLb: ticket.netLb ?? ticket.tonsConvertedFromLb ?? null,
     product: ticket.product || '',
+    ...(ticket.fieldName ? { fieldName: ticket.fieldName } : {}),
     importCommodity: ticket.commodity || '',
   }
 }
 
+const isEmpty = (value) => value == null || value === ''
+
+/** A load a person typed or changed. Its values win over the file's, and only its blanks are filled. */
+const isTyped = (load) => load.handEntered === true || !load.importCommodity
+
 function overlay(fresh, previous) {
   const next = M.DS.keepDeviceFields(fresh, previous)
   if (!previous) return next
+  const typed = isTyped(previous)
+  const typedWeights = typed && WEIGHT_FIELDS.some((key) => Number(previous[key]) > 0)
   for (const key of SCALE_FIELDS) {
-    if ((next[key] == null || next[key] === '') && previous[key] != null) next[key] = previous[key]
+    if (typedWeights && WEIGHT_FIELDS.includes(key)) next[key] = previous[key] ?? null
+    else if (!isEmpty(previous[key]) && (isEmpty(next[key]) || (typed && !WEIGHT_FIELDS.includes(key)))) next[key] = previous[key]
   }
+  if (typed) next.handEntered = true
   return next
 }
 
@@ -154,16 +208,82 @@ function mergeLoads(harvest, loads) {
   return out
 }
 
+/** A field column names the load's field when the app has it. A field already chosen stays. */
+function linkFields(draft, id, loads, growers) {
+  const harvest = draft.harvests[id]
+  if (!(loads || []).some((load) => load.fieldName)) return
+  const find = Missing.lookup({ growers, contracts: draft.contracts, fields: draft.fields })
+  for (const load of loads) {
+    const ticket = ticketKey(load.ticketNumber)
+    if (!load.fieldName || harvest.assign?.[ticket]?.fieldId) continue
+    const field = Missing.fieldNamed(load.fieldName, draft.fields, find.growerId(Missing.rowOf(load, id, harvest.assign?.[ticket])))
+    if (field) harvest.assign[ticket] = { ...harvest.assign[ticket], fieldId: field.id }
+  }
+}
+
 /** Every commodity but HMC, onto its own load list in the CASS book. */
-function importCass(draft, byCommodity, { whenText, fileName = '' }) {
+function importCass(draft, byCommodity, { whenText, fileName = '', growers = [] }) {
   const results = {}
   for (const [id, tickets] of Object.entries(byCommodity)) {
     if (!M.isCass(id)) continue
     const result = mergeLoads(draft.harvests[id], tickets.map((ticket) => loadFromTicket(ticket, whenText)))
+    linkFields(draft, id, result.loads, growers)
     draft.harvests[id].fileNote = `Scale import${fileName ? ` of ${fileName}` : ''}: ${resultText(id, result)}`
     results[id] = result
   }
   return results
+}
+
+/**
+ * The commodity that already has each of these tickets from an earlier import,
+ * when it is not the one the ticket goes to now. Two scales can reuse a number,
+ * so the ticket time has to be the same too.
+ */
+function savedElsewhere(cass, byCommodity) {
+  const where = new Map()
+  const put = (ticket, when, id) => {
+    const key = `${hmcKey(ticket)}|${when}`
+    if (when) where.set(key, [...(where.get(key) || []), id])
+  }
+  for (const { id, cass: listed } of COMMODITIES) {
+    const harvest = cass.harvests?.[id] || {}
+    if (listed) {
+      for (const load of harvest.loads || []) if (load.importCommodity) put(load.ticketNumber, load.arrivedAt, id)
+    } else {
+      for (const entry of harvest.held || []) if (entry.fromScale) put(entry.ticketNumber, entry.load?.createdAt, id)
+    }
+  }
+  const out = new Map()
+  for (const [id, tickets] of Object.entries(byCommodity)) {
+    for (const ticket of tickets) {
+      const found = where.get(`${hmcKey(ticket.ticketNumber)}|${ticket.arrivedAt}`)
+      if (found && !found.includes(id)) out.set(selectionKey(ticket), found[0])
+    }
+  }
+  return out
+}
+
+/**
+ * The one save: every selected ticket of every commodity, each onto its own
+ * list (a store draft). `fill` is what the main store's applyScaleTons takes.
+ */
+function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, now = new Date(), whenText, fileName = '' }) {
+  const elsewhere = savedElsewhere(draft, byCommodity)
+  const own = selectedTickets(byCommodity, elsewhere)
+  const listed = importCass(draft, own, { whenText, fileName, growers })
+  const results = {}
+  let fill = []
+  for (const { id, cass } of COMMODITIES) {
+    if (!byCommodity[id]) continue
+    let result = listed[id]
+    if (!cass) {
+      result = importHmc(draft, own[id] || [], { hmcLoads, growers, newId, now })
+      fill = result.fill
+    }
+    const kept = byCommodity[id].map((ticket) => elsewhere.get(selectionKey(ticket))).filter(Boolean)
+    results[id] = { added: 0, updated: 0, settled: 0, ...result, elsewhere: kept.length, elsewhereIn: [...new Set(kept)] }
+  }
+  return { results, fill }
 }
 
 function resultText(id, result) {
@@ -172,18 +292,97 @@ function resultText(id, result) {
   return `${M.commodityLabel(id)}: ${parts.join(', ')}.`
 }
 
-/** What the main store's applyScaleTons takes. */
-function hmcTonRows(tickets) {
-  return (tickets || []).map((ticket) => ({
-    ticketNumber: hmcTicket(ticket.ticketNumber),
+const two = (n) => String(n).padStart(2, '0')
+
+/** The part of an HMC load the scale knows. Moisture and bushel weight stay empty. */
+function hmcScaleFields(ticket, now) {
+  const when = ticket.arrivedAt ? new Date(ticket.arrivedAt) : now
+  const fields = {
+    date: `${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())}`,
+    timeArrived: `${two(when.getHours())}:${two(when.getMinutes())}`,
+    createdAt: when.toISOString(),
     deliveredTons: ticket.tons,
+    tonsFromScale: true,
     tonsConvertedFromLb: ticket.tonsConvertedFromLb,
-  }))
+    scaleCustomer: ticket.customer,
+    haulerName: ticket.haulerName,
+    truckingCompanyName: ticket.haulerName,
+    truckNumber: ticket.truckNumber,
+    driverName: ticket.driverName,
+    fieldName: ticket.fieldName,
+    product: ticket.product,
+    grossLb: ticket.grossLb,
+    tareLb: ticket.tareLb,
+    netLb: ticket.netLb,
+  }
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null && value !== ''))
 }
 
-function hmcText(filled, total) {
-  const left = total - filled
-  return `${M.commodityLabel('hmc')}: tons filled on ${filled} Harvest Day load${filled === 1 ? '' : 's'}.${left > 0 ? ` ${left} ${left === 1 ? 'was' : 'were'} not filled: not on Harvest Day yet, or settled. Enter the load on Harvest Day, then import again.` : ''}`
+/**
+ * HMC tickets (a store draft of the CASS book). `fill` is what the main store's
+ * applyScaleTons takes, for tickets that already are Harvest Day loads. The rest
+ * wait in the HMC list; the same ticket again updates the one that is waiting.
+ * The tons each import filled are remembered, so tons a person corrected after
+ * it are told apart and kept.
+ */
+function importHmc(draft, tickets, { hmcLoads = [], growers = [], newId, now = new Date() }) {
+  const harvest = draft.harvests.hmc
+  if (!harvest.assign) harvest.assign = {}
+  const saved = new Map(hmcLoads.map((load) => [hmcKey(load.ticketNumber), load]))
+  const waiting = new Map((harvest.held || []).map((entry) => [hmcKey(entry.ticketNumber), entry]))
+  const out = { fill: [], filled: 0, kept: 0, settled: 0, added: 0, updated: 0 }
+  for (const ticket of tickets || []) {
+    const key = hmcKey(ticket.ticketNumber)
+    const load = saved.get(key)
+    const entry = waiting.get(key)
+    if (load) {
+      if (entry) harvest.held = harvest.held.filter((item) => item !== entry)
+      const have = Number(load.deliveredTons) || 0
+      if (load.settled || load.settledAt) out.settled += 1
+      else if (have && have !== ticket.tons && have !== harvest.assign[key]?.scaleTons) out.kept += 1
+      else {
+        out.fill.push({ ticketNumber: load.ticketNumber, deliveredTons: ticket.tons, tonsConvertedFromLb: ticket.tonsConvertedFromLb })
+        out.filled += 1
+        harvest.assign[key] = { ...harvest.assign[key], scaleTons: ticket.tons }
+      }
+      continue
+    }
+    const fields = hmcScaleFields(ticket, now)
+    if (entry) {
+      const { date, timeArrived, createdAt, ...rest } = fields
+      const scale = { ...(ticket.arrivedAt ? { date, timeArrived, createdAt } : {}), ...rest }
+      const typed = entry.typed || !entry.fromScale
+      entry.load = typed ? M.Held.withScale({ load: scale }, entry.load) : { ...entry.load, ...scale }
+      if (typed) entry.typed = true
+      entry.fromScale = true
+      out.updated += 1
+      continue
+    }
+    const growerId = M.bestGrower(ticket.customer, growers)?.id || ''
+    if (!Array.isArray(harvest.held)) harvest.held = []
+    harvest.held.push({
+      id: newId('held'),
+      ticketNumber: ticketKey(ticket.ticketNumber),
+      growerId,
+      contractId: '',
+      fieldId: '',
+      fromScale: true,
+      savedAt: now.toISOString(),
+      load: { id: newId('l'), growerId, contractId: '', fieldId: '', ticketNumber: ticketKey(ticket.ticketNumber), testedBushelWeight: null, testedMoisture: null, foreignMaterial: 0, nightBefore: false, ...fields },
+    })
+    waiting.set(key, harvest.held[harvest.held.length - 1])
+    out.added += 1
+  }
+  return out
+}
+
+function hmcText({ filled = 0, kept = 0, settled = 0, added = 0, updated = 0 }) {
+  const parts = []
+  if (filled) parts.push(`tons filled on ${filled} Harvest Day load${filled === 1 ? '' : 's'}`)
+  if (added || updated) parts.push(`${added} added and ${updated} updated on the Harvest Day waiting list, needing moisture and bushel weight`)
+  if (kept) parts.push(`${kept} already had different tons and ${kept === 1 ? 'was' : 'were'} kept`)
+  if (settled) parts.push(`${settled} settled and not changed`)
+  return `${M.commodityLabel('hmc')}: ${parts.join('; ') || 'nothing to import'}.`
 }
 
 module.exports = {
@@ -192,10 +391,15 @@ module.exports = {
   readScaleFile,
   readScaleSheets,
   routeTickets,
+  selectionKey,
+  selectedTickets,
   loadFromTicket,
   mergeLoads,
   importCass,
+  linkFields,
   resultText,
-  hmcTonRows,
+  hmcKey,
+  importHmc,
   hmcText,
+  saveTickets,
 }

@@ -11,7 +11,8 @@ import { InhouseMoisture } from './inhouseMoisture.jsx'
 import { takeCassFocus } from './auditFocus.js'
 import Checkoff from './cornCheckoffStates.cjs'
 import Scale from './scaleImport.cjs'
-import { linkScaleHaulers } from './scaleHaulers.js'
+import Info from './missingInfo.cjs'
+import { openMissingInfo, scrollToList, takeLoadsFocus } from './openLoads.js'
 
 export function useHarvestLines(commodity) {
   const s = useCass()
@@ -75,13 +76,16 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
   const { lines, program, moisture } = useHarvestLines(commodity)
   const growers = D.useStore((st) => st.growers)
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
+  const truckUnits = D.useStore((st) => st.truckUnits)
   const setScreen = D.useStore((st) => st.setScreen)
   const [filter, setFilter] = R.useState('all')
   const [search, setSearch] = R.useState(() => takeCassFocus(commodity))
   const searchBox = R.useRef(null)
   const openedOnTicket = R.useRef(search !== '')
+  const listPanel = R.useRef(null)
   R.useEffect(() => {
     if (openedOnTicket.current) searchBox.current?.scrollIntoView({ block: 'center' })
+    if (takeLoadsFocus(commodity)) scrollToList(listPanel.current)
   }, [])
   const [busy, setBusy] = R.useState('')
   const [picked, setPicked] = R.useState(() => new Set())
@@ -98,6 +102,17 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
   const growerName = (id) => growers.find((g) => g.id === id)?.name || '—'
   const fullList = dry ? Entry.fullGrowers(s, growers) : []
 
+  const missing = R.useMemo(() => {
+    const find = Info.lookup({ growers, companies: truckingCompanies, units: truckUnits, fields: s.fields, contracts: s.contracts, pricing: s.pricing })
+    const words = { hauler: 'hauler', grower: 'grower', field: 'field', truck: 'truck' }
+    return new Map(
+      Info.savedRows(s, commodity).flatMap((row) => {
+        const parts = Object.entries(find.missing(row)).filter(([, isMissing]) => isMissing).map(([key]) => words[key])
+        return parts.length ? [[row.ticketNumber, parts]] : []
+      }),
+    )
+  }, [s, commodity, growers, truckingCompanies, truckUnits])
+
   const visible = lines.filter((line) => {
     const q = search.trim().toLowerCase()
     if (q && !`${line.customer} ${line.ticketNumber} ${line.truckNumber} ${line.haulerName}`.toLowerCase().includes(q)) return false
@@ -105,6 +120,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     if (filter === 'held') return line.holdGrower
     if (filter === 'accepted') return line.contractStatus === 'accepted' && !line.holdGrower
     if (filter === 'unmatched') return line.contractStatus === 'unmatched'
+    if (filter === 'missing') return missing.has(String(line.ticketNumber))
     if (filter === 'nocontract') return !line.contractId
     if (filter === 'unsure') return !line.fieldId || !line.destinationId
     return true
@@ -336,7 +352,6 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     const truckCount = new Set(hv.loads.map((load) => load.truckNumber).filter(Boolean)).size
     const haulerCount = new Set(hv.loads.map((load) => load.haulerName).filter(Boolean)).size
     hv.fileNote = `${merged.added + merged.updated} imported or updated;${merged.settled ? ` ${merged.settled} settled and not changed;` : ''} ${hv.loads.length} scale loads, ${hv.samples.length} lab samples, ${built.matchedLoads || 0} newly lab-matched, ${built.unmatchedLoads || 0} needing a sample, ${truckCount} truck numbers${haulerCount ? `, ${haulerCount} haulers` : ''} for ${M.commodityLabel(id)}.${extraNote ? ` ${extraNote}` : ''}`
-    return merged.loads
   }
 
   async function importFiles(withLab, mixed = false) {
@@ -368,13 +383,19 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       if (!built || !built.ok) throw new Error(built?.message || 'Could not read those files.')
       const paths = { scalePath: scale.path, labPath }
       const warnings = built.warnings || []
-      const allLoads = []
       const hmc = (mixed && built.hmcTickets) || []
-      const hmcNote = hmc.length ? ` ${Scale.hmcText(D.useStore.getState().applyScaleTons(Scale.hmcTonRows(hmc)), hmc.length)}` : ''
+      const store = D.useStore.getState()
+      let hmcFill = []
       updateCass((d) => {
+        let hmcNote = ''
+        if (hmc.length) {
+          const result = Scale.importHmc(d, hmc, { hmcLoads: store.loads, growers: store.growers, newId })
+          hmcFill = result.fill
+          hmcNote = ` ${Scale.hmcText(result)}`
+        }
         if (mixed) {
           for (const [id, result] of Object.entries(built.commodities || {})) {
-            allLoads.push(...applyImportedHarvest(d, id, result, paths))
+            applyImportedHarvest(d, id, result, paths)
           }
           const loaded = Object.keys(built.commodities || {})
           const review = warnings.length ? ` ${warnings.length} row${warnings.length === 1 ? '' : 's'} left out for review.` : ''
@@ -382,11 +403,11 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
             ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${hmcNote}${review}`
             : `No CASS commodity loads were found.${hmcNote}${review}`
         } else {
-          allLoads.push(...applyImportedHarvest(d, commodity, built, paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out. Use Scale import to bring in every commodity.` : ''))
+          applyImportedHarvest(d, commodity, built, paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out. Use Scale import to bring in every commodity.` : '')
         }
         if (d.harvests.dry_corn) Entry.settleProvisional(d, { growers })
       })
-      linkScaleHaulers(allLoads)
+      if (hmcFill.length) store.applyScaleTons(hmcFill)
       setPlaceNote(warnings.length ? warnings.join(' ') : '')
     } catch (error) {
       updateCass((d) => {
@@ -464,7 +485,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           </p>
         ) : (
         <p className="muted" style={{ marginBottom: 0 }}>
-          A mixed import sorts only rows with an explicit commodity/product or lab feedstuff. HMC tickets fill tons on their Harvest Day loads. “Silage” rows use the commodity selected above. It updates only commodities found in that import and leaves other commodities already in progress alone. A lab sample must match one scale customer inside the same commodity; ambiguous or unidentified rows are left out for review instead of guessed.
+          A mixed import sorts only rows with an explicit commodity/product or lab feedstuff. HMC tickets fill tons on their Harvest Day loads, or wait on Harvest Day for moisture and bushel weight. “Silage” rows use the commodity selected above. It updates only commodities found in that import and leaves other commodities already in progress alone. A lab sample must match one scale customer inside the same commodity; ambiguous or unidentified rows are left out for review instead of guessed.
         </p>
         )}
       </section>
@@ -495,7 +516,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
         ]}
       />
 
-      <section className="panel panel-pad cass-table-panel">
+      <section ref={listPanel} className="panel panel-pad cass-table-panel" data-loads-list={commodity}>
         <div className="cass-toolbar">
           <div className="btn-row" style={{ marginTop: 0 }}>
             {[
@@ -504,6 +525,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
               ['held', 'Held'],
               ['accepted', 'Paid'],
               ['unmatched', dry ? 'No moisture' : 'Moisture needed'],
+              ...(missing.size ? [['missing', `Missing info (${missing.size.toLocaleString('en-US')})`]] : []),
               ['nocontract', 'Unsure contract'],
               ['unsure', 'Unsure field / delivery'],
             ].map(([id, text]) => (
@@ -545,6 +567,12 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           </div>
         </div>
         {fullList.map((item) => <div key={item.growerId} className="banner warn" style={{ marginTop: 8 }} data-contracts-full={item.growerId}>{item.message}</div>)}
+        {missing.size ? (
+          <div className="banner warn missing-strip" data-missing-strip="1">
+            <span>{missing.size.toLocaleString('en-US')} load{missing.size === 1 ? '' : 's'} from the scale {missing.size === 1 ? 'is' : 'are'} missing a grower, hauler, field, or truck the app knows.</span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={openMissingInfo}>Fill in missing information</button>
+          </div>
+        ) : null}
         {placeNote ? <p className="muted" style={{ margin: '8px 0 0' }}>{placeNote}</p> : null}
         {sampleNote ? <div className="banner ok" style={{ marginTop: 8 }} data-label-note="1">{sampleNote}</div> : null}
         <div className="dairy-table-scroll cass-scroll">
@@ -593,7 +621,10 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                   <td>
                     <input type="checkbox" aria-label={`Select ticket ${line.ticketNumber}`} checked={picked.has(line.ticketNumber)} onChange={(e) => togglePicked(line.ticketNumber, e.target.checked)} />
                   </td>
-                  <td>{line.ticketNumber}</td>
+                  <td>
+                    {line.ticketNumber}
+                    {missing.has(String(line.ticketNumber)) ? <div><span className="flag flag-warn" data-missing-flag={line.ticketNumber}>Needs {missing.get(String(line.ticketNumber)).join(', ')}</span></div> : null}
+                  </td>
                   <td>{fmtWhen(line.arrivedAt, line.arrivedWall)}</td>
                   <td>
                     <div>{line.customer}</div>

@@ -5,6 +5,8 @@
 
 'use strict'
 
+const { COMMODITIES, commodityById, scaleNamesOf, plainWords } = require('../src/cass/commodities.cjs')
+
 /** @typedef {'gac' | 'lab' | 'manual'} IntakeMode */
 /** @typedef {'bushels' | 'tons_dm'} UnitBasis */
 /** @typedef {'nearest' | 'previous' | 'interpolate'} MatchMode */
@@ -32,15 +34,6 @@ const HARVEST_PROFILES = [
     defaultTargetMoisture: 15.5,
     targetDmPct: null,
     defaultMatchMode: 'nearest',
-    scaleCommodityMatchers: [
-      'HMC',
-      'HIGH MOISTURE CORN',
-      'HIGH-MOISTURE CORN',
-      'HM CORN',
-      'HIGH MOISTURE',
-      'HI MOISTURE',
-      'MOISTURE CORN',
-    ],
     feedstuffMatchers: ['HIGH MOISTURE CORN', 'HMC'],
   },
   {
@@ -51,7 +44,6 @@ const HARVEST_PROFILES = [
     defaultTargetMoisture: null,
     targetDmPct: 35,
     defaultMatchMode: 'nearest',
-    scaleCommodityMatchers: ['CORN SILAGE', 'CORN SIL', 'CSILAGE', 'SILAGE CORN'],
     feedstuffMatchers: ['CORN SILAGE'],
   },
   {
@@ -62,17 +54,6 @@ const HARVEST_PROFILES = [
     defaultTargetMoisture: null,
     targetDmPct: 35,
     defaultMatchMode: 'nearest',
-    scaleCommodityMatchers: [
-      'SMALL GRAIN',
-      'SMALL GRAINS',
-      'WHEAT SILAGE',
-      'BARLEY SILAGE',
-      'TRITICALE',
-      'OAT SILAGE',
-      'RYE SILAGE',
-      'CEREAL SILAGE',
-      'SG SILAGE',
-    ],
     feedstuffMatchers: [
       'SMALL GRAIN',
       'SMALL GRAINS',
@@ -90,13 +71,6 @@ const HARVEST_PROFILES = [
     defaultTargetMoisture: null,
     targetDmPct: 40,
     defaultMatchMode: 'nearest',
-    scaleCommodityMatchers: [
-      'ALFALFA SILAGE',
-      'ALFALFA HAYLAGE',
-      'HAYLAGE',
-      'ALF SILAGE',
-      'SILAGE ALFALFA',
-    ],
     feedstuffMatchers: [
       'ALFALFA SILAGE',
       'ALFALFA HAYLAGE',
@@ -112,13 +86,6 @@ const HARVEST_PROFILES = [
     defaultTargetMoisture: null,
     targetDmPct: 35,
     defaultMatchMode: 'nearest',
-    scaleCommodityMatchers: [
-      'SORGHUM SIL',
-      'SILAGE SORGHUM',
-      'FORAGE SORGHUM',
-      'SORGHUM SUDAN',
-      'SUDAN SILAGE',
-    ],
     feedstuffMatchers: [
       'SORGHUM SILAGE',
       'FORAGE SORGHUM',
@@ -136,10 +103,30 @@ const DRY_CORN_PROFILE = {
   defaultTargetMoisture: 15.5,
   targetDmPct: null,
   defaultMatchMode: 'nearest',
-  scaleCommodityMatchers: ['DRY CORN', 'DRY GRAIN CORN', 'SHELLED CORN'],
   feedstuffMatchers: [],
 }
 HARVEST_PROFILES.push(DRY_CORN_PROFILE)
+
+/** Which product names mean a commodity comes from the program's commodity list. One with no profile here reads like silage. */
+function withScaleNames(profile) {
+  const item = commodityById(profile.id)
+  return { ...profile, scaleCommodityMatchers: item ? scaleNamesOf(item) : [] }
+}
+
+function allProfiles() {
+  const known = new Set(HARVEST_PROFILES.map((profile) => profile.id))
+  const added = COMMODITIES.filter((item) => !known.has(item.id)).map((item) => ({
+    id: item.id,
+    label: item.label,
+    intakeMode: 'lab',
+    unitBasis: 'tons_dm',
+    defaultTargetMoisture: null,
+    targetDmPct: 35,
+    defaultMatchMode: 'nearest',
+    feedstuffMatchers: [item.label],
+  }))
+  return [...HARVEST_PROFILES, ...added].map(withScaleNames)
+}
 
 const DEFAULT_PROFILE_ID = 'hmc'
 
@@ -150,8 +137,8 @@ const DEFAULT_PROFILE_ID = 'hmc'
 function getHarvestProfile(id) {
   const key = String(id || DEFAULT_PROFILE_ID).trim().toLowerCase()
   return (
-    HARVEST_PROFILES.find((p) => p.id === key) ||
-    HARVEST_PROFILES.find((p) => p.id === DEFAULT_PROFILE_ID)
+    allProfiles().find((p) => p.id === key) ||
+    allProfiles().find((p) => p.id === DEFAULT_PROFILE_ID)
   )
 }
 
@@ -159,7 +146,7 @@ function getHarvestProfile(id) {
  * @returns {HarvestProfile[]}
  */
 function listHarvestProfiles() {
-  return HARVEST_PROFILES.slice()
+  return allProfiles()
 }
 
 /**
@@ -168,12 +155,16 @@ function listHarvestProfiles() {
  * @returns {boolean}
  */
 function matchesAny(text, matchers) {
-  // "Corn-Silage" and "Corn, High Moisture" read like "Corn Silage" and "Corn High Moisture".
-  const plain = (value) => String(value || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim()
-  const hay = plain(text)
+  const hay = plainWords(text)
   if (!hay) return false
-  return (matchers || []).some((m) => hay.includes(plain(m)))
+  return (matchers || []).some((m) => hay.includes(plainWords(m)))
 }
+
+/**
+ * Products that carry a harvest crop's name but are not that harvest, such as
+ * "Triticale Hay", "Small Grain Straw", or "High Moisture Barley".
+ */
+const NOT_A_HARVEST_LOAD = /\b(seed|straw|hay|stalks?|stover|bedding|screenings|inoculant)\b|\bhigh[ -]?moisture (barley|wheat|milo|sorghum|earlage)\b/i
 
 /**
  * Resolve a profile from scale commodity and/or lab feedstuff text.
@@ -182,11 +173,9 @@ function matchesAny(text, matchers) {
  * @returns {HarvestProfile | null}
  */
 function resolveHarvestProfile(input) {
-  const commodity = input?.commodity || ''
+  const commodity = NOT_A_HARVEST_LOAD.test(input?.commodity || '') ? '' : input?.commodity || ''
   const feedstuff = input?.feedstuff || ''
-  const ordered = HARVEST_PROFILES.filter((p) => p.id !== 'hmc').concat(
-    HARVEST_PROFILES.filter((p) => p.id === 'hmc'),
-  )
+  const ordered = allProfiles().sort((a, b) => Number(a.id === 'hmc') - Number(b.id === 'hmc'))
   for (const profile of ordered) {
     if (
       matchesAny(commodity, profile.scaleCommodityMatchers) ||

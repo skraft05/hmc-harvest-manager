@@ -12,6 +12,7 @@ const XLSX = require('xlsx')
 const M = require('../src/cass/cassMath.cjs')
 const Lab = require('../src/cass/labImport.cjs')
 const Scale = require('../src/cass/scaleImport.cjs')
+const Held = require('../src/cass/heldLoads.cjs')
 const { readSheetFile } = require('./sheetFile.cjs')
 const { parseLabMoistureCsv } = require('./labMoisture.cjs')
 const { decomposeCassState, rehydrateCassState } = require('./syncDecompose.cjs')
@@ -186,12 +187,24 @@ test('a result waiting for its load is saved once the load is there', () => {
 
 test('importing the scale file again keeps the lab result on the load', () => {
   const state = stores()
+  for (const id of ['dry_corn', 'corn_silage']) for (const load of state.cass.harvests[id].loads) load.importCommodity = id
   save(state, readRows([HEADER, ...mixedRows()]))
   Scale.mergeLoads(state.cass.harvests.dry_corn, [{ ticketNumber: '7002', customer: 'Test Farm Home', wetTons: 26 }])
   Scale.mergeLoads(state.cass.harvests.corn_silage, [{ ticketNumber: '7003', customer: 'Test Farm Home', wetTons: 26 }])
   const dry = state.cass.harvests.dry_corn.loads[0]
   assert.deepEqual([dry.wetTons, dry.moisturePct, dry.labNumber], [26, 16.2, 'L2'])
   assert.equal(moistureOf(state, 'corn_silage', '7003'), 64.5)
+})
+
+test('a scale ticket waiting on Harvest Day takes its moisture and bushel weight from the lab file', () => {
+  const state = stores()
+  const ticket = { ticketNumber: '8800', commodity: 'hmc', customer: 'Test Farm Home', arrivedAt: at(20), tons: 24, netLb: 48000 }
+  Scale.importHmc(state.cass, [ticket], { hmcLoads: state.hmcLoads, growers: state.growers, newId: (kind) => `${kind}-1` })
+  const waiting = () => state.cass.harvests.hmc.held.find((entry) => entry.ticketNumber === '8800')
+  assert.deepEqual(Held.missingTests(waiting()), ['moisture', 'bushel weight'])
+  save(state, readRows([HEADER, ['L88', '9/20/2026', '8800', 'High Moisture Corn', '', 28.4, '', 55]]))
+  assert.deepEqual(Held.missingTests(waiting()), [])
+  assert.deepEqual([waiting().load.testedMoisture, waiting().load.testedBushelWeight, waiting().load.deliveredTons], [28.4, 55, 24])
 })
 
 /** Field name and time, as a feed lab writes it. */

@@ -8,8 +8,10 @@
 
 const { matchOneLoad } = require('./moistureMatch.cjs')
 const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
+const { commodityInCustomer } = require('../src/cass/commodities.cjs')
 const { nameTokens, tokenEquals, customerMatchesSample } = require('./labNames.cjs')
-const { columnMap, readRow, readSheets, scaleTimeToIso, workbookSheets } = require('./scaleRows.cjs')
+const { columnMap, readRow, readSheets, scaleTimeToIso } = require('./scaleRows.cjs')
+const { readSheetFile } = require('./sheetFile.cjs')
 
 /**
  * @param {unknown} value
@@ -53,7 +55,7 @@ function classifyScaleProduct(product, genericSilageProfileId) {
 
 /** The ticket plus the commodity its product names. */
 function withCommodity(ticket, genericSilageProfileId) {
-  const kind = classifyScaleProduct(ticket.product, genericSilageProfileId)
+  const kind = classifyScaleProduct(ticket.product, genericSilageProfileId && (commodityInCustomer(ticket.customer) || genericSilageProfileId))
   return {
     id: ticket.ticketNumber,
     ...ticket,
@@ -97,7 +99,7 @@ function parseScaleRows(rows, opts = {}) {
  */
 function parseScaleXls(filePath, opts = {}) {
   const XLSX = require('xlsx')
-  const read = readSheets(workbookSheets(XLSX, require('node:fs').readFileSync(filePath), 'buffer'))
+  const read = readSheets(readSheetFile(XLSX, require('node:fs').readFileSync(filePath)))
   return asParsed(read.tickets.map((ticket) => withCommodity(ticket, opts.genericSilageProfileId || '')))
 }
 

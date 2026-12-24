@@ -559,7 +559,7 @@ function auditAll(input = {}) {
       'growers',
       'info',
       'Loads waiting for a grower / field',
-      `${tickets.length} ${name} load${tickets.length === 1 ? '' : 's'} (ticket${tickets.length === 1 ? '' : 's'} ${tickets.slice(0, 8).join(', ')}${tickets.length > 8 ? ', …' : ''}) ${tickets.length === 1 ? 'is' : 'are'} flagged Needs grower / field. They are left out of this audit until a grower is assigned on Harvest Day.`,
+      `${tickets.length} ${name} load${tickets.length === 1 ? '' : 's'} (ticket${tickets.length === 1 ? '' : 's'} ${tickets.slice(0, 8).join(', ')}${tickets.length > 8 ? ', …' : ''}) ${tickets.length === 1 ? 'is' : 'are'} flagged Needs grower / field${commodity === 'hmc' ? ' or needs moisture and bushel weight' : ''}. They are left out of this audit until ${commodity === 'hmc' ? 'they are finished and' : 'a grower is'} assigned on Harvest Day.`,
     )
   }
   const hmc = input.hmc || {}

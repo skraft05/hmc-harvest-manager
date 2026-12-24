@@ -795,7 +795,7 @@ export function MathCheckScreen() {
       <ChangesPanel cass={cass} />
       {heldTotal ? (
         <div className="banner warn" data-math-held="1" style={{ marginTop: 16 }}>
-          {heldTotal} load{heldTotal === 1 ? ' is' : 's are'} flagged Needs grower / field on Harvest Day and left out of this check until a grower is assigned.
+          {heldTotal} load{heldTotal === 1 ? ' is' : 's are'} flagged Needs grower / field on Harvest Day and left out of this check until a grower is assigned. High Moisture Corn scale tickets also wait there for moisture and bushel weight.
         </div>
       ) : null}
       <section className="panel panel-pad" style={{ marginTop: 16 }}>

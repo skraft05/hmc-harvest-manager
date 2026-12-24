@@ -13,6 +13,7 @@ const path = require('node:path')
 const XLSX = require('xlsx')
 const M = require('../src/cass/cassMath.cjs')
 const Scale = require('../src/cass/scaleImport.cjs')
+const Info = require('../src/cass/missingInfo.cjs')
 const { columnMap, readSheets, scaleTimeToIso } = require('./scaleRows.cjs')
 const { parseScaleXls } = require('./scaleTickets.cjs')
 const { buildHarvestDay, buildMixedHarvestDays } = require('./harvestDayBuild.cjs')
@@ -26,7 +27,7 @@ const PRODUCTS = [
   ['sorghum_silage', 'Sorghum Silage'],
   ['small_grains_silage', 'Small Grain Silage'],
 ]
-const row = (ticket, product, net = 50000) => [46290.5, ticket, 57, 'High Plains Trucking', 'Bath Home', product, net + 28000, 28000, net, net / 2000]
+const row = (ticket, product, net = 50000) => [46290.5, ticket, 57, 'High Plains Trucking', 'Rill Home', product, net + 28000, 28000, net, net / 2000]
 const MIXED = PRODUCTS.map(([, product], index) => row(1001 + index, product, 40000 + index * 2000))
 
 function workbook(rows, bookType = 'xlsx') {
@@ -37,6 +38,8 @@ function workbook(rows, bookType = 'xlsx') {
 const read = (rows) => Scale.readScaleSheets([{ name: 'Scale', rows }])
 const harvest = (extra) => ({ loads: [], assign: {}, held: [], ...extra })
 const book = () => ({ harvests: Object.fromEntries(['hmc', ...M.CASS_IDS].map((id) => [id, harvest()])) })
+let ids = 0
+const saveWith = (extra) => ({ growers: [], hmcLoads: [], newId: () => `id${(ids += 1)}`, now: new Date(2026, 8, 26), whenText: () => 'Sep 25', ...extra })
 const local = (...parts) => new Date(...parts).toISOString()
 
 function withFile(rows, run) {
@@ -63,7 +66,7 @@ for (const type of ['xlsx', 'biff8']) {
       const { ticketNumber, arrivedAt, truckNumber, haulerName, customer, product: named, grossLb, tareLb, netLb, tons } = byCommodity[id][0]
       assert.deepEqual(
         { ticketNumber, arrivedAt, truckNumber, haulerName, customer, named, grossLb, tareLb, netLb, tons },
-        { ticketNumber: String(1001 + index), arrivedAt: local(2026, 8, 25, 12, 0), truckNumber: '57', haulerName: 'High Plains Trucking', customer: 'Bath Home', named: product, grossLb: net + 28000, tareLb: 28000, netLb: net, tons: net / 2000 },
+        { ticketNumber: String(1001 + index), arrivedAt: local(2026, 8, 25, 12, 0), truckNumber: '57', haulerName: 'High Plains Trucking', customer: 'Rill Home', named: product, grossLb: net + 28000, tareLb: 28000, netLb: net, tons: net / 2000 },
       )
     })
   })
@@ -76,11 +79,10 @@ test('importing puts each load on its own list and leaves HMC to Harvest Day', (
   assert.deepEqual(Object.keys(results).sort(), [...M.CASS_IDS].sort())
   for (const [index, [id]] of PRODUCTS.entries()) {
     if (id === 'hmc') continue
-    assert.deepEqual(draft.harvests[id].loads.map((load) => [load.ticketNumber, load.wetTons, load.customer, load.haulerName, load.importCommodity]), [[String(1001 + index), 20 + index, 'Bath Home', 'High Plains Trucking', id]])
+    assert.deepEqual(draft.harvests[id].loads.map((load) => [load.ticketNumber, load.wetTons, load.customer, load.haulerName, load.importCommodity]), [[String(1001 + index), 20 + index, 'Rill Home', 'High Plains Trucking', id]])
     assert.match(draft.harvests[id].fileNote, /1 added, 0 updated/)
   }
   assert.deepEqual(draft.harvests.hmc.loads, [], 'an HMC load needs its moisture and bushel weight first')
-  assert.deepEqual(Scale.hmcTonRows(byCommodity.hmc), [{ ticketNumber: '1001', deliveredTons: 20, tonsConvertedFromLb: undefined }])
 
   const again = Scale.importCass(draft, byCommodity, { whenText: () => 'Sep 25' })
   assert.equal(again.corn_silage.added, 0)
@@ -108,13 +110,90 @@ test('product names as scales write them', () => {
 })
 
 test('a product that names no commodity is listed, and goes where it is sent', () => {
-  const file = read([HEADER, row(1, 'Silage'), row(2, 'silage'), row(3, 'Milk'), row(4, ''), row(5, 'Corn Silage')])
+  const named = (ticket, product, customer) => { const cells = row(ticket, product); cells[4] = customer; return cells }
+  const file = read([HEADER, row(1, 'Silage'), row(2, 'silage'), row(3, 'Milk'), row(4, ''), row(5, 'Corn Silage'), named(6, 'Silage', 'Rill Home Sorghum'), named(7, 'Milk', 'Rill Sorghum')])
   const first = Scale.routeTickets(file.tickets)
-  assert.deepEqual(first.unmatched.map((item) => [item.product, item.count, item.commodity]), [['Silage', 2, ''], ['Milk', 1, ''], [Scale.NO_PRODUCT, 1, '']])
-  assert.deepEqual(Object.keys(first.byCommodity), ['corn_silage'])
-  const chosen = Scale.routeTickets(file.tickets, { silage: 'sorghum_silage', milk: 'nonsense' })
-  assert.deepEqual(chosen.byCommodity.sorghum_silage.map((ticket) => ticket.ticketNumber), ['1', '2'])
-  assert.deepEqual(Object.keys(chosen.byCommodity), ['corn_silage', 'sorghum_silage'])
+  assert.deepEqual(first.unmatched.map((item) => [item.product, item.stated, item.count, item.commodity]), [['Silage', '', 2, 'corn_silage'], ['Milk', '', 2, ''], [Scale.NO_PRODUCT, '', 1, ''], ['Silage', 'sorghum_silage', 1, 'sorghum_silage']])
+  const tickets = (routed) => Object.fromEntries(Object.entries(routed.byCommodity).map(([id, list]) => [id, list.map((ticket) => ticket.ticketNumber)]))
+  assert.deepEqual(tickets(first), { corn_silage: ['1', '2', '5'], sorghum_silage: ['6'] })
+  const chosen = Scale.routeTickets(file.tickets, { 'silage|': 'alfalfa_silage', 'milk|': 'nonsense', 'silage|sorghum_silage': '' })
+  assert.deepEqual(tickets(chosen), { corn_silage: ['5'], alfalfa_silage: ['1', '2'] })
+})
+
+test('one save stores the selected loads of every commodity, each on its own list', () => {
+  const { byCommodity } = Scale.routeTickets(read([HEADER, ...MIXED, row(2001, 'Corn Silage')]).tickets)
+  const draft = book()
+  const { results, fill } = Scale.saveTickets(draft, Scale.selectedTickets(byCommodity, new Set(['corn_silage:2001'])), saveWith())
+  assert.deepEqual(fill, [])
+  PRODUCTS.forEach(([id], index) => {
+    assert.equal(results[id].added, 1, id)
+    const list = id === 'hmc' ? draft.harvests.hmc.held : draft.harvests[id].loads
+    assert.deepEqual(list.map((load) => load.ticketNumber), [String(1001 + index)], id)
+  })
+})
+
+test('an HMC ticket with no Harvest Day load waits for its tests, and nothing is made up', () => {
+  const tickets = (rows) => Scale.routeTickets(read([HEADER, ...rows]).tickets).byCommodity
+  const draft = book()
+  const loads = [{ ticketNumber: '1', deliveredTons: 0 }, { ticketNumber: '2', deliveredTons: 0, settled: true }]
+  const { results, fill } = Scale.saveTickets(draft, tickets([row(1, 'HMC'), row(2, 'HMC'), row(3, 'HMC')]), saveWith({ hmcLoads: loads }))
+  assert.deepEqual(fill, [{ ticketNumber: '1', deliveredTons: 25, tonsConvertedFromLb: undefined }])
+  assert.deepEqual([results.hmc.filled, results.hmc.settled, results.hmc.added], [1, 1, 1])
+  const [entry] = draft.harvests.hmc.held
+  assert.deepEqual([entry.ticketNumber, entry.load.deliveredTons, entry.load.testedMoisture, entry.load.testedBushelWeight, entry.load.date], ['3', 25, null, null, '2026-09-25'])
+  assert.equal(M.Held.testFlagText(entry), 'Needs moisture and bushel weight')
+
+  Info.setValue(draft, 'hmc', '3', M.COMMODITIES[0].asks[0], '24.5')
+  assert.equal(M.Held.testFlagText(entry), 'Needs bushel weight')
+  Scale.saveTickets(draft, tickets([row(3, 'HMC', 52000)]), saveWith())
+  assert.equal(draft.harvests.hmc.held.length, 1)
+  assert.deepEqual([draft.harvests.hmc.held[0].load.testedMoisture, draft.harvests.hmc.held[0].load.deliveredTons], [24.5, 26])
+})
+
+test('importing again never replaces HMC tons a person changed', () => {
+  const byCommodity = Scale.routeTickets(read([HEADER, row(1, 'HMC')]).tickets).byCommodity
+  const draft = book()
+  const again = (deliveredTons) => Scale.saveTickets(draft, byCommodity, saveWith({ hmcLoads: [{ ticketNumber: '1', deliveredTons }] }))
+  assert.equal(again(0).results.hmc.filled, 1)
+  assert.equal(again(25).results.hmc.filled, 1)
+  const changed = again(24.2)
+  assert.deepEqual([changed.fill, changed.results.hmc.kept], [[], 1])
+})
+
+test('importing again keeps scale values a person changed on a load', () => {
+  const byCommodity = Scale.routeTickets(read([HEADER, row(1, 'Corn Silage'), row(2, 'Corn Silage')]).tickets).byCommodity
+  const draft = book()
+  Scale.saveTickets(draft, byCommodity, saveWith())
+  const loads = draft.harvests.corn_silage.loads
+  loads[0] = { ...loads[0], wetTons: 24, netLb: 48000, customer: 'Rill South', haulerName: '', handEntered: true }
+  loads[1] = { ...loads[1], wetTons: 24 }
+  Scale.saveTickets(draft, byCommodity, saveWith())
+  const [typed, plain] = draft.harvests.corn_silage.loads
+  assert.deepEqual([typed.wetTons, typed.netLb, typed.customer, typed.haulerName], [24, 48000, 'Rill South', 'High Plains Trucking'])
+  assert.equal(plain.wetTons, 25)
+})
+
+test('a ticket saved under one commodity is not added again under another', () => {
+  const file = read([HEADER, row(1, 'Silage')])
+  const draft = book()
+  Scale.saveTickets(draft, Scale.routeTickets(file.tickets).byCommodity, saveWith())
+  const { results } = Scale.saveTickets(draft, Scale.routeTickets(file.tickets, { 'silage|': 'sorghum_silage' }).byCommodity, saveWith())
+  assert.deepEqual([results.sorghum_silage.added, results.sorghum_silage.elsewhere, results.sorghum_silage.elsewhereIn], [0, 1, ['corn_silage']])
+  assert.deepEqual([draft.harvests.corn_silage.loads.length, draft.harvests.sorghum_silage.loads.length], [1, 0])
+})
+
+test('CSV, XLS, and XLSX of the same file save the same loads', () => {
+  const rows = [HEADER, ...MIXED.map((cells) => ['9/25/2026 12:00 PM', ...cells.slice(1)])]
+  const [csv, ...others] = ['csv', 'biff8', 'xlsx'].map((type) => {
+    const draft = book()
+    let n = 0
+    const file = Scale.readScaleFile(XLSX, new Uint8Array(workbook(rows, type)))
+    Scale.saveTickets(draft, Scale.routeTickets(file.tickets).byCommodity, saveWith({ newId: () => `id${(n += 1)}` }))
+    return draft
+  })
+  assert.equal(csv.harvests.hmc.held.length, 1)
+  for (const id of M.CASS_IDS) assert.equal(csv.harvests[id].loads.length, 1, id)
+  for (const other of others) assert.deepEqual(other, csv)
 })
 
 test('columns are found by name in any order', () => {
@@ -122,7 +201,7 @@ test('columns are found by name in any order', () => {
   const reversed = [...HEADER].reverse()
   const { tickets } = read([['Quail scale report'], [], reversed, ...MIXED.map((cells) => [...cells].reverse())])
   assert.deepEqual(tickets.map((ticket) => ticket.ticketNumber), ['1001', '1002', '1003', '1004', '1005', '1006'])
-  assert.ok(tickets.every((ticket) => ticket.haulerName === 'High Plains Trucking' && ticket.customer === 'Bath Home' && ticket.arrivedAt))
+  assert.ok(tickets.every((ticket) => ticket.haulerName === 'High Plains Trucking' && ticket.customer === 'Rill Home' && ticket.arrivedAt))
 
   const other = columnMap(['Date', 'Time', 'Ticket #', 'Truck #', 'Trucking Company', 'Driver', 'Grower', 'Commodity', 'Gross (lb)', 'Tare Wt', 'Net Lbs', 'Net Tons'])
   assert.deepEqual(other, { date: 0, arrived: 1, ticket: 2, truck: 3, hauler: 4, driver: 5, grower: 6, product: 7, gross: 8, tare: 9, net: 10, tons: 11 })
@@ -133,8 +212,8 @@ test('columns are found by name in any order', () => {
 })
 
 test('a blank customer falls back to the grower column', () => {
-  const { tickets } = readSheets([{ name: 'S', rows: [['Ticket', 'Customer', 'Grower', 'Product', 'Net'], [1, '', 'Kraft', 'HMC', 50000], [2, 'Bath', 'Kraft', 'HMC', 50000]] }])
-  assert.deepEqual(tickets.map((ticket) => ticket.customer), ['Kraft', 'Bath'])
+  const { tickets } = readSheets([{ name: 'S', rows: [['Ticket', 'Customer', 'Grower', 'Product', 'Net'], [1, '', 'Cole', 'HMC', 50000], [2, 'Rill', 'Cole', 'HMC', 50000]] }])
+  assert.deepEqual(tickets.map((ticket) => ticket.customer), ['Cole', 'Rill'])
 })
 
 test('ticket time is read as a date number, text, or a time beside a date column', () => {
@@ -164,7 +243,7 @@ test('tons come from tons, quantity, net, then gross less tare', () => {
 })
 
 test('rows that cannot be used are counted, not hidden', () => {
-  const file = read([HEADER, row(1, 'HMC'), row('', 'Corn Silage'), [46290, 2, '', '', 'Bath', 'Corn Silage', '', '', '', ''], ['', 'Total 2', '', '', '', 'All', '', '', 100000, 50], row(3, 'HMC', 500000)])
+  const file = read([HEADER, row(1, 'HMC'), row('', 'Corn Silage'), [46290, 2, '', '', 'Rill', 'Corn Silage', '', '', '', ''], ['', 'Total 2', '', '', '', 'All', '', '', 100000, 50], row(3, 'HMC', 500000)])
   assert.deepEqual(file.tickets.map((ticket) => ticket.ticketNumber), ['1', '3'])
   const notes = file.warnings.join(' ')
   assert.match(notes, /1 ticket had no weight/)
@@ -184,7 +263,7 @@ test('files with no header or no product column still read, with a note', () => 
 })
 
 test('importing again keeps moisture and leaves settled loads alone', () => {
-  const load = (ticketNumber, wetTons) => ({ ticketNumber, wetTons, customer: 'Bath Home', truckNumber: '9' })
+  const load = (ticketNumber, wetTons) => ({ ticketNumber, wetTons, customer: 'Rill Home', truckNumber: '9', importCommodity: 'dry_corn' })
   const hv = harvest({
     loads: [{ ...load('1', 0), moisturePct: 17.2, moistureSource: 'gac' }, load('2', 24)],
     assign: { 1: { contractId: 'c1' }, 2: { contractId: 'c1', settledAt: '2026-10-01' } },
@@ -200,7 +279,7 @@ test('importing again keeps moisture and leaves settled loads alone', () => {
 test('a load waiting for a grower joins the list once the scale names its customer', () => {
   const held = (ticketNumber) => ({ id: `h${ticketNumber}`, ticketNumber, row: { ticketNumber, customer: '', moisturePct: 16 }, assign: { contractId: '', truckingCompanyId: 't1' } })
   const hv = harvest({ held: [held('1'), held('2')] })
-  Scale.mergeLoads(hv, [{ ticketNumber: '1', customer: 'Bath Home', wetTons: 25 }, { ticketNumber: '2', customer: '', wetTons: 26 }])
+  Scale.mergeLoads(hv, [{ ticketNumber: '1', customer: 'Rill Home', wetTons: 25 }, { ticketNumber: '2', customer: '', wetTons: 26 }])
   assert.deepEqual(hv.loads.map((item) => [item.ticketNumber, item.moisturePct, item.wetTons]), [['1', 16, 25]])
   assert.deepEqual(hv.assign[1], { truckingCompanyId: 't1' }, 'the contract can still be matched from the name')
   assert.deepEqual(hv.held.map((item) => [item.ticketNumber, item.row.wetTons]), [['2', 26]])
@@ -210,7 +289,7 @@ test('the CASS file readers sort the same columns', () => {
   withFile([HEADER, ...MIXED], (scalePath) => {
     const parsed = parseScaleXls(scalePath)
     assert.equal(parsed.tickets.length, 6)
-    assert.ok(parsed.tickets.every((ticket) => ticket.customer === 'Bath Home' && ticket.truckNumber === '57' && ticket.tons >= 20))
+    assert.ok(parsed.tickets.every((ticket) => ticket.customer === 'Rill Home' && ticket.truckNumber === '57' && ticket.tons >= 20))
     const mixed = buildMixedHarvestDays({ scalePath })
     assert.deepEqual(Object.keys(mixed.commodities).sort(), [...M.CASS_IDS].sort())
     assert.deepEqual(mixed.hmcTickets.map((ticket) => [ticket.ticketNumber, ticket.tons]), [['1001', 20]])

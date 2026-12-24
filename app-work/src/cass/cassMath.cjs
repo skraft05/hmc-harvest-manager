@@ -20,15 +20,7 @@ const Alloc = require('./dryCornAlloc.cjs')
 const Fx = require('./mathFormulas.cjs')
 const Moist = require('./inhouseMoisture.cjs')
 const Held = require('./heldLoads.cjs')
-
-const COMMODITIES = [
-  { id: 'hmc', label: 'High Moisture Corn', short: 'HMC', cass: false },
-  { id: 'dry_corn', label: 'Dry Corn', short: 'Dry corn', cass: true },
-  { id: 'corn_silage', label: 'Corn Silage', short: 'Corn silage', cass: true },
-  { id: 'alfalfa_silage', label: 'Alfalfa Haylage', short: 'Alfalfa haylage', cass: true },
-  { id: 'sorghum_silage', label: 'Sorghum Silage', short: 'Sorghum silage', cass: true },
-  { id: 'small_grains_silage', label: 'Small Grains Silage', short: 'Small grains', cass: true },
-]
+const { COMMODITIES } = require('./commodities.cjs')
 
 const CASS_IDS = COMMODITIES.filter((c) => c.cass).map((c) => c.id)
 
@@ -37,7 +29,7 @@ const CASS_IDS = COMMODITIES.filter((c) => c.cass).map((c) => c.id)
  * worked on the Harvest Day screen. The CASS pickers, dashboard, export, and
  * analytics list only these.
  */
-const HARVEST_DAY_IDS = ['dry_corn']
+const HARVEST_DAY_IDS = COMMODITIES.filter((c) => c.cass && c.opens?.screen === 'harvest').map((c) => c.id)
 const CASS_SCREEN_IDS = CASS_IDS.filter((id) => !HARVEST_DAY_IDS.includes(id))
 const CASS_SCREEN_COMMODITIES = COMMODITIES.filter((c) => !HARVEST_DAY_IDS.includes(c.id))
 
@@ -282,6 +274,8 @@ function growerFit(name, customer) {
 }
 
 function bestGrower(customer, growers) {
+  const matched = (growers || []).find((grower) => grower && grower.active !== false && knownAs(grower, customer))
+  if (matched) return matched
   let best = null
   let tied = false
   for (const grower of growers || []) {
@@ -315,7 +309,7 @@ function contractFor(load, contracts, growers, commodity) {
       .filter(Boolean)
     const named = aliases.reduce((best, alias) => Math.max(best, aliasScore(alias, load.customer)), 0)
     const grower = (growers || []).find((item) => item.id === contract.growerId)
-    const fit = named || !grower ? null : growerFit(grower.name, load.customer)
+    const fit = named || !grower ? null : knownAs(grower, load.customer) ? { score: 10 } : growerFit(grower.name, load.customer)
     const score = named ? 10 + named : fit ? fit.score : 0
     if (!score) continue
     ranked.push({ contract, score, sameYear: !contract.harvestYear || String(contract.harvestYear) === year })
@@ -389,8 +383,22 @@ function sameName(a, b) {
   return Boolean(left) && left === right
 }
 
+/** A scale file spelling a person matched to this grower, company, truck, or field. */
+function knownAs(item, name) {
+  return Array.isArray(item?.scaleAliases) && item.scaleAliases.some((alias) => sameName(alias, name))
+}
+
+function isNamed(item, name) {
+  return sameName(item.name, name) || knownAs(item, name)
+}
+
+function isTruck(unit, number) {
+  const key = truckKey(number)
+  return Boolean(key) && (truckKey(unit.truckNumber) === key || knownAs(unit, number))
+}
+
 function companyIdByName(ctx, name) {
-  const hit = (ctx.truckingCompanies || []).find((company) => company.active !== false && sameName(company.name, name))
+  const hit = (ctx.truckingCompanies || []).find((company) => company.active !== false && isNamed(company, name))
   return hit ? hit.id : ''
 }
 
@@ -401,7 +409,7 @@ function truckingCompanyFor(load, ctx, field, assigned) {
   const truck = truckKey(load.truckNumber)
   if (truck) {
     const unit = (ctx.truckUnits || []).find(
-      (u) => u.active !== false && u.companyId && truckKey(u.truckNumber) === truck,
+      (u) => u.active !== false && u.companyId && isTruck(u, truck),
     )
     if (unit) return unit.companyId
   }
@@ -2448,7 +2456,7 @@ function profileGaps(input = {}) {
 
   const haulerFlags = []
   for (const row of haulers.values()) {
-    const company = companies.find((item) => item && item.active !== false && sameName(item.name, row.name))
+    const company = companies.find((item) => item && item.active !== false && isNamed(item, row.name))
     if (companyProfileReady(company)) continue
     haulerFlags.push({
       kind: 'hauler',
@@ -2465,11 +2473,11 @@ function profileGaps(input = {}) {
   const truckFlags = []
   for (const row of trucks.values()) {
     const key = truckKey(row.number)
-    const matches = units.filter((unit) => unit && unit.active !== false && unit.companyId && truckKey(unit.truckNumber) === key)
+    const matches = units.filter((unit) => unit && unit.active !== false && unit.companyId && isTruck(unit, row.number))
     const named = row.haulers.size
       ? matches.find((unit) => {
           const company = companies.find((item) => item.id === unit.companyId)
-          return company && [...row.haulers].some((name) => sameName(company.name, name))
+          return company && [...row.haulers].some((name) => isNamed(company, name))
         })
       : matches[0]
     if (named) continue
@@ -2548,6 +2556,9 @@ module.exports = {
   hmcLoadBushels,
   contractFor,
   bestGrower,
+  knownAs,
+  isNamed,
+  isTruck,
   proposeGrowers,
   companyProfileReady,
   driverProfileReady,

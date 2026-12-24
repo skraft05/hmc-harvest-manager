@@ -1,146 +1,255 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { useCass, updateCass, M } from './store.js'
+import { useCass, updateCass, newId, M } from './store.js'
 import { Header, fmtTons, fmtWhen } from './ui.jsx'
-import { linkScaleHaulers } from './scaleHaulers.js'
 import Entry from './harvestDayEntry.cjs'
 import Scale from './scaleImport.cjs'
+import Commodities from './commodities.cjs'
+import Sheet from '../../electron/sheetFile.cjs'
+import { MissingInfo } from './missingInfo.jsx'
+import { openLoads, scrollToList, takeMissingInfoFocus } from './openLoads.js'
 
 const SHOWN = 200
+const EMPTY = { file: null, choices: {}, skipped: new Set(), saved: null }
+
+/** The open file outlives the screen, so leaving and coming back does not lose it. */
+let kept = EMPTY
 
 const pounds = (value) => (value == null ? '—' : Number(value).toLocaleString('en-US', { maximumFractionDigits: 0 }))
 const plural = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`
 
-/** Scale Import: one file, every commodity. `xlsx` is the main window's SheetJS. */
+/** Ask before leaving Scale Import, or closing the window, with loads that are not saved. */
+function useUnsavedGuard(name) {
+  R.useEffect(() => {
+    if (!name) return undefined
+    const real = D.useStore.getState().setScreen
+    const guarded = (screen) => {
+      if (screen === 'import' || window.confirm(`The loads in ${name} are not saved yet. Leave without saving them?`)) real(screen)
+    }
+    const hold = (event) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    D.useStore.setState({ setScreen: guarded })
+    window.addEventListener('beforeunload', hold)
+    return () => {
+      D.useStore.setState({ setScreen: real })
+      window.removeEventListener('beforeunload', hold)
+    }
+  }, [name])
+}
+
+/** A checkbox that also shows "some". */
+function Pick({ all, some, label, onChange, ...rest }) {
+  return <input type="checkbox" aria-label={label} checked={all} ref={(node) => { if (node) node.indeterminate = !all && some }} onChange={(e) => onChange(e.target.checked)} {...rest} />
+}
+
+function resultLines(id, result) {
+  const count = (n, words) => (n ? [`${n.toLocaleString('en-US')} ${words}`] : [])
+  const listed = Commodities.commodityById(id).cass
+  return [
+    ...count(result.added, listed ? 'new' : 'new on the waiting list'),
+    ...count(result.updated, listed ? 'already on the list, updated' : 'already on the waiting list, updated'),
+    ...count(result.filled, 'filled in tons on a saved load'),
+    ...count(result.kept, 'already had different tons, kept as they are'),
+    ...count(result.settled, 'settled, not changed'),
+    ...count(result.elsewhere, `left in ${(result.elsewhereIn || []).map((other) => M.commodityLabel(other)).join(', ')}, where an earlier import put them`),
+  ]
+}
+
+function Saved({ saved }) {
+  const box = R.useRef(null)
+  R.useEffect(() => scrollToList(box.current), [])
+  const rows = Object.entries(saved.results)
+  const total = rows.reduce((sum, [, result]) => sum + result.added + result.updated + (result.filled || 0), 0)
+  return (
+    <section ref={box} className="panel panel-pad" data-import-result="1">
+      <div className="banner ok" role="status">{plural(total, 'load')} saved from {saved.name}.</div>
+      <table className="data-table">
+        <thead><tr><th>Commodity</th><th>Loads saved</th><th>What happened</th><th /></tr></thead>
+        <tbody>
+          {rows.map(([id, result]) => {
+            const item = Commodities.commodityById(id)
+            const onList = result.added + result.updated
+            return (
+              <tr key={id} data-saved-commodity={id}>
+                <td><strong>{item.label}</strong></td>
+                <td data-saved-count={id}>{(onList + (result.filled || 0)).toLocaleString('en-US')}</td>
+                <td>{resultLines(id, result).map((line) => <div key={line}>{line}</div>)}</td>
+                <td>
+                  <div className="btn-row" style={{ marginTop: 0 }}>
+                    {onList || !result.filled ? <button type="button" className="btn btn-secondary btn-sm" data-open-loads={id} onClick={() => openLoads(id)}>{item.cass ? `Open ${item.label} loads` : `Open ${item.short} waiting list`}</button> : null}
+                    {result.filled && item.savedIn ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => openLoads(id, { saved: true })}>Open {item.short} loads in {item.savedIn.label}</button> : null}
+                  </div>
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      {saved.leftOut ? <p className="muted">{plural(saved.leftOut, 'ticket')} left out: not selected, or no commodity chosen for the product.</p> : null}
+    </section>
+  )
+}
+
+/** Scale Import: one file, every commodity, one save. `xlsx` is the main window's SheetJS. */
 export function ScaleImport({ xlsx }) {
   const cass = useCass()
-  const hmcLoads = D.useStore((st) => st.loads)
-  const growers = D.useStore((st) => st.growers)
-  const setScreen = D.useStore((st) => st.setScreen)
+  const hmcLoads = D.useStore((st) => st.loads) || []
+  const [state, setState] = R.useState(kept)
   const [busy, setBusy] = R.useState(false)
-  const [file, setFile] = R.useState(null)
-  const [choices, setChoices] = R.useState({})
+  const [over, setOver] = R.useState(false)
   const [view, setView] = R.useState('all')
+  const [search, setSearch] = R.useState('')
+  const [shown, setShown] = R.useState(SHOWN)
   const [error, setError] = R.useState('')
-  const [done, setDone] = R.useState([])
+  const [resume] = R.useState(takeMissingInfoFocus)
+  const { file, choices, skipped, saved } = state
+  const change = (patch) => {
+    kept = { ...kept, ...patch }
+    setState(kept)
+  }
 
   const routed = R.useMemo(() => Scale.routeTickets(file?.tickets, choices), [file, choices])
+  const chosen = R.useMemo(() => Scale.selectedTickets(routed.byCommodity, skipped), [routed, skipped])
   const onFile = R.useMemo(() => {
-    const sets = { hmc: new Set((hmcLoads || []).map((load) => String(load.ticketNumber).trim())) }
-    for (const id of M.CASS_IDS) sets[id] = new Set((cass.harvests[id].loads || []).map((load) => String(load.ticketNumber).trim()))
+    const sets = {}
+    for (const { id, cass: listed } of Commodities.COMMODITIES) {
+      const harvest = cass.harvests[id]
+      const loads = listed ? harvest.loads : [...hmcLoads, ...(harvest.held || [])]
+      sets[id] = new Set((loads || []).map((load) => (listed ? String(load.ticketNumber).trim() : Scale.hmcKey(load.ticketNumber))))
+    }
     return sets
   }, [cass, hmcLoads])
+  const isOnFile = (ticket) => onFile[ticket.commodity].has(Commodities.commodityById(ticket.commodity).cass ? ticket.ticketNumber : Scale.hmcKey(ticket.ticketNumber))
+
   const groups = Object.entries(routed.byCommodity)
   const rows = groups.flatMap(([, tickets]) => tickets)
-  const shown = view === 'all' || !routed.byCommodity[view] ? rows : routed.byCommodity[view]
-  const waiting = routed.unmatched.filter((row) => !row.commodity).reduce((sum, row) => sum + row.count, 0)
+  const picked = Object.values(chosen).reduce((sum, tickets) => sum + tickets.length, 0)
+  const words = search.trim().toLowerCase()
+  const inView = (view === 'all' || !routed.byCommodity[view] ? rows : routed.byCommodity[view]).filter(
+    (ticket) => !words || `${ticket.ticketNumber} ${ticket.customer} ${ticket.truckNumber} ${ticket.haulerName}`.toLowerCase().includes(words),
+  )
+  useUnsavedGuard(file && rows.length ? file.name : '')
 
-  async function choose(picked) {
-    if (!picked) return
+  const pickedIn = (tickets) => tickets.filter((ticket) => !skipped.has(Scale.selectionKey(ticket))).length
+  function pick(tickets, on) {
+    const next = new Set(skipped)
+    for (const ticket of tickets) {
+      if (on) next.delete(Scale.selectionKey(ticket))
+      else next.add(Scale.selectionKey(ticket))
+    }
+    change({ skipped: next })
+  }
+
+  async function open(source) {
+    if (!source || busy) return
+    if (!Sheet.isSheetFileName(source.name)) {
+      setError(`${source.name} is not a CSV, XLS, or XLSX file.`)
+      return
+    }
+    if (picked && !window.confirm(`The loads in ${file.name} are not saved yet. Open ${source.name} instead?`)) return
     setBusy(true)
     setError('')
-    setDone([])
-    setFile(null)
-    setChoices({})
     setView('all')
+    setSearch('')
+    setShown(SHOWN)
     try {
-      const read = Scale.readScaleFile(xlsx, await picked.arrayBuffer())
-      setFile({ ...read, name: picked.name })
+      const read = Scale.readScaleFile(xlsx, new Uint8Array(await source.arrayBuffer()))
+      change({ ...EMPTY, file: { ...read, name: source.name } })
       if (!read.tickets.length) setError('No tickets with weights were found in this file.')
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Scale import failed')
+      setError(problem instanceof Error ? problem.message : 'The scale file could not be read.')
     } finally {
       setBusy(false)
     }
   }
 
-  function importAll() {
-    const notes = []
-    const hmc = routed.byCommodity.hmc
-    if (hmc) notes.push(Scale.hmcText(D.useStore.getState().applyScaleTons(Scale.hmcTonRows(hmc)), hmc.length))
-    let results = {}
+  function save() {
+    const store = D.useStore.getState()
+    let out = { results: {}, fill: [] }
     updateCass((draft) => {
-      results = Scale.importCass(draft, routed.byCommodity, { whenText: fmtWhen, fileName: file.name })
-      if (results.dry_corn) Entry.settleProvisional(draft, { growers })
+      out = Scale.saveTickets(draft, chosen, { hmcLoads: store.loads, growers: store.growers, newId, whenText: fmtWhen, fileName: file.name })
+      Entry.settleProvisional(draft, { growers: store.growers })
     })
-    for (const [id, result] of Object.entries(results)) notes.push(Scale.resultText(id, result))
-    linkScaleHaulers(Object.values(results).flatMap((result) => result.loads))
-    if (waiting) notes.push(`${plural(waiting, 'ticket')} left out: no commodity chosen for the product.`)
-    setDone(notes)
+    if (out.fill.length) store.applyScaleTons(out.fill)
+    change({ ...EMPTY, saved: { name: file.name, results: out.results, leftOut: file.tickets.length - picked } })
   }
 
-  function openLoads(id) {
-    if (M.CASS_SCREEN_IDS.includes(id)) {
-      updateCass((draft) => {
-        draft.commodity = id
-      })
-      setScreen('cass')
-    } else setScreen('harvest')
+  const drop = {
+    onDragOver: (event) => {
+      event.preventDefault()
+      setOver(true)
+    },
+    onDragLeave: (event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOver(false)
+    },
+    onDrop: (event) => {
+      event.preventDefault()
+      setOver(false)
+      void open(event.dataTransfer.files?.[0])
+    },
   }
 
   return (
-    <div className="page cass-page">
+    <div className="page cass-page" {...drop}>
       <Header
         kicker="Scale computer"
         title="Scale Import"
-        lead="Import one file from the scale with every commodity in it. Each load goes to the commodity its product names."
+        lead="Open one file from the scale with every commodity in it, check the loads, and save them all at once. Each load goes to its own commodity’s loads."
       />
-      <section className="panel panel-pad">
-        <h2 className="section-title">Choose scale file</h2>
+      <section className={`panel panel-pad scale-drop${over ? ' is-over' : ''}`} data-scale-drop="1">
+        <h2 className="section-title">{file ? file.name : 'Choose scale file'}</h2>
         <p className="muted">
-          Accepts <code>.xls</code> / <code>.xlsx</code> with ticket time, ticket number, truck, hauler, customer, product, gross, tare, net, and tons. HMC tickets fill tons on the Harvest Day loads with the same ticket number. {M.CASS_IDS.map((id) => M.commodityLabel(id)).join(', ')} tickets are added to their own load lists.
+          Drop a CSV, XLS, or XLSX file here, or choose one. It can have ticket time, ticket number, truck, hauler, customer, field, product, gross, tare, net, and tons.
         </p>
         <div className="btn-row">
-          <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
-            {busy ? 'Reading…' : 'Select scale XLS file'}
+          <label className={`btn ${file ? 'btn-secondary' : 'btn-primary'}`} style={{ cursor: 'pointer' }}>
+            {busy ? 'Reading…' : file ? 'Choose another file' : 'Choose scale file'}
             <input
               type="file"
-              accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              accept={Sheet.SHEET_ACCEPT}
               hidden
               disabled={busy}
               onChange={(e) => {
-                const picked = e.target.files?.[0]
+                const source = e.target.files?.[0]
                 e.target.value = ''
-                void choose(picked)
+                void open(source)
               }}
             />
           </label>
-          {rows.length ? (
-            <button type="button" className="btn btn-accent" data-import-all="1" onClick={importAll}>
-              Import {plural(rows.length, 'ticket')}
-            </button>
-          ) : null}
         </div>
-        {error ? <div className="banner bad" style={{ marginTop: 16 }}>{error}</div> : null}
-        {done.length ? (
-          <div className="banner ok" style={{ marginTop: 16 }} data-import-result="1">
-            {done.map((note) => <div key={note}>{note}</div>)}
-          </div>
-        ) : null}
+        {error ? <div className="banner bad" role="alert" style={{ marginTop: 16 }}>{error}</div> : null}
         {(file?.warnings || []).map((note) => <div key={note} className="banner warn" style={{ marginTop: 8 }}>{note}</div>)}
       </section>
+
+      {saved ? <Saved saved={saved} /> : null}
+      {file ? null : <MissingInfo key={saved ? 'saved' : 'later'} startOpen={Boolean(saved) || resume} scrollTo={resume && !saved} />}
 
       {routed.unmatched.length ? (
         <section className="panel panel-pad" data-unmatched-products="1">
           <h2 className="section-title">Products that do not name a commodity</h2>
-          <p className="muted">Choose where these tickets go. Leave feed, bedding, and other tickets that are not harvest loads as they are.</p>
+          <p className="muted">Check where these tickets go, and change any that are wrong. Leave out feed, bedding, and other tickets that are not harvest loads.</p>
           <table className="data-table">
             <thead>
               <tr><th>Product on the scale file</th><th>Tickets</th><th>Goes to</th></tr>
             </thead>
             <tbody>
-              {routed.unmatched.map((row) => (
-                <tr key={row.key}>
-                  <td>{row.product}</td>
-                  <td>{row.count.toLocaleString('en-US')}</td>
-                  <td>
-                    <select aria-label={`Commodity for ${row.product}`} value={row.commodity} onChange={(e) => setChoices({ ...choices, [row.key]: e.target.value })}>
-                      <option value="">Leave out</option>
-                      {M.COMMODITIES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-                    </select>
-                  </td>
-                </tr>
-              ))}
+              {routed.unmatched.map((row) => {
+                const name = `${row.product}${row.stated ? `, customer says ${M.commodityLabel(row.stated)}` : ''}`
+                return (
+                  <tr key={row.key}>
+                    <td>{name}</td>
+                    <td>{row.count.toLocaleString('en-US')}</td>
+                    <td>
+                      <select aria-label={`Commodity for ${name}`} value={row.commodity} onChange={(e) => change({ choices: { ...choices, [row.key]: e.target.value } })}>
+                        <option value="">Leave out</option>
+                        {M.COMMODITIES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                      </select>
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </section>
@@ -149,22 +258,26 @@ export function ScaleImport({ xlsx }) {
       {rows.length ? (
         <Fragment>
           <section className="panel panel-pad" data-commodity-totals="1">
-            <h2 className="section-title">{plural(rows.length, 'ticket')} by commodity</h2>
+            <h2 className="section-title">{plural(rows.length, 'load')} by commodity</h2>
             <table className="data-table">
               <thead>
-                <tr><th>Commodity</th><th>Tickets</th><th>Tons</th><th>Already on file</th><th>Not on file</th><th /></tr>
+                <tr>
+                  <th><Pick all={picked === rows.length} some={picked > 0} label="Select all loads" data-select-all="1" onChange={(on) => pick(rows, on)} /></th>
+                  <th>Commodity</th><th>Selected</th><th>Tons</th><th>Already on file</th><th>New</th>
+                </tr>
               </thead>
               <tbody>
                 {groups.map(([id, tickets]) => {
-                  const known = tickets.filter((ticket) => onFile[id].has(ticket.ticketNumber)).length
+                  const known = tickets.filter(isOnFile).length
+                  const some = pickedIn(tickets)
                   return (
                     <tr key={id}>
+                      <td><Pick all={some === tickets.length} some={some > 0} label={`Select all ${M.commodityLabel(id)} loads`} data-select-commodity={id} onChange={(on) => pick(tickets, on)} /></td>
                       <td>{M.commodityLabel(id)}</td>
-                      <td>{tickets.length.toLocaleString('en-US')}</td>
-                      <td>{fmtTons(tickets.reduce((sum, ticket) => sum + ticket.tons, 0))}</td>
+                      <td>{some.toLocaleString('en-US')} of {tickets.length.toLocaleString('en-US')}</td>
+                      <td>{fmtTons((chosen[id] || []).reduce((sum, ticket) => sum + ticket.tons, 0))}</td>
                       <td>{known.toLocaleString('en-US')}</td>
                       <td>{(tickets.length - known).toLocaleString('en-US')}</td>
-                      <td><button type="button" className="btn btn-secondary btn-sm" onClick={() => openLoads(id)}>Open loads</button></td>
                     </tr>
                   )
                 })}
@@ -173,27 +286,34 @@ export function ScaleImport({ xlsx }) {
           </section>
 
           <section className="panel panel-pad">
-            <div className="btn-row" style={{ marginTop: 0 }}>
-              {[['all', 'All'], ...groups.map(([id]) => [id, M.commodityLabel(id)])].map(([id, label]) => (
-                <button key={id} type="button" className={`chip${view === id ? ' is-active' : ''}`} onClick={() => setView(id)}>{label}</button>
-              ))}
+            <div className="cass-toolbar">
+              <div className="btn-row" style={{ marginTop: 0 }}>
+                {[['all', 'All'], ...groups.map(([id]) => [id, M.commodityLabel(id)])].map(([id, label]) => (
+                  <button key={id} type="button" className={`chip${view === id ? ' is-active' : ''}`} onClick={() => { setView(id); setShown(SHOWN) }}>{label}</button>
+                ))}
+              </div>
+              <div className="field" style={{ minWidth: 240 }}>
+                <label>Ticket, customer, truck, or hauler</label>
+                <input type="search" value={search} placeholder="Filter" onChange={(e) => { setSearch(e.target.value); setShown(SHOWN) }} />
+              </div>
             </div>
-            {shown.length > SHOWN ? <p className="muted">Showing the first {SHOWN} of {plural(shown.length, 'ticket')}. All of them are imported.</p> : null}
             <div className="dairy-table-scroll">
               <table className="data-table">
                 <thead>
                   <tr>
+                    <th><Pick all={inView.length > 0 && pickedIn(inView) === inView.length} some={pickedIn(inView) > 0} label="Select the loads in this list" onChange={(on) => pick(inView, on)} /></th>
                     {['Ticket time', 'Ticket', 'Truck', 'Hauler', 'Customer', 'Product', 'Commodity', 'Gross', 'Tare', 'Net', 'Tons', 'On file?'].map((name) => <th key={name}>{name}</th>)}
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.slice(0, SHOWN).map((ticket) => (
-                    <tr key={`${ticket.commodity}-${ticket.ticketNumber}`}>
+                  {inView.slice(0, shown).map((ticket) => (
+                    <tr key={Scale.selectionKey(ticket)}>
+                      <td><Pick all={!skipped.has(Scale.selectionKey(ticket))} label={`Select ticket ${ticket.ticketNumber}`} onChange={(on) => pick([ticket], on)} /></td>
                       <td>{fmtWhen(ticket.arrivedAt)}</td>
                       <td>{ticket.ticketNumber}</td>
                       <td>{ticket.truckNumber || '—'}</td>
                       <td>{ticket.haulerName || '—'}</td>
-                      <td>{ticket.customer || '—'}</td>
+                      <td>{ticket.customer || '—'}{ticket.fieldName ? <div className="muted">{ticket.fieldName}</div> : null}</td>
                       <td>{ticket.product || '—'}</td>
                       <td>{M.commodityLabel(ticket.commodity)}</td>
                       <td>{pounds(ticket.grossLb)}</td>
@@ -203,13 +323,29 @@ export function ScaleImport({ xlsx }) {
                         {fmtTons(ticket.tons, 3)}
                         {ticket.tonsConvertedFromLb ? <div className="muted">from {pounds(ticket.tonsConvertedFromLb)} lb</div> : null}
                       </td>
-                      <td>{onFile[ticket.commodity].has(ticket.ticketNumber) ? 'Yes' : 'No'}</td>
+                      <td>{isOnFile(ticket) ? 'Yes' : 'No'}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            {inView.length > shown ? (
+              <div className="btn-row">
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShown(shown + SHOWN)}>Show more</button>
+                <span className="muted">Showing {shown.toLocaleString('en-US')} of {plural(inView.length, 'load')}.</span>
+              </div>
+            ) : null}
           </section>
+
+          <div className="scale-save" data-scale-save="1">
+            <div>
+              <strong>{picked.toLocaleString('en-US')} of {plural(rows.length, 'load')} selected</strong>
+              <div>Nothing is saved until you click Save.</div>
+            </div>
+            <button type="button" className="btn btn-primary" data-save-all="1" disabled={!picked} onClick={save}>
+              Save {plural(picked, 'load')}
+            </button>
+          </div>
         </Fragment>
       ) : null}
     </div>

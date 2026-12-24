@@ -26,6 +26,7 @@ const githubReleases = require('./githubReleases.cjs')
 const macUpdate = require('./macUpdate.cjs')
 const labMoisture = require('./labMoisture.cjs')
 const harvestProfiles = require('./harvestProfiles.cjs')
+const { SHEET_DIALOG_FILTERS } = require('./sheetFile.cjs')
 const { buildHarvestDay, buildMixedHarvestDays } = require('./harvestDayBuild.cjs')
 const { parseScaleXls } = require('./scaleTickets.cjs')
 const { fillSilageContractDocx } = require('./silageContractDocx.cjs')
@@ -454,6 +455,19 @@ function createWindow() {
   mainWindow.on('page-title-updated', (event) => {
     event.preventDefault()
     mainWindow.setTitle(APP_DISPLAY_NAME)
+  })
+
+  // Scale Import holds the window open while a file's loads are not saved. Without this the close button would do nothing.
+  mainWindow.webContents.on('will-prevent-unload', (event) => {
+    const leave = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      buttons: ['Go back', 'Close without saving'],
+      defaultId: 0,
+      cancelId: 0,
+      message: 'The loads on Scale Import are not saved yet.',
+      detail: 'Go back and click Save to keep them.',
+    })
+    if (leave === 1) event.preventDefault()
   })
 
   // Packaged / built app always loads dist over file:// — never depend on Vite.
@@ -3044,7 +3058,7 @@ ipcMain.handle('hmc:harvest-day-pick', async (_e, kind) => {
     properties: ['openFile'],
     filters: lab
       ? [{ name: 'CSV', extensions: ['csv', 'CSV'] }]
-      : [{ name: 'Excel', extensions: ['xls', 'xlsx'] }],
+      : SHEET_DIALOG_FILTERS,
   })
   if (canceled || !filePaths?.[0]) return { ok: false, cancelled: true }
   return { ok: true, path: filePaths[0] }
@@ -3110,7 +3124,7 @@ ipcMain.handle('hmc:scale-tickets-read', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog({
     title: 'Scale tickets for bills of lading',
     properties: ['openFile'],
-    filters: [{ name: 'Excel', extensions: ['xls', 'xlsx'] }],
+    filters: SHEET_DIALOG_FILTERS,
   })
   if (canceled || !filePaths?.[0]) return { ok: false, cancelled: true }
   try {
