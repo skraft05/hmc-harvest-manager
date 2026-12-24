@@ -182,7 +182,8 @@ test('one mixed scale and lab import keeps named commodities separate', () => {
   assert.equal(built.commodities.alfalfa_silage.loads[0].ticketNumber, '102')
   assert.equal(built.commodities.alfalfa_silage.samples.length, 1)
   assert.equal(built.commodities.corn_silage.samples[0].customer, 'Bath Corn')
-  assert.match(built.warnings.join(' '), /High Moisture Corn/)
+  assert.deepEqual(built.hmcTickets.map((ticket) => [ticket.ticketNumber, ticket.tons]), [['103', 10]], 'HMC tickets come back for Harvest Day')
+  assert.deepEqual(built.warnings, [])
 })
 
 test('equal-time lab tests and old tests stay unmatched instead of being guessed', () => {

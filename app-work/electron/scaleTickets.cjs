@@ -8,6 +8,7 @@
 
 const { matchOneLoad } = require('./moistureMatch.cjs')
 const { resolveHarvestProfile } = require('./harvestProfiles.cjs')
+const { columnMap, readRow, readSheets, scaleTimeToIso, workbookSheets } = require('./scaleRows.cjs')
 
 const DIRECTION_TOKENS = new Set([
   'NORTH',
@@ -22,34 +23,11 @@ const DIRECTION_TOKENS = new Set([
 
 /**
  * @param {unknown} value
- * @returns {number | null}
- */
-function num(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  const n = Number(String(value ?? '').replace(/,/g, '').trim())
-  return Number.isFinite(n) ? n : null
-}
-
-/**
- * @param {unknown} value
  * @returns {string}
  */
 function text(value) {
   if (value == null) return ''
   return String(value).trim()
-}
-
-/**
- * Header match is case-insensitive. "Truck Number", "Truck", and "Hauler" all count.
- * @param {Record<string, unknown>} row
- * @param {string[]} names
- */
-function rowValue(row, names) {
-  const wanted = new Set(names.map((name) => name.toLowerCase()))
-  for (const [key, value] of Object.entries(row || {})) {
-    if (wanted.has(String(key).trim().toLowerCase())) return value
-  }
-  return undefined
 }
 
 /**
@@ -59,30 +37,7 @@ function rowValue(row, names) {
  * @returns {string | null}
  */
 function excelSerialToLocalIso(serial) {
-  if (serial instanceof Date && !Number.isNaN(serial.getTime())) {
-    const local = new Date(
-      serial.getFullYear(),
-      serial.getMonth(),
-      serial.getDate(),
-      serial.getHours(),
-      serial.getMinutes(),
-      serial.getSeconds(),
-    )
-    return local.toISOString()
-  }
-  const n = num(serial)
-  if (n == null) return null
-  const utc = new Date(Math.round((n - 25569) * 86400 * 1000))
-  if (Number.isNaN(utc.getTime())) return null
-  const local = new Date(
-    utc.getUTCFullYear(),
-    utc.getUTCMonth(),
-    utc.getUTCDate(),
-    utc.getUTCHours(),
-    utc.getUTCMinutes(),
-    utc.getUTCSeconds(),
-  )
-  return local.toISOString()
+  return scaleTimeToIso(serial)
 }
 
 /**
@@ -155,65 +110,36 @@ function classifyScaleProduct(product, genericSilageProfileId) {
   return { harvest: false, profileId: profile ? profile.id : null, genericSilage: false }
 }
 
+/** The ticket plus the commodity its product names. */
+function withCommodity(ticket, genericSilageProfileId) {
+  const kind = classifyScaleProduct(ticket.product, genericSilageProfileId)
+  return {
+    id: ticket.ticketNumber,
+    ...ticket,
+    harvest: kind.harvest,
+    // Keep the detected profile even when this intake path does not accept it.
+    // The importers can then route HMC rows to Harvest Day instead of silently
+    // treating them as an unknown product.
+    profileId: kind.profileId,
+    genericSilage: kind.genericSilage,
+  }
+}
+
+function asParsed(tickets) {
+  return {
+    tickets,
+    harvestLoads: tickets.filter((ticket) => ticket.harvest && ticket.arrivedAt && ticket.tons),
+  }
+}
+
 /**
  * @param {Record<string, unknown>} row
  * @param {string} [genericSilageProfileId]
  * @returns {object | null}
  */
 function parseScaleRow(row, genericSilageProfileId) {
-  const product = text(row['Product'] ?? row.product)
-  const customer = text(row['Customer'] ?? row.customer)
-  const ticketNumber = text(row['Ticket Number'] ?? row.ticketNumber).replace(/\.0$/, '')
-  const truckNumber = text(
-    rowValue(row, ['Truck Number', 'Truck', 'Truck #', 'Truck No', 'Truck No.', 'Unit Number']) ?? row.truckNumber,
-  ).replace(/\.0$/, '')
-  const haulerName = text(
-    rowValue(row, [
-      'Hauler',
-      'Hauler Name',
-      'Carrier',
-      'Carrier Name',
-      'Trucking Company',
-      'Trucking Company Name',
-      'Trucking',
-      'Hauling Company',
-    ]),
-  ).replace(/\s+/g, ' ')
-  const driverName = text(
-    rowValue(row, ['Driver', 'Driver Name', 'Truck Driver', 'Trucker', 'Trucker Name']),
-  ).replace(/\s+/g, ' ')
-  const gross = num(row['Gross'] ?? row.gross)
-  const tare = num(row['Tare'] ?? row.tare)
-  const net = num(row['Net'] ?? row.net)
-  let tons = num(row['Quantity'] ?? row.quantity ?? row.tons)
-  const units = text(row['Units'] ?? row.units) || 'Tons'
-  if ((tons == null || tons <= 0) && net != null && /ton/i.test(units)) {
-    tons = net / 2000
-  }
-  const arrivedAt = excelSerialToLocalIso(row['Ticket Time'] ?? row.ticketTime ?? row.arrivedAt)
-  if (!ticketNumber && !customer && !product) return null
-  const kind = classifyScaleProduct(product, genericSilageProfileId)
-  return {
-    id: ticketNumber || '',
-    ticketNumber,
-    truckNumber,
-    haulerName,
-    driverName,
-    customer,
-    product,
-    grossLb: gross,
-    tareLb: tare,
-    netLb: net,
-    tons,
-    units,
-    arrivedAt,
-    harvest: kind.harvest,
-    // Keep the detected profile even when this intake path does not accept it.
-    // The mixed importer can then report HMC/other rows instead of silently
-    // treating them as an unknown product.
-    profileId: kind.profileId,
-    genericSilage: kind.genericSilage,
-  }
+  const ticket = readRow(Object.values(row || {}), columnMap(Object.keys(row || {})))
+  return ticket && withCommodity(ticket, genericSilageProfileId)
 }
 
 /**
@@ -221,16 +147,7 @@ function parseScaleRow(row, genericSilageProfileId) {
  * @param {{ genericSilageProfileId?: string }} [opts]
  */
 function parseScaleRows(rows, opts = {}) {
-  const genericSilageProfileId = opts.genericSilageProfileId || ''
-  const tickets = []
-  for (const row of rows || []) {
-    const ticket = parseScaleRow(row, genericSilageProfileId)
-    if (ticket) tickets.push(ticket)
-  }
-  return {
-    tickets,
-    harvestLoads: tickets.filter((ticket) => ticket.harvest && ticket.arrivedAt && ticket.tons),
-  }
+  return asParsed((rows || []).map((row) => parseScaleRow(row, opts.genericSilageProfileId || '')).filter(Boolean))
 }
 
 /**
@@ -239,10 +156,8 @@ function parseScaleRows(rows, opts = {}) {
  */
 function parseScaleXls(filePath, opts = {}) {
   const XLSX = require('xlsx')
-  const book = XLSX.readFile(filePath, { cellDates: false })
-  const sheet = book.Sheets[book.SheetNames[0]]
-  const rows = XLSX.utils.sheet_to_json(sheet, { raw: true, defval: '' })
-  return parseScaleRows(rows, opts)
+  const read = readSheets(workbookSheets(XLSX, require('node:fs').readFileSync(filePath), 'buffer'))
+  return asParsed(read.tickets.map((ticket) => withCommodity(ticket, opts.genericSilageProfileId || '')))
 }
 
 /**

@@ -37,6 +37,9 @@ const HARVEST_PROFILES = [
       'HIGH MOISTURE CORN',
       'HIGH-MOISTURE CORN',
       'HM CORN',
+      'HIGH MOISTURE',
+      'HI MOISTURE',
+      'MOISTURE CORN',
     ],
     feedstuffMatchers: ['HIGH MOISTURE CORN', 'HMC'],
   },
@@ -48,7 +51,7 @@ const HARVEST_PROFILES = [
     defaultTargetMoisture: null,
     targetDmPct: 35,
     defaultMatchMode: 'nearest',
-    scaleCommodityMatchers: ['CORN SILAGE', 'CORN SIL', 'CSILAGE'],
+    scaleCommodityMatchers: ['CORN SILAGE', 'CORN SIL', 'CSILAGE', 'SILAGE CORN'],
     feedstuffMatchers: ['CORN SILAGE'],
   },
   {
@@ -66,6 +69,8 @@ const HARVEST_PROFILES = [
       'BARLEY SILAGE',
       'TRITICALE',
       'OAT SILAGE',
+      'RYE SILAGE',
+      'CEREAL SILAGE',
       'SG SILAGE',
     ],
     feedstuffMatchers: [
@@ -90,6 +95,7 @@ const HARVEST_PROFILES = [
       'ALFALFA HAYLAGE',
       'HAYLAGE',
       'ALF SILAGE',
+      'SILAGE ALFALFA',
     ],
     feedstuffMatchers: [
       'ALFALFA SILAGE',
@@ -107,7 +113,8 @@ const HARVEST_PROFILES = [
     targetDmPct: 35,
     defaultMatchMode: 'nearest',
     scaleCommodityMatchers: [
-      'SORGHUM SILAGE',
+      'SORGHUM SIL',
+      'SILAGE SORGHUM',
       'FORAGE SORGHUM',
       'SORGHUM SUDAN',
       'SUDAN SILAGE',
@@ -161,12 +168,11 @@ function listHarvestProfiles() {
  * @returns {boolean}
  */
 function matchesAny(text, matchers) {
-  const hay = String(text || '')
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, ' ')
+  // "Corn-Silage" and "Corn, High Moisture" read like "Corn Silage" and "Corn High Moisture".
+  const plain = (value) => String(value || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim()
+  const hay = plain(text)
   if (!hay) return false
-  return (matchers || []).some((m) => hay.includes(String(m).toUpperCase()))
+  return (matchers || []).some((m) => hay.includes(plain(m)))
 }
 
 /**
