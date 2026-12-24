@@ -34,12 +34,13 @@ function ReviewRow({ item, row, reason, loads, onDone, chosen, onChoose }) {
   const result = { ...item.result, key: item.key }
   const options = Lab.suggestLoads(result, loads, find)
   const load = options.find((option) => option.id === pick) || null
+  const suggested = row?.suggested || []
   const found = load ? Lab.check(result, load) : null
 
-  function match(action, done) {
+  function match(action, done, target = load) {
     let outcome = { ok: false, message: '' }
     updateCass((draft) => {
-      outcome = action(draft, result, load, { updateLoad: D.useStore.getState().updateLoad, replace: true })
+      outcome = action(draft, result, target, { updateLoad: D.useStore.getState().updateLoad, replace: true })
     })
     onDone(outcome.ok ? done : outcome.message)
   }
@@ -50,6 +51,16 @@ function ReviewRow({ item, row, reason, loads, onDone, chosen, onChoose }) {
       <ResultCells result={result} />
       <td style={{ minWidth: 150 }}>{reason}</td>
       <td style={{ width: 280, minWidth: 220 }}>
+        {suggested.length ? (
+          <div data-lab-ticket-suggested="1" style={{ marginBottom: 6 }}>
+            <span className="muted">{suggested.length > 1 ? 'Could be:' : 'Is it:'}</span>
+            {suggested.map((option) => (
+              <button key={option.id} type="button" className="btn btn-secondary btn-sm" style={{ display: 'block', marginTop: 4 }} onClick={() => match(Lab.matchByHand, `Saved on ticket ${option.ticketNumber}.`, option)}>
+                {option.ticketNumber} · {option.customer}{option.at ? ` · ${fmtDate(option.at)}` : ''}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <input type="search" aria-label={`Find a load for ${result.sampleId || result.labNumber}`} placeholder="Find ticket or customer" value={find} onChange={(e) => setFind(e.target.value)} />
         <select aria-label={`Load for ${result.sampleId || result.labNumber}`} style={{ width: '100%', maxWidth: 280, marginTop: 6 }} value={load ? pick : ''} onChange={(e) => setPick(e.target.value)}>
           <option value="">{options.length ? 'Choose a load' : 'No load found'}</option>
@@ -272,7 +283,7 @@ export function LabImport({ xlsx }) {
                   <tr key={row.result.key} data-lab-status={row.status}>
                     <ResultCells result={row.result} />
                     <td>{row.load ? loadName(row.load) : row.customer ? `${row.customer}${row.status === 'save' ? ` · nearest result for ${plural(row.covers || 0, 'load')}` : ''}` : '—'}</td>
-                    <td><span className={`flag ${['save', 'already', 'aside'].includes(row.status) ? '' : 'flag-warn'}`}>{STATUS[row.status]}</span>{row.reason ? <div className="muted">{row.reason}</div> : null}</td>
+                    <td><span className={`flag ${['save', 'already', 'aside'].includes(row.status) ? '' : 'flag-warn'}`}>{STATUS[row.status]}</span>{row.reason ? <div className="muted">{row.reason}</div> : null}{row.suggested?.length ? <div className="muted">Could be ticket {row.suggested.map((load) => load.ticketNumber).join(' or ')}. Save, then confirm it below.</div> : null}</td>
                   </tr>
                 ))}
               </tbody>

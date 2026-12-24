@@ -355,6 +355,72 @@ test('a misspelled field name gets suggestions and is never matched by them', ()
   assert.deepEqual(Lab.suggestCustomers('QQQQ HOME', customers), [], 'a common word alone says nothing')
   const state = stores()
   state.cass.harvests.corn_silage.loads.push(cassLoad('7060', { customer: 'Pat Maple Lakeview Town' }))
-  const plan = planOf(state, readRows([FEED_LAB, feedRow('D1', 'CORN SILAGE', 'MAPLE LAKEVEIW 9:00 AM', 60)]))
+  const plan = planOf(state, readRows([FEED_LAB, feedRow('D1', 'CORN SILAGE', 'MAPLE LEKEVEIW 9:00 AM', 60)]))
   assert.deepEqual([plan.rows[0].status, plan.rows[0].customer], ['review', undefined])
+})
+
+test('a Sample ID gives the name and ticket, and never takes the moisture for a ticket', () => {
+  const parts = (id) => {
+    const { name, tickets } = Lab.sampleIdParts(id)
+    return [name, ...tickets]
+  }
+  for (const id of ['MAPLE 70512 28.4%', 'MAPLE 70512 28.4', 'MAPLE 70512 28 %', 'MAPLE 70512 28.%', 'MAPLE 70512 28.4.%', 'MAPLE 70512 28', 'MAPLE 70512 (28.4%)', 'MAPLE-70512-28.4%', 'MAPLE 70512, 28.4% 9:15 AM', '70512 MAPLE 28.4%', 'MAPLE #70512']) assert.deepEqual(parts(id), ['MAPLE', '70512'], id)
+  assert.deepEqual(parts('MAPLE 812 28.4%'), ['MAPLE', '812'], 'a short ticket has the moisture after it')
+  assert.deepEqual(parts('MAPLE 22'), ['MAPLE 22'], 'a field number stays part of the name')
+  assert.deepEqual(parts('MAPLE 28.4%'), ['MAPLE'])
+  assert.deepEqual(parts('23.9% 42.8 LB/BU'), ['23 9'], 'no name and no ticket')
+})
+
+/** HMC tickets as Scale Import leaves them: waiting, with the scale's customer and no grower. */
+function waitingHmc(rows) {
+  const state = stores()
+  state.hmcLoads = []
+  state.growers = []
+  state.cass.harvests.hmc.held = rows.map(([ticketNumber, scaleCustomer, day = 20]) => ({ id: `w${ticketNumber}`, ticketNumber, growerId: '', fromScale: true, load: { id: `l${ticketNumber}`, ticketNumber, growerId: '', date: `2026-09-${day}`, timeArrived: '12:00', testedMoisture: null, testedBushelWeight: null, scaleCustomer } }))
+  return state
+}
+const hmcPlan = (state, ...ids) => planOf(state, readRows([FEED_LAB, ...ids.map((id, i) => feedRow(`E${i + 1}`, 'HIGH MOISTURE CORN', id, 27 + i, 54))]))
+const offered = (row) => (row.suggested || []).map((load) => load.ticketNumber)
+
+test('short grower names agree with the scale customer of a waiting load', () => {
+  const state = waitingHmc([['70512', 'HMC R&T Harper Farms LLC'], ['70513', 'HMC Dana & Lee Harper'], ['70514', 'HMC Pat Birchwood'], ['70515', 'HMC Cedarholm Acres']])
+  assert.deepEqual(statuses(hmcPlan(state, 'RT HARPER 70512 28.4%', 'DL HARPER 70513 27%', 'BIRCH 70514 26.5', 'CEDARHLM 70515 25%')), ['save', 'save', 'save', 'save'], 'initials, a cut-short name, and a missing letter')
+  const wrong = hmcPlan(state, 'RT HARPER 70513 28.4%', 'BIRCHWOOD 70512 27%', 'HARPER 70513 27%', 'NOBODY 70514 27%')
+  assert.deepEqual(statuses(wrong), ['review', 'review', 'save', 'save'], 'only a name that is clearly another grower blocks the ticket')
+  assert.match(wrong.rows[0].reason, /ticket 70513 is from HMC Dana & Lee Harper/)
+})
+
+test('a mistyped ticket offers the grower\'s own untested load, and saves only when confirmed', () => {
+  const state = waitingHmc([['70512', 'HMC Maple Acres'], ['70522', 'HMC Pat Birchwood'], ['70592', 'HMC Maple Acres', 10], ['70600', 'HMC Maple Acres']])
+  const plan = hmcPlan(state, 'MAPLE 70522 28.4%', 'MAPLE 79512 27%')
+  assert.deepEqual(plan.rows.map(offered), [['70512'], ['70512']], 'not a load ten days off, and not a far number')
+  Lab.saveImport(state.cass, plan, {})
+  assert.ok(state.cass.harvests.hmc.held.every((entry) => entry.load.testedMoisture == null), 'nothing is saved by a suggestion')
+  assert.equal(Lab.matchByHand(state.cass, plan.rows[0].result, plan.rows[0].suggested[0], { replace: true }).ok, true)
+  assert.deepEqual(state.cass.harvests.hmc.held.map((entry) => entry.load.testedMoisture), [27, null, null, null])
+  const after = planOf(state)
+  assert.deepEqual([after.rows.length, offered(after.rows[0])], [1, []], 'a load with a test is not offered again')
+})
+
+test('swapped tickets offer each other, and two results on one ticket offer the free one too', () => {
+  const state = waitingHmc([['70512', 'HMC Maple Acres'], ['70987', 'HMC Pat Birchwood'], ['70513', 'HMC Maple Acres'], ['70700', 'HMC Oak Farm'], ['70701', 'HMC Oak Farm']])
+  const swap = hmcPlan(state, 'MAPLE 70987 28%', 'BIRCHWOOD 70512 27%')
+  assert.deepEqual(swap.rows.map(offered), [['70512'], ['70987']])
+  const half = { ...state, cass: structuredClone(state.cass) }
+  Lab.saveImport(half.cass, swap, {})
+  Lab.matchByHand(half.cass, swap.rows[1].result, swap.rows[1].suggested[0], { replace: true })
+  assert.deepEqual(planOf(half).rows.map(offered), [['70512']], 'the other half is still offered after one is confirmed')
+  assert.deepEqual(hmcPlan(state, 'OAK 70700 28%', 'OAK 70700 27%').rows.map(offered), [['70700', '70701'], ['70700', '70701']])
+  assert.deepEqual(hmcPlan(state, '23.9% 42.8 LB/BU').rows.map(offered), [[]], 'no name, no suggestion')
+})
+
+test('a field name one letter off matches by itself only when one customer fits', () => {
+  const state = stores()
+  state.cass.harvests.corn_silage.loads = ['Pat Birchwood', 'Cedar South Harber', 'Cedar Middle Harber'].map((customer, i) => cassLoad(String(7100 + i), { customer }))
+  const go = (id) => planOf(state, readRows([FEED_LAB, feedRow('F1', 'CORN SILAGE', `${id} 12:00 PM`, 60)])).rows[0]
+  assert.equal(go('BIRCHWOD').customer, 'Pat Birchwood')
+  assert.equal(go('MIDDLE HARBR').customer, 'Cedar Middle Harber')
+  assert.equal(go('HARBR').status, 'review', 'two customers fit')
+  assert.equal(go('NORTH HARBER').status, 'review', 'neither is the north field')
+  assert.equal(go('BIRCHWOOD 64.2%').customer, 'Pat Birchwood', 'the moisture is not part of the name')
 })
