@@ -256,11 +256,13 @@ function listLoads({ cass, hmcLoads = [], growers = [], commodities = M.COMMODIT
     }
     if (kind === 'main') {
       const row = (load) => ({
-        customer: names.get(load.growerId) || '',
+        customer: names.get(load.growerId) || load.scaleCustomer || '',
+        scaleCustomer: load.scaleCustomer || '',
         at: load.date ? scaleTimeToIso(load.timeArrived || '', load.date) || '' : load.createdAt || '',
         settled: Boolean(load.settled || load.settledAt),
         moisturePct: positive(load.testedMoisture),
         testWeight: positive(load.testedBushelWeight),
+        labKey: load.labKey || '',
       })
       for (const load of hmcLoads) add(false, load.id, load.ticketNumber, row(load))
       for (const entry of harvest.held || []) if (entry.load) add(true, entry.id, entry.ticketNumber, row(entry.load))
@@ -268,7 +270,7 @@ function listLoads({ cass, hmcLoads = [], growers = [], commodities = M.COMMODIT
     }
     const row = (load, current) => {
       const assigned = (harvest.assign || {})[text(load.ticketNumber)] || {}
-      return { customer: load.customer || '', at: load.arrivedAt || '', settled: Boolean(assigned.settled || assigned.settledAt), testWeight: positive(load.testWeightLbsBu), ...current }
+      return { customer: load.customer || '', at: load.arrivedAt || '', settled: Boolean(assigned.settled || assigned.settledAt), testWeight: positive(load.testWeightLbsBu), labKey: load.labKey || '', ...current }
     }
     const pairs = kind === 'samples' ? M.matchedLoads(harvest) : (harvest.loads || []).map((load) => ({ load, sample: null }))
     for (const { load, sample } of pairs) add(false, text(load.ticketNumber), load.ticketNumber, row(load, { moisturePct: positive(sample?.moisturePct) ?? positive(load.moisturePct), labNumber: sample?.labNumber || '' }))
@@ -281,11 +283,28 @@ function listLoads({ cass, hmcLoads = [], growers = [], commodities = M.COMMODIT
   return out
 }
 
-/** The field name in a Sample ID, without the clock time. */
-function fieldName(result) {
-  const { growerHint, fieldHint } = parseSampleId(result.sampleId)
-  return plain(`${growerHint} ${fieldHint}`)
+/** A moisture at the end of a Sample ID: "28.4%", "28.4", "28 %", and the slips "28.%" and "28.4.%". */
+const END_MOISTURE = /[\s,;:/(-]+\d{1,2}(?:(?:\.\d{0,2}){0,2}\s*%|\.\d{1,2})\)?\s*$/
+/** A bare "28" is a moisture only right after a ticket number. By itself it can be a field ("OAK FARMS 22"). */
+const MOISTURE_AFTER_TICKET = /(\d{4,})[\s,;:/(-]+\d{2}\)?\s*$/
+
+/** A bushel weight written in the Sample ID: "42.5 LB/BU". */
+const WEIGHT = /\d+(?:\.\d+)?\s*(?:lbs?|pounds?|#)\s*(?:\/|per)?\s*bu\b\.?/gi
+
+/** The parts of a Sample ID like "SHORTNAME 12345 28.4%": the name, and the numbers that can be a ticket. */
+function sampleIdParts(sampleId) {
+  const { growerHint, fieldHint } = parseSampleId(String(sampleId || '').replace(WEIGHT, ' '))
+  const said = [growerHint, fieldHint].filter(Boolean).join(' ')
+  const rest = said.replace(END_MOISTURE, '').replace(MOISTURE_AFTER_TICKET, '$1')
+  // With a moisture after it, a shorter number is a ticket too.
+  const least = rest === said ? MIN_TICKET_DIGITS : MIN_TICKET_DIGITS - 1
+  const isTicket = (word) => word.replace(/\D/g, '').length >= least
+  const words = rest.split(/[^A-Za-z0-9]+/).filter(Boolean)
+  return { name: plain(words.map((word) => (isTicket(word) ? word.replace(/\d+/g, ' ') : word)).join(' ')), tickets: words.filter(isTicket) }
 }
+
+/** The field name in a Sample ID, without the clock time, ticket, or moisture. */
+const fieldName = (result) => sampleIdParts(result.sampleId).name
 
 const nameKey = (result) => `${result.commodity}|${fieldName(result)}`
 
@@ -300,13 +319,33 @@ function customersOf(loads, commodity) {
   return lists.get(commodity)
 }
 
+const SIDES = ['NORTH', 'SOUTH', 'EAST', 'WEST', 'MIDDLE']
+
+/** "NORTH" on the lab file is not the customer's south field. */
+function sameSide(field, customer) {
+  const [said, have] = [field, customer].map((name) => plain(name).split(' ').filter((word) => SIDES.includes(word)))
+  return !said.length || !have.length || said.some((side) => have.includes(side))
+}
+
+/** Every word of the field name is in the customer's name, give or take one letter of a longer word. */
+function closeName(field, customer) {
+  const have = plain(customer).split(' ')
+  const words = field.split(' ').filter(Boolean)
+  return words.some((word) => word.length >= MIN_FUZZY && !commonWords().has(word)) && words.every((word) => have.some((other) => other === word || (Math.min(word.length, other.length) >= MIN_FUZZY && editDistance(word, other) <= 1)))
+}
+
 /** The one scale customer a field name means: picked before, or matching by every word. */
 function findField(result, loads, names = {}) {
   const field = fieldName(result)
   const customers = customersOf(loads, result.commodity)
   // A name picked for one commodity is not asked again for another that has the same customer.
   const chosen = [names[nameKey(result)], ...Object.keys(names).filter((key) => key.endsWith(`|${field}`)).map((key) => names[key])].find((name) => customers.includes(name))
-  let hits = chosen ? [chosen] : customers.filter((customer) => customerMatchesSample(customer, parseSampleId(result.sampleId)))
+  let hits = chosen ? [chosen] : customers.filter((customer) => customerMatchesSample(customer, { growerHint: field }) && sameSide(field, customer))
+  // One letter left out, added, or changed, and only one customer it can be.
+  if (!hits.length) {
+    const close = customers.filter((customer) => closeName(field, customer))
+    if (close.length === 1) hits = close
+  }
   if (hits.length > 1) {
     // The word match skips NORTH, WEST and the like; they tell two fields of one grower apart.
     const full = hits.filter((customer) => field.split(' ').every((word) => plain(customer).split(' ').includes(word)))
@@ -321,10 +360,12 @@ function findField(result, loads, names = {}) {
 
 /** The ticket numbers a result can mean, as compared. */
 function ticketsOf(result) {
-  const words = String(result.sampleId || '').split(/[^A-Za-z0-9]+/).filter((word) => word.replace(/\D/g, '').length >= MIN_TICKET_DIGITS)
-  const exact = [result.ticket, result.sampleId, ...words].map(ticketKey).filter(Boolean)
+  const words = sampleIdParts(result.sampleId).tickets
+  // "NAME12345" and "#12345" hold the ticket 12345.
+  const runs = words.flatMap((word) => word.match(/\d{4,}/g) || [])
+  const exact = [result.ticket, result.sampleId, ...words, ...runs].map(ticketKey).filter(Boolean)
   const digits = [result.ticket, ...words].map((value) => digitsKey(value || '')).filter(Boolean)
-  return { exact: new Set(exact), digits: new Set(digits) }
+  return { exact: new Set(exact), digits: new Set(digits), named: Boolean(result.ticket || words.length) }
 }
 
 /** Whether a load's ticket is on the result. Main-store loads are saved by the digits of the ticket. */
@@ -348,17 +389,35 @@ function datesAgree(result, load) {
 
 const tickets = (loads) => [...new Set(loads.map((load) => `${load.ticketNumber} (${M.commodityLabel(load.commodity)}${load.waiting ? ', waiting for a grower' : ''})`))].join(', ')
 
-const nameWords = (value) => plain(value).split(' ').filter((word) => /^[A-Z]{3,}$/.test(word))
+/** Every name the loads of a commodity have, waiting ones too. */
+function namesOn(loads, commodity) {
+  if (!customerLists.has(loads)) customerLists.set(loads, new Map())
+  const lists = customerLists.get(loads)
+  const key = `all|${commodity}`
+  if (!lists.has(key)) lists.set(key, [...new Set(loads.filter((load) => load.commodity === commodity).flatMap(ownNames))])
+  return lists.get(key)
+}
+
+/** The grower a load was given to, and the customer the scale had. */
+const ownNames = (load) => [...new Set([load.customer, load.scaleCustomer].filter(Boolean))]
+
+/** How well a load's own names fit the name in a Sample ID. */
+const ownFit = (name, load) => Math.max(0, ...ownNames(load).map((own) => nameFit(name, own, false)))
+
+/** How well the name fits the grower it fits best. 0 when it names no grower of the commodity. */
+const bestFit = (name, loads, commodity) => Math.max(0, ...namesOn(loads, commodity).map((own) => nameFit(name, own, false)))
+
+/** Two fits this far apart are not the same grower: one more word, or initials, agree. */
+const CLEARLY = 0.5
 
 /**
- * The Sample ID names another customer of this commodity and not the load's own,
- * so the ticket number was probably mistyped. A name no customer has says nothing.
+ * The Sample ID names another grower of this commodity better than the load's
+ * own, so the ticket number was probably mistyped. A name no grower has says nothing.
  */
 function namesAnother(result, load, loads) {
-  const own = nameWords(load.customer)
-  const words = nameWords(result.sampleId)
-  if (!own.length || words.some((word) => own.includes(word))) return false
-  return customersOf(loads, load.commodity).some((customer) => customerMatchesSample(customer, parseSampleId(words.join(' '))))
+  if (!ownNames(load).length) return false
+  const { name } = sampleIdParts(result.sampleId)
+  return bestFit(name, loads, load.commodity) > ownFit(name, load) + CLEARLY
 }
 
 /** The one load a result belongs to, or why there is not exactly one. */
@@ -367,8 +426,7 @@ function findLoad(result, loads) {
   const on = ticketsOf(result)
   const hits = loads.filter((load) => hasTicket(on, load))
   if (!hits.length) {
-    const named = result.ticket || /\d{4}/.test(result.sampleId)
-    return { load: null, noTicket: !named, reason: named ? 'No load has this ticket number.' : 'The file has no ticket number for this result.' }
+    return { load: null, noTicket: !on.named, reason: on.named ? 'No load has this ticket number.' : 'The file has no ticket number for this result.' }
   }
   const crop = result.commodity ? hits.filter((load) => load.commodity === result.commodity) : hits
   if (!crop.length) return { load: null, reason: `The lab says ${M.commodityLabel(result.commodity)}, but the ticket is on ${tickets(hits)}.` }
@@ -376,7 +434,7 @@ function findLoad(result, loads) {
   if (!dated.length) return { load: null, reason: `The lab date does not fit the date of ticket ${tickets(crop)}.` }
   if (dated.length > 1) return { load: null, reason: `More than one load fits: ${tickets(dated)}.` }
   if (!result.commodity && datesAgree(result, dated[0]) !== true) return { load: null, reason: 'The file does not say the commodity, and there is no date to confirm the ticket.' }
-  if (namesAnother(result, dated[0], loads)) return { load: null, reason: `The Sample ID says "${result.sampleId}", but ticket ${dated[0].ticketNumber} is from ${dated[0].customer}.` }
+  if (namesAnother(result, dated[0], loads)) return { load: null, another: dated[0], reason: `The Sample ID says "${result.sampleId}", but ticket ${dated[0].ticketNumber} is from ${ownNames(dated[0]).join(', ')}.` }
   return { load: dated[0], reason: '' }
 }
 
@@ -407,9 +465,15 @@ function planImport({ results = [], review = [], names = {}, ...stores }) {
   const fresh = new Set(results.map((result) => result.key))
   const waiting = review.filter((item) => !item.dismissed && !fresh.has(item.key)).map((item) => ({ ...item.result, key: item.key }))
   const waited = new Set(review.map((item) => item.key))
+  const blocked = new Map()
+  const anothers = new Map()
   const rows = [...results, ...waiting].map((result) => {
     const row = { result, load: null, waited: waited.has(result.key) }
     const found = findLoad(result, loads)
+    if (found.another) {
+      blocked.set(found.another.id, [...(blocked.get(found.another.id) || []), sampleIdParts(result.sampleId).name])
+      anothers.set(result.key, found.another)
+    }
     row.load = found.load
     // A result matched by hand is found by its key, whatever its ticket says.
     if (onFile(result, stores)) return { ...row, status: 'already', reason: '' }
@@ -433,6 +497,8 @@ function planImport({ results = [], review = [], names = {}, ...stores }) {
       row.reason = same ? '' : `${group.length} different results name ${first.load ? `ticket ${first.load.ticketNumber}` : 'the same field and time'}.`
     }
   }
+  const taken = new Set(rows.filter((row) => row.status === 'save' && row.load).map((row) => row.load.id))
+  for (const row of rows) if (['review', 'conflict'].includes(row.status) && !row.customer && !row.field) row.suggested = suggestTickets(row, loads, anothers.get(row.result.key), { taken, blocked })
   return { rows, loads, ...coverage(rows, stores.cass) }
 }
 
@@ -653,47 +719,107 @@ function suggestLoads(result, loads, find = '') {
     .map((item) => item.load)
 }
 
-/** Words many fields share. Alone they do not make two names alike. */
-const COMMON_WORDS = new Set(['FARM', 'FARMS', 'HOME', 'NORTH', 'SOUTH', 'EAST', 'WEST', 'MIDDLE', 'FIELD', 'PIVOT', 'BROS', 'DAIRY', 'SILAGE', 'CORN', 'SORGHUM', 'HAYLAGE'])
+/** Words many names share. Alone they do not make two names alike. The commodity words come from the app's list. */
+const SHARED_WORDS = ['FARM', 'FARMS', 'HOME', 'FIELD', 'PIVOT', 'BROS', 'DAIRY', 'LLC', 'INC', 'AND', ...SIDES]
+let sharedWords = null
+function commonWords() {
+  if (!sharedWords) sharedWords = new Set([...SHARED_WORDS, ...M.COMMODITIES.flatMap((item) => plain(`${item.id.replace(/_/g, ' ')} ${item.label} ${item.short || ''}`).split(' '))])
+  return sharedWords
+}
 const ALIKE = 0.7
+const MIN_FUZZY = 5
 const MAX_SUGGESTIONS = 3
 
+/** Single-letter slips between two words. Two letters swapped count as one. */
 function editDistance(a, b) {
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
+  const rows = [Array.from({ length: b.length + 1 }, (_, i) => i)]
   for (let i = 1; i <= a.length; i += 1) {
-    const next = [i]
-    for (let j = 1; j <= b.length; j += 1) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
-    row = next
+    rows.push([i])
+    for (let j = 1; j <= b.length; j += 1) {
+      rows[i][j] = Math.min(rows[i][j - 1] + 1, rows[i - 1][j] + 1, rows[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) rows[i][j] = Math.min(rows[i][j], rows[i - 2][j - 2] + 1)
+    }
   }
-  return row[b.length]
+  return rows[a.length][b.length]
+}
+
+/** How well one word of a lab's name fits a customer's words, 0 to 1: spelled alike, cut short ("BIRCH"), or initials ("RT" for R & T). */
+function wordFit(word, have) {
+  if (have.includes(word)) return 1
+  if (word.length === 1) return /[A-Z]/.test(word) && have.some((other) => other.startsWith(word)) ? 0.5 : 0
+  if (!/^[A-Z]+$/.test(word)) return 0
+  if (word.length <= 3 && have.map((other) => other[0]).join('').startsWith(word)) return 0.9
+  if (word.length >= 3 && have.some((other) => other.startsWith(word))) return 0.8
+  if (word.length < MIN_FUZZY) return 0
+  const best = Math.max(0, ...have.map((other) => 1 - editDistance(word, other) / Math.max(word.length, other.length)))
+  return best >= ALIKE ? best : 0
+}
+
+/** How well a lab's name fits a customer's: the sum over its words, or 0 when only shared words agree. */
+function nameFit(name, customer, shared = true) {
+  const common = commonWords()
+  const have = plain(customer).split(' ').filter((word) => word && (shared || !common.has(word)))
+  const own = have.filter((word) => !common.has(word))
+  let score = 0
+  let known = false
+  for (const word of plain(name).split(' ').filter(Boolean)) {
+    if (common.has(word)) {
+      if (shared && have.includes(word)) score += 1
+      continue
+    }
+    const fit = wordFit(word, word.length === 1 ? have : own)
+    score += fit
+    if (fit > 0 && word.length > 1 && /^[A-Z]+$/.test(word)) known = true
+  }
+  return known ? score : 0
 }
 
 /**
- * Scale customers a lab's field name could be a misspelling of, for a person to
- * confirm. Every customer that fits about as well as the best is offered; when
- * that is more than a few, the name says too little to suggest any.
+ * Scale customers a lab's field name could mean, for a person to confirm. Every
+ * customer that fits about as well as the best is offered; when that is more
+ * than a few, the name says too little to suggest any.
  */
 function suggestCustomers(field, customers) {
-  const words = plain(field).split(' ').filter(Boolean)
-  const scored = customers.map((customer) => {
-    const have = plain(customer).split(' ')
-    let score = 0
-    let known = false
-    for (const word of words) {
-      if (word.length === 1) {
-        if (/[A-Z]/.test(word) && have.some((other) => other.startsWith(word))) score += 0.5
-        continue
-      }
-      const best = Math.max(...have.map((other) => 1 - editDistance(word, other) / Math.max(word.length, other.length)))
-      if (best < ALIKE) continue
-      score += best
-      if (word.length >= 4 && /^[A-Z]+$/.test(word) && !COMMON_WORDS.has(word)) known = true
-    }
-    return { customer, score: known ? score : 0 }
-  })
+  const scored = customers.map((customer) => ({ customer, score: nameFit(field, customer) }))
   const top = Math.max(0, ...scored.map((item) => item.score))
   const close = scored.filter((item) => item.score > 0 && item.score >= top - 0.25).sort((a, b) => b.score - a.score)
   return close.length <= MAX_SUGGESTIONS ? close.map((item) => item.customer) : []
+}
+
+/** The result saved on `other` has this load's ticket in its Sample ID: one half of a swap is confirmed already. */
+const wasWrittenOn = (other, load) => sampleIdParts(String(other.labKey || '').split('|')[1]).tickets.some((ticket) => ticketKey(ticket) === load.key)
+
+const NEAR_DAYS = 2
+const NEAR_DIGITS = 2
+
+/**
+ * Loads a result with a wrong or repeated ticket number could belong to, for a
+ * person to confirm: from the grower it names, near its date, with no test yet,
+ * and a ticket a slip or two away. When two growers' results are on each
+ * other's tickets, they were probably swapped, so only the other ticket is offered.
+ */
+function suggestTickets(row, loads, another, { taken, blocked }) {
+  const { result } = row
+  const { name, tickets: written } = sampleIdParts(result.sampleId)
+  const best = result.commodity ? bestFit(name, loads, result.commodity) : 0
+  const day = dayOf(result.sampledAt)
+  if (!best || day == null) return []
+  const said = [result.ticket, ...written].map((value) => digitsKey(value || '')).filter(Boolean)
+  const found = []
+  const swapped = []
+  for (const load of loads) {
+    if (load.commodity !== result.commodity || load.settled || load.moisturePct != null || taken.has(load.id)) continue
+    const days = Math.abs((dayOf(load.at) ?? Infinity) - day)
+    if (days > NEAR_DAYS || ownFit(name, load) < best - 0.25) continue
+    if (another && ((blocked.get(load.id) || []).some((other) => ownFit(other, another) > 0) || wasWrittenOn(another, load))) swapped.push(load)
+    const slips = !said.length ? 0 : Math.min(...said.map((value) => editDistance(value, digitsKey(load.ticketNumber))))
+    if (slips <= NEAR_DIGITS) found.push({ load, slips, days })
+  }
+  if (swapped.length) return swapped.length === 1 ? swapped : []
+  // One slip explains a wrong number better than two, so two are offered only when nothing is nearer.
+  const nearest = Math.min(...found.map((item) => item.slips).filter((slips) => slips > 0))
+  const close = found.filter((item) => item.slips <= nearest).sort((a, b) => a.slips - b.slips || a.days - b.days)
+  return (close.length <= MAX_SUGGESTIONS ? close : close.filter((item) => said.length && !item.slips)).map((item) => item.load)
 }
 
 /** Remember which scale customer a lab's field name means. An empty customer forgets it. */
@@ -731,6 +857,7 @@ module.exports = {
   matchByHand,
   keepLoadValues,
   setAside,
+  sampleIdParts,
   suggestLoads,
   suggestCustomers,
   customersOf,
