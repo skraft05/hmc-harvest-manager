@@ -1,6 +1,6 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { useCass, updateCass, programFor, M, F } from './store.js'
+import { useCass, updateCass, programFor, M, F, Closed } from './store.js'
 import Entry from './harvestDayEntry.cjs'
 import HmcSettled from './hmcSettled.cjs'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument } from './ui.jsx'
@@ -388,8 +388,88 @@ export function PayoutCalendar({ commodity }) {
           Print payout calendar
         </button>
       </div>
+      <ClosedSeasonPayments commodity={commodity} />
       {docView}
     </section>
+  )
+}
+
+const CLOSED_ROLES = { grower: 'Grower', landowner: 'Landowner', hauler: 'Hauler', chopper: 'Chopper', packer: 'Packer' }
+
+/** Payments still owed from seasons already closed, apart from the live season's totals. */
+function ClosedSeasonPayments({ commodity }) {
+  const cass = useCass()
+  const growers = D.useStore((st) => st.growers) || []
+  const truckingCompanies = D.useStore((st) => st.truckingCompanies) || []
+  const [connection, setConnection] = R.useState(null)
+  R.useEffect(() => {
+    const api = typeof window !== 'undefined' ? window.hmcDesktop : null
+    if (!api?.qboStatus) return
+    Promise.resolve(api.qboStatus()).then(setConnection).catch(() => {})
+  }, [])
+  const payments = R.useMemo(
+    () => Closed.closedPayments({ cass, hmc: { growers, truckingCompanies }, commodities: [commodity], connection }),
+    [cass, growers, truckingCompanies, commodity, connection],
+  )
+  const unpaid = payments.filter((payment) => payment.left > 0)
+  const rows = [...unpaid, ...payments.filter((payment) => !(payment.left > 0) && payment.paidByHand)]
+  if (!rows.length) return null
+  const change = (update) => updateCass((draft) => { draft.quickbooksOnline = update(draft.quickbooksOnline) })
+  return (
+    <div data-closed-season-payments={commodity} style={{ marginTop: 16 }}>
+      <h3 className="section-title">
+        {unpaid.length ? `Still unpaid from closed seasons: ${fmtMoney(unpaid.reduce((sum, payment) => sum + payment.left, 0))}` : 'Closed seasons: all paid'}
+      </h3>
+      <p className="muted">Not part of the season above. Send these from QuickBooks Online, or mark one paid if you paid it by hand or through QuickBooks Desktop.</p>
+      <div className="dairy-table-scroll">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Due</th>
+              <th>Pay to</th>
+              <th>Lien holder</th>
+              <th>Tickets</th>
+              <th>Amount</th>
+              <th>Season closed</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((payment) => (
+              <tr key={payment.id} data-closed-payment={payment.id}>
+                <td>{payment.dueDate || 'No due date'}</td>
+                <td>
+                  {payment.payeeName}
+                  <div className="muted">
+                    {CLOSED_ROLES[payment.role]}
+                    {payment.role === 'landowner' && payment.growerName ? ` for ${payment.growerName}` : ''}
+                    {payment.missingPayee ? `, no matching ${payment.missingPayee.role} on file` : ''}
+                  </div>
+                </td>
+                <td>{payment.lien ? `${payment.lien.name}${payment.lien.phone ? `, ${payment.lien.phone}` : ''}` : '—'}</td>
+                <td>{payment.tickets.join(', ') || '—'}</td>
+                <td>{fmtMoney(payment.left > 0 ? payment.left : payment.net)}</td>
+                <td>{payment.closedAt.slice(0, 10)}</td>
+                <td>
+                  {payment.left > 0 ? (
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => change((qbo) => Closed.markPaid(qbo, payment, { connection }))}>
+                      Mark paid
+                    </button>
+                  ) : (
+                    <span>
+                      Marked paid{' '}
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => change((qbo) => Closed.undoMarkPaid(qbo, payment))}>
+                        Undo
+                      </button>
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   )
 }
 

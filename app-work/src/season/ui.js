@@ -23,6 +23,10 @@ const CSS = `
 .hmc-season-item{display:grid;gap:8px;border:1px solid var(--line,#d5d0c4);border-radius:var(--radius,6px);background:#fff;padding:12px 14px}
 .hmc-season-item header{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
 .hmc-season-tag{font-size:.75rem;border:1px solid var(--line-strong,#b8b2a3);border-radius:99px;padding:1px 8px;color:var(--ink-soft,#3d463f)}
+.hmc-season-owed{max-height:260px;overflow:auto}
+.hmc-season-owed table{width:100%;border-collapse:collapse;font-size:.875rem}
+.hmc-season-owed th,.hmc-season-owed td{text-align:left;vertical-align:top;padding:5px 8px 5px 0;border-bottom:1px solid var(--line,#d5d0c4)}
+.hmc-season-owed .num{text-align:right;white-space:nowrap}
 .hmc-season-nav{margin:0;padding:0;list-style:none}
 `
 
@@ -69,8 +73,12 @@ function adminLocked() {
   return !!(s && s.adminPasswordHash && !s.adminUnlocked)
 }
 
-function moduleLabel(id) {
-  return core.MODULES.find((m) => m.id === id)?.label || id
+const labels = (ids) => ids.map(core.commodityLabel).join(', ')
+const dollars = (value) => Number(value || 0).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+const dueText = (iso) => {
+  const [year, month, day] = String(iso || '').split('-')
+  return day ? `${month}/${day}/${year}` : 'No due date'
 }
 
 function when(iso) {
@@ -84,12 +92,10 @@ function defaultLabel() {
   return `Season ${year} - archived ${now.toISOString().slice(0, 10)}`
 }
 
-function freshView(tab, modules) {
+function freshView(tab, commodities) {
   return {
     tab: tab || 'new',
-    modules: new Set(modules && modules.length ? modules : []),
-    cpht: false,
-    pgcil: false,
+    commodities: new Set(commodities),
     label: defaultLabel(),
     saveCopy: true,
     step: 'choose',
@@ -141,10 +147,6 @@ function banner() {
   return h('div', { class: `banner ${view.message.kind}` }, view.message.text)
 }
 
-function moduleCounts(id, counts) {
-  return core.describeCounts(id, counts[id])
-}
-
 function applyPlan(plan) {
   const store = ctx.store
   const api = cassApi()
@@ -169,16 +171,31 @@ function finishAndReload(text) {
   setTimeout(() => window.location.reload(), 700)
 }
 
-function snapshot(modules, extra) {
+/** Work out each chosen commodity's paid and unpaid money. Changes nothing. */
+function closeSeasons(commodities) {
   const { hmc, cass } = liveStates()
+  const { closedSeasons } = cassApi()
+  return Object.fromEntries(commodities.map((commodity) => [commodity, closedSeasons.closeSeason({ commodity, hmc, cass, connection: ctx.connection, calculateLoad: ctx.calculateLoad, label: view.label })]))
+}
+
+function snapshot(commodities, seasons, extra) {
   return core.buildArchive({
-    modules,
-    hmc,
-    cass,
+    commodities,
+    seasons,
+    ...liveStates(),
     readExtra: (key) => localStorage.getItem(key),
     appVersion: ctx.version || '',
     ...extra,
   })
+}
+
+function closePlan(commodities, seasons) {
+  return core.planClose({ commodities, seasons, ...liveStates(), blankCass: cassApi().blankState(), closed: cassApi().closedSeasons })
+}
+
+function carriedNote(seasons) {
+  const count = Object.values(seasons).reduce((n, item) => n + item.summary.count, 0)
+  return count ? ` ${plural(count, 'unpaid payment')} stay${count === 1 ? 's' : ''} on the payment screens.` : ''
 }
 
 async function archiveAndReset() {
@@ -187,23 +204,21 @@ async function archiveAndReset() {
     say('bad', 'Archiving needs the desktop app. Nothing was cleared.')
     return render()
   }
-  const modules = [...view.modules]
-  const options = { cpht: view.cpht, pgcil: view.pgcil }
+  const commodities = [...view.commodities]
   setView({ busy: true, message: { kind: 'warn', text: 'Archiving first…' } })
   try {
-    const { hmc, cass } = liveStates()
-    const { manifest, data } = snapshot(modules, { label: view.label, kind: 'season', cleared: options })
-    const saved = await api.seasonArchiveCreate({ manifest, data })
+    const seasons = closeSeasons(commodities)
+    const plan = closePlan(commodities, seasons)
+    const saved = await api.seasonArchiveCreate(snapshot(commodities, seasons, { label: view.label, kind: 'season' }))
     if (!saved || !saved.ok) throw new Error((saved && saved.message) || 'The archive could not be saved.')
     let exportNote = ''
     if (view.saveCopy && api.seasonArchiveExport) {
       const out = await api.seasonArchiveExport(saved.manifest.id)
       exportNote = out && out.ok ? ` A copy was saved to ${out.path}.` : ' No copy file was saved (you can save one later from Archives).'
     }
-    const plan = core.planClear({ modules, options, hmc, cass, blankCass: cassApi().blankState() })
     applyPlan(plan)
     if (plan.scrubDisk && api.seasonClearDisk) await api.seasonClearDisk()
-    finishAndReload(`Archived "${saved.manifest.label}" and cleared ${modules.map(moduleLabel).join(', ')}.${exportNote}`)
+    finishAndReload(`Archived "${saved.manifest.label}" and closed ${labels(commodities)}.${carriedNote(seasons)}${exportNote}`)
   } catch (error) {
     view.busy = false
     say('bad', `Nothing was cleared. ${error instanceof Error ? error.message : String(error)}`)
@@ -213,15 +228,14 @@ async function archiveAndReset() {
 
 async function deleteWithoutArchive() {
   const api = desktop()
-  const modules = [...view.modules]
-  const options = { cpht: view.cpht, pgcil: view.pgcil }
+  const commodities = [...view.commodities]
   setView({ busy: true })
   try {
-    const { hmc, cass } = liveStates()
-    const plan = core.planClear({ modules, options, hmc, cass, blankCass: cassApi().blankState() })
+    const seasons = closeSeasons(commodities)
+    const plan = closePlan(commodities, seasons)
     applyPlan(plan)
     if (plan.scrubDisk && api && api.seasonClearDisk) await api.seasonClearDisk()
-    finishAndReload(`Deleted ${modules.map(moduleLabel).join(', ')} without an archive.`)
+    finishAndReload(`Deleted ${labels(commodities)} without an archive.${carriedNote(seasons)}`)
   } catch (error) {
     view.busy = false
     say('bad', error instanceof Error ? error.message : String(error))
@@ -236,19 +250,17 @@ async function restoreArchive() {
   try {
     const read = await api.seasonArchiveRead(sel.id)
     if (!read || !read.ok) throw new Error((read && read.message) || 'Could not read the archive.')
-    const modules = [...sel.modules]
-    const backup = snapshot(modules, {
-      label: `Auto-backup before restoring "${read.manifest.label}"`,
-      kind: 'auto-backup',
-    })
-    const saved = await api.seasonArchiveCreate(backup)
+    const commodities = [...sel.commodities]
+    const seasons = closeSeasons(commodities)
+    const live = liveStates()
+    // The backup and the live season are one season, so they keep one id.
+    live.cass = { ...live.cass, seasonIds: { ...live.cass.seasonIds, ...Object.fromEntries(commodities.map((id) => [id, seasons[id].season.id])) } }
+    const shared = { ...live, blankCass: cassApi().blankState(), closed: cassApi().closedSeasons }
+    const replaced = commodities.filter((id) => core.closesLiveSeason(read, id))
+    const closing = replaced.length ? core.planClose({ commodities: replaced, seasons, ...shared }) : { hmcPatch: {}, hmcActions: [], cassPatch: {}, removeKeys: [], scrubDisk: false }
+    const plan = core.joinPlans(closing, core.planRestore({ ...shared, ...core.afterPlan(closing, live), archive: read, commodities, pricing: sel.pricing }))
+    const saved = await api.seasonArchiveCreate(snapshot(commodities, seasons, { label: `Auto-backup before restoring "${read.manifest.label}"`, kind: 'auto-backup' }))
     if (!saved || !saved.ok) throw new Error((saved && saved.message) || 'The safety backup could not be saved. Nothing was restored.')
-    const plan = core.planRestore({
-      archive: read,
-      selection: { modules, season: sel.season, cpht: sel.cpht, pgcil: sel.pgcil },
-      blankCass: cassApi().blankState(),
-      cass: liveStates().cass,
-    })
     applyPlan(plan)
     if (plan.scrubDisk && api.seasonClearDisk) await api.seasonClearDisk()
     finishAndReload(`Restored "${read.manifest.label}". The data it replaced was saved as an auto-backup in Archives.`)
@@ -268,10 +280,46 @@ function checkbox(id, checked, onChange, title, hint, disabled) {
   )
 }
 
+const ROLES = { grower: 'Grower', landowner: 'Landowner', hauler: 'Hauler', chopper: 'Chopper', packer: 'Packer' }
+
+/** What closing leaves unpaid for one commodity. */
+function owedCard(id, { season, summary }) {
+  const { count, total, byDate, notFigured, waiting, paidByOlderRecord, markedPaid } = summary
+  const cell = (tag, value, extra) => h(tag, extra || {}, value)
+  const payee = (payment) => {
+    const details = [ROLES[payment.role], payment.lien ? `lien holder ${payment.lien.name}` : '', payment.role === 'landowner' && payment.growerName ? `for ${payment.growerName}` : '']
+    return h('td', {}, payment.payeeName, h('div', { class: 'hmc-season-muted' }, details.filter(Boolean).join(', ')))
+  }
+  const payments = [...season.payments].sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'))
+  return h(
+    'div',
+    { class: 'hmc-season-card', 'data-season-owed': id },
+    h('h3', {}, count ? `${core.commodityLabel(id)}: ${plural(count, 'payment')} still unpaid, ${dollars(total)}` : `${core.commodityLabel(id)}: nothing left unpaid`),
+    count ? h('p', { class: 'hmc-season-muted' }, `Due ${byDate.map((row) => `${dueText(row.dueDate)} (${row.count}, ${dollars(row.total)})`).join('; ')}. You can still close. These stay on the payout calendar and QuickBooks screens until they are paid, apart from the new season.`) : null,
+    count
+      ? h(
+          'div',
+          { class: 'hmc-season-owed' },
+          h(
+            'table',
+            {},
+            h('thead', {}, h('tr', {}, cell('th', 'Due'), cell('th', 'Pay to'), cell('th', 'Tickets'), cell('th', 'Amount', { class: 'num' }))),
+            h('tbody', {}, ...payments.map((payment) => h('tr', {}, cell('td', dueText(payment.dueDate)), payee(payment), cell('td', payment.tickets.join(', ')), cell('td', dollars(payment.net), { class: 'num' })))),
+          ),
+        )
+      : null,
+    notFigured.length ? h('div', { class: 'banner warn' }, `${plural(notFigured.length, 'load')} with no payment figured (no grower, contract or price, or over the contracted bushels): ticket ${notFigured.join(', ')}. Closing takes them off the live screens, so fix them first if they should be paid.`) : null,
+    waiting.length ? h('div', { class: 'banner warn' }, `${plural(waiting.length, 'ticket')} still waiting and not counted: ${waiting.join(', ')}. Post them first if they should be paid.`) : null,
+    paidByOlderRecord.length ? h('div', { class: 'banner warn' }, `Counted as paid from an older QuickBooks record: ticket ${paidByOlderRecord.join(', ')}. Check these if a ticket number was used again.`) : null,
+    markedPaid.count ? h('p', { class: 'hmc-season-muted' }, `Counted as paid because someone marked them paid: ${plural(markedPaid.count, 'load')}, ${dollars(markedPaid.total)}.`) : null,
+  )
+}
+
 function newSeasonTab(locked) {
   const { hmc, cass } = liveStates()
   const counts = core.liveCounts(hmc, cass)
-  const chosen = [...view.modules]
+  const chosen = core.COMMODITIES.map((item) => item.id).filter((id) => view.commodities.has(id))
+  const seasons = closeSeasons(chosen)
   const nodes = []
 
   if (locked) {
@@ -281,42 +329,33 @@ function newSeasonTab(locked) {
     h(
       'p',
       { class: 'hmc-season-muted' },
-      'Archive saves a restorable copy in the app, then clears the live data so a new season starts empty. Company profile, passwords, update settings and the GitHub token are never touched.',
+      'Archive saves a restorable copy in the app, then clears the loads and contracts of the commodities you pick so their next season starts empty. Other commodities, growers, lien holders, haulers, trucks, prices and settings stay as they are.',
     ),
   )
 
-  const all = core.MODULES.every((m) => view.modules.has(m.id))
+  const all = chosen.length === core.COMMODITIES.length
   nodes.push(
     h(
       'div',
       { class: 'hmc-season-card' },
-      h('h3', {}, 'What to clear'),
-      checkbox('hmc-season-all', all, (on) => setView({ modules: new Set(on ? core.MODULES.map((m) => m.id) : []) }), 'All modules at once', 'CASS, HMC Harvest and Load Audit together.', view.busy),
-      ...core.MODULES.map((m) =>
+      h('h3', {}, 'Which commodity is finished'),
+      ...core.COMMODITIES.map((item) =>
         checkbox(
-          `hmc-season-m-${m.id}`,
-          view.modules.has(m.id),
+          `hmc-season-m-${item.id}`,
+          view.commodities.has(item.id),
           (on) => {
-            const next = new Set(view.modules)
-            on ? next.add(m.id) : next.delete(m.id)
-            setView({ modules: next })
+            const next = new Set(view.commodities)
+            on ? next.add(item.id) : next.delete(item.id)
+            setView({ commodities: next })
           },
-          m.label,
-          `On file now: ${moduleCounts(m.id, counts)}.${m.id === 'audit' ? ' Load Audit is a view of the HMC Harvest loads; clearing it removes the loads but keeps growers and contracts.' : ''}${m.id === 'hmc' ? ' Includes the Load Audit loads.' : ''}`,
+          item.label,
+          `On file now: ${core.describeCounts(counts[item.id])}.`,
           view.busy,
         ),
       ),
+      checkbox('hmc-season-all', all, (on) => setView({ commodities: new Set(on ? core.COMMODITIES.map((item) => item.id) : []) }), 'All commodities at once', null, view.busy),
     ),
-  )
-  nodes.push(
-    h(
-      'div',
-      { class: 'hmc-season-card' },
-      h('h3', {}, 'Setup that normally carries into the next season'),
-      checkbox('hmc-season-cpht', view.cpht, (on) => setView({ cpht: on }), 'Also clear CPHT', `Chopper, packer, trucking companies, trucks, drivers, scales and pits (${counts.cass.cpht + counts.hmc.cpht} on file).`, view.busy),
-      checkbox('hmc-season-pgcil', view.pgcil, (on) => setView({ pgcil: on }), 'Also reset PGCIL and pricing rules to defaults', 'PGCIL math, fees, moisture bands, pricing rules and programs.', view.busy),
-      h('p', { class: 'hmc-season-muted' }, 'Left unchecked, these stay as they are. The archive always includes them either way.'),
-    ),
+    ...chosen.map((id) => owedCard(id, seasons[id])),
   )
 
   const none = !chosen.length
@@ -344,7 +383,7 @@ function newSeasonTab(locked) {
         'div',
         { class: 'hmc-season-card' },
         h('h3', {}, 'Confirm: archive, then clear'),
-        h('p', { class: 'hmc-season-muted' }, `First "${view.label}" is saved in the app${view.saveCopy ? ' and as a copy file you choose' : ''}. Only after it is saved and verified is this cleared: ${chosen.map(moduleLabel).join(', ')}${view.cpht ? ', CPHT' : ''}${view.pgcil ? ', PGCIL and pricing rules' : ''}. If archiving fails, nothing is cleared.`),
+        h('p', { class: 'hmc-season-muted' }, `First "${view.label}" is saved in the app${view.saveCopy ? ' and as a copy file you choose' : ''}. Only after it is saved and verified is this cleared: ${labels(chosen)}.${carriedNote(seasons)} If archiving fails, nothing is cleared.`),
         h(
           'div',
           { class: 'hmc-season-actions' },
@@ -360,7 +399,7 @@ function newSeasonTab(locked) {
         'div',
         { class: 'hmc-season-card', style: 'border-color:var(--bad,#8b3a2a)' },
         h('h3', { style: 'color:var(--bad,#8b3a2a)' }, 'Delete without archive'),
-        h('p', { class: 'hmc-season-muted' }, `This permanently deletes ${chosen.map(moduleLabel).join(', ')}${view.cpht ? ', CPHT' : ''}${view.pgcil ? ', PGCIL and pricing rules' : ''}. No archive is made and it cannot be undone. Consider "Archive and start new season" instead.`),
+        h('p', { class: 'hmc-season-muted' }, `This permanently deletes the loads and contracts of ${labels(chosen)}. No archive is made and it cannot be undone.${carriedNote(seasons)} The record of what was already paid is kept. Consider "Archive and start new season" instead.`),
         h('label', { class: 'hmc-season-field' }, h('strong', {}, 'Type DELETE to confirm'), h('input', { type: 'text', value: view.typed, autocomplete: 'off', onInput: (e) => { view.typed = e.target.value; const btn = overlay.querySelector('#hmc-season-delete-go'); if (btn) btn.disabled = view.typed.trim() !== 'DELETE' } })),
         h(
           'div',
@@ -374,42 +413,43 @@ function newSeasonTab(locked) {
   return nodes
 }
 
+const OLDER_PARTS = { cass: 'CASS', hmc: 'HMC Harvest', audit: 'Load Audit' }
+
 function archiveSummary(m) {
-  return (m.modules || []).map((id) => `${moduleLabel(id)}: ${core.describeCounts(id, (m.counts || {})[id])}`).join(' | ')
+  if (!m.commodities) return `From an older version: ${(m.modules || []).map((id) => OLDER_PARTS[id] || id).join(', ')}`
+  return m.commodities.map((id) => `${core.commodityLabel(id)}: ${core.describeCounts((m.counts || {})[id])}`).join(' | ')
 }
 
 function restoreCard(manifest) {
   const sel = view.restore
-  const parts = core.archiveParts(sel.archive)
-  const modules = core.MODULES.filter((m) => (m.id === 'audit' ? parts.audit : parts[m.id]))
-  const hasCpht = parts.cpht.cass || parts.cpht.hmc
-  const hasPgcil = parts.pgcil.cass || parts.pgcil.hmc
+  const chosen = [...sel.commodities]
+  const newPrices = core.pricingDiffers(sel.archive, chosen, liveStates())
   return h(
     'div',
     { class: 'hmc-season-card' },
     h('h3', {}, `Restore "${manifest.label}"`),
-    h('p', { class: 'hmc-season-muted' }, 'Restoring replaces the chosen live data with what is in this archive. The data it replaces is saved first as an auto-backup, so you can undo this from the Archives list.'),
-    ...modules.map((m) =>
+    h('p', { class: 'hmc-season-muted' }, 'Restoring replaces the loads and contracts of the commodities you pick. What it replaces is saved first as an auto-backup, and its unpaid payments stay on the payment screens. Payments made since this archive was saved are kept.'),
+    ...core.archiveCommodities(sel.archive).map((item) =>
       checkbox(
-        `hmc-season-r-${m.id}`,
-        sel.modules.has(m.id),
+        `hmc-season-r-${item.id}`,
+        sel.commodities.has(item.id),
         (on) => {
-          const next = new Set(sel.modules)
-          on ? next.add(m.id) : next.delete(m.id)
-          setView({ restore: { ...sel, modules: next } })
+          const next = new Set(sel.commodities)
+          on ? next.add(item.id) : next.delete(item.id)
+          setView({ restore: { ...sel, commodities: next } })
         },
-        m.label,
-        core.describeCounts(m.id, (manifest.counts || {})[m.id]),
+        item.label,
+        core.describeCounts(item.counts),
         view.busy,
       ),
     ),
-    checkbox('hmc-season-r-season', sel.season, (on) => setView({ restore: { ...sel, season: on } }), 'Season data', 'Growers, contracts, loads, fields, sales and the rest of the season.', view.busy),
-    hasCpht ? checkbox('hmc-season-r-cpht', sel.cpht, (on) => setView({ restore: { ...sel, cpht: on } }), 'CPHT companies, trucks and drivers', null, view.busy) : null,
-    hasPgcil ? checkbox('hmc-season-r-pgcil', sel.pgcil, (on) => setView({ restore: { ...sel, pgcil: on } }), 'PGCIL and pricing rules', null, view.busy) : null,
+    newPrices
+      ? checkbox('hmc-season-r-pricing', sel.pricing, (on) => setView({ restore: { ...sel, pricing: on } }), 'Also bring back the prices and rules from this archive', 'They differ from the ones in use now. Left unticked, the restored loads are figured with the current ones.', view.busy)
+      : null,
     h(
       'div',
       { class: 'hmc-season-actions' },
-      h('button', { class: 'btn btn-primary', type: 'button', disabled: view.busy || !sel.modules.size, onClick: restoreArchive }, 'Back up current data, then restore'),
+      h('button', { class: 'btn btn-primary', type: 'button', disabled: view.busy || !chosen.length, onClick: restoreArchive }, 'Back up current data, then restore'),
       h('button', { class: 'btn btn-secondary', type: 'button', disabled: view.busy, onClick: () => setView({ restore: null }) }, 'Cancel'),
     ),
   )
@@ -421,11 +461,9 @@ async function startRestore(manifest) {
   try {
     const read = await api.seasonArchiveRead(manifest.id)
     if (!read || !read.ok) throw new Error((read && read.message) || 'Could not read the archive.')
-    const parts = core.archiveParts(read)
-    const modules = new Set(core.MODULES.filter((m) => (m.id === 'audit' ? parts.audit && !parts.hmc : parts[m.id])).map((m) => m.id))
-    const cleared = manifest.cleared || {}
+    const commodities = new Set(core.archiveCommodities(read).map((item) => item.id))
     view.busy = false
-    setView({ restore: { id: manifest.id, archive: read, modules, season: true, cpht: !!cleared.cpht, pgcil: !!cleared.pgcil } })
+    setView({ restore: { id: manifest.id, archive: read, commodities, pricing: Boolean(manifest.cleared?.pgcil) } })
   } catch (error) {
     view.busy = false
     say('bad', error instanceof Error ? error.message : String(error))
@@ -558,10 +596,20 @@ export function openSeason(context, opts) {
   ctx = context
   ensureStyle()
   if (overlay) overlay.remove()
-  const requested = opts && opts.module
-  const modules = requested === 'all' ? core.MODULES.map((m) => m.id) : requested ? [requested] : []
-  view = freshView(opts && opts.tab, modules)
+  const requested = opts && opts.commodity
+  const commodities = requested === 'all' ? core.COMMODITIES.map((item) => item.id) : requested ? [requested] : []
+  view = freshView(opts && opts.tab, commodities)
   overlay = h('div', { class: 'hmc-season-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Start new season' }, h('div', { class: 'hmc-season-panel' }))
   document.body.appendChild(overlay)
   render()
+  // Paid records count for the connected QuickBooks company.
+  const api = desktop()
+  if (api && api.qboStatus) {
+    Promise.resolve(api.qboStatus())
+      .then((status) => {
+        ctx.connection = status
+        render()
+      })
+      .catch(() => {})
+  }
 }

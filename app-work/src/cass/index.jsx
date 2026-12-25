@@ -1,6 +1,6 @@
 import { setReact } from './react.js'
 import { D, setDeps } from './deps.js'
-import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track, QbOnline } from './store.js'
+import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track, QbOnline, Closed } from './store.js'
 import { pdfToText } from './contractImport.cjs'
 import { printTestLabel, printCalibrationLabel } from './trackDevice.js'
 import LabelSettings from './labelSettings.cjs'
@@ -111,6 +111,7 @@ window.HmcCass = {
   flushCass,
   blankState,
   math: M,
+  closedSeasons: Closed,
   rfvMath,
   cmeSync: CmeSync,
   formulas: Formulas,
