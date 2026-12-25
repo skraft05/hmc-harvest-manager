@@ -208,9 +208,9 @@ export function AuditAllScreen() {
       })
       store.setScreen('growers')
     } else if (link.kind === 'screen') {
-      if (link.commodity && (link.screen === 'pgcil' || link.screen === 'pricing')) {
+      if (link.commodity && (link.screen === 'pgcil' || link.screen === 'pricing' || link.screen === 'settlements')) {
         updateCass((draft) => {
-          draft.views = { ...(draft.views || {}), [link.screen]: link.commodity }
+          draft.views = { ...(draft.views || {}), [link.screen]: link.commodity, ...(link.screen === 'settlements' ? { settlementsKind: 'chopper' } : {}) }
         })
       }
       store.setScreen(link.screen)

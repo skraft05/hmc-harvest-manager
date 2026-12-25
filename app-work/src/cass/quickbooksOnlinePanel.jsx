@@ -1,5 +1,6 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
+import { ChopperHoldNote, holdsOf } from './chopperShares.jsx'
 import { useCass, updateCass, programFor, M, QbIif, QbOnline } from './store.js'
 import { fmtMoney } from './ui.jsx'
 
@@ -1426,6 +1427,8 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
               </div>
             ) : null}
           </div>
+
+          <ChopperHoldNote holds={holdsOf(inputs)} />
 
           {overpostedEntries.length > 0 ? (
             <div className="banner bad" style={{ marginTop: 12 }} data-qbo-overposted="1">

@@ -201,6 +201,7 @@ function decomposeCassState(cassState) {
         fileNote: typeof hv.fileNote === 'string' ? hv.fileNote : '',
         moistureChoice: isPlainObject(hv.moistureChoice) ? hv.moistureChoice : {},
         readingLog: Array.isArray(hv.readingLog) ? hv.readingLog : [],
+        chopperSplit: isPlainObject(hv.chopperSplit) ? hv.chopperSplit : {},
       })
     }
   }
@@ -397,6 +398,7 @@ function rehydrateCassState(entities, localCassState = {}) {
         moistureChoice: {},
         readingLog: [],
         held: [],
+        chopperSplit: {},
       }
     }
     return next.harvests[commodity]
@@ -501,6 +503,7 @@ function rehydrateCassState(entities, localCassState = {}) {
           hv.fileNote = typeof p.fileNote === 'string' ? p.fileNote : ''
           hv.moistureChoice = isPlainObject(p.moistureChoice) ? p.moistureChoice : {}
           hv.readingLog = Array.isArray(p.readingLog) ? p.readingLog : []
+          hv.chopperSplit = isPlainObject(p.chopperSplit) ? p.chopperSplit : {}
         }
         break
       }

@@ -143,7 +143,9 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
     if (line.miles == null && usesMiles) {
       add(section, 'warn', 'No miles', `${where} has no field miles${line.fieldName ? ` (${line.fieldName})` : ' (no field matched)'}, so mileage is figured as 0.`, { link: to })
     }
-    if (!line.chopperId && !dry) {
+    if (line.chopperParts || line.chopperHold) {
+      // The field's own check below says what is missing.
+    } else if (!line.chopperId && !dry) {
       add(section, 'warn', 'No chopper', `${where} has no chopper, so it is left off every chopper settlement.`, { link: to })
     } else if (!dry && !byId(ctx.choppers, line.chopperId)) {
       add(section, 'error', 'Chopper not found', `${where} points at a chopper that is no longer on CPHT.`, { link: to })
@@ -196,6 +198,12 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
       groups.get(key).amounts.push(row.amount)
       groups.get(key).tickets.push(ticket)
     }
+    for (const row of rec.chopperPart) {
+      const key = ['part', row.key, row.basis, row.chopperId, row.quantity, row.rate, row.target, row.groupLoads, row.groupPayTons].join('|')
+      if (!groups.has(key)) groups.set(key, { row, amounts: [], tickets: [] })
+      groups.get(key).amounts.push(row.amount)
+      groups.get(key).tickets.push(ticket)
+    }
   }
   for (const group of groups.values()) {
     const total = money(group.amounts.reduce((sum, value) => sum + num(value), 0))
@@ -233,7 +241,10 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
     if (!(num(truck.flatPerLoad) || num(truck.adjustedTonRate) || num(truck.straightTonRate) || num(truck.perMile)) && lines.some((line) => line.truckingCompanyId)) {
       add('cpht', 'warn', 'Trucking rate is $0', `${label} loads have trucking companies, but the trucking rate is $0, so hauling settlements are $0.`, { link: { kind: 'screen', screen: 'pgcil', commodity } })
     }
-    const unpaidChop = lines.filter((line) => line.chopperId && !(num(line.pgcil.chopping) > 0) && line.payTons != null)
+    for (const hold of M.chopperHolds(lines)) {
+      add('cpht', 'error', 'Choppers not payable', `${label}, ${hold.label}: ${hold.message}`, { link: { kind: 'screen', screen: 'settlements', commodity } })
+    }
+    const unpaidChop = lines.filter((line) => line.chopperId && !line.chopperHold && !(num(line.pgcil.chopping) > 0) && line.payTons != null)
     if (unpaidChop.length) {
       add('cpht', 'warn', 'Chopping is $0', `${unpaidChop.length} ${label} load${unpaidChop.length === 1 ? ' has' : 's have'} a chopper but $0 chopping. Check the chopper's rates on CPHT or the PGCIL chopping rate.`, { link: { kind: 'screen', screen: 'haulers' } })
     }

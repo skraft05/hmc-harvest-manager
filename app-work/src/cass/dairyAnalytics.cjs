@@ -30,6 +30,7 @@ const REASONS = {
   price: 'missing a contract price',
   miles: 'missing field miles',
   acres: 'missing field acres',
+  chopperSplit: 'missing how the choppers share the field',
   waiting: 'still on the waiting list',
 }
 
@@ -72,9 +73,13 @@ function cassNeeds(line, program, field, waiting) {
   const { trucking, fuelSurcharge } = program
   const perMile = (trucking.mode.endsWith('_miles') && trucking.perMile > 0) || (fuelSurcharge.basis === 'mile' && fuelSurcharge.rate > 0)
   if (noMiles && perMile) needs.trucking.push('miles')
-  if (noAcres && byAcre(line.rateCard?.chopping)) needs.chopping.push('acres')
+  const cards = line.chopperParts ? line.chopperParts.map((part) => part.rateCard) : [line.rateCard]
+  if (line.chopperHold) {
+    needs.chopping.push('chopperSplit')
+    if (line.chopperHold.other) needs.other.push('chopperSplit')
+  } else if (noAcres && cards.some((card) => byAcre(card?.chopping))) needs.chopping.push('acres')
   if (noMiles && extras.some((row) => /mile/.test(row.method) || (row.method === 'percent_trucking' && perMile))) needs.other.push('miles')
-  if (noAcres && (byAcre(line.rateCard?.swathing) || byAcre(line.rateCard?.merging) || extras.some((row) => row.method === 'acre'))) needs.other.push('acres')
+  if (noAcres && (cards.some((card) => byAcre(card?.swathing) || byAcre(card?.merging)) || extras.some((row) => row.method === 'acre'))) needs.other.push('acres')
   return needs
 }
 
