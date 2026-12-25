@@ -1855,7 +1855,7 @@ function prepareQboSyncPlan({
     }
   }
 
-  const errors = []
+  const errors = QbIif.missingPayeeErrors(pending)
   for (const item of overposted) {
     errors.push(
       `${item.entry.payeeName}: Overposted by $${item.balance.overpostedBy.toFixed(2)}. Adjust or void in QuickBooks Online.`,
@@ -1865,8 +1865,10 @@ function prepareQboSyncPlan({
     errors.push(`Missing QuickBooks Online account mapping: ${acct.label}`)
   }
 
+  const missingPayeeKeys = new Set(pending.filter((entry) => entry.missingPayee).map((entry) => entry.payeeKey))
   const vendorsToCreate = []
   for (const vend of vendorMatch.unmatched) {
+    if (missingPayeeKeys.has(vend.payeeKey)) continue
     if (vend.inactiveInQbo) {
       errors.push(`QuickBooks Online vendor "${vend.expectedVendorName}" (${vend.role}) is inactive — reactivate it in QuickBooks Online before syncing`)
     } else if (!autoCreateVendors || !vend.expectedVendorName) {

@@ -447,11 +447,13 @@ export function storeZip(files) {
  * Builds a QuickBooks Desktop `.IIF` export file from one or more commodity
  * inputs using the same settlement math as the printable settlement sheets.
  */
-export function buildQuickBooksIifExport({ inputs = [], config = {}, entryType = 'check', txnDate = '', include = {}, label = 'Settlements' } = {}) {
+export function buildQuickBooksIifExport({ inputs = [], closed = [], config = {}, entryType = 'check', txnDate = '', include = {}, label = 'Settlements' } = {}) {
   const entries = []
   for (const input of inputs) {
     entries.push(...QbIif.collectCommodityEntries({ ...input, include }))
   }
+  // Closed-season payments go out for what is still unpaid.
+  for (const payment of closed) entries.push({ ...payment, ...payment.unpaid })
   const result = QbIif.generateIif({ entries, config, entryType, txnDate })
   const stamp = String(txnDate || new Date().toISOString().slice(0, 10)).slice(0, 10)
   const kindLabel = entryType === 'bill' ? 'Bills' : 'Checks'

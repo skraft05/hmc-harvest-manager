@@ -15,7 +15,7 @@ function captureStore() {
   if (!cass || typeof cass.install !== 'function') return
   const install = cass.install
   cass.install = function patchedInstall(deps) {
-    if (deps && deps.useStore) ctx.store = deps.useStore
+    if (deps && deps.useStore) Object.assign(ctx, { store: deps.useStore, calculateLoad: deps.calculateLoad })
     return install.call(this, deps)
   }
 }
@@ -39,7 +39,7 @@ function mountNavEntry() {
     button.type = 'button'
     button.className = 'nav-btn'
     button.textContent = 'Start new season'
-    button.title = 'Archive and reset CASS, HMC Harvest and Load Audit, or restore a past archive'
+    button.title = 'Close one commodity and start its next season, or restore a past archive'
     button.addEventListener('click', () => open({ tab: 'new' }))
     item.appendChild(button)
     list.appendChild(item)

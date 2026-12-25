@@ -207,6 +207,12 @@ function decomposeCassState(cassState) {
   if (isPlainObject(cassState.quickbooksIif)) setSettingsDoc(map, 'cass:quickbooks_iif', cassState.quickbooksIif)
   if (isPlainObject(cassState.quickbooksOnline)) addPayments(map, cassState.quickbooksOnline)
 
+  // One document per closed season, so two stations closing different commodities both keep theirs.
+  for (const season of Array.isArray(cassState.closedSeasons) ? cassState.closedSeasons : []) {
+    if (isPlainObject(season) && season.id) setSettingsDoc(map, `cass:closed_season:${season.id}`, season)
+  }
+  if (isPlainObject(cassState.seasonIds) && Object.keys(cassState.seasonIds).length) setSettingsDoc(map, 'cass:season_ids', cassState.seasonIds)
+
   setSettingsDoc(map, 'cass:lab_review', {
     items: Array.isArray(cassState.labReview) ? cassState.labReview : [],
     names: isPlainObject(cassState.labNames) ? cassState.labNames : {},
@@ -338,6 +344,8 @@ function rehydrateCassState(entities, localCassState = {}) {
     track: { samples: [], seq: 0, shipments: [], labSeq: 0, manifestContact: null },
     seededDemo: true,
     exampleTrucksApplied: true,
+    closedSeasons: [],
+    seasonIds: {},
   }
 
   const ensureHarvest = (commodity) => {
@@ -447,6 +455,10 @@ function rehydrateCassState(entities, localCassState = {}) {
         } else if (ent.entityId.startsWith('pay:') && PAYMENT_MAPS.includes(p.kind)) {
           next.quickbooksOnline = next.quickbooksOnline || {}
           next.quickbooksOnline[p.kind] = { ...next.quickbooksOnline[p.kind], [p.key]: p.record }
+        } else if (ent.entityId === 'cass:season_ids') {
+          next.seasonIds = { ...p }
+        } else if (ent.entityId.startsWith('cass:closed_season:')) {
+          next.closedSeasons.push(p)
         } else if (ent.entityId === 'cass:misc') {
           next.version = p.version ?? 1
           next.importHistory = isPlainObject(p.importHistory) ? p.importHistory : {}
