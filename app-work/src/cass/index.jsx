@@ -46,6 +46,14 @@ import CheckoffReport from './cornCheckoffReport.cjs'
 const checkoffApi = {
   ...CheckoffStates,
   ...CheckoffReport,
+  buildReports(growers, contracts, loads, opts = {}) {
+    const cass = opts.cass !== undefined ? opts.cass : getCass()
+    const computeDryCornLines =
+      typeof opts.computeDryCornLines === 'function'
+        ? opts.computeDryCornLines
+        : (c, g) => (c && M && typeof M.commodityLines === 'function' ? M.commodityLines('dry_corn', c, { growers: g }) : [])
+    return CheckoffReport.buildReports(growers, contracts, loads, { ...opts, cass, computeDryCornLines })
+  },
 }
 
 /** An HMC load typed for a ticket the scale already brought in takes what the form left blank from that ticket. */
