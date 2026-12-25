@@ -102,7 +102,7 @@ function isHand(word) {
   return confidence > 0 && confidence < 88
 }
 
-/** Fill-in lines on the Kraft contract. A sentence that only mentions those words is not a picture. */
+/** Fill-in lines on the starting contract. A sentence that only mentions those words is not a picture. */
 function isBlankLine(line) {
   const text = String(line.text || '').replace(/\s+/g, ' ').trim()
   if (/Between/i.test(text) && /day of/i.test(text)) return true

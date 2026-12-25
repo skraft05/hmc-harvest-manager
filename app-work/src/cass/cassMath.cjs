@@ -134,7 +134,7 @@ function contractIsLive(contract) {
   return Boolean(contract) && contract.live !== false && contract.active !== false
 }
 
-/** A live customer contract replaces the Kraft basis only for the numbers it names. */
+/** A live customer contract replaces the starting contract's basis only for the numbers it names. */
 function contractTerms(pricing, contract) {
   if (!contractIsLive(contract)) return pricing
   const next = { ...pricing }

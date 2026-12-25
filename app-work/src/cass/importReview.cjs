@@ -184,14 +184,14 @@ function buildReview({ scan, grower, contract, commodity }) {
     review.removable = existing.filter((_, i) => !taken.has(i)).map((row) => ({ id: row.id, name: row.name || 'Field' }))
   }
 
-  const kraft = forms.kraftDefaults(commodity || c.commodity)
+  const template = forms.templateDefaults(commodity || c.commodity)
   offerMeasured(review, {
     id: 'contract:payTargetDmPct',
     key: 'payTargetDmPct',
     label: 'Dry matter basis (%)',
     paper: scan.payTargetDmPct,
     stored: c.payTargetDmPct,
-    fallback: kraft.payTargetDmPct,
+    fallback: template.payTargetDmPct,
   })
   offerMeasured(review, {
     id: 'contract:maxMoisturePct',
@@ -199,7 +199,7 @@ function buildReview({ scan, grower, contract, commodity }) {
     label: 'Moisture cap (%)',
     paper: scan.maxMoisturePct,
     stored: c.maxMoisturePct,
-    fallback: kraft.maxMoisturePct,
+    fallback: template.maxMoisturePct,
   })
 
   const customDates = Array.isArray(scan.customDueDates) ? scan.customDueDates : []

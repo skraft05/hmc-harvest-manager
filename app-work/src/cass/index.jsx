@@ -14,6 +14,7 @@ import { DashboardScreen } from './dashboard.jsx'
 import { PgcilScreen, PricingScreen } from './pgcil.jsx'
 import { GrowersScreen } from './growers.jsx'
 import { FieldGround } from './fieldGround.jsx'
+import { fillBuyerMarkup } from './contractBuyer.cjs'
 import { LabelCommoditySetup } from './labelCommoditySetup.jsx'
 import LabelCommodity from './labelCommodity.cjs'
 import { DairyScreen } from './dairy.jsx'
@@ -116,6 +117,8 @@ window.HmcCass = {
   formulas: Formulas,
   cme: cmeApi,
   pdfToText,
+  /** The High Moisture Corn contract takes the buyer's details from Company & Access through this. */
+  fillBuyerMarkup,
   FieldGround,
   /** Label settings: the label setup per commodity (fields, order, margins, shift). */
   LabelCommoditySetup,
