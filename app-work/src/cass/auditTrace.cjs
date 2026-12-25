@@ -689,6 +689,7 @@ function hmcLoadResult(load, input) {
     foreignMaterial: load.foreignMaterial,
     deliveredTons: load.deliveredTons,
     nightBefore: load.nightBefore,
+    ...R.hmcRuleQuality(load, contract),
     correctionSlope: contract?.correctionSlope ?? 0.25,
     tranches: contract?.tranches,
     moistureBands: input.settings?.moistureBands,
@@ -760,6 +761,8 @@ function hmcInputs(load, input, contract) {
         ['Tested moisture (% as entered)', text(load.testedMoisture)],
         ['Tested bushel weight', text(load.testedBushelWeight)],
         ['Foreign material (% as entered)', text(load.foreignMaterial)],
+        ['Heat damage (% as entered)', text(load.heatDamage)],
+        ...(R.hmcRuleOver(load.heatDamage, 1) > 0 ? [['Heat over 1%: office decision', load.heatDecision === 'reject' ? 'Reject (pays $0)' : load.heatDecision === 'dock' ? 'Dock' : 'Not picked yet (docked until then)']] : []),
         ['Night-before load', yesNo(load.nightBefore)],
         ['Trucking company / truck / driver', [load.truckingCompanyName, load.truckNumber, load.driverName].filter(Boolean).join(' / ') || '—'],
         ['Pad dock applied', feeOn(load, 'padDock') ? `Yes (saved fee ${usd(load.padDockFee)})` : 'No'],
@@ -772,6 +775,7 @@ function hmcInputs(load, input, contract) {
       rows: [
         ['Contract', contract ? text(contract.name) : load.contractId ? `Missing contract (${load.contractId}) — the load is unpriced` : 'No contract picked — the load is unpriced'],
         ['Ready to finalize loads', contract ? (R.hmcRuleContractProblems(contract).length ? `No: ${R.hmcRuleContractProblems(contract).map((problem) => problem.message).join('; ')}` : 'Yes: every option has a share, a price and a payout date, and the shares add up to 100%') : 'No'],
+        ['Exhibit B light corn limit', `${R.hmcRuleLightLimit(contract)} lb/bu`],
         ['Bushel weight correction slope', fixed(contract?.correctionSlope ?? 0.25, 2)],
         ...((contract?.tranches || []).map((tranche, index) => [`Pricing option ${index + 1}`, trancheLabel(tranche, tranchePriceOf(input, tranche))])),
       ],
@@ -800,8 +804,8 @@ function hmcSteps(load, input, contract, r) {
   add({ id: 'dryMatter', group: 'Moisture', title: 'Dry matter', formula: 'Dry matter = 1 − Moisture', plugged: `1 − ${fixed(r.moisture, 4)}`, result: r.dryMatter, shown: pct(r.dryMatter * 100), expected: 1 - r.moisture, tolerance: 1e-9 })
   add({ id: 'shrink', group: 'Corrected tons', title: 'Shrink factor to 15.5% moisture', formula: 'Factor = 1 − (Moisture − 0.155)', plugged: `1 − (${fixed(r.moisture, 4)} − 0.155)`, result: r.bushelWeightAdjFactor, shown: fixed(r.bushelWeightAdjFactor, 4), expected: 1 - (r.moisture - 0.155), tolerance: 1e-9 })
   const slope = contract?.correctionSlope ?? 0.25
-  add({ id: 'bushelWeight', group: 'Corrected tons', title: 'Corrected bushel weight', formula: 'Corrected BW = Tested BW + Slope × (Moisture % − 15.5); passes at 54 lb or more', plugged: `${text(load.testedBushelWeight)} + ${fixed(slope, 2)} × (${fixed(r.moisture * 100, 2)} − 15.5)`, result: r.correctedBushelWeight, shown: `${fixed(r.correctedBushelWeight, 2)} lb (${r.bushelWeightPass ? 'pass' : 'fail'})`, expected: R.hmcRuleCorrectedBushelWeight(load.testedBushelWeight, r.moisture, slope), tolerance: 1e-6, note: 'Shown on the Load audit only. It does not change pay: pay uses corrected bushels, which come from moisture and delivered tons.' })
-  add({ id: 'correctedTons', group: 'Corrected tons', title: 'Corrected tons', formula: 'Corrected tons = Delivered tons × Factor', plugged: `${fixed(load.deliveredTons, 3)} × ${fixed(r.bushelWeightAdjFactor, 4)}`, result: r.correctedTons, shown: `${fixed(r.correctedTons, 3)} tons`, expected: num(load.deliveredTons) * r.bushelWeightAdjFactor, tolerance: 1e-6 })
+  add({ id: 'bushelWeight', group: 'Corrected tons', title: 'Corrected bushel weight', formula: 'Corrected BW = Tested BW + Slope × (Moisture % − 15.5); passes at the contract’s Exhibit B limit or more', plugged: `${text(load.testedBushelWeight)} + ${fixed(slope, 2)} × (${fixed(r.moisture * 100, 2)} − 15.5)`, result: r.correctedBushelWeight, shown: `${fixed(r.correctedBushelWeight, 2)} lb (${r.bushelWeightPass ? 'pass' : 'fail'} at ${r.lightLimit} lb)`, expected: R.hmcRuleCorrectedBushelWeight(load.testedBushelWeight, r.moisture, slope), tolerance: 1e-6, note: 'It changes pay only through the light corn dock.' })
+  add({ id: 'correctedTons', group: 'Corrected tons', title: 'Corrected tons', formula: r.rejected ? 'The office rejected this load for heat damage, so none of it is paid' : 'Corrected tons = Delivered tons × Factor', plugged: r.rejected ? 'Rejected' : `${fixed(load.deliveredTons, 3)} × ${fixed(r.bushelWeightAdjFactor, 4)}`, result: r.correctedTons, shown: `${fixed(r.correctedTons, 3)} tons`, expected: r.rejected ? 0 : num(load.deliveredTons) * r.bushelWeightAdjFactor, tolerance: 1e-6 })
   add({ id: 'correctedBushels', group: 'Corrected tons', title: 'Corrected bushels', formula: 'Corrected bushels = Corrected tons × 35.71', plugged: `${fixed(r.correctedTons, 3)} × 35.71`, result: r.correctedBushels, shown: `${fixed(r.correctedBushels, 2)} bu`, expected: r.correctedTons * 35.71, tolerance: 1e-6 })
   if (!contract || !R.hmcRuleContractPriced(contract)) {
     const noPrice = Boolean(contract)
@@ -813,6 +817,15 @@ function hmcSteps(load, input, contract, r) {
   const dairyBand = M.hmcBandPayout(r.moistureForPremium, input.settings?.moistureBands)
   add({ id: 'band', group: 'Grower pay', title: 'Moisture premium band', formula: 'Find the band holding the moisture (rounded to 4 places)', plugged: `${fixed(r.moistureForPremium, 4)} → ${text(r.statusLabel)}`, result: r.moisturePayoutPerBu, shown: `${r.payoutLabel} / bu`, expected: dairyBand, tolerance: 1e-9, note: 'Checked against the band table Dairy Analytics uses.' })
   add({ id: 'premium', group: 'Grower pay', title: 'Moisture premium / dock', formula: 'Premium = Corrected bushels × Band $ / bu', plugged: `${fixed(r.correctedBushels, 2)} × ${usd(r.moisturePayoutPerBu)}`, result: r.premiumPerLoad, shown: usd(r.premiumPerLoad), expected: r.correctedBushels * r.moisturePayoutPerBu, tolerance: 0.0001 })
+  const dock = R.hmcRuleLoadDock(load, contract, r.moisture, r.correctedBushels)
+  if (r.rejected || r.qualityDock > 0 || dock > 0) {
+    const how = [
+      r.fmDock > 0 ? `foreign material ${fixed(R.hmcRuleOver(load.foreignMaterial, 2), 2)} points × $0.05` : '',
+      r.lightDock > 0 ? `light corn ${fixed(r.lightLimit - r.correctedBushelWeight, 2)} lb × $0.02` : '',
+      r.heatDock > 0 ? 'heat damage $0.12' : '',
+    ].filter(Boolean)
+    add({ id: 'docks', group: 'Grower pay', title: 'Exhibit B docks', formula: 'Docks = Corrected bushels × ($0.05 × FM points over 2% + $0.02 × lb under the limit + $0.12 if heat damage is over 1%)', plugged: r.rejected ? 'Rejected: no bushels are paid' : `${fixed(r.correctedBushels, 2)} × (${how.join(' + ')})`, result: r.qualityDock, shown: usd(-r.qualityDock), expected: dock, tolerance: 0.0001 })
+  }
   const stateCfg = Checkoff.getActiveConfig()
   const expectedCca = Checkoff.computeAssessment(stateCfg, { correctedBushels: r.correctedBushels, grossValue: r.grossPayout })
   add({
@@ -839,23 +852,23 @@ function hmcSteps(load, input, contract, r) {
   const priced = options.map((tranche) => ({ tranche, share: num(tranche.percentOfTons), price: tranchePriceOf(input, tranche) }))
   const shareTotal = priced.reduce((sum, row) => sum + row.share, 0)
   const blended = priced.reduce((sum, row) => sum + row.share * row.price, 0)
-  const rowGross = (row) => row.price * r.correctedBushels + r.premiumPerLoad
+  const rowGross = (row) => row.price * r.correctedBushels + r.premiumPerLoad - r.qualityDock
   const rowNet = (row) => rowGross(row) + r.coloradoCornAssessment
   const optionNote = priced.length > 1 ? `This load is split across ${priced.length} pricing options by the contract’s shares, the same way Dairy Analytics splits it.` : ''
   add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price). Blended = Σ Share × Price', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
-  add({ id: 'gross', group: 'Grower pay', title: 'Gross payout', formula: 'Gross = Σ over pricing options: Share × (Price × Corrected bushels + Premium)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)})`).join(' + '), result: r.grossPayout, shown: usd(r.grossPayout), expected: priced.reduce((sum, row) => sum + row.share * rowGross(row), 0), tolerance: 0.0001 })
-  add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium + CCA)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
+  add({ id: 'gross', group: 'Grower pay', title: 'Gross payout', formula: 'Gross = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)})`).join(' + '), result: r.grossPayout, shown: usd(r.grossPayout), expected: priced.reduce((sum, row) => sum + row.share * rowGross(row), 0), tolerance: 0.0001 })
+  add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks + CCA)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
 
   const settingsFees = hmcFees(input.settings)
   const charged = hmcLoadFees(load, input.settings)
   if (feeOn(load, 'padDock')) {
     const rule = padDockFormula(settingsFees)
-    const expected = settingsFees.padDockMode === 'load' ? money(settingsFees.padDockPerLoad) : settingsFees.padDockMode === 'ton' ? money(settingsFees.padDockRatePerTon * num(load.deliveredTons)) : num(load.padDockFee)
+    const expected = r.rejected ? 0 : settingsFees.padDockMode === 'load' ? money(settingsFees.padDockPerLoad) : settingsFees.padDockMode === 'ton' ? money(settingsFees.padDockRatePerTon * num(load.deliveredTons)) : num(load.padDockFee)
     add({ id: 'padDock', group: 'Fees', title: 'Pad dock', formula: rule.text, plugged: rule.how(load, charged.padDock), result: charged.padDock, shown: usd(charged.padDock), expected, tolerance: 0.0051, note: 'The Load audit lists fees beside the net payout; Dairy Analytics takes them off the grower dollars.' })
   }
   if (feeOn(load, 'pullOut')) {
     const saved = !(settingsFees.pullOutPerLoad > 0)
-    add({ id: 'pullOut', group: 'Fees', title: 'Pull-out', formula: saved ? 'Pull-out = the fee saved on this load (no rate is set in Pricing Rules)' : 'Pull-out = Pull-out $ / load', plugged: usd(charged.pullOut), result: charged.pullOut, shown: usd(charged.pullOut), expected: saved ? num(load.pullOutFee) : money(settingsFees.pullOutPerLoad), tolerance: 0.0051 })
+    add({ id: 'pullOut', group: 'Fees', title: 'Pull-out', formula: saved ? 'Pull-out = the fee saved on this load (no rate is set in Pricing Rules)' : 'Pull-out = Pull-out $ / load', plugged: usd(charged.pullOut), result: charged.pullOut, shown: usd(charged.pullOut), expected: r.rejected ? 0 : saved ? num(load.pullOutFee) : money(settingsFees.pullOutPerLoad), tolerance: 0.0051 })
   }
 
   const statement = M.hmcCommodityStatement({ loads: [load], contracts: input.contracts, growers: input.growers, settings: input.settings, asOf: input.asOf })
@@ -866,8 +879,8 @@ function hmcSteps(load, input, contract, r) {
     id: 'dairy',
     group: 'Dairy Analytics',
     title: 'Grower dollars in Dairy Analytics',
-    formula: 'Σ over pricing options: Share × (Price × Corrected bu + Premium + CCA − Pad dock − Pull-out)',
-    plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} + ${usd(r.coloradoCornAssessment)} − ${usd(feeShare)})`).join(' + '),
+    formula: 'Σ over pricing options: Share × (Price × Corrected bu + Premium − Docks + CCA − Pad dock − Pull-out)',
+    plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)} − ${usd(feeShare)})`).join(' + '),
     result: statement.grower.total,
     shown: usd(statement.grower.total),
     expected: pricedHere ? money(expected) : null,

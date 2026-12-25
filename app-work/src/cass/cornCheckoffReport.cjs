@@ -108,6 +108,7 @@ function computeHmcLoadTotals(load, contract, calculateLoad, tranchePrice) {
       foreignMaterial: load.foreignMaterial,
       deliveredTons: load.deliveredTons,
       nightBefore: load.nightBefore,
+      ...R.hmcRuleQuality(load, contract),
       correctionSlope: contract?.correctionSlope ?? 0.25,
       contractPricePerBu: price || undefined,
       tranches: contract?.tranches,

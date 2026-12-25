@@ -191,13 +191,13 @@ function buildHmcPerLoadTranches({ grower, contracts: onFile, loads: saved, sett
 
   for (const load of growerLoads) {
     const contract = contractById.get(load.contractId)
-    if (!contract) continue
+    if (!contract || R.hmcRuleRejected(load)) continue
     const moisture = R.hmcRuleEntryFraction(load.testedMoisture ?? load.moisturePct)
     const premiumMoisture = load.nightBefore ? Math.max(0, moisture - 0.02) : moisture
     const deliveredTons = num(load.deliveredTons)
     const corrected = deliveredTons * (1 - (moisture - 0.155))
     const bushels = corrected * 35.71
-    const premium = bushels * M.hmcBandPayout(premiumMoisture, bands)
+    const premium = bushels * M.hmcBandPayout(premiumMoisture, bands) - R.hmcRuleLoadDock(load, contract, moisture, bushels)
     const padDock = (load.padDockApplied ?? num(load.padDockFee) > 0) ? R.hmcRulePadDock(load, fees) : 0
     const pullOut = (load.pullOutApplied ?? num(load.pullOutFee) > 0) ? R.hmcRulePullOut(load, fees) : 0
     const owner = R.hmcRuleLandowner(contract, grower)

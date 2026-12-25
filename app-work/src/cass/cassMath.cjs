@@ -223,6 +223,7 @@ function hmcLoadBushels(load, calculateLoad) {
     foreignMaterial: load.foreignMaterial,
     deliveredTons: load.deliveredTons,
     nightBefore: load.nightBefore,
+    ...R.hmcRuleQuality(load, null),
   })
   return num(result && result.correctedBushels)
 }
@@ -1135,12 +1136,13 @@ function hmcTranchePrice(tranche) {
   return R.hmcRuleTranchePrice(tranche)
 }
 
-function hmcPool(loads, bands, fees) {
+function hmcPool(loads, bands, fees, contract) {
   const pool = {
     deliveredTons: 0,
     correctedTons: 0,
     correctedBushels: 0,
     premium: 0,
+    qualityDock: 0,
     padDock: 0,
     pullOut: 0,
     moistureWeighted: 0,
@@ -1156,6 +1158,7 @@ function hmcPool(loads, bands, fees) {
     pool.correctedTons += corrected
     pool.correctedBushels += bushels
     pool.premium += bushels * hmcBandPayout(premiumMoisture, bands)
+    pool.qualityDock += R.hmcRuleLoadDock(load, contract, moisture, bushels)
     if (load.padDockApplied ?? num(load.padDockFee) > 0) pool.padDock += R.hmcRulePadDock(load, fees)
     if (load.pullOutApplied ?? num(load.pullOutFee) > 0) pool.pullOut += R.hmcRulePullOut(load, fees)
     if (moisture > 0 && corrected > 0) {
@@ -1227,7 +1230,9 @@ function statementFromParts(parts) {
  * contract, or on a contract with no CME price, is unpriced: it adds tons and no dollars.
  */
 function hmcCommodityStatement(input = {}) {
-  const [contracts, loads] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+  const [contracts, saved] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+  // A rejected load never went in the pile, so it adds no tons and no dollars.
+  const loads = saved.filter((load) => !R.hmcRuleRejected(load))
   const settings = input.settings || {}
   const interest = settings.interest || {}
   const fees = settings.fees || {}
@@ -1273,7 +1278,7 @@ function hmcCommodityStatement(input = {}) {
     if (truck) truckKeys.add(truck)
   }
   for (const bucket of buckets.values()) {
-    const pool = hmcPool(bucket.loads, bands, fees)
+    const pool = hmcPool(bucket.loads, bands, fees, bucket.contract)
     const start =
       interest.pgcilStartMode === 'fixed'
         ? String(interest.carryStartDate || '').slice(0, 10)
@@ -1289,7 +1294,7 @@ function hmcCommodityStatement(input = {}) {
       const delivered = pool.deliveredTons * share
       const corrected = pool.correctedTons * share
       const bushels = pool.correctedBushels * share
-      const netAfter = price * bushels + pool.premium * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
+      const netAfter = price * bushels + pool.premium * share - pool.qualityDock * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
       const rate = hmcPgcilPerTon(settings.pgcil)
       const finish = Math.max(0, (price / 56) * 2000 + rate)
       const remain = 1 - shrinkPercent / 100
@@ -1703,7 +1708,8 @@ function payoutCalendar(input = {}) {
   }
 
   if (commodity === 'hmc') {
-    const [allContracts, loads] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+    const [allContracts, saved] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+    const loads = saved.filter((load) => !R.hmcRuleRejected(load))
     const contracts = allContracts.filter((contract) => contract && contract.active !== false)
     const settings = input.settings || {}
     const bands = settings.moistureBands
@@ -1729,13 +1735,13 @@ function payoutCalendar(input = {}) {
         const priced = growerLoads.filter((load) => load.contractId === contract.id)
         if (!priced.length) continue
         priced.forEach((load) => used.add(load))
-        const pool = hmcPool(priced, bands, fees)
+        const pool = hmcPool(priced, bands, fees, contract)
         const tranches = contract.tranches && contract.tranches.length ? contract.tranches : [{ percentOfTons: 1, payoutDueDate: '2026-12-10', label: 'Option 2' }]
         for (const tranche of tranches) {
           const share = num(tranche.percentOfTons)
           const price = hmcTranchePrice(tranche)
           const bushels = pool.correctedBushels * share
-          const netAfter = price * bushels + pool.premium * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
+          const netAfter = price * bushels + pool.premium * share - pool.qualityDock * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
           const date = String(tranche.payoutDueDate || '').slice(0, 10)
           payments.push({ date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', amount: netAfter, contract })
         }

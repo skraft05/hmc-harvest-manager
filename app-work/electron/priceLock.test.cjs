@@ -189,12 +189,13 @@ test('the shipped printed contract shows the locked prices, and says when they a
   const template = main.slice(from, main.indexOf('`', from + 4) + 1)
   const start = main.indexOf('function vi(e){return`<span class="fill">')
   const code = main.slice(start, main.indexOf('function wi(e)', start))
-  const print = new Function('ae', 'ue', 'K', 'U', 'HmcCass', `const globalThis={HmcCass},window={HmcCass},Y={getState:()=>({})};let ${template};${code};return Ci`)(
+  const print = new Function('ae', 'ue', 'K', 'U', 'HmcCass', '__hrLight', `const globalThis={HmcCass},window={HmcCass},Y={getState:()=>({})};let ${template};${code};return Ci`)(
     (t) => (t.option === 'opt7_set_offer' ? t.setPricePerBu : t.cmePrice + t.basis),
     35.714,
     (n, d) => Number(n).toFixed(d),
     (s) => String(s),
     { cme: { printParts: L.printParts }, fillBuyerMarkup: (s) => s },
+    require('../src/cass/hmcRules.cjs').hmcRuleLightLimit,
   )
   const text = (contract) => print({ name: 'Test Grower', contractDate: '2027-01-02' }, contract).replace(/<[^>]*>/g, '')
   const signed = text(sign())
