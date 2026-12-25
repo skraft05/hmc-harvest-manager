@@ -17,7 +17,7 @@
 const M = require('./cassMath.cjs')
 const { COMMODITIES, commodityById } = require('./commodities.cjs')
 const { hmcKey } = require('./scaleImport.cjs')
-const { hmcRuleContractPriced, hmcRuleEntryFraction } = require('./hmcRules.cjs')
+const { hmcRuleContractPriced, hmcRuleEntryFraction, hmcRulePaidContract } = require('./hmcRules.cjs')
 
 const NOT_ENTERED = 'Not entered'
 
@@ -161,7 +161,7 @@ function mainLoads(id, { cass, hmcLoads, hmcContracts, growers, truckingCompanie
     const moisture = fraction > 0 ? fraction : null
     const correctedTons = tons && moisture ? tons * (1 - (moisture - 0.155)) : null
     const growerId = growerIdOf(load)
-    const contract = (hmcContracts || []).find((item) => item.id && item.id === load.contractId && item.growerId === load.growerId)
+    const contract = hmcRulePaidContract((hmcContracts || []).find((item) => item.id && item.id === load.contractId && item.growerId === load.growerId), load)
     const needs = isWaiting ? ['waiting'] : [...(tons ? [] : ['tons']), ...(moisture ? [] : ['moisture']), ...(contract && hmcRuleContractPriced(contract) ? [] : ['price'])]
     const hauler = party(load.truckingCompanyId, nameOf(truckingCompanies, load.truckingCompanyId), load.truckingCompanyName || load.haulerName)
     const fieldName = nameOf(contract?.fields, load.fieldId) || nameOf(cass.fields, load.fieldId)

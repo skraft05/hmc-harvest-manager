@@ -15,6 +15,7 @@
 'use strict'
 
 const M = require('./cassMath.cjs')
+const { scaleNumber } = require('./loadIdentity.cjs')
 const Checkoff = require('./cornCheckoffStates.cjs')
 
 const { DC, DS, Held, Alloc } = M
@@ -238,9 +239,9 @@ function findLoad(harvest, ticket) {
   return { ticketNumber: load.ticketNumber, date: String(load.arrivedAt || '').slice(0, 10) }
 }
 
-/** The newest GAC reading for this ticket with the moisture the form is saving, if any. */
+/** The newest GAC reading for this ticket's own number with the moisture the form is saving, if any. */
 function readingFor(readings, ticket, moisture) {
-  const key = DS.ticketKey(ticket)
+  const key = DS.ticketKey(scaleNumber(ticket))
   const list = (readings || []).filter((reading) => DS.usableReading(reading) && DS.ticketKey(reading.sampleId) === key && Math.abs(num(reading.moisturePct) - moisture) < 1e-9)
   return list.length ? list[list.length - 1] : null
 }

@@ -1,17 +1,17 @@
 /**
- * Pay and refusal rules taken from the Kraft silage Word contracts.
+ * Pay and refusal rules taken from the silage Word contracts.
  * Quality targets on the harvest profiles are separate from these pay bases.
  *
  * Corn silage (2026) and sorghum (2026): $/ton standing at 30% dry matter.
  * The form says refuse when moisture is over 68%. That cap is a harvest stop.
  * The load is still paid from the lab-adjusted tons.
- * Corn silage also deducts $.15/ton/mile after 80 miles from the KFD yard,
+ * Corn silage also deducts $.15/ton/mile after 80 miles from the buyer's yard,
  * and adds $0.50/ton when the Information Premium CS Form is returned.
  *
  * Alfalfa haylage and small grains cereal silage (2026): priced from dry hay
  * at 12% moisture (88% DM). The form says refuse when moisture is higher than
  * 66.9%. That cap is a harvest stop. The load is still paid.
- * Small grains also deduct $0.15/ton/mile after 80 miles from the KFD yard.
+ * Small grains also deduct $0.15/ton/mile after 80 miles from the buyer's yard.
  */
 
 'use strict'

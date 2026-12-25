@@ -14,6 +14,7 @@
 'use strict'
 
 const States = require('./cornCheckoffStates.cjs')
+const R = require('./hmcRules.cjs')
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -219,13 +220,16 @@ function buildReports(growers, contracts, loads, opts = {}) {
     })
   }
 
-  // 1. High Moisture Corn paid loads (QuickBooks Online or marked paid outside QuickBooks)
-  const contractsById = new Map((contracts || []).map((c) => [c.id, c]))
+  // 1. High Moisture Corn paid loads (QuickBooks Online or marked paid outside QuickBooks).
+  // PaidView puts each paid load on the pricing it was paid at (paidPricing), so a
+  // later contract price change does not rewrite a paid load's gross value.
+  const [paidContracts, paidLoads] = R.hmcRulePaidView(contracts || [], loads || [])
+  const contractsById = new Map((paidContracts || []).map((c) => [c.id, c]))
   const fallbackContract = (growerId) =>
-    (contracts || []).find((c) => c.growerId === growerId && c.active !== false) ||
-    (contracts || []).find((c) => c.growerId === growerId)
+    (paidContracts || []).find((c) => c.growerId === growerId && c.active !== false) ||
+    (paidContracts || []).find((c) => c.growerId === growerId)
 
-  for (const load of loads || []) {
+  for (const load of paidLoads || []) {
     if (!load || !load.growerId || !(Number(load.deliveredTons) > 0)) continue
     const contract = contractsById.get(load.contractId) || fallbackContract(load.growerId)
     const { bushels, grossValue } = computeHmcLoadTotals(load, contract, opts.calculateLoad, opts.tranchePrice)

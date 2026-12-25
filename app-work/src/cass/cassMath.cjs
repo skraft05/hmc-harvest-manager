@@ -17,7 +17,6 @@ const R = require('./hmcRules.cjs')
 const DC = require('./dryCorn.cjs')
 const DS = require('./dryCornSamples.cjs')
 const Alloc = require('./dryCornAlloc.cjs')
-const Fx = require('./mathFormulas.cjs')
 const Moist = require('./inhouseMoisture.cjs')
 const Held = require('./heldLoads.cjs')
 const { COMMODITIES } = require('./commodities.cjs')
@@ -134,7 +133,7 @@ function contractIsLive(contract) {
   return Boolean(contract) && contract.live !== false && contract.active !== false
 }
 
-/** A live customer contract replaces the Kraft basis only for the numbers it names. */
+/** A live customer contract replaces the starting contract's basis only for the numbers it names. */
 function contractTerms(pricing, contract) {
   if (!contractIsLive(contract)) return pricing
   const next = { ...pricing }
@@ -178,9 +177,7 @@ function yearOf(load) {
 }
 
 function payTons(wetTons, dryMatterPct, commodity, pricing) {
-  const stock = F.payTonsFor(wetTons, dryMatterPct, commodity, pricing?.payTargetDmPct)
-  if (stock == null) return stock
-  return Fx.apply(commodity, 'payTons', { wetTons: num(wetTons), dryMatterPct: num(dryMatterPct), payTargetDmPct: num(pricing?.payTargetDmPct) }, () => stock)
+  return F.payTonsFor(wetTons, dryMatterPct, commodity, pricing?.payTargetDmPct)
 }
 
 function moistureStatus(moisturePct, pricing) {
@@ -195,14 +192,13 @@ function moistureStatus(moisturePct, pricing) {
  * delivery miles are. With no home distance on the field the deduct is figured on the
  * delivery miles as before (Audit all flags the missing distance).
  */
-function mileageDeduct(wetTons, miles, pricing, homeMiles, commodity) {
+function mileageDeduct(wetTons, miles, pricing, homeMiles) {
   const included = num(pricing?.includedMiles)
   const rate = num(pricing?.extraMileDeductPerTon)
   const extra = Math.max(0, num(miles) - included)
   if (!(rate > 0) || !(extra > 0) || !(num(wetTons) > 0)) return 0
   if (homeMiles != null && Number.isFinite(Number(homeMiles)) && Number(homeMiles) <= included) return 0
-  const stock = () => extra * rate * num(wetTons)
-  return money(Fx.apply(commodity, 'mileageDeduct', { extraMiles: extra, ratePerWetTonMile: rate, wetTons: num(wetTons) }, stock))
+  return money(extra * rate * num(wetTons))
 }
 
 /** A field's road distance from the company's home location: a typed distance wins over the route. */
@@ -682,10 +678,10 @@ function presentHarvestLines(ctx) {
     const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
     price += infoPremium
     note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
-    const growerGross = dryCalc ? (price > 0 ? dryCalc.netPay : null) : line.payTons != null && price > 0 ? money(Fx.apply(commodity, 'growerGross', { payTons: line.payTons, growerPrice: price }, () => line.payTons * price)) : null
+    const growerGross = dryCalc ? (price > 0 ? dryCalc.netPay : null) : line.payTons != null && price > 0 ? money(line.payTons * price) : null
     const home = homeMilesOf(field)
-    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles, commodity) : 0
-    const growerAmount = growerGross == null ? null : money(Fx.apply(commodity, 'growerAmount', { growerGross, mileageDeduct: deduct }, () => growerGross - deduct))
+    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles) : 0
+    const growerAmount = growerGross == null ? null : money(growerGross - deduct)
     const holdGrower = Boolean(holds[line.ticketNumber])
     const dryPay = dryParts ? dryCornPayouts(dryParts.parts, growerAmount, deduct, holdGrower, ctx.contracts) : { portions: [], payouts: [] }
     const chopperId = chopperFor(full, field, assigned)
@@ -1231,8 +1227,7 @@ function statementFromParts(parts) {
  * contract, or on a contract with no CME price, is unpriced: it adds tons and no dollars.
  */
 function hmcCommodityStatement(input = {}) {
-  const loads = input.loads || []
-  const contracts = input.contracts || []
+  const [contracts, loads] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
   const settings = input.settings || {}
   const interest = settings.interest || {}
   const fees = settings.fees || {}
@@ -1708,8 +1703,8 @@ function payoutCalendar(input = {}) {
   }
 
   if (commodity === 'hmc') {
-    const loads = input.loads || []
-    const contracts = (input.contracts || []).filter((contract) => contract && contract.active !== false)
+    const [allContracts, loads] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+    const contracts = allContracts.filter((contract) => contract && contract.active !== false)
     const settings = input.settings || {}
     const bands = settings.moistureBands
     const fees = settings.fees || {}

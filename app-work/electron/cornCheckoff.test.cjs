@@ -251,7 +251,7 @@ test('patched main bundle & shared chunk wire CompanyStateSelector and state-dri
 
   // Execute hmcStateAssessment directly inside a minimal VM context with HmcCass.checkoff
   const start = chunk.indexOf('function hmcCheckoffCfg()')
-  const end = chunk.indexOf('function hmcFormulaFx(', start)
+  const end = chunk.indexOf('function fe(', start)
   assert.ok(start > 0 && end > start, 'extract hmcStateAssessment helper')
   const snippet = chunk.slice(start, end)
   const sandbox = {

@@ -299,9 +299,9 @@ function PricingSection({ commodity, contract, patch }) {
       row.payoutDueDate = forms.primaryDue(row, row.commodity || commodity)
     })
   }
-  const kraft = forms.kraftDefaults(commodity)
-  const dryMatter = Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : kraft.payTargetDmPct
-  const moistureCap = Number(contract.maxMoisturePct) > 0 ? Number(contract.maxMoisturePct) : kraft.maxMoisturePct
+  const template = forms.templateDefaults(commodity)
+  const dryMatter = Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : template.payTargetDmPct
+  const moistureCap = Number(contract.maxMoisturePct) > 0 ? Number(contract.maxMoisturePct) : template.maxMoisturePct
   const priceLabel = forms.isStanding(commodity) ? `$ / ton, standing at ${dryMatter}% dry matter` : commodity === 'alfalfa_silage' ? 'Agreed dry hay base price $ / dry ton' : 'Agreed dry cereal hay base price $ / dry ton'
   const worked = forms.isHay(commodity) && Number(contract.pricePerPayTon) > 0 ? forms.wetTonFromDryHay(contract.pricePerPayTon, 36) : null
   return (

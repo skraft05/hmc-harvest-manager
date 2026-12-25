@@ -430,7 +430,7 @@ test('HMC all-tranche sync auto-fills Options 1-6, protects manual overrides/cle
 
   const plan = cmeSync.planHmcContractCmeSync(contracts, null, { quotesBySymbol })
   assert.equal(plan.updates.length, 2)
-  assert.equal(plan.updatedTranches, 7)
+  assert.equal(plan.updatedTranches, 6)
 
   const u0 = plan.updates[0].tranches
   assert.equal(u0[0].cmePrice, 0, 'Expired Sept ZCU26 stays 0 / UNPRICED')
@@ -442,8 +442,11 @@ test('HMC all-tranche sync auto-fills Options 1-6, protects manual overrides/cle
   assert.equal(u0[3].cmeSymbol, 'ZCK27')
   assert.equal(u0[4].cmePrice, 4.7375)
   assert.equal(u0[4].cmeSymbol, 'ZCN27')
-  assert.equal(u0[5].cmePrice, 4.3975, 'Average option falls back to Dec of season year (ZCZ26)')
-  assert.equal(u0[5].cmeSymbol, 'ZCZ26')
+  assert.equal(u0[5].cmePrice, 0, 'the average has no price while September has none')
+  const five = { ...quotesBySymbol, ZCU26: { ...quotesBySymbol.ZCZ26, symbol: 'ZCU26', monthCode: 'U', pricePerBu: 4.1025 } }
+  const averaged = cmeSync.planHmcContractCmeSync([contracts[0]], null, { quotesBySymbol: five }).updates[0].tranches[5]
+  assert.equal(averaged.cmePrice, 4.492, 'the mean of the five months the contract states')
+  assert.equal(averaged.cmeSymbol, '')
   assert.equal(u0[6].cmePrice, 0, 'Set offer stays non-CME')
   assert.equal(hmcRules.hmcRuleContractPriced({ tranches: [u0[0]] }), false, 'ZCU26 with $0 CME + basis stays UNPRICED')
 
@@ -479,7 +482,7 @@ test('HMC all-tranche sync auto-fills Options 1-6, protects manual overrides/cle
   assert.equal(switchedToExpiredSept.cmePrice, 0)
   assert.equal(switchedToExpiredSept.cmeSymbol, 'ZCU26')
 
-  // Switching option on a manual override OR manual clear NEVER overwrites user price
+  // A price typed for one month is not the price of another month
   const manualSwitch = cmeSync.switchTrancheOption(
     contracts[1].tranches[0],
     { id: 'opt5_jul_2027', shortLabel: 'Option 5', defaultDue: '2027-07-10' },
@@ -487,7 +490,8 @@ test('HMC all-tranche sync auto-fills Options 1-6, protects manual overrides/cle
     market,
   )
   assert.equal(manualSwitch.option, 'opt5_jul_2027')
-  assert.equal(manualSwitch.cmePrice, undefined, 'manual tranche patch omits cmePrice so existing manual value stays untouched')
+  assert.equal(manualSwitch.cmePrice, 4.7375, 'an unsigned offer follows the board for its new month')
+  assert.equal(manualSwitch.payoutDueDate, '2027-07-10')
 
   // Harvest year edit resyncs auto tranches to 2027 while sparing manual tranches
   const resynced2027 = cmeSync.resyncContractOnHarvestYearChange(

@@ -80,7 +80,7 @@ function share(name, alias) {
 
 const HELPERS =
   'function hmcLoadFee(e,t){return(Nt(e)?hmcRulePadDock(e,t||{}):0)+(Pt(e)?hmcRulePullOut(e,t||{}):0)}' +
-  'function hmcLoadSheets(e,t,n,r,f){let a=t.filter(c=>n.some(l=>l.contractId===c.id)).map(c=>Zt(e,c,n.filter(l=>l.contractId===c.id),r,f)).join(``),o=n.filter(l=>!t.some(c=>c.id===l.contractId));return n.length?a+(o.length?Zt(e,null,o,r,f):``):``}'
+  'function hmcLoadSheets(e,t,n,r,f){[t,n]=hmcRulePaidView(t,n);let a=t.filter(c=>n.some(l=>l.contractId===c.id)).map(c=>Zt(e,c,n.filter(l=>l.contractId===c.id),r,f)).join(``),o=n.filter(l=>!t.some(c=>c.id===l.contractId));return n.length?a+(o.length?Zt(e,null,o,r,f):``):``}'
 inChunk(
   'shared helpers: load fee and per-contract load sheets',
   'function Kt(e,t,n=0){let r=de(',
