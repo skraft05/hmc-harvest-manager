@@ -27,11 +27,10 @@ function openWindow({ saved, answer = { ok: true } }) {
     nodes.push(item)
     return item
   }
-  const seen = { forwarded: [], reloads: 0, stopped: false }
+  const seen = { forwarded: [], reloads: 0, page: '' }
   const window = {
     localStorage,
     addEventListener() {},
-    stop() { seen.stopped = true },
     location: { reload() { seen.reloads += 1 } },
     hmcDesktop: {
       recordsCheck: () => answer,
@@ -39,7 +38,7 @@ function openWindow({ saved, answer = { ok: true } }) {
       syncLocalSnapshot: async (key, text, options) => { seen.forwarded.push([key, JSON.parse(text).state.growers.length, options.allowBlank]) },
     },
   }
-  const document = { createElement: node, documentElement: node('html'), addEventListener() {}, querySelector: () => null }
+  const document = { createElement: node, documentElement: node('html'), addEventListener() {}, querySelector: () => null, write(html) { seen.page += html } }
   const context = vm.createContext({ window, document, localStorage, Storage, console, setTimeout, clearTimeout, structuredClone, TextEncoder, TextDecoder, URL, navigator: {}, crypto: globalThis.crypto })
   context.globalThis = context
   let error = null
@@ -60,8 +59,8 @@ test('a damaged file stops the app before it opens, and nothing can be saved ove
     answer: { ok: false, shared: false, damaged: [{ key: HMC, reason: 'unreadable', savedCopy: '/x' }], backups: [{ id: 'a', createdAt: '2026-09-10T12:00:00Z', counts: { growers: 7, contracts: 0, loads: 0, other: 0 } }] },
   })
   assert.match(w.error.message, /did not open/)
-  assert.equal(w.seen.stopped, true)
   assert.equal(w.window.HmcCass, undefined)
+  assert.match(w.seen.page, /<body><plaintext/, 'the scripts after this one turn into text and the page still has a body to draw')
   w.localStorage.setItem(HMC, hmc(0))
   w.localStorage.removeItem(HMC)
   w.localStorage.clear()

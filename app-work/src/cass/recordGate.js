@@ -249,7 +249,9 @@ if (canGuard) {
   window.HmcRecords = { allowBlank }
   if (found && found.ok === false) {
     closed = true
-    window.stop()
+    // Everything after this script, the rest of the app included, becomes hidden text
+    // that never runs. window.stop() would leave a page the window never draws.
+    document.write('</head><body><plaintext hidden>')
     offerRecovery(found)
     throw new Error('The saved records did not open. Waiting for a person to choose a backup.')
   }

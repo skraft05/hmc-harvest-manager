@@ -34,11 +34,21 @@ function words(key) {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-const fieldOf = (path) => path.filter((part) => !part.startsWith('#')).map(words).join(', ')
+const fieldOf = (path) => path.filter((part) => !part.startsWith('#')).map((part) => (part === 'tranches' ? 'Pricing options' : words(part))).join(', ')
+
+/** A contract's pricing rows, such as "60% at $4.50, 40% at $4.80". */
+function pricingText(rows) {
+  return rows.map((row) => {
+    const set = Number(row.setPricePerBu) || 0
+    const price = set || (Number(row.cmePrice) || 0) + (Number(row.basis) || 0)
+    return `${Math.round((Number(row.percentOfTons) || 0) * 10000) / 100}% at ${price ? `$${price.toFixed(4).replace(/0{1,2}$/, '')}` : 'no price'}`
+  }).join(', ')
+}
 
 function valueText(value) {
   if (value === null || value === '') return 'nothing'
   if (typeof value === 'boolean') return value ? 'yes' : 'no'
+  if (Array.isArray(value) && value.some((row) => row?.percentOfTons !== undefined)) return pricingText(value)
   if (typeof value === 'object') return Array.isArray(value) ? `a list of ${value.length}` : 'other details'
   const text = String(value)
   return text.length > 60 ? `${text.slice(0, 57)}…` : text

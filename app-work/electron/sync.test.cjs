@@ -523,6 +523,30 @@ test('two different silage loads under one ticket both stay, each with its own c
   assert.deepEqual(b.conflicts().map((item) => [item.kind, item.newTicket]), [['renamed', '7000 (restarted)']])
 })
 
+test('pricing options are never added up from two versions of one contract', async (t) => {
+  const row = (id, share, price = 4.5) => ({ id, percentOfTons: share, cmePrice: price })
+  const mix = (base, mine, theirs) => {
+    const { value, conflicts } = merge(base && { tranches: base }, { tranches: mine }, { tranches: theirs })
+    return [value.tranches.map((item) => [item.id, item.percentOfTons, item.cmePrice]), conflicts.length]
+  }
+  assert.deepEqual(mix(undefined, [row('m', 1)], [row('t', 1)]), [[['t', 1, 4.5]], 0], 'one row with two ids')
+  assert.deepEqual(mix(undefined, [row('m', 1, 4.7)], [row('t', 1)]), [[['t', 1, 4.5]], 1], 'another price: the shared one stands and it is asked about')
+  assert.deepEqual(mix([row('a', 0.5)], [row('a', 0.5), row('m', 0.5, 5)], [row('a', 0.5), row('t', 0.5, 6)]), [[['a', 0.5, 4.5], ['t', 0.5, 6]], 1])
+  assert.deepEqual(mix([row('a', 0.5), row('b', 0.5)], [row('a', 0.5, 5), row('b', 0.5)], [row('a', 0.5), row('b', 0.5, 6)]), [[['a', 0.5, 5], ['b', 0.5, 6]], 0], 'prices on different rows both count')
+
+  const { computer, settle } = await company(t)
+  const all = []
+  for (const name of ['a', 'b', 'c']) {
+    const hmc = realHmc()
+    for (const contract of hmc.state.contracts) contract.tranches = [row(`t_${name}_${contract.id}`, 1)]
+    all.push(await computer(name, { hmc, cass: realCass() }))
+  }
+  await settle()
+  for (const c of all) for (const contract of c.hmc.contracts) assert.deepEqual(contract.tranches.map((item) => item.percentOfTons), [1])
+  sameRecords(all[0], all[1])
+  sameRecords(all[1], all[2])
+})
+
 test('two computers with records of their own join one company and keep both sets', async (t) => {
   const { computer, settle } = await company(t)
   const a = await computer('a', { hmc: realHmc(), cass: realCass() })

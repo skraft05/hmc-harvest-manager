@@ -48,6 +48,30 @@ function byId(list) {
 }
 
 /**
+ * A contract's pricing options are shares of its tons. The rows only mean something
+ * together, so two versions of the list can't be added up into one.
+ */
+const shareOf = (item) => (isObject(item) ? Number(item.percentOfTons) : NaN)
+const isShares = (list) => list.some((item) => Number.isFinite(shareOf(item)))
+const shareTotal = (list) => Math.round(list.reduce((sum, item) => sum + (shareOf(item) || 0), 0) * 1e6)
+
+/**
+ * The app gives a contract without pricing rows its first ones with a random id, so
+ * one row can have another id on each computer. `mine` gets the shared id back.
+ */
+function withSharedIds(mine, theirs) {
+  const content = (item) => canon({ ...item, id: undefined })
+  const mineIds = new Set(mine.map(idOf))
+  const theirIds = new Set(theirs.map(idOf))
+  const free = theirs.filter((item) => !mineIds.has(idOf(item)))
+  return mine.map((item) => {
+    if (theirIds.has(idOf(item))) return item
+    const at = free.findIndex((other) => content(other) === content(item))
+    return at < 0 ? item : free.splice(at, 1)[0]
+  })
+}
+
+/**
  * @returns {{ value: any, conflicts: { path: string[], mine: any, theirs: any }[] }}
  * With `keepReal`, a blank in `theirs` never replaces something real in `mine`.
  */
@@ -70,8 +94,12 @@ function merge(base, mine, theirs, { recordId = '', keepReal = false } = {}) {
 
     if (isObject(m) && isObject(t)) return walkObject(isObject(b) ? b : b === undefined ? undefined : {}, m, t, path)
     if (Array.isArray(m) && Array.isArray(t)) {
-      const merged = walkList(b, m, t, path)
-      if (merged) return merged
+      const shares = isShares(m) && isShares(t)
+      const before = conflicts.length
+      const merged = walkList(b, shares ? withSharedIds(m, t) : m, t, path)
+      const total = merged && shares ? shareTotal(merged) : null
+      if (merged && (!shares || total === shareTotal(m) || total === shareTotal(t))) return merged
+      conflicts.length = before
     }
 
     if (path.some((part) => COUNTERS.has(part)) && Number.isFinite(Number(m)) && Number.isFinite(Number(t))) return Math.max(Number(m), Number(t))
