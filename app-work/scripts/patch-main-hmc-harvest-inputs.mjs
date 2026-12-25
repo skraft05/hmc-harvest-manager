@@ -105,7 +105,8 @@ if (main.includes(HINT_V1)) {
 main = swap(
   'Save button always enabled',
   main,
-  'disabled:!ne||!!W,onClick:me,children:z&&B?',
+  // patch-main-repeated-tickets.mjs changes what comes before this.
+  ',onClick:me,children:z&&B?`Save load`:`Save as Needs grower / field`',
   'disabled:!ne||!z||!B||!!W,onClick:me,children:`Save load`',
   'disabled:!ne||!!W,onClick:me,children:z&&B?`Save load`:`Save as Needs grower / field`',
 )

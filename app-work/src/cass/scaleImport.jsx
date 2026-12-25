@@ -5,6 +5,7 @@ import { Header, fmtTons, fmtWhen } from './ui.jsx'
 import Entry from './harvestDayEntry.cjs'
 import Scale from './scaleImport.cjs'
 import Commodities from './commodities.cjs'
+import Identity from './loadIdentity.cjs'
 import Sheet from '../../electron/sheetFile.cjs'
 import Haulers from './scaleHaulers.cjs'
 import { createScaleProfiles, PossibleDuplicates } from './scaleHaulers.jsx'
@@ -12,7 +13,7 @@ import { MissingInfo } from './missingInfo.jsx'
 import { openLoads, scrollToList, takeMissingInfoFocus } from './openLoads.js'
 
 const SHOWN = 200
-const EMPTY = { file: null, choices: {}, skipped: new Set(), saved: null }
+const EMPTY = { file: null, choices: {}, skipped: new Set(), saved: null, place: '', answers: {} }
 
 /** The open file outlives the screen, so leaving and coming back does not lose it. */
 let kept = EMPTY
@@ -55,6 +56,8 @@ function resultLines(id, result) {
     ...count(result.filled, 'filled in tons on a saved load'),
     ...count(result.kept, 'already had different tons, kept as they are'),
     ...count(result.settled, 'settled, not changed'),
+    ...(result.renamed?.length ? [`Saved apart from another load with the number: ${result.renamed.slice(0, 5).join(', ')}${result.renamed.length > 5 ? ` and ${result.renamed.length - 5} more` : ''}`] : []),
+    ...count(result.older, 'already on file from before a correction, not changed'),
     ...count(result.elsewhere, `left in ${(result.elsewhereIn || []).map((other) => M.commodityLabel(other)).join(', ')}, where an earlier import put them`),
   ]
 }
@@ -91,7 +94,54 @@ function Saved({ saved }) {
         </tbody>
       </table>
       {saved.leftOut ? <p className="muted">{plural(saved.leftOut, 'ticket')} left out: not selected, or no commodity chosen for the product.</p> : null}
+      {saved.repeats ? <p className="muted">{plural(saved.repeats, 'row')} repeated another row exactly and counted once.</p> : null}
     </section>
+  )
+}
+
+const NAMES = { farm: 'Farm', date: 'Date', weight: 'Weight', commodity: 'Commodity' }
+
+/** A ticket whose number another load has: both side by side, and the two answers. */
+function Conflict({ item, onAnswer, onLeaveOut }) {
+  const { ticket, others } = item
+  const cell = (load, name, shown) => <td key={load.ref} className={load.differs.includes(name) ? 'is-different' : ''}>{shown || '—'}</td>
+  const several = others.length > 1
+  const rows = [
+    ['location', 'Location', item.location || 'Not recorded', (load) => load.location || 'Not recorded'],
+    ['farm', NAMES.farm, ticket.customer, (load) => load.customer || load.grower],
+    ['date', NAMES.date, fmtWhen(ticket.arrivedAt), (load) => (load.at ? fmtWhen(load.at) : '')],
+    ['weight', NAMES.weight, `${fmtTons(ticket.tons, 3)} tons`, (load) => (load.tons ? `${fmtTons(load.tons, 3)} tons` : '')],
+    ['commodity', NAMES.commodity, M.commodityLabel(ticket.commodity), (load) => M.commodityLabel(load.commodity)],
+    ['truck', 'Truck', ticket.truckNumber, (load) => load.truck],
+  ]
+  const every = (name) => others.some((load) => load.differs.includes(name))
+  return (
+    <div className="ticket-conflict" data-ticket-conflict={item.number}>
+      <h3 className="cass-subhead">Ticket {item.number}: different {[...new Set(others.flatMap((load) => load.differs))].map((name) => NAMES[name].toLowerCase()).join(', ')}</h3>
+      <table className="data-table">
+        <thead>
+          <tr><th /><th>In this file</th>{others.map((load) => <th key={load.ref}>{load.inFile ? 'Earlier in this file' : 'Already saved'}{several || load.label !== item.number ? ` as ${load.label}` : ''}{load.settled ? ' (settled)' : ''}</th>)}</tr>
+        </thead>
+        <tbody>
+          {rows.map(([name, title, here, there]) => (
+            <tr key={name}>
+              <th scope="row">{title}</th>
+              <td className={every(name) ? 'is-different' : ''}>{here || '—'}</td>
+              {others.map((load) => cell(load, name, there(load)))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="btn-row">
+        {others.map((load) => (
+          <button key={load.ref} type="button" className="btn btn-secondary" data-answer="same" onClick={() => onAnswer(load.ref)}>
+            {load.settled ? 'Same load, keep as settled' : 'Same load, corrected'}{several ? ` (${load.label})` : ''}
+          </button>
+        ))}
+        <button type="button" className="btn btn-secondary" data-answer="different" onClick={() => onAnswer('different')}>Different load (scale numbering restarted)</button>
+        <button type="button" className="btn btn-secondary" onClick={onLeaveOut}>Leave out this ticket</button>
+      </div>
+    </div>
   )
 }
 
@@ -107,7 +157,8 @@ export function ScaleImport({ xlsx }) {
   const [shown, setShown] = R.useState(SHOWN)
   const [error, setError] = R.useState('')
   const [resume] = R.useState(takeMissingInfoFocus)
-  const { file, choices, skipped, saved } = state
+  const growers = D.useStore((st) => st.growers) || []
+  const { file, choices, skipped, saved, answers } = state
   const change = (patch) => {
     kept = { ...kept, ...patch }
     setState(kept)
@@ -115,16 +166,17 @@ export function ScaleImport({ xlsx }) {
 
   const routed = R.useMemo(() => Scale.routeTickets(file?.tickets, choices), [file, choices])
   const chosen = R.useMemo(() => Scale.selectedTickets(routed.byCommodity, skipped), [routed, skipped])
-  const onFile = R.useMemo(() => {
-    const sets = {}
-    for (const { id, cass: listed } of Commodities.COMMODITIES) {
-      const harvest = cass.harvests[id]
-      const loads = listed ? harvest.loads : [...hmcLoads, ...(harvest.held || [])]
-      sets[id] = new Set((loads || []).map((load) => (listed ? String(load.ticketNumber).trim() : Scale.hmcKey(load.ticketNumber))))
-    }
-    return sets
-  }, [cass, hmcLoads])
-  const isOnFile = (ticket) => onFile[ticket.commodity].has(Commodities.commodityById(ticket.commodity).cass ? ticket.ticketNumber : Scale.hmcKey(ticket.ticketNumber))
+  const places = R.useMemo(() => Identity.locationsOf(cass), [cass])
+  const asksPlace = Boolean(file) && Identity.asksLocation(cass, file.tickets)
+  const guessed = R.useMemo(() => (file ? Identity.locationOfFile(cass, file.tickets, { hmcLoads, growers }) : ''), [cass, file, hmcLoads, growers])
+  const place = (asksPlace && state.place) || guessed
+  const known = { hmcLoads, growers, place, answers }
+  const all = R.useMemo(() => Identity.planTickets(cass, routed.byCommodity, known), [cass, routed, hmcLoads, growers, place, answers])
+  const plan = R.useMemo(() => (skipped.size ? Identity.planTickets(cass, chosen, known) : all), [all, chosen])
+  const needsPlace = asksPlace && !place
+  const conflicts = needsPlace ? [] : plan.conflicts
+  const answerEach = (answer) => change({ answers: Identity.answerAll(cass, chosen, known, answer) })
+  const isOnFile = (ticket) => all.onFile.has(ticket)
 
   const groups = Object.entries(routed.byCommodity)
   const rows = groups.flatMap(([, tickets]) => tickets)
@@ -172,12 +224,14 @@ export function ScaleImport({ xlsx }) {
     const store = D.useStore.getState()
     let out = { results: {}, fill: [], saved: new Set() }
     updateCass((draft) => {
-      out = Scale.saveTickets(draft, chosen, { hmcLoads: store.loads, growers: store.growers, newId, whenText: fmtWhen, fileName: file.name })
+      out = Scale.saveTickets(draft, chosen, { hmcLoads: store.loads, growers: store.growers, newId, whenText: fmtWhen, fileName: file.name, place, answers })
       Entry.settleProvisional(draft, { growers: store.growers })
     })
     if (out.fill.length) store.applyScaleTons(out.fill)
-    const profiles = Haulers.createdText(createScaleProfiles(out.saved, chosen.hmc))
-    change({ ...EMPTY, saved: { name: file.name, results: out.results, profiles, leftOut: file.tickets.length - picked } })
+    const corrected = Scale.correctedLoads(D.useStore.getState().loads, out)
+    if (corrected !== D.useStore.getState().loads) D.useStore.setState({ loads: corrected })
+    const profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
+    change({ ...EMPTY, saved: { name: file.name, results: out.results, profiles, leftOut: file.tickets.length - routed.repeats - picked, repeats: routed.repeats } })
   }
 
   const drop = {
@@ -205,7 +259,7 @@ export function ScaleImport({ xlsx }) {
       <section className={`panel panel-pad scale-drop${over ? ' is-over' : ''}`} data-scale-drop="1">
         <h2 className="section-title">{file ? file.name : 'Choose scale file'}</h2>
         <p className="muted">
-          Drop a CSV, XLS, or XLSX file here, or choose one. It can have ticket time, ticket number, truck, hauler, customer, field, product, gross, tare, net, and tons.
+          Drop a CSV, XLS, or XLSX file here, or choose one. It can have ticket time, ticket number, truck, hauler, customer, field, location, product, gross, tare, net, and tons.
         </p>
         <div className="btn-row">
           <label className={`btn ${file ? 'btn-secondary' : 'btn-primary'}`} style={{ cursor: 'pointer' }}>
@@ -227,6 +281,19 @@ export function ScaleImport({ xlsx }) {
         {(file?.warnings || []).map((note) => <div key={note} className="banner warn" style={{ marginTop: 8 }}>{note}</div>)}
       </section>
 
+      {asksPlace ? (
+        <section className="panel panel-pad" data-scale-place="1">
+          <h2 className="section-title">Which location is this file from?</h2>
+          <p className="muted">{guessed && !state.place ? 'Loads from this file are already saved from this location.' : 'Two locations can use the same ticket number, and the file does not say where it was weighed.'}</p>
+          <div className="field" style={{ maxWidth: 360 }}>
+            <label htmlFor="scale-place">Location</label>
+            <select id="scale-place" value={place} onChange={(e) => change({ place: e.target.value, answers: {} })}>
+              <option value="">Choose a location</option>
+              {places.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </div>
+        </section>
+      ) : null}
       {saved ? <Saved saved={saved} /> : null}
       {file ? null : <PossibleDuplicates />}
       {file ? null : <MissingInfo key={saved ? 'saved' : 'later'} startOpen={Boolean(saved) || resume} scrollTo={resume && !saved} />}
@@ -258,6 +325,29 @@ export function ScaleImport({ xlsx }) {
             </tbody>
           </table>
         </section>
+      ) : null}
+
+      {conflicts.length ? (
+        <section className="panel panel-pad" data-ticket-conflicts={conflicts.length}>
+          <h2 className="section-title">{conflicts.length === 1 ? 'A ticket number is used twice' : `${conflicts.length.toLocaleString('en-US')} ticket numbers are used twice`}</h2>
+          <p className="muted">Compare the loads and say what each one is. A corrected load takes this file’s values. A different load is saved as its own load and shares no grower, contract, or moisture with the other.</p>
+          {conflicts.length > 1 ? (
+            <div className="btn-row">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => answerEach('same')}>All are the same loads, corrected</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => answerEach('different')}>All are different loads (scale numbering restarted)</button>
+            </div>
+          ) : null}
+          {conflicts.slice(0, 25).map((item) => (
+            <Conflict key={item.key} item={item} onAnswer={(answer) => change({ answers: { ...answers, [item.key]: answer } })} onLeaveOut={() => pick([item.ticket], false)} />
+          ))}
+          {conflicts.length > 25 ? <p className="muted">Showing 25 of {conflicts.length.toLocaleString('en-US')}.</p> : null}
+        </section>
+      ) : null}
+      {rows.length && Object.keys(answers).length ? (
+        <div className="btn-row" data-ticket-answers="1">
+          <span className="muted">{plural(Object.keys(answers).length, 'repeated ticket number')} answered.</span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => change({ answers: {} })}>Start the answers over</button>
+        </div>
       ) : null}
 
       {rows.length ? (
@@ -328,7 +418,7 @@ export function ScaleImport({ xlsx }) {
                         {fmtTons(ticket.tons, 3)}
                         {ticket.tonsConvertedFromLb ? <div className="muted">from {pounds(ticket.tonsConvertedFromLb)} lb</div> : null}
                       </td>
-                      <td>{isOnFile(ticket) ? 'Yes' : 'No'}</td>
+                      <td>{needsPlace ? '—' : all.asked.has(ticket) ? 'Number used' : isOnFile(ticket) ? 'Yes' : 'No'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -345,9 +435,9 @@ export function ScaleImport({ xlsx }) {
           <div className="scale-save" data-scale-save="1">
             <div>
               <strong>{picked.toLocaleString('en-US')} of {plural(rows.length, 'load')} selected</strong>
-              <div>Nothing is saved until you click Save.</div>
+              <div>{needsPlace ? 'Choose the location of this file first.' : conflicts.length ? `${plural(conflicts.length, 'repeated ticket number')} to answer above first.` : 'Nothing is saved until you click Save.'}</div>
             </div>
-            <button type="button" className="btn btn-primary" data-save-all="1" disabled={!picked} onClick={save}>
+            <button type="button" className="btn btn-primary" data-save-all="1" disabled={!picked || needsPlace || conflicts.length > 0} onClick={save}>
               Save {plural(picked, 'load')}
             </button>
           </div>
