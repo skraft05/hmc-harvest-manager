@@ -80,7 +80,7 @@ test('the shipped HMC harvest form stays on screen and saves with no growers', (
   assert.ok(!main.includes('data-hmc-save-off'), 'Save is no longer switched off')
   assert.ok(!main.includes('e.length?(0,X.jsxs)(X.Fragment,{children:[(0,X.jsx)(`div`,{className:`grower-picker`,'), 'the form is not gated on the grower list')
   assert.ok(!main.includes('Add a grower or import harvest data first — then log loads here.'))
-  assert.ok(main.includes('disabled:!ne||!!W,onClick:me'), 'Save needs only a ticket, moisture, and bushel weight')
+  assert.ok(main.includes('disabled:!ne,onClick:me'), 'Save needs only a ticket, moisture, and bushel weight')
   assert.ok(main.includes('function me(){if(!ne)return;'))
   assert.ok(main.includes('(__dc?__dc.save:z&&B?a:window.HmcCass.holdHmcLoad)'), 'a load with no grower or contract is parked, not refused; Dry Corn saves through its adapter')
   assert.ok(main.includes('under Needs grower / field'))

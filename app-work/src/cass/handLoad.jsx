@@ -3,6 +3,8 @@ import { D } from './deps.js'
 import { useCass, updateCass, newId, M } from './store.js'
 import { Text, Select } from './ui.jsx'
 import Entry from './harvestDayEntry.cjs'
+import Scale from './scaleImport.cjs'
+import { typedTicket, loadLine, freshLine } from './ticketChoice.js'
 
 export const fieldChoices = Entry.fieldChoices
 
@@ -59,7 +61,14 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
   const [note, setNote] = R.useState('')
   const dry = M.isDryCorn(commodity)
   const weights = M.scaleTicket({ grossLb: gross, tareLb: tare, netLb: net })
-  const existing = (harvest.loads || []).find((load) => String(load.ticketNumber).trim() === ticket.trim())
+  // A number two loads can have is asked about; the choice is the full number the load is saved under.
+  const [choice, setChoice] = R.useState('')
+  const used = typedTicket(commodity, ticket)
+  const choices = used ? [...used.loads.map((load) => [load.label, `Replace ${loadLine(load)}`]), ...used.fresh.map((item) => [item.label, freshLine(item)])] : []
+  const chosen = choices.find(([label]) => label === choice)?.[0] || ''
+  const saveAs = used ? chosen : ticket.trim()
+  const scalePlace = used?.fresh.find((item) => item.label === chosen)?.place || ''
+  const existing = saveAs ? (harvest.loads || []).find((load) => String(load.ticketNumber).trim() === saveAs) : null
   const grower = growers.find((item) => item.id === growerId) || null
   const choppers = (cass.choppers || []).filter((chopper) => chopper.active !== false)
 
@@ -70,10 +79,19 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
     setFieldId('')
   }
 
+  function changeTicket(value) {
+    setTicket(value)
+    setChoice('')
+  }
+
   function save() {
-    const number = ticket.trim()
-    if (!number) {
+    const number = saveAs
+    if (!ticket.trim()) {
       setNote('Enter the ticket number.')
+      return
+    }
+    if (!number) {
+      setNote(`Ticket ${ticket.trim()} is already used. Choose which load this is.`)
       return
     }
     if (existing && (harvest.assign || {})[number] && ((harvest.assign || {})[number].settled || (harvest.assign || {})[number].settledAt)) {
@@ -124,6 +142,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
               haulerName: hauler?.name || '',
               driverName: driver.trim(),
               handEntered: true,
+              ...(scalePlace ? { scalePlace } : {}),
               ...(dry && moistureText !== '' ? { moisturePct: moistureValue } : {}),
             },
             assign: { truckingCompanyId: haulerId, chopperId },
@@ -163,6 +182,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
         haulerName: hauler?.name || '',
         driverName: driver.trim(),
         handEntered: true,
+        ...(scalePlace ? { scalePlace } : {}),
         ...(dry && moistureText !== '' ? { moisturePct: moistureValue } : {}),
       }
       const loads = hv.loads || []
@@ -201,7 +221,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
   }
 
   function removeTicket() {
-    const number = ticket.trim()
+    const number = saveAs
     if (!existing) return
     if ((harvest.assign || {})[number] && ((harvest.assign || {})[number].settled || (harvest.assign || {})[number].settledAt)) {
       setNote(`Ticket ${number} is settled, so it cannot be removed. Unsettle it in Settlements first.`)
@@ -210,8 +230,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
     updateCass((draft) => {
       const hv = draft.harvests[commodity]
       hv.loads = (hv.loads || []).filter((load) => String(load.ticketNumber).trim() !== number)
-      if (hv.assign) delete hv.assign[number]
-      if (hv.holds) delete hv.holds[number]
+      Scale.forgetTicket(hv, number)
     })
     setTicket('')
     setNote(`Removed ticket ${number}.`)
@@ -231,7 +250,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
           <Select label="Contract" blank="Choose a contract" value={contract?.id || ''} onChange={setContractId} options={growerContracts.map((item) => [item.id, item.name || M.commodityLabel(commodity)])} />
         ) : null}
         <Select label="Field" blank="No field yet" value={field?.id || ''} onChange={setFieldId} options={fields.map((item) => [item.id, item.name])} />
-        <Text label="Ticket number" value={ticket} onChange={setTicket} />
+        <Text label="Ticket number" value={ticket} onChange={changeTicket} />
         <Text label="Date" type="date" value={date} onChange={setDate} />
         <Text label="Time arrived" type="time" value={time} onChange={setTime} />
         <Text label="Gross weight (lb)" type="number" value={gross} onChange={setGross} />
@@ -258,7 +277,12 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
           <Select label="Chopper" blank="No chopper yet" value={chopperId} onChange={setChopperId} options={choppers.map((chopper) => [chopper.id, chopper.name])} />
         )}
       </div>
-      {existing ? <p className="muted">Ticket {ticket.trim()} is already saved. Save replaces the weights and the assignments.</p> : null}
+      {used ? (
+        <div className="banner warn" data-ticket-used="1">
+          <Select label={`Ticket ${ticket.trim()} is already used. Which load is this?`} blank="Choose a load" value={chosen} onChange={setChoice} options={choices} />
+        </div>
+      ) : null}
+      {existing ? <p className="muted">Ticket {saveAs} is already saved. Save replaces the weights and the assignments.</p> : null}
       {weights.netMismatch ? <div className="banner warn">The typed net does not match gross minus tare. Save uses the calculated net.</div> : null}
       <div className="btn-row">
         <button type="button" className="btn btn-primary" data-save-load="1" onClick={save}>Save load</button>
