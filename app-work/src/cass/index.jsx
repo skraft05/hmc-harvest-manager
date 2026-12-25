@@ -6,6 +6,8 @@ import { printTestLabel, printCalibrationLabel } from './trackDevice.js'
 import LabelSettings from './labelSettings.cjs'
 import { labelLedger } from './labelLedger.js'
 import { labelFlow } from './labelFlow.js'
+import { whichTicket } from './ticketChoice.js'
+import Identity from './loadIdentity.cjs'
 import LabelLayout from './labelLayout.cjs'
 import { CassScreen, Facilities } from './cass.jsx'
 import { HaulersScreen, ScaleImportScreen } from './haulers.jsx'
@@ -50,6 +52,12 @@ function carryScale(ticket) {
   const { deliveredTons, tonsConvertedFromLb, ...rest } = patch
   if (Object.keys(rest).length) D.useStore.setState({ loads: store.loads.map((item) => (item === load ? { ...item, ...rest } : item)) })
   if (deliveredTons) store.applyScaleTons([{ ticketNumber: load.ticketNumber, deliveredTons, tonsConvertedFromLb }])
+  const { scaleRows, scalePlace, deliveredTons: scaleTons } = (entry?.fromScale && entry.load) || {}
+  if (!load || !(scaleRows || scalePlace)) return
+  updateCass((draft) => {
+    const harvest = draft.harvests.hmc
+    harvest.assign = { ...harvest.assign, [Identity.hmcKey(ticket)]: { loadId: load.id, scaleTons, scaleRows, scalePlace } }
+  })
 }
 
 /** The main window puts this above every screen. Nothing about saved data shows while the app is locked. */
@@ -166,6 +174,7 @@ window.HmcCass = {
       if (harvest) harvest.held = (harvest.held || []).filter((item) => String(item.ticketNumber).trim() !== want)
     })
   },
+  whichTicket,
   heldHasTicket(commodity, ticket) {
     return M.Held.hasTicket(getCass().harvests[commodity], ticket)
   },

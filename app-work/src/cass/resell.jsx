@@ -117,7 +117,10 @@ function ImportTickets({ sale, onDone }) {
   const [picked, setPicked] = R.useState({})
   const [query, setQuery] = R.useState('')
   const [note, setNote] = R.useState('')
-  const used = new Set(s.sales.flatMap((x) => (x.loads || []).map((l) => String(l.ticketNumber || ''))).filter(Boolean))
+  const sold = new Map()
+  for (const load of s.sales.flatMap((x) => x.loads || [])) if (load.ticketNumber) sold.set(String(load.ticketNumber), [...(sold.get(String(load.ticketNumber)) || []), load])
+  // The number alone can be another scale's ticket, so the date and the weight have to agree too.
+  const isUsed = (t) => (sold.get(String(t.ticketNumber)) || []).some((l) => (!l.date || !t.arrivedAt || l.date === String(t.arrivedAt).slice(0, 10)) && (!(l.tons > 0) || !(t.tons > 0) || Math.abs(l.tons - t.tons) < 0.0051))
   async function pick() {
     if (!window.hmcDesktop || !window.hmcDesktop.readScaleTickets) {
       setNote('Scale workbooks can be imported in the desktop app.')
@@ -128,7 +131,8 @@ function ImportTickets({ sale, onDone }) {
       if (!result?.cancelled) setNote(result?.message || 'Could not read that workbook.')
       return
     }
-    setTickets(result.tickets || [])
+    setTickets((result.tickets || []).map((ticket, row) => ({ ...ticket, row })))
+    setPicked({})
     setNote(`${(result.tickets || []).length} tickets in ${result.fileName || 'the workbook'}.`)
   }
   const shown = (tickets || []).filter((t) => {
@@ -136,7 +140,7 @@ function ImportTickets({ sale, onDone }) {
     return !q || `${t.ticketNumber} ${t.customer} ${t.product} ${t.truckNumber}`.toLowerCase().includes(q)
   })
   function add() {
-    const chosen = (tickets || []).filter((t) => picked[t.ticketNumber])
+    const chosen = (tickets || []).filter((t) => picked[t.row])
     const store = D.useStore.getState()
     const loads = chosen.map((t) => ({
       id: newId('bol'),
@@ -194,16 +198,16 @@ function ImportTickets({ sale, onDone }) {
               </thead>
               <tbody>
                 {shown.slice(0, 500).map((t) => (
-                  <tr key={t.ticketNumber}>
+                  <tr key={t.row}>
                     <td>
                       <input
                         type="checkbox"
-                        disabled={used.has(String(t.ticketNumber))}
-                        checked={Boolean(picked[t.ticketNumber])}
-                        onChange={(e) => setPicked((p) => ({ ...p, [t.ticketNumber]: e.target.checked }))}
+                        disabled={isUsed(t)}
+                        checked={Boolean(picked[t.row])}
+                        onChange={(e) => setPicked((p) => ({ ...p, [t.row]: e.target.checked }))}
                       />
                     </td>
-                    <td>{t.ticketNumber}{used.has(String(t.ticketNumber)) ? <span className="muted"> (on a sale)</span> : null}</td>
+                    <td>{t.ticketNumber}{isUsed(t) ? <span className="muted"> (on a sale)</span> : null}</td>
                     <td>{fmtDate(t.arrivedAt)}</td>
                     <td>{t.customer}</td>
                     <td>{t.product}</td>

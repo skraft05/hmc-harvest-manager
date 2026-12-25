@@ -21,6 +21,7 @@
 'use strict'
 
 const M = require('./cassMath.cjs')
+const { scaleNumber } = require('./loadIdentity.cjs')
 const { parseSampleId, combineSampledAt, customerMatchesSample } = require('../../electron/labNames.cjs')
 const { scaleTimeToIso } = require('../../electron/scaleRows.cjs')
 const { resolveHarvestProfile } = require('../../electron/harvestProfiles.cjs')
@@ -243,7 +244,10 @@ function pinnedSample(harvest, ticket) {
   return (harvest.samples || []).find((sample) => sample.ticketNumber && ticketKey(sample.ticketNumber) === ticketKey(ticket)) || null
 }
 
-/** Every load a result can go to, saved or waiting, with the values it has now. */
+/**
+ * Every load a result can go to, saved or waiting, with the values it has now.
+ * `key` is the number on the paper ticket, which two loads can share: the lab only knows that one.
+ */
 function listLoads({ cass, hmcLoads = [], growers = [], commodities = M.COMMODITIES }) {
   const out = []
   const names = new Map(growers.map((grower) => [grower.id, grower.name]))
@@ -252,7 +256,7 @@ function listLoads({ cass, hmcLoads = [], growers = [], commodities = M.COMMODIT
     const kind = keeps(item)
     const add = (waiting, ref, ticketNumber, row) => {
       if (!text(ticketNumber)) return
-      out.push({ id: `${item.id}|${waiting ? 'waiting' : 'saved'}|${ref}`, ref, commodity: item.id, kind, waiting, ticketNumber: text(ticketNumber), key: ticketKey(ticketNumber), ...row })
+      out.push({ id: `${item.id}|${waiting ? 'waiting' : 'saved'}|${ref}`, ref, commodity: item.id, kind, waiting, ticketNumber: text(ticketNumber), key: ticketKey(scaleNumber(ticketNumber)), ...row })
     }
     if (kind === 'main') {
       const row = (load) => ({
@@ -432,7 +436,7 @@ function findLoad(result, loads) {
   if (!crop.length) return { load: null, reason: `The lab says ${M.commodityLabel(result.commodity)}, but the ticket is on ${tickets(hits)}.` }
   const dated = crop.filter((load) => datesAgree(result, load) !== false)
   if (!dated.length) return { load: null, reason: `The lab date does not fit the date of ticket ${tickets(crop)}.` }
-  if (dated.length > 1) return { load: null, reason: `More than one load fits: ${tickets(dated)}.` }
+  if (dated.length > 1) return { load: null, several: dated, reason: `More than one load fits: ${tickets(dated)}.` }
   if (!result.commodity && datesAgree(result, dated[0]) !== true) return { load: null, reason: 'The file does not say the commodity, and there is no date to confirm the ticket.' }
   if (namesAnother(result, dated[0], loads)) return { load: null, another: dated[0], reason: `The Sample ID says "${result.sampleId}", but ticket ${dated[0].ticketNumber} is from ${ownNames(dated[0]).join(', ')}.` }
   return { load: dated[0], reason: '' }
@@ -467,6 +471,7 @@ function planImport({ results = [], review = [], names = {}, ...stores }) {
   const waited = new Set(review.map((item) => item.key))
   const blocked = new Map()
   const anothers = new Map()
+  const severals = new Map()
   const rows = [...results, ...waiting].map((result) => {
     const row = { result, load: null, waited: waited.has(result.key) }
     const found = findLoad(result, loads)
@@ -475,6 +480,8 @@ function planImport({ results = [], review = [], names = {}, ...stores }) {
       anothers.set(result.key, found.another)
     }
     row.load = found.load
+    const several = (found.several || []).filter((load) => !load.settled)
+    if (several.length) severals.set(result.key, several)
     // A result matched by hand is found by its key, whatever its ticket says.
     if (onFile(result, stores)) return { ...row, status: 'already', reason: '' }
     if (aside.has(result.key)) return { ...row, status: 'aside', reason: 'Set aside earlier.' }
@@ -498,7 +505,7 @@ function planImport({ results = [], review = [], names = {}, ...stores }) {
     }
   }
   const taken = new Set(rows.filter((row) => row.status === 'save' && row.load).map((row) => row.load.id))
-  for (const row of rows) if (['review', 'conflict'].includes(row.status) && !row.customer && !row.field) row.suggested = suggestTickets(row, loads, anothers.get(row.result.key), { taken, blocked })
+  for (const row of rows) if (['review', 'conflict'].includes(row.status) && !row.customer && !row.field) row.suggested = severals.get(row.result.key) || suggestTickets(row, loads, anothers.get(row.result.key), { taken, blocked })
   return { rows, loads, ...coverage(rows, stores.cass) }
 }
 
@@ -812,7 +819,7 @@ function suggestTickets(row, loads, another, { taken, blocked }) {
     const days = Math.abs((dayOf(load.at) ?? Infinity) - day)
     if (days > NEAR_DAYS || ownFit(name, load) < best - 0.25) continue
     if (another && ((blocked.get(load.id) || []).some((other) => ownFit(other, another) > 0) || wasWrittenOn(another, load))) swapped.push(load)
-    const slips = !said.length ? 0 : Math.min(...said.map((value) => editDistance(value, digitsKey(load.ticketNumber))))
+    const slips = !said.length ? 0 : Math.min(...said.map((value) => editDistance(value, digitsKey(load.key))))
     if (slips <= NEAR_DIGITS) found.push({ load, slips, days })
   }
   if (swapped.length) return swapped.length === 1 ? swapped : []

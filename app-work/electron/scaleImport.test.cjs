@@ -145,7 +145,9 @@ test('an HMC ticket with no Harvest Day load waits for its tests, and nothing is
 
   Info.setValue(draft, 'hmc', '3', M.COMMODITIES[0].asks[0], '24.5')
   assert.equal(M.Held.testFlagText(entry), 'Needs bushel weight')
-  Scale.saveTickets(draft, tickets([row(3, 'HMC', 52000)]), saveWith())
+  const [asked] = Scale.saveTickets(draft, tickets([row(3, 'HMC', 52000)]), saveWith()).conflicts
+  assert.deepEqual([asked.others[0].differs, draft.harvests.hmc.held[0].load.deliveredTons], [['weight'], 25])
+  Scale.saveTickets(draft, tickets([row(3, 'HMC', 52000)]), saveWith({ answers: { [asked.key]: asked.others[0].ref } }))
   assert.equal(draft.harvests.hmc.held.length, 1)
   assert.deepEqual([draft.harvests.hmc.held[0].load.testedMoisture, draft.harvests.hmc.held[0].load.deliveredTons], [24.5, 26])
 })
