@@ -18,6 +18,7 @@ function buildInputsForCommodity(cass, commodity, extras) {
         contracts: extras.hmcContracts,
         loads: extras.hmcLoads,
         settings: extras.dairySettings,
+        calculateLoad: D.calculateLoad,
       },
     ]
   }
@@ -117,19 +118,43 @@ function IndeterminateCheckbox({ indeterminate = false, checked = false, ...rest
   return <input ref={ref} type="checkbox" checked={Boolean(checked)} {...rest} />
 }
 
-function formatPostedLoadBadge(record, legacyRecord) {
-  const rec = record || legacyRecord
-  if (!rec) return ''
-  if (rec.partial && rec.qboBillId) {
-    return `Bill #${rec.qboBillId} (payment retry needed)`
+/** What a load was paid for next to what it is now, for the parts that changed. */
+function paidForText(row) {
+  const paid = [...row.payments].reverse().find((payment) => payment.tons != null)
+  if (!paid) return ''
+  const parts = [
+    ['tons', 'tons', (value) => Number(value).toFixed(2)],
+    ['moisturePct', 'moisture', (value) => `${Math.round((Number(value) <= 1 ? Number(value) * 100 : Number(value)) * 100) / 100}%`],
+    ['rate', 'rate', (value) => `$${Number(value).toFixed(4).replace(/0{1,2}$/, '')}`],
+  ]
+  const changed = parts
+    .filter(([key, , show]) => paid[key] != null && row.load[key] != null && show(paid[key]) !== show(row.load[key]))
+    .map(([key, name, show]) => `${name} ${show(paid[key])} → ${show(row.load[key])}`)
+  return changed.length ? ` (${changed.join(', ')})` : ''
+}
+
+function LoadStatus({ row, checkDate }) {
+  if (row.pending) return <span>Bill #{row.pending.qboBillId} (payment retry needed)</span>
+  const refs = [...new Set(row.payments.map(formatTxnRef).filter(Boolean))].join(', ')
+  const paid = `Paid ${fmtMoney(row.paid)}${refs ? ` (${refs})` : ''}`
+  if (row.over > 0) {
+    return (
+      <span data-qbo-load-overpaid="1">
+        {paid}. Now figures to {fmtMoney(row.figured)}{paidForText(row)}. <strong style={{ color: 'var(--danger, #b42318)' }}>Overpaid by {fmtMoney(row.over)}</strong>
+      </span>
+    )
   }
-  if (rec.entryType === 'bill' && rec.qboBillId) {
-    return `Posted (Bill #${rec.qboBillId}${rec.qboBillPaymentId ? ` / Pay #${rec.qboBillPaymentId}` : ''})`
+  if (row.increase) {
+    return (
+      <span data-qbo-load-increase="1">
+        {paid}. Now figures to {fmtMoney(row.figured)}{paidForText(row)}. <strong>{fmtMoney(row.remaining)} more to pay</strong>
+      </span>
+    )
   }
-  if (rec.qboTxnId) {
-    return `Posted (Check #${rec.qboTxnId})`
-  }
-  return 'Posted'
+  if (row.paid > 0) return <span>{paid}{row.remaining > 0 ? `, ${fmtMoney(row.remaining)} left` : ''}</span>
+  if (row.credit > 0) return <span>{fmtMoney(row.credit)} already overpaid on this load comes off</span>
+  const later = row.dues.map((due) => due.key || row.load.dueDate).filter((due) => /^\d{4}/.test(due || '') && due > checkDate)
+  return <span className="muted">{later.length ? `Not paid. Due ${later.join(', ')}` : 'Not paid'}</span>
 }
 
 export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 'settlements' }) {
@@ -288,6 +313,8 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     [isResell, cass, commodity, growers, hmcContracts, hmcLoads, truckUnits, truckingCompanies, dairySettings],
   )
 
+  const payNotes = R.useMemo(() => inputs.flatMap((input) => QbIif.collectPayNotes(input)), [inputs])
+
   const entries = R.useMemo(() => {
     const all = []
     for (const input of inputs) {
@@ -363,16 +390,13 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     const map = {}
     for (const entry of entries) {
       if (!QbOnline.isPerLoadEntry(entry)) continue
-      map[entry.id] = QbOnline.getEntryLoadSelectionSummary(
-        entry,
-        loadSelection.selectedByEntry[entry.id] || [],
-        qboConfig.postedLoads,
-        activeRealmId,
-        balanceByEntryId[entry.id],
-      )
+      // A bill from before loads were tracked is finished as a whole settlement.
+      const pending = balanceByEntryId[entry.id]?.pendingPartial
+      if (pending && !pending.loadIds) continue
+      map[entry.id] = QbOnline.getEntryLoadSelectionSummary(entry, loadSelection.selectedByEntry[entry.id] || [], qboConfig.postedLoads, activeRealmId, qboConfig.posted)
     }
     return map
-  }, [entries, loadSelection.selectedByEntry, qboConfig.postedLoads, activeRealmId, balanceByEntryId])
+  }, [entries, loadSelection.selectedByEntry, qboConfig.postedLoads, qboConfig.posted, activeRealmId, balanceByEntryId])
 
   // Keep default selection in sync with ready (unposted or positive delta + non-inactive) settlement entries
   R.useEffect(() => {
@@ -393,45 +417,31 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     })
   }, [entries, balanceByEntryId, inactiveVendorByKey, listsLoaded])
 
-  // Keep per-load selection in sync with unposted loads (preserving user choices, removing newly posted loads)
+  // Loads start out ticked when they are due by the check date. Changing the date or the
+  // company starts over. A load that has more to pay later on stays unticked.
+  const tickBasis = `${txnDate}|${activeRealmId}`
+  const lastTickBasis = R.useRef(tickBasis)
   R.useEffect(() => {
+    const startOver = lastTickBasis.current !== tickBasis
+    lastTickBasis.current = tickBasis
     setLoadSelection((prev) => {
       const nextSelected = {}
-      let changed = false
       for (const entry of entries) {
-        if (!QbOnline.isPerLoadEntry(entry)) continue
-        const summary = QbOnline.getEntryLoadSelectionSummary(
-          entry,
-          [],
-          qboConfig.postedLoads,
-          activeRealmId,
-          balanceByEntryId[entry.id],
-        )
-        const unpostedIds = summary ? summary.unpostedLoadIds : []
-        const blockedInactive = listsLoaded && Boolean(inactiveVendorByKey[entry.payeeKey])
-        if (blockedInactive || !unpostedIds.length || summary?.isLegacyFullyPosted) {
+        const summary = loadSummaryByEntryId[entry.id]
+        if (!summary) continue
+        if (listsLoaded && inactiveVendorByKey[entry.payeeKey]) {
           nextSelected[entry.id] = []
-        } else if (entry.id in prev.selectedByEntry) {
-          const allowed = new Set(unpostedIds)
-          nextSelected[entry.id] = (prev.selectedByEntry[entry.id] || []).filter((id) => allowed.has(id))
+        } else if (!startOver && entry.id in prev.selectedByEntry) {
+          const allowed = new Set(summary.unpostedLoadIds)
+          nextSelected[entry.id] = prev.selectedByEntry[entry.id].filter((id) => allowed.has(id))
         } else {
-          nextSelected[entry.id] = [...unpostedIds]
-        }
-        const prevArr = prev.selectedByEntry[entry.id]
-        const nextArr = nextSelected[entry.id]
-        if (!prevArr || prevArr.length !== nextArr.length || prevArr.some((id, i) => id !== nextArr[i])) {
-          changed = true
+          nextSelected[entry.id] = QbOnline.loadIdsDueBy(summary, txnDate)
         }
       }
-      if (!changed && Object.keys(prev.selectedByEntry).length === Object.keys(nextSelected).length) {
-        return prev
-      }
-      return {
-        ...prev,
-        selectedByEntry: nextSelected,
-      }
+      if (JSON.stringify(prev.selectedByEntry) === JSON.stringify(nextSelected)) return prev
+      return { ...prev, selectedByEntry: nextSelected, history: startOver ? [] : prev.history }
     })
-  }, [entries, qboConfig.postedLoads, balanceByEntryId, inactiveVendorByKey, listsLoaded, activeRealmId])
+  }, [entries, loadSummaryByEntryId, inactiveVendorByKey, listsLoaded, tickBasis])
 
   // Keep default selection in sync with ready (unsynced + non-inactive) resell invoices
   R.useEffect(() => {
@@ -457,25 +467,17 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     for (const entry of entries) {
       const blockedInactive = listsLoaded && Boolean(inactiveVendorByKey[entry.payeeKey])
       if (blockedInactive) continue
-      if (QbOnline.isPerLoadEntry(entry)) {
-        const summary = loadSummaryByEntryId[entry.id]
-        if (summary?.isLegacyDelta) {
-          if (selectedIds[entry.id] && balanceByEntryId[entry.id]?.canPost) {
-            out.push(entry)
-          }
-          continue
-        }
-        if (summary?.isLegacyFullyPosted) continue
+      if (loadSummaryByEntryId[entry.id]) {
         const chosenIds = loadSelection.selectedByEntry[entry.id] || []
         if (!chosenIds.length) continue
-        const built = QbOnline.buildEntryFromSelectedLoads(entry, chosenIds, qboConfig.postedLoads, activeRealmId)
+        const built = QbOnline.buildEntryFromSelectedLoads(entry, chosenIds, qboConfig.postedLoads, activeRealmId, qboConfig.posted)
         if (built) out.push(built)
       } else if (selectedIds[entry.id] && balanceByEntryId[entry.id]?.canPost) {
         out.push(entry)
       }
     }
     return out
-  }, [entries, selectedIds, loadSelection.selectedByEntry, loadSummaryByEntryId, balanceByEntryId, qboConfig.postedLoads, activeRealmId, inactiveVendorByKey, listsLoaded])
+  }, [entries, selectedIds, loadSelection.selectedByEntry, loadSummaryByEntryId, balanceByEntryId, qboConfig.postedLoads, qboConfig.posted, activeRealmId, inactiveVendorByKey, listsLoaded])
 
   const selectedResellEntries = R.useMemo(
     () => resellEntries.filter((e) => selectedInvoiceIds[e.id] && !QbOnline.isResellInvoiceSynced(qboConfig.postedInvoices, e.id, activeRealmId, e.paidAt)),
@@ -544,11 +546,18 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     if (item.loadSelectionMode) return sum + (Number(item.net) || 0)
     return sum + (Number(balanceByEntryId[item.id]?.toPost) || 0)
   }, 0)
-  const overpostedEntries = entries.filter((e) => {
-    const summary = loadSummaryByEntryId[e.id]
-    if (summary && !summary.isLegacyFullyPosted && !summary.isLegacyDelta) return false
-    return balanceByEntryId[e.id]?.status === 'overposted'
-  })
+  const overpostedEntries = entries.filter((e) => !loadSummaryByEntryId[e.id] && balanceByEntryId[e.id]?.status === 'overposted')
+  const overpaidLoads = R.useMemo(() => {
+    const seen = new Map()
+    for (const entry of entries) {
+      const summary = loadSummaryByEntryId[entry.id]
+      if (!summary) continue
+      const owner = entry.settlementKey || entry.id
+      for (const load of summary.overpaid) seen.set(`${owner}|${load.loadId}`, { ...load, payeeName: entry.payeeName })
+      if (summary.unmatched > 0) seen.set(owner, { loadId: owner, payeeName: entry.payeeName, unmatched: summary.unmatched })
+    }
+    return [...seen.values()]
+  }, [entries, loadSummaryByEntryId])
   const postedResellCount = resellEntries.filter((e) => QbOnline.isResellInvoiceSynced(qboConfig.postedInvoices, e.id, activeRealmId, e.paidAt)).length
   const inactiveVendorsForAll = listsLoaded ? vendorMatch.unmatched.filter((u) => u.inactiveInQbo) : []
   const vendorsToCreateForAll = listsLoaded ? vendorMatch.unmatched.filter((u) => !u.inactiveInQbo) : []
@@ -674,10 +683,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
       next[entry.id] = checked && Boolean(balance?.canPost) && !blockedInactive
       if (QbOnline.isPerLoadEntry(entry)) {
         const summary = loadSummaryByEntryId[entry.id]
-        nextLoads[entry.id] =
-          checked && !blockedInactive && summary && !summary.isLegacyFullyPosted
-            ? [...summary.unpostedLoadIds]
-            : []
+        nextLoads[entry.id] = checked && !blockedInactive && summary ? QbOnline.loadIdsDueBy(summary, txnDate) : []
       }
     }
     setSelectedIds(next)
@@ -1109,7 +1115,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
             </select>
           </div>
           <div className="field">
-            <label>Transaction date</label>
+            <label>Check date (ticks payments due by this date)</label>
             <input type="date" value={txnDate} data-qbo-date="1" onChange={(event) => setTxnDate(event.target.value)} />
           </div>
         </div>
@@ -1409,7 +1415,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
             {entries.length > 0 ? (
               <div className="btn-row" style={{ marginTop: 0 }}>
                 <button type="button" className="btn btn-secondary" onClick={() => selectAllReady(true)}>
-                  Select all ready
+                  Select all due
                 </button>
                 <button type="button" className="btn btn-secondary" onClick={() => selectAllReady(false)}>
                   Clear selection
@@ -1427,6 +1433,22 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
             ) : null}
           </div>
 
+          {overpaidLoads.length > 0 ? (
+            <div className="banner bad" style={{ marginTop: 12 }} data-qbo-overpaid="1">
+              <strong>Overpaid loads (nothing is sent for these on its own):</strong>
+              <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                {overpaidLoads.map((load) => (
+                  <li key={load.loadId}>
+                    <strong>{load.payeeName}</strong>
+                    {load.unmatched > 0
+                      ? `: paid ${fmtMoney(load.unmatched)} more than the loads now figure to.`
+                      : `, ticket ${load.ticketNumber}: paid ${fmtMoney(load.paid)}, now figures to ${fmtMoney(load.figured)}, overpaid by ${fmtMoney(load.over)}.${load.gone ? ' The load is no longer in the settlement.' : ''}${load.offset > 0 ? ` ${fmtMoney(load.offset)} comes off this load's other payments.` : ''}`}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
           {overpostedEntries.length > 0 ? (
             <div className="banner bad" style={{ marginTop: 12 }} data-qbo-overposted="1">
               <strong>Overposted settlements (sending blocked):</strong>
@@ -1439,6 +1461,19 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                     </li>
                   )
                 })}
+              </ul>
+            </div>
+          ) : null}
+
+          {payNotes.length ? (
+            <div className="banner warn" style={{ marginTop: 12 }} data-pay-notes="1">
+              <strong>Check before you pay:</strong>
+              <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                {payNotes.map(({ payeeName, note }) => (
+                  <li key={`${payeeName}:${note}`}>
+                    <strong>{payeeName}</strong>: {note}
+                  </li>
+                ))}
               </ul>
             </div>
           ) : null}
@@ -1466,23 +1501,21 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                     const balance = balanceByEntryId[entry.id]
                     const summary = loadSummaryByEntryId[entry.id]
                     const isPerLoad = Boolean(summary)
-                    const isLegacyDelta = Boolean(summary?.isLegacyDelta)
-                    const isLegacyFullyPosted = Boolean(summary?.isLegacyFullyPosted)
                     const postedRec = balance?.record || QbOnline.findPostedRecord(qboConfig.posted, entry.id, activeRealmId)
                     const matchedVendor = vendorMatch.matchedByPayeeKey[entry.payeeKey]
                     const isInactive = Boolean(inactiveVendorByKey[entry.payeeKey])
                     const expectedName = QbOnline.expectedVendorNameForEntry(entry, iifConfig.vendors)
                     const isExpanded = Boolean(expandedRows[entry.id])
 
-                    const disabled = isPerLoad && !isLegacyDelta
-                      ? isLegacyFullyPosted || summary.unpostedCount === 0 || (listsLoaded && isInactive)
+                    const disabled = isPerLoad
+                      ? summary.unpostedCount === 0 || (listsLoaded && isInactive)
                       : !balance?.canPost || (listsLoaded && isInactive)
 
-                    const rowChecked = isPerLoad && !isLegacyDelta
+                    const rowChecked = isPerLoad
                       ? summary.allUnpostedSelected && !disabled
                       : Boolean(selectedIds[entry.id]) && !disabled
-                    const rowIndeterminate = isPerLoad && !isLegacyDelta && !disabled && summary.indeterminate
-                    const rowToPost = isPerLoad && !isLegacyDelta ? summary.selectedNet : (balance?.toPost ?? 0)
+                    const rowIndeterminate = isPerLoad && !disabled && summary.indeterminate
+                    const rowToPost = isPerLoad ? summary.selectedNet : (balance?.toPost ?? 0)
                     const rowPostedTotal = isPerLoad ? summary.postedNet : (balance?.postedTotal ?? 0)
                     const chosenLoadSet = new Set(loadSelection.selectedByEntry[entry.id] || [])
 
@@ -1516,7 +1549,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                                 title={isPerLoad ? 'Select all unposted loads' : 'Select settlement'}
                                 data-qbo-select={entry.id}
                                 onChange={() => {
-                                  if (isPerLoad && !isLegacyDelta) {
+                                  if (isPerLoad) {
                                     setLoadSelection((prev) =>
                                       QbOnline.toggleAllLoadsSelection(
                                         prev,
@@ -1578,9 +1611,13 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                           <td>
                             {!isPerLoad && balance?.status === 'overposted' ? (
                               <strong style={{ color: 'var(--danger, #b42318)' }}>{formatPostedBadge(postedRec, balance)}</strong>
+                            ) : isPerLoad && summary.overpaid.some((load) => !load.gone) ? (
+                              <strong style={{ color: 'var(--danger, #b42318)' }}>
+                                Overpaid by {fmtMoney(summary.overpaid.reduce((sum, load) => sum + (load.gone ? 0 : load.over), 0))}
+                              </strong>
                             ) : isPerLoad && summary.unpostedCount === 0 && summary.totalCount > 0 ? (
                               <span>{postedRec ? formatPostedBadge(postedRec, { ...balance, status: 'posted', postedTotal: summary.postedNet }) : 'All loads posted'}</span>
-                            ) : isPerLoad && summary.postedCount > 0 ? (
+                            ) : isPerLoad && summary.postedNet > 0 ? (
                               <span>
                                 {summary.postedCount} of {summary.totalCount} posted ({fmtMoney(summary.postedNet)})
                               </span>
@@ -1594,39 +1631,33 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                         {isPerLoad && isExpanded ? (
                           <tr data-qbo-loads-row={entry.id}>
                             <td colSpan={11} style={{ padding: '8px 12px 12px 36px', background: 'var(--surface-alt, #f8fafc)' }}>
-                              {isLegacyDelta ? (
-                                <p className="muted" style={{ margin: '0 0 8px' }}>
-                                  Prior payout ({fmtMoney(balance.postedTotal)}) was posted before per-load tracking. Sending this row posts the remaining delta ({fmtMoney(balance.toPost)}).
-                                </p>
-                              ) : (
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8, flexWrap: 'wrap' }}>
-                                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.88rem' }}>
-                                    <IndeterminateCheckbox
-                                      checked={rowChecked}
-                                      indeterminate={rowIndeterminate}
-                                      disabled={disabled}
-                                      data-qbo-all-loads={entry.id}
-                                      onChange={() =>
-                                        setLoadSelection((prev) =>
-                                          QbOnline.toggleAllLoadsSelection(
-                                            prev,
-                                            entry.id,
-                                            summary.unpostedLoadIds,
-                                            !summary.allUnpostedSelected,
-                                          ),
-                                        )
-                                      }
-                                    />
-                                    <strong>All loads</strong>
-                                    <span className="muted">
-                                      ({summary.selectedCount} of {summary.totalCount} loads selected · {fmtMoney(summary.selectedNet)})
-                                    </span>
-                                  </label>
-                                  <span className="muted" style={{ fontSize: '0.84rem' }}>
-                                    Selected loads post as one {entryType === 'bill' ? 'bill + payment' : 'check'} with ticket numbers in the memo.
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8, flexWrap: 'wrap' }}>
+                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.88rem' }}>
+                                  <IndeterminateCheckbox
+                                    checked={rowChecked}
+                                    indeterminate={rowIndeterminate}
+                                    disabled={disabled}
+                                    data-qbo-all-loads={entry.id}
+                                    onChange={() =>
+                                      setLoadSelection((prev) =>
+                                        QbOnline.toggleAllLoadsSelection(
+                                          prev,
+                                          entry.id,
+                                          summary.unpostedLoadIds,
+                                          !summary.allUnpostedSelected,
+                                        ),
+                                      )
+                                    }
+                                  />
+                                  <strong>All loads</strong>
+                                  <span className="muted">
+                                    ({summary.selectedCount} of {summary.totalCount} loads selected · {fmtMoney(summary.selectedNet)})
                                   </span>
-                                </div>
-                              )}
+                                </label>
+                                <span className="muted" style={{ fontSize: '0.84rem' }}>
+                                  Selected loads post as one {entryType === 'bill' ? 'bill + payment' : 'check'} with ticket numbers in the memo.
+                                </span>
+                              </div>
                               <table className="data-table" style={{ margin: 0, fontSize: '0.88rem' }}>
                                 <thead>
                                   <tr>
@@ -1635,28 +1666,14 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                                     <th>Date</th>
                                     <th>Tons</th>
                                     <th>Net</th>
+                                    <th>To pay</th>
                                     <th>Status</th>
                                   </tr>
                                 </thead>
                                 <tbody>
-                                  {entry.loads.map((load) => {
-                                    const loadRec = QbOnline.findPostedLoadRecord(qboConfig.postedLoads, {
-                                      commodity: entry.commodity,
-                                      role: entry.role,
-                                      loadId: load.loadId,
-                                      baseLoadId: load.baseLoadId,
-                                      realmId: activeRealmId,
-                                    })
-                                    const loadIsPosted =
-                                      isLegacyFullyPosted ||
-                                      QbOnline.isLoadPosted(qboConfig.postedLoads, {
-                                        commodity: entry.commodity,
-                                        role: entry.role,
-                                        loadId: load.loadId,
-                                        baseLoadId: load.baseLoadId,
-                                        realmId: activeRealmId,
-                                      })
-                                    const loadDisabled = loadIsPosted || isLegacyDelta || (listsLoaded && isInactive)
+                                  {summary.rows.map((row) => {
+                                    const { load } = row
+                                    const loadDisabled = !(row.remaining > 0) || (listsLoaded && isInactive)
                                     const loadChecked = !loadDisabled && chosenLoadSet.has(load.loadId)
 
                                     return (
@@ -1677,16 +1694,9 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                                         <td>{load.ticketNumber || load.loadId}</td>
                                         <td>{load.date || '—'}</td>
                                         <td>{Number(load.tons || 0).toFixed(2)}</td>
-                                        <td>{fmtMoney(load.net)}</td>
-                                        <td>
-                                          {loadIsPosted ? (
-                                            <span>{formatPostedLoadBadge(loadRec, isLegacyFullyPosted ? postedRec : null)}</span>
-                                          ) : loadRec?.partial ? (
-                                            <span>{formatPostedLoadBadge(loadRec, null)}</span>
-                                          ) : (
-                                            <span className="muted">Unposted</span>
-                                          )}
-                                        </td>
+                                        <td>{fmtMoney(row.figured)}</td>
+                                        <td>{fmtMoney(row.remaining)}</td>
+                                        <td><LoadStatus row={row} checkDate={txnDate} /></td>
                                       </tr>
                                     )
                                   })}

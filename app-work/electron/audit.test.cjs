@@ -1783,3 +1783,41 @@ test('Season Archive snapshot saves under this calendar year once, and its messa
   assert.ok(src.includes('p&&__arcAt===`detail`?(0,X.jsx)(`div`,{className:`banner ok`'))
   assert.equal((src.match(/__arcAt=`detail`/g) || []).length, 2, 'recall and apply parameters answer in the archive card')
 })
+
+test('a Texas grower over contract is paid one figure on the settlement, calendar, QuickBooks, statement, Dairy Analytics and load sheet', async () => {
+  const math = await hmcMath()
+  const Checkoff = require('../src/cass/cornCheckoffStates.cjs')
+  const QbIif = require('../src/cass/quickbooksIif.cjs')
+  const contract = hmcContract({ contractedBushels: 2000 })
+  const loads = [1, 2, 3].map((n) => hmcLoad({ id: `load-${n}`, ticketNumber: `90${n}`, testedMoisture: 28, deliveredTons: 25 }))
+  const growers = [{ id: contract.growerId, name: 'Test Grower' }]
+  const settings = normalSettings(math)
+  const before = Checkoff.getActiveState()
+  const windowApi = globalThis.HmcCass
+  globalThis.HmcCass = { checkoff: Checkoff }
+  Checkoff.setActiveState('TX')
+  try {
+    const figured = loads.map((load) => math.calculateLoad({ ...load, correctionSlope: 0.25, tranches: contract.tranches }))
+    assert.ok(Math.abs(figured[0].coloradoCornAssessment + figured[0].correctedBushels * 0.02) < 1e-9, 'Texas takes 2 cents')
+    const payable = M.money(figured[0].netPayout + figured[1].netPayout)
+    const input = { commodity: 'hmc', growers, contracts: [contract], loads, settings }
+    for (const calculateLoad of [math.calculateLoad, undefined]) {
+      const [row] = M.payoutCalendar({ ...input, calculateLoad }).rows
+      assert.equal(row.total, payable)
+      assert.deepEqual(row.held.map((load) => load.ticketNumber), ['903'])
+      const entries = QbIif.collectCommodityEntries({ ...input, calculateLoad })
+      assert.equal(M.money(entries.reduce((sum, entry) => sum + entry.net, 0)), payable)
+      assert.equal(entries[0].loads.length, 2)
+    }
+    const paid = loads.slice(0, 2)
+    assert.equal(M.hmcCommodityStatement({ loads: paid, contracts: [contract], growers, settings, asOf: '2026-11-25' }).grower.total, payable)
+    const rows = math.dairyRows(growers, [contract], paid, settings)
+    assert.equal(M.money(rows.reduce((sum, row) => sum + row.netAfterExtraFees, 0)), payable)
+    const sheet = math.loadSheets(growers[0], [contract], loads, {}, {})
+    assert.equal(sheet.match(/>HELD</g).length, 1)
+    assert.ok(sheet.includes(payable.toLocaleString('en-US', { minimumFractionDigits: 2 })))
+  } finally {
+    Checkoff.setActiveState(before)
+    globalThis.HmcCass = windowApi
+  }
+})

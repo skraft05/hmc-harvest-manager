@@ -326,7 +326,11 @@ function PricingSection({ commodity, contract, patch }) {
           </button>
         ))}
       </div>
-      {total > 1.001 ? <div className="banner warn">Payout % totals {Math.round(total * 100)}% — should not exceed 100%.</div> : null}
+      {Math.abs(total - 1) > 0.0005 ? (
+        <div className="banner warn" data-payout-total="1">
+          Payout % totals {Math.round(total * 10000) / 100}%. It must be 100%. {total < 1 ? 'The rest is still owed, with no due date.' : 'Each payment is scaled down so the grower is not paid more than is owed.'}
+        </div>
+      ) : null}
       {tranches.map((row) => {
         const option = forms.payoutOption(commodity, row.option)
         const due = forms.trancheDue(contract, row, commodity)

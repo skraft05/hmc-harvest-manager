@@ -601,7 +601,8 @@ export function payoutCalendarSheet({ commodity, calendar }) {
       const lien = row.lien
         ? `<tr><td>Lien holder — ${esc(row.lien.name)} (on the grower check)</td>${dates.map((date) => cell(row.lien.cells, date.key)).join('')}<td class="n">${usd(row.lien.total)}</td></tr>`
         : ''
-      return main + owner + lien
+      const notes = M.calendarNotes(row, commodity).map((note) => `<tr><td colspan="${dates.length + 2}">${esc(note)}</td></tr>`).join('')
+      return main + owner + lien + notes
     })
     .join('')
   const totals = dates.map((date) => {

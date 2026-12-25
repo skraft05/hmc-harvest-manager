@@ -90,6 +90,7 @@ inChunk(
   'load sheet row: each load shows its own blended price and UNPRICED when it has no contract',
   '        <td class="n">${T(n.premiumPerLoad)}</td>\n        <td class="n">${T(i)}</td>\n        <td class="n">${T(n.coloradoCornAssessment)}</td>\n        <td class="n">${T(n.netPayout)}</td>\n      </tr>`}).join(``),o=n.reduce((e,n)=>{let r=Kt(n,t,i);',
   '        <td class="n">${n.unpriced?`—`:T(n.premiumPerLoad)}</td>\n        <td class="n">${n.unpriced?`UNPRICED`:T(n.blendedPricePerBu)}</td>\n        <td class="n">${n.unpriced?`—`:T(n.coloradoCornAssessment)}</td>\n        <td class="n">${n.unpriced?`—`:T(n.netPayout)}</td>\n      </tr>`}).join(``),o=n.reduce((e,n)=>{let r=Kt(n,t&&n.contractId===t.id?t:null);',
+  '<td class="n">${__h.has(e)?`HELD`:',
 )
 
 /* ---------------------- daily progress email table (two sites) ---------------------- */

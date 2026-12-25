@@ -319,7 +319,7 @@ export function PayoutCalendar({ commodity }) {
   const { lines } = useHarvestLines(commodity === 'hmc' ? 'corn_silage' : commodity)
   const [docView, openDoc] = useDocument()
   const calendar = R.useMemo(() => {
-    if (commodity === 'hmc') return M.payoutCalendar({ commodity: 'hmc', growers, contracts: hmcContracts, loads: hmcLoads, settings })
+    if (commodity === 'hmc') return M.payoutCalendar({ commodity: 'hmc', growers, contracts: hmcContracts, loads: hmcLoads, settings, calculateLoad: D.calculateLoad })
     return M.payoutCalendar({ commodity, growers, contracts: cass.contracts, lines })
   }, [commodity, growers, hmcContracts, hmcLoads, settings, cass.contracts, lines])
   return (
@@ -370,6 +370,11 @@ export function PayoutCalendar({ commodity }) {
                       <td>{fmtMoney(row.lien.total)}</td>
                     </tr>
                   ) : null}
+                  {M.calendarNotes(row, commodity).map((note) => (
+                    <tr key={note} data-calendar-note="1">
+                      <td colSpan={calendar.dates.length + 2} className="muted">{note}</td>
+                    </tr>
+                  ))}
                 </Fragment>
               ))}
             </tbody>

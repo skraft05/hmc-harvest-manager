@@ -67,6 +67,7 @@ const KEYS = {
       'labReview',
       'labNames',
       'quickbooksOnline.posted',
+      'quickbooksOnline.postedLoads',
       'quickbooksOnline.postedInvoices',
     ],
     cpht: ['choppers', 'packers', 'pileScales'],
@@ -96,6 +97,29 @@ const HMC_SEASON_BLANK = {
   portalKeyVault: {},
   lastPortalPublishedAt: '',
   lastSelfCheckReport: null,
+}
+
+/**
+ * QuickBooks payment records. They are all kept in the CASS store, but the ones
+ * for High Moisture Corn go with the HMC loads they paid for.
+ */
+const LEDGERS = ['posted', 'postedLoads']
+
+function isHmcPayment(key, record) {
+  return (record && record.commodity === 'hmc') || /(^|:)hmc:(grower|landowner|hauler|chopper):/.test(key)
+}
+
+function splitLedger(ledger) {
+  const out = { hmc: {}, cass: {} }
+  for (const [key, record] of Object.entries(ledger || {})) out[isHmcPayment(key, record) ? 'hmc' : 'cass'][key] = clone(record)
+  return out
+}
+
+/** The HMC payment records of a CASS state, or null when there are none. */
+function hmcLedger(cass) {
+  const qbo = (cass && cass.quickbooksOnline) || {}
+  const out = Object.fromEntries(LEDGERS.map((name) => [name, splitLedger(qbo[name]).hmc]))
+  return LEDGERS.some((name) => Object.keys(out[name]).length) ? out : null
 }
 
 const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
@@ -199,6 +223,10 @@ function buildArchive({ modules, hmc, cass, readExtra, label, kind, appVersion, 
   if (scope.includes('cass')) {
     data.cass = pick(cass, [...KEYS.cass.season, ...KEYS.cass.cpht, ...KEYS.cass.pgcil])
   }
+  if (scope.includes('audit')) {
+    const ledger = hmcLedger(cass)
+    if (ledger) data.hmcLedger = ledger
+  }
   const extras = {}
   for (const id of scope) {
     for (const key of EXTRA_KEYS[id]) {
@@ -283,7 +311,7 @@ function planClear({ modules, options, hmc, cass, blankCass }) {
     if (liveQbo) {
       patch.quickbooksOnline = {
         ...clone(liveQbo),
-        posted: {},
+        ...Object.fromEntries(LEDGERS.map((name) => [name, splitLedger(liveQbo[name]).hmc])),
         postedInvoices: {},
       }
     }
@@ -299,6 +327,12 @@ function planClear({ modules, options, hmc, cass, blankCass }) {
       patch.pricing = pricing
     }
     plan.cassPatch = patch
+  }
+
+  if (scope.includes('audit') && hmcLedger(cass)) {
+    const qbo = (plan.cassPatch && plan.cassPatch.quickbooksOnline) || clone(cass.quickbooksOnline)
+    for (const name of LEDGERS) qbo[name] = splitLedger(qbo[name]).cass
+    plan.cassPatch = { ...plan.cassPatch, quickbooksOnline: qbo }
   }
 
   const extras = new Set()
@@ -342,13 +376,15 @@ function planRestore({ archive, selection, blankCass, cass }) {
         harvests[id] = { ...harvests[id], ...clone((data.cass.harvests || {})[id] || {}) }
       }
       Object.assign(patch, pick(data.cass, ['contracts', 'sales', 'fields', 'profileDismissals', 'importHistory', 'labReview', 'labNames']), { harvests })
-      const archivedQbo = pick(data.cass, ['quickbooksOnline.posted', 'quickbooksOnline.postedInvoices']).quickbooksOnline
+      const archivedQbo = pick(data.cass, ['quickbooksOnline.posted', 'quickbooksOnline.postedLoads', 'quickbooksOnline.postedInvoices']).quickbooksOnline
       if (archivedQbo && Object.keys(archivedQbo).length) {
         const baseQbo = (cass && cass.quickbooksOnline && typeof cass.quickbooksOnline === 'object')
           ? cass.quickbooksOnline
           : (blankCass.quickbooksOnline && typeof blankCass.quickbooksOnline === 'object')
             ? blankCass.quickbooksOnline
             : {}
+        // The HMC loads stay as they are, so what was paid on them stays too.
+        for (const name of LEDGERS) if (archivedQbo[name]) archivedQbo[name] = { ...archivedQbo[name], ...splitLedger(baseQbo[name]).hmc }
         patch.quickbooksOnline = {
           ...clone(baseQbo),
           ...archivedQbo,
@@ -358,6 +394,13 @@ function planRestore({ archive, selection, blankCass, cass }) {
     if (wantCpht && parts.cpht.cass) Object.assign(patch, pick(data.cass, KEYS.cass.cpht))
     if (wantPgcil && parts.pgcil.cass) Object.assign(patch, pick(data.cass, KEYS.cass.pgcil))
     plan.cassPatch = Object.keys(patch).length ? patch : null
+  }
+
+  const restoresHmcLoads = wantSeason && ((scope.includes('hmc') && parts.hmc) || (scope.includes('audit') && parts.audit))
+  if (restoresHmcLoads && data.hmcLedger && (cass || blankCass)) {
+    const qbo = (plan.cassPatch && plan.cassPatch.quickbooksOnline) || clone((cass || blankCass).quickbooksOnline) || {}
+    for (const name of LEDGERS) qbo[name] = { ...splitLedger(qbo[name]).cass, ...clone(data.hmcLedger[name]) }
+    plan.cassPatch = { ...plan.cassPatch, quickbooksOnline: qbo }
   }
 
   if (wantSeason && data.extras) {

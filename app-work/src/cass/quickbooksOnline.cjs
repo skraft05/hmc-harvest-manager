@@ -3,6 +3,14 @@
 const QbIif = require('./quickbooksIif.cjs')
 
 const DEFAULT_QBO_ENVIRONMENT = 'sandbox'
+/** What a load was paid for, kept with each payment so a later change can be shown. */
+const PAID_FACTS = ['tons', 'moisturePct', 'rate']
+/** The due date at the end of a load or settlement id, in tranche mode. */
+const DUE_SUFFIX = /:(\d{4}-\d{2}-\d{2}|unscheduled)$/
+/** Splitting a check over its loads can move one load by a cent per due date. That is not a change in pay. */
+const CENT_SLACK = 0.05
+/** A payment made this long before a load was hauled was for another season's load with the same number. */
+const STALE_DAYS = 30
 const RESELL_INVOICE_PREFIX = 'SH'
 const DEFAULT_RESELL_NEXT_INVOICE_NUMBER = 5001
 const QBO_DOC_NUMBER_MAX_LEN = 21
@@ -396,20 +404,37 @@ function normalizePostedLoadRecord(raw, fallbackKey = '') {
     }
   }
   if (!commodity || !role || !loadId) return null
-  const qboTxnId = cleanText(raw.qboTxnId || raw.qboBillPaymentId || raw.qboBillId || '')
-  const qboBillId = cleanText(raw.qboBillId || '')
-  const qboBillPaymentId = cleanText(raw.qboBillPaymentId || '')
-  if (!qboTxnId && !qboBillId && !qboBillPaymentId) return null
-  const baseLoadId = cleanText(raw.baseLoadId || loadId.split(':')[0] || loadId)
+  // A record written before payments were listed is one payment.
+  const payments = (Array.isArray(raw.payments) && raw.payments.length ? raw.payments : [raw])
+    .map((payment) => normalizeLoadPayment(payment, raw.settlementId))
+    .filter(Boolean)
+  if (!payments.length) return null
+  const baseLoadId = cleanText(raw.baseLoadId || loadId.replace(DUE_SUFFIX, ''))
+  const latest = payments[payments.length - 1]
+  const paid = money(payments.filter(isTransactionComplete).reduce((sum, payment) => sum + payment.net, 0))
   return {
     loadId,
     baseLoadId,
     ticketNumber: cleanText(raw.ticketNumber || baseLoadId || loadId),
     commodity,
     role,
-    settlementId: cleanText(raw.settlementId || ''),
     realmId,
     environment: raw.environment === 'production' ? 'production' : 'sandbox',
+    ...latest,
+    net: paid > 0 ? paid : latest.net,
+    payments,
+  }
+}
+
+/** One payment on a load, with the tons, moisture, rate and amount it was figured from. */
+function normalizeLoadPayment(raw, fallbackSettlementId = '') {
+  if (!raw || typeof raw !== 'object') return null
+  const qboTxnId = cleanText(raw.qboTxnId || raw.qboBillPaymentId || raw.qboBillId || '')
+  const qboBillId = cleanText(raw.qboBillId || '')
+  const qboBillPaymentId = cleanText(raw.qboBillPaymentId || '')
+  if (!qboTxnId && !qboBillId && !qboBillPaymentId) return null
+  const out = {
+    settlementId: cleanText(raw.settlementId || fallbackSettlementId || ''),
     entryType: raw.entryType === 'bill' ? 'bill' : 'check',
     qboTxnId,
     qboBillId,
@@ -419,6 +444,10 @@ function normalizePostedLoadRecord(raw, fallbackKey = '') {
     txnDate: formatQboDate(raw.txnDate || ''),
     net: money(raw.net !== undefined ? raw.net : raw.amount),
   }
+  for (const key of PAID_FACTS) {
+    if (raw[key] != null && raw[key] !== '' && Number.isFinite(Number(raw[key]))) out[key] = Number(raw[key])
+  }
+  return out
 }
 
 function normalizePostedInvoiceRecord(raw, fallbackKey = '') {
@@ -824,131 +853,243 @@ function postedLoadLedgerKey(commodity, role, loadId, realmId = '') {
 }
 
 /**
- * Looks up whether a load (or its full-load base ID) was already posted for the given realmId.
- */
-function findPostedLoadRecord(postedLoadsMap, { commodity, role, loadId, baseLoadId = '', realmId = '' } = {}) {
-  if (!postedLoadsMap || typeof postedLoadsMap !== 'object') return null
-  const comm = cleanText(commodity)
-  const r = cleanText(role)
-  const lid = cleanText(loadId)
-  const base = cleanText(baseLoadId || lid.split(':')[0] || '')
-  const rid = cleanText(realmId)
-  if (!comm || !r || !lid) return null
-
-  const lookupId = (targetId) => {
-    if (!targetId) return null
-    if (rid) {
-      const scoped = postedLoadsMap[`${rid}:${comm}:${r}:${targetId}`]
-      if (scoped) return normalizePostedLoadRecord(scoped, `${rid}:${comm}:${r}:${targetId}`)
-      const unscoped = postedLoadsMap[`${comm}:${r}:${targetId}`]
-      if (unscoped && (!unscoped.realmId || unscoped.realmId === rid)) {
-        return normalizePostedLoadRecord(unscoped, `${comm}:${r}:${targetId}`)
-      }
-      return null
-    }
-    const direct = postedLoadsMap[`${comm}:${r}:${targetId}`]
-    return direct ? normalizePostedLoadRecord(direct, `${comm}:${r}:${targetId}`) : null
-  }
-
-  const exact = lookupId(lid)
-  if (exact) return exact
-  if (base && base !== lid) {
-    return lookupId(base)
-  }
-  return null
-}
-
-/**
- * Returns true if the load is completely posted (not partial).
- */
-function isLoadPosted(postedLoadsMap, opts = {}) {
-  const rec = findPostedLoadRecord(postedLoadsMap, opts)
-  if (!rec) return false
-  if (rec.partial) return false
-  if (rec.entryType === 'bill') {
-    return Boolean(rec.qboBillId && rec.qboBillPaymentId)
-  }
-  return Boolean(rec.qboTxnId)
-}
-
-/**
- * Returns true if any load in `entry.loads` has a record in `postedLoadsMap` for this realm.
- */
-function hasAnyPostedLoadsForEntry(postedLoadsMap, entry, realmId = '') {
-  if (!postedLoadsMap || !entry) return false
-  const rid = cleanText(realmId)
-  if (Array.isArray(entry.loads)) {
-    for (const load of entry.loads) {
-      if (
-        findPostedLoadRecord(postedLoadsMap, {
-          commodity: entry.commodity,
-          role: entry.role,
-          loadId: load.loadId,
-          baseLoadId: load.baseLoadId,
-          realmId: rid,
-        })
-      ) {
-        return true
-      }
-    }
-  }
-  const sid = cleanText(entry.id || '')
-  if (sid) {
-    for (const raw of Object.values(postedLoadsMap)) {
-      if (!raw || typeof raw !== 'object') continue
-      if (cleanText(raw.settlementId) !== sid) continue
-      if (rid && raw.realmId && cleanText(raw.realmId) !== rid) continue
-      return true
-    }
-  }
-  return false
-}
-
-/**
  * Records all loads from a posted settlement result into a copy of `postedLoadsMap`.
+ * A payment is added to the ones the load already has. Only the retry of a
+ * pending bill, or the same transaction again, updates one in place.
  */
 function recordPostedLoads(postedLoadsMap, record) {
   const next = { ...(postedLoadsMap || {}) }
   if (!record || typeof record !== 'object') return next
-  const loads = Array.isArray(record.loads) ? record.loads : []
-  if (!loads.length) return next
   const commodity = cleanText(record.commodity || '')
   const role = cleanText(record.role || '')
   const realmId = cleanText(record.realmId || '')
   if (!commodity || !role) return next
 
-  for (const item of loads) {
-    const loadId = cleanText(typeof item === 'string' ? item : item?.loadId || '')
+  for (const item of Array.isArray(record.loads) ? record.loads : []) {
+    const loadId = cleanText(item?.loadId || '')
     if (!loadId) continue
-    const baseLoadId = cleanText(typeof item === 'string' ? loadId.split(':')[0] : item?.baseLoadId || loadId.split(':')[0] || loadId)
-    const ticketNumber = cleanText(typeof item === 'string' ? baseLoadId : item?.ticketNumber || baseLoadId || loadId)
     const key = postedLoadLedgerKey(commodity, role, loadId, realmId)
-    const normalized = normalizePostedLoadRecord(
-      {
-        loadId,
-        baseLoadId,
-        ticketNumber,
-        commodity,
-        role,
-        settlementId: record.settlementId || '',
-        realmId,
-        environment: record.environment,
-        entryType: record.entryType,
-        qboTxnId: record.qboTxnId,
-        qboBillId: record.qboBillId,
-        qboBillPaymentId: record.qboBillPaymentId,
-        partial: Boolean(record.partial),
-        postedAt: record.postedAt,
-        txnDate: record.txnDate,
-        net: typeof item === 'object' && item?.net !== undefined ? item.net : 0,
-      },
+    const payment = normalizeLoadPayment({ ...record, ...item, net: item.net })
+    if (!payment) continue
+    const existing = normalizePostedLoadRecord(next[key], key)
+    const payments = existing ? [...existing.payments] : []
+    const same = payments.findIndex((paid) =>
+      (paid.partial && paid.qboBillId && paid.qboBillId === payment.qboBillId) ||
+      (paid.qboTxnId === payment.qboTxnId && paid.qboBillId === payment.qboBillId && paid.qboBillPaymentId === payment.qboBillPaymentId))
+    if (same >= 0) payments[same] = payment
+    else payments.push(payment)
+    next[key] = normalizePostedLoadRecord(
+      { loadId, baseLoadId: item.baseLoadId, ticketNumber: item.ticketNumber, commodity, role, realmId, environment: record.environment, payments },
       key,
     )
-    if (normalized) {
-      next[key] = normalized
-    }
   }
   return next
+}
+
+const loadIndexes = new WeakMap()
+
+/** The load payment records of a ledger, by commodity and role, then by load and by payee. */
+function loadIndexFor(postedLoadsMap) {
+  if (!postedLoadsMap || typeof postedLoadsMap !== 'object') return new Map()
+  if (loadIndexes.has(postedLoadsMap)) return loadIndexes.get(postedLoadsMap)
+  const index = new Map()
+  const add = (map, key, record) => map.set(key, [...(map.get(key) || []), record])
+  for (const [key, raw] of Object.entries(postedLoadsMap)) {
+    const record = normalizePostedLoadRecord(raw, key)
+    if (!record) continue
+    const group = `${record.commodity}:${record.role}`
+    if (!index.has(group)) index.set(group, { byLoad: new Map(), byPayee: new Map() })
+    const { byLoad, byPayee } = index.get(group)
+    add(byLoad, record.baseLoadId, record)
+    for (const payee of new Set(record.payments.map((payment) => payment.settlementId.replace(DUE_SUFFIX, '')))) add(byPayee, payee, record)
+  }
+  loadIndexes.set(postedLoadsMap, index)
+  return index
+}
+
+/** The grower a settlement id belongs to: `<commodity>:<role>:<grower>`. */
+function payeeOf(settlementId) {
+  return cleanText(settlementId).split(':').slice(0, 3).join(':')
+}
+
+/** True when a payment was made well before the load was hauled, so it cannot be for this load. */
+function isStalePayment(payment, loadDate) {
+  const paidOn = Date.parse(payment.txnDate || payment.postedAt.slice(0, 10))
+  const hauledOn = Date.parse(loadDate || '')
+  return Number.isFinite(paidOn) && Number.isFinite(hauledOn) && hauledOn - paidOn > STALE_DAYS * 86400000
+}
+
+/**
+ * What each of a payee's loads has been paid and what is left, whichever payout
+ * mode or due date it was paid in.
+ *
+ * A payment made on a due date counts toward that date. A payment on the whole
+ * load, or on a date the contract no longer has, counts toward the dates in
+ * order. A payment recorded on the settlement alone, from before loads were
+ * tracked, counts toward the oldest loads first. When a date was paid more than
+ * it now figures to, the difference comes off the load's later payments.
+ */
+function computeLoadBalances(entry, { posted = {}, postedLoads = {} } = {}, realmId = '') {
+  const rid = cleanText(realmId)
+  const settlementKey = cleanText(entry.settlementKey || String(entry.id || '').replace(DUE_SUFFIX, ''))
+  const payee = payeeOf(settlementKey)
+  const inRealm = (record) => (rid ? !record.realmId || record.realmId === rid : !record.realmId)
+  const index = loadIndexFor(postedLoads).get(`${entry.commodity}:${entry.role}`) || { byLoad: new Map(), byPayee: new Map() }
+  const loads = Array.isArray(entry.payeeLoads) && entry.payeeLoads.length ? entry.payeeLoads : entry.loads.map(asPayeeLoad)
+  const claimed = new Set()
+
+  const states = loads.map((load) => ({
+    load,
+    dues: load.dues.map((due) => ({ key: due.key, amount: money(due.amount), paid: 0, credit: 0, over: 0, remaining: 0 })),
+    payments: [],
+    pending: null,
+    paidTotal: 0,
+  }))
+
+  const claim = (state, id) => {
+    for (const record of index.byLoad.get(id) || []) {
+      if (claimed.has(record) || !inRealm(record)) continue
+      const mine = record.payments.filter((payment) =>
+        (!payment.settlementId || !payee || payeeOf(payment.settlementId) === payee) && !isStalePayment(payment, state.load.date))
+      if (!mine.length) continue
+      claimed.add(record)
+      const due = (DUE_SUFFIX.exec(record.loadId) || [])[1] || ''
+      for (const payment of mine) {
+        if (isTransactionComplete(payment)) state.payments.push({ ...payment, due })
+        else if (payment.partial) state.pending = { ...payment, loadId: record.loadId }
+      }
+    }
+  }
+  for (const state of states) claim(state, state.load.baseLoadId)
+  for (const state of states) if (state.load.ticketKey && state.load.ticketKey !== state.load.baseLoadId) claim(state, state.load.ticketKey)
+
+  /** Puts money on the due dates that still need it, in order. Returns what is left over. */
+  const spend = (state, amount, only) => {
+    let left = amount
+    for (const due of state.dues) {
+      if (only && due.key !== only) continue
+      const take = Math.min(left, Math.max(0, money(due.amount - due.paid)))
+      due.paid = money(due.paid + take)
+      left = money(left - take)
+    }
+    return left
+  }
+  for (const state of states) {
+    let loose = 0
+    for (const payment of state.payments) {
+      state.paidTotal = money(state.paidTotal + payment.net)
+      const due = state.dues.find((item) => item.key === payment.due)
+      if (due) due.paid = money(due.paid + payment.net)
+      else loose = money(loose + payment.net)
+    }
+    const left = spend(state, loose)
+    if (left > 0) state.dues[state.dues.length - 1].paid = money(state.dues[state.dues.length - 1].paid + left)
+  }
+
+  // Payments from before loads were tracked are on the settlement only.
+  let unmatched = 0
+  const byDate = [...states].sort((a, b) => String(a.load.date).localeCompare(String(b.load.date)))
+  for (const { due, payment } of settlementOnlyPayments(posted, settlementKey, inRealm)) {
+    const eligible = byDate.filter((state) => !isStalePayment(payment, state.load.date))
+    if (!eligible.length) continue
+    let left = payment.amount
+    for (const only of due ? [due, ''] : ['']) {
+      for (const state of eligible) {
+        const after = spend(state, left, only)
+        if (after === left) continue
+        state.paidTotal = money(state.paidTotal + left - after)
+        state.payments.push({ ...payment, net: money(left - after), due: only })
+        left = after
+      }
+    }
+    unmatched = money(unmatched + left)
+  }
+
+  for (const state of states) {
+    for (const due of state.dues) {
+      const over = money(due.paid - due.amount)
+      due.over = over > CENT_SLACK ? over : 0
+    }
+    let credit = money(state.dues.reduce((sum, due) => sum + due.over, 0))
+    for (const due of state.dues) {
+      const open = money(due.amount - due.paid)
+      if (due.paid > 0 ? open <= CENT_SLACK : open <= 0) continue
+      due.credit = Math.min(credit, open)
+      credit = money(credit - due.credit)
+      due.remaining = money(open - due.credit)
+    }
+    state.overpaid = credit
+    state.figured = money(state.dues.reduce((sum, due) => sum + due.amount, 0))
+  }
+
+  // A load that was paid and has since been held, deleted or moved to another grower.
+  const firstDate = byDate[0]?.load.date || ''
+  const gone = entry.role !== 'grower' ? [] : (index.byPayee.get(settlementKey) || [])
+    .filter((record) => !claimed.has(record) && inRealm(record))
+    .map((record) => ({
+      loadId: record.loadId,
+      ticketNumber: record.ticketNumber,
+      paid: money(record.payments
+        .filter((payment) => isTransactionComplete(payment) && payment.settlementId.replace(DUE_SUFFIX, '') === settlementKey && !isStalePayment(payment, firstDate))
+        .reduce((sum, payment) => sum + payment.net, 0)),
+    }))
+    .filter((load) => load.paid > CENT_SLACK)
+
+  return { settlementKey, byLoad: new Map(states.map((state) => [state.load.baseLoadId, state])), unmatched: unmatched > CENT_SLACK ? unmatched : 0, gone }
+}
+
+function settlementOnlyPayments(posted, settlementKey, inRealm) {
+  const out = []
+  for (const [key, raw] of Object.entries(posted || {})) {
+    if (!key.includes(settlementKey)) continue
+    const record = normalizePostedRecord(raw, key)
+    if (!record || !inRealm(record) || record.settlementId.replace(DUE_SUFFIX, '') !== settlementKey) continue
+    const due = (DUE_SUFFIX.exec(record.settlementId) || [])[1] || ''
+    for (const payment of record.transactions) {
+      if (isTransactionComplete(payment) && !payment.loadIds) out.push({ due, payment })
+    }
+  }
+  return out.sort((a, b) => a.payment.txnDate.localeCompare(b.payment.txnDate))
+}
+
+function asPayeeLoad(load) {
+  const key = (DUE_SUFFIX.exec(load.loadId) || [])[1] || ''
+  return {
+    ...load,
+    baseLoadId: cleanText(load.baseLoadId) || load.loadId.replace(DUE_SUFFIX, ''),
+    dues: [{ key, amount: load.figured ?? load.net }],
+  }
+}
+
+/**
+ * One line of an entry's load list: what this check covers for the load, what
+ * was paid on it and what is left to send.
+ */
+function loadRow(entry, load, balances) {
+  const state = balances.byLoad.get(asPayeeLoad(load).baseLoadId)
+  const key = (DUE_SUFFIX.exec(load.loadId) || [])[1] || ''
+  const dues = state.dues.filter((due) => !key || due.key === key)
+  const total = (field) => money(dues.reduce((sum, due) => sum + due[field], 0))
+  const row = {
+    load,
+    dues,
+    figured: total('amount'),
+    paid: total('paid'),
+    over: total('over'),
+    credit: total('credit'),
+    remaining: total('remaining'),
+    // More is owed on something already paid. The office decides whether to send it.
+    increase: dues.some((due) => due.paid > 0 && due.remaining > 0),
+    payments: state.payments.filter((payment) => !key || payment.due === key || !state.dues.some((due) => due.key === payment.due)),
+    pending: state.pending,
+  }
+  if (state.pending) {
+    // The bill is in QuickBooks. Only the check it was made for can finish it.
+    const own = state.pending.settlementId === entry.id && state.pending.loadId === load.loadId
+    row.remaining = own ? state.pending.net : 0
+    row.increase = false
+  }
+  return row
 }
 
 /**
@@ -999,59 +1140,38 @@ function formatTicketsMemo(baseMemo, loads = []) {
 
 /**
  * Builds a single combined check/bill entry for one grower or landowner from the
- * selected unposted loads, filtering out any load ID already posted in `postedLoadsMap`.
- * Returns `null` when no unposted selected loads remain.
+ * selected loads, paying only what is still owed on each. Returns `null` when
+ * nothing is owed. Building an already built entry again gives the same entry.
  */
-function buildEntryFromSelectedLoads(entry, selectedLoadIds, postedLoadsMap = {}, realmId = '') {
+function buildEntryFromSelectedLoads(entry, selectedLoadIds, postedLoadsMap = {}, realmId = '', posted = {}) {
   if (!isPerLoadEntry(entry)) return entry
-  const allowSet = selectedLoadIds == null
-    ? null
-    : selectedLoadIds instanceof Set
-      ? selectedLoadIds
-      : new Set(Array.isArray(selectedLoadIds) ? selectedLoadIds.map((id) => cleanText(id)) : [])
+  const allowSet = selectedLoadIds == null ? null : new Set([...selectedLoadIds].map((id) => cleanText(id)))
+  const balances = computeLoadBalances(entry, { posted, postedLoads: postedLoadsMap }, realmId)
+  let rows = entry.loads.map((load) => loadRow(entry, load, balances)).filter((row) => row.remaining > 0 && (!allowSet || allowSet.has(row.load.loadId)))
+  // A bill waiting for its payment is finished on its own, for the amount it was made for.
+  const pendingBillId = rows.find((row) => row.pending)?.pending.qboBillId || ''
+  if (pendingBillId) rows = rows.filter((row) => row.pending?.qboBillId === pendingBillId)
+  if (!rows.length) return null
 
-  const chosen = []
-  for (const load of entry.loads) {
-    const lid = cleanText(load?.loadId || '')
-    if (!lid) continue
-    if (allowSet && !allowSet.has(lid)) continue
-    if (
-      isLoadPosted(postedLoadsMap, {
-        commodity: entry.commodity,
-        role: entry.role,
-        loadId: lid,
-        baseLoadId: load.baseLoadId,
-        realmId,
-      })
-    ) {
-      continue
-    }
-    if (!(num(load.net) > 0)) continue
-    chosen.push(load)
-  }
-
-  if (!chosen.length) return null
-
-  const net = money(chosen.reduce((sum, l) => sum + num(l.net), 0))
-  if (!(net > 0)) return null
+  const chosen = rows.map(({ load, remaining }) => {
+    const figured = load.figured ?? load.net
+    const figuredDeduct = num(load.figuredDeduct ?? load.mileageDeduct)
+    return { ...load, figured, figuredDeduct, net: remaining, mileageDeduct: figured > 0 ? money((figuredDeduct * remaining) / figured) : 0 }
+  })
+  const pendingBill = pendingBillId
+    ? findPostedRecord(posted, entry.id, realmId)?.transactions?.find((tx) => tx.partial && tx.qboBillId === pendingBillId)
+    : null
+  const net = money(pendingBill ? pendingBill.amount : chosen.reduce((sum, load) => sum + load.net, 0))
 
   const commodityName = entry.commodityName || ''
-  let lines
-  if (entry.role === 'landowner') {
-    const primaryMemo = cleanText(entry.lines?.[0]?.memo || `${commodityName} landowner share`)
-    lines = [{ accountKey: 'landowner', amount: net, memo: primaryMemo }]
-  } else {
-    const deduct = money(chosen.reduce((sum, l) => sum + num(l.mileageDeduct), 0))
-    const primaryMemo = cleanText(entry.lines?.[0]?.memo || `${commodityName} grower payout`)
-    if (deduct > 0) {
-      lines = [
+  const primaryMemo = cleanText(entry.lines?.find((line) => line.accountKey !== 'mileageDeduct')?.memo || `${commodityName} ${entry.role === 'landowner' ? 'landowner share' : 'grower payout'}`)
+  const deduct = entry.role === 'landowner' ? 0 : money(chosen.reduce((sum, load) => sum + load.mileageDeduct, 0))
+  const lines = deduct > 0
+    ? [
         { accountKey: 'grower', amount: money(net + deduct), memo: `${commodityName} grower gross payout` },
         { accountKey: 'mileageDeduct', amount: money(-deduct), memo: `${commodityName} mileage deduction` },
       ]
-    } else {
-      lines = [{ accountKey: 'grower', amount: net, memo: primaryMemo }]
-    }
-  }
+    : [{ accountKey: entry.role, amount: net, memo: primaryMemo }]
 
   return {
     ...entry,
@@ -1059,8 +1179,9 @@ function buildEntryFromSelectedLoads(entry, selectedLoadIds, postedLoadsMap = {}
     memo: formatTicketsMemo(entry.memo, chosen),
     lines,
     loads: chosen,
-    selectedLoadIds: chosen.map((l) => l.loadId),
+    selectedLoadIds: chosen.map((load) => load.loadId),
     loadSelectionMode: true,
+    pendingBillId,
   }
 }
 
@@ -1130,77 +1251,62 @@ function toggleAllLoadsSelection(state, entryId, unpostedLoadIds = [], checked =
   })
 }
 
-function getEntryLoadSelectionSummary(entry, selectedLoadIdsForEntry = [], postedLoadsMap = {}, realmId = '', settlementBalance = null) {
+function getEntryLoadSelectionSummary(entry, selectedLoadIdsForEntry = [], postedLoadsMap = {}, realmId = '', posted = {}) {
   if (!isPerLoadEntry(entry)) return null
-  const loads = entry.loads
-  const hasLoadLedger = hasAnyPostedLoadsForEntry(postedLoadsMap, entry, realmId)
-  const isLegacyFullyPosted =
-    !hasLoadLedger &&
-    settlementBalance &&
-    (settlementBalance.status === 'posted' || settlementBalance.status === 'overposted')
-  const isLegacyDelta =
-    !hasLoadLedger &&
-    settlementBalance &&
-    settlementBalance.postedTotal > 0 &&
-    settlementBalance.status === 'delta'
+  const balances = computeLoadBalances(entry, { posted, postedLoads: postedLoadsMap }, realmId)
+  const rows = entry.loads.map((load) => loadRow(entry, load, balances))
+  const selectedSet = new Set(selectedLoadIdsForEntry)
+  const open = rows.filter((row) => row.remaining > 0)
+  const selected = open.filter((row) => selectedSet.has(row.load.loadId))
+  const sum = (list, field) => money(list.reduce((acc, row) => acc + row[field], 0))
 
-  const selectedSet = new Set(Array.isArray(selectedLoadIdsForEntry) ? selectedLoadIdsForEntry : [])
-  const unpostedLoads = []
-  const postedLoads = []
-  let totalNet = 0
-  let postedNet = 0
-  let selectedNet = 0
-
-  for (const load of loads) {
-    totalNet = money(totalNet + num(load.net))
-    const postedRec = findPostedLoadRecord(postedLoadsMap, {
-      commodity: entry.commodity,
-      role: entry.role,
+  const overpaid = []
+  for (const { load, over, credit, dues, payments } of rows) {
+    const state = balances.byLoad.get(asPayeeLoad(load).baseLoadId)
+    if (!(over > 0)) continue
+    overpaid.push({
       loadId: load.loadId,
-      baseLoadId: load.baseLoadId,
-      realmId,
+      ticketNumber: load.ticketNumber,
+      paid: sum(dues.filter((due) => due.paid > 0), 'paid'),
+      figured: sum(dues.filter((due) => due.paid > 0), 'amount'),
+      over,
+      // The part a later payment on the same load takes back.
+      offset: money(Math.min(over, Math.max(credit, state.dues.reduce((acc, due) => acc + due.credit, 0)))),
+      payments,
     })
-    const posted = isLegacyFullyPosted || isLoadPosted(postedLoadsMap, {
-      commodity: entry.commodity,
-      role: entry.role,
-      loadId: load.loadId,
-      baseLoadId: load.baseLoadId,
-      realmId,
-    })
-    if (posted) {
-      postedLoads.push({ load, record: postedRec })
-      postedNet = money(postedNet + num(load.net))
-    } else {
-      unpostedLoads.push({ load, record: postedRec })
-      if (selectedSet.has(load.loadId)) {
-        selectedNet = money(selectedNet + num(load.net))
-      }
-    }
   }
-
-  const totalCount = loads.length
-  const postedCount = postedLoads.length
-  const unpostedCount = unpostedLoads.length
-  const selectedCount = unpostedLoads.filter((u) => selectedSet.has(u.load.loadId)).length
-  const allUnpostedSelected = unpostedCount > 0 && selectedCount === unpostedCount
-  const someUnpostedSelected = selectedCount > 0
-  const indeterminate = someUnpostedSelected && !allUnpostedSelected
+  for (const load of balances.gone) overpaid.push({ ...load, figured: 0, over: load.paid, offset: 0, gone: true, payments: [] })
 
   return {
-    totalCount,
-    postedCount,
-    unpostedCount,
-    selectedCount,
-    allUnpostedSelected,
-    someUnpostedSelected,
-    indeterminate,
-    totalNet,
-    postedNet: isLegacyDelta ? money(settlementBalance.postedTotal) : postedNet,
-    selectedNet: isLegacyDelta ? (selectedCount > 0 ? money(settlementBalance.toPost) : 0) : selectedNet,
-    unpostedLoadIds: unpostedLoads.map((u) => u.load.loadId),
-    isLegacyFullyPosted,
-    isLegacyDelta,
+    rows,
+    totalCount: rows.length,
+    postedCount: rows.filter((row) => row.paid > 0 && !(row.remaining > 0)).length,
+    unpostedCount: open.length,
+    selectedCount: selected.length,
+    allUnpostedSelected: open.length > 0 && selected.length === open.length,
+    indeterminate: selected.length > 0 && selected.length < open.length,
+    totalNet: sum(rows, 'figured'),
+    postedNet: sum(rows, 'paid'),
+    selectedNet: sum(selected, 'remaining'),
+    unpostedLoadIds: open.map((row) => row.load.loadId),
+    overpaid,
+    unmatched: balances.unmatched,
   }
+}
+
+/**
+ * The loads that start out ticked: everything still owed on them is due by the
+ * check date, and none of it is more money on a load that was already paid.
+ * Money with no due date is left for the office to tick.
+ */
+function loadIdsDueBy(summary, checkDate) {
+  return summary.rows
+    .filter((row) => row.remaining > 0 && !row.increase && (row.pending || row.dues.every((due) => !(due.remaining > 0) || isDueBy(due.key || row.load.dueDate, checkDate))))
+    .map((row) => row.load.loadId)
+}
+
+function isDueBy(due, checkDate) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(due || '') && due <= checkDate
 }
 
 /**
@@ -1679,33 +1785,22 @@ function prepareQboSyncPlan({
     if (!entry || !(num(entry.net) > 0)) continue
     const balance = computeSettlementBalance(qboCfg.posted, entry, realmId)
 
-    if (isPerLoadEntry(entry)) {
-      const hasLoadLedger =
-        Boolean(entry.loadSelectionMode) ||
-        hasAnyPostedLoadsForEntry(qboCfg.postedLoads, entry, realmId) ||
-        Boolean(balance.record?.transactions?.some((t) => Array.isArray(t.loadIds) && t.loadIds.length > 0))
-      const isLegacySettlement = !hasLoadLedger && Boolean(balance.record && balance.postedTotal > 0)
-
-      if (!isLegacySettlement) {
-        const filtered = buildEntryFromSelectedLoads(entry, null, qboCfg.postedLoads, realmId)
-        if (!filtered) {
-          skipped.push({
-            entry,
-            existing: balance.record,
-            balance,
-          })
-        } else {
-          pendingItems.push({
-            sourceEntry: entry,
-            deltaEntry: {
-              ...filtered,
-              sequence: balance.nextSequence || 1,
-            },
-            balance,
-          })
-        }
+    // A bill from before loads were tracked is finished as a whole settlement.
+    const pendingWithoutLoads = Boolean(balance.pendingPartial && !balance.pendingPartial.loadIds)
+    if (isPerLoadEntry(entry) && !pendingWithoutLoads) {
+      const built = buildEntryFromSelectedLoads(entry, null, qboCfg.postedLoads, realmId, qboCfg.posted)
+      if (!built) {
+        skipped.push({ entry, existing: balance.record, balance })
         continue
       }
+      const sent = balance.record?.transactions.length || 0
+      pendingItems.push({
+        sourceEntry: entry,
+        deltaEntry: { ...built, sequence: built.pendingBillId ? balance.nextSequence : sent + 1 },
+        balance,
+        existingBillId: built.pendingBillId,
+      })
+      continue
     }
 
     if (balance.status === 'posted') {
@@ -1723,8 +1818,9 @@ function prepareQboSyncPlan({
     } else if (balance.canPost) {
       pendingItems.push({
         sourceEntry: entry,
-        deltaEntry: buildDeltaEntry(entry, balance),
+        deltaEntry: { ...buildDeltaEntry(entry, balance), loads: undefined },
         balance,
+        existingBillId: balance.pendingPartial?.qboBillId || '',
       })
     }
   }
@@ -1782,7 +1878,7 @@ function prepareQboSyncPlan({
   const ready = []
   if (errors.length === 0) {
     for (const item of pendingItems) {
-      const { deltaEntry, sourceEntry, balance } = item
+      const { deltaEntry, sourceEntry, balance, existingBillId } = item
       const pKey = deltaEntry.payeeKey || QbIif.payeeKey(deltaEntry.role, deltaEntry.payeeName)
       const vendor = vendorMatch.matchedByPayeeKey[pKey] || null
       const expectedVendorName = expectedVendorNameForEntry(deltaEntry, iifCfg.vendors)
@@ -1793,7 +1889,7 @@ function prepareQboSyncPlan({
         vendor,
         expectedVendorName,
         needsCreateVendor: !vendor,
-        existingBillId: balance.pendingPartial?.qboBillId || '',
+        existingBillId,
         sequence: deltaEntry.sequence || balance.nextSequence || 1,
       })
     }
@@ -2221,10 +2317,9 @@ module.exports = {
   isSettlementPosted,
   recordPostedSettlement,
   postedLoadLedgerKey,
-  findPostedLoadRecord,
-  isLoadPosted,
-  hasAnyPostedLoadsForEntry,
+  computeLoadBalances,
   recordPostedLoads,
+  loadIdsDueBy,
   isPerLoadEntry,
   formatTicketsMemo,
   buildEntryFromSelectedLoads,

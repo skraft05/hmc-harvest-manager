@@ -269,6 +269,25 @@ function hmcRuleReconcile(amounts) {
 }
 
 /**
+ * One grower's loads over the contracted bushels. Loads are walked in the order
+ * they are saved, the way the Settlements screen does: once the corrected
+ * bushels reach the grower's total contracted bushels, the loads after that are
+ * held off the check.
+ */
+function hmcRuleOverContract(contracts, loads, bushelsOf) {
+  const total = (contracts || []).reduce((sum, contract) => sum + (Number(contract.contractedBushels) || 0), 0)
+  const held = new Set()
+  if (!(total > 0)) return held
+  let filled = 0
+  for (const load of loads || []) {
+    const bushels = typeof bushelsOf === 'function' ? Number(bushelsOf(load)) || 0 : 0
+    if ((filled > 0 && filled + bushels > total) || filled >= total) held.add(load)
+    else filled += bushels
+  }
+  return held
+}
+
+/**
  * Delivered tons on one load, as typed or imported. No truck on the road
  * carries more than 60 tons (120,000 lb) of corn, so anything over 60 was
  * typed in pounds. 1,000 to 120,000 is read as pounds and divided by 2,000.
@@ -344,7 +363,7 @@ function hmcRuleAllInLines(totals) {
   return { corn, premium, gross, net, cca, padDock, pullOut, pgcil, total: hmcRuleCents(net + pgcil) }
 }
 
-const SHARED_FUNCTIONS = [hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
+const SHARED_FUNCTIONS = [hmcRuleOverContract, hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
 
 module.exports = {
   hmcRuleAllInCost,
@@ -358,6 +377,7 @@ module.exports = {
   hmcRuleContractPriced,
   hmcRuleUnpriced,
   hmcRuleBlend,
+  hmcRuleOverContract,
   hmcRuleMoney,
   hmcRulePadDock,
   hmcRulePullOut,
