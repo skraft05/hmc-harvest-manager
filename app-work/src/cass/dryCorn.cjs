@@ -16,7 +16,6 @@
 
 'use strict'
 
-const Fx = require('./mathFormulas.cjs')
 const Checkoff = require('./cornCheckoffStates.cjs')
 
 /** Same constant HMC uses: 2,000 lb / 56 lb bushel. */
@@ -308,15 +307,15 @@ function calculateDryCornLoad(input = {}) {
   const rawPoints = moisturePct - settings.baseMoisturePct
   const shrinkPoints = settings.creditBelowBase ? rawPoints : Math.max(0, rawPoints)
   const shrinkPctPerPoint = settings.shrinkPctPerPoint
-  const factor = Fx.apply('dry_corn', 'dryShrinkFactor', { shrinkPctPerPoint, shrinkPoints }, () => 1 - (shrinkPctPerPoint / 100) * shrinkPoints)
-  const correctedTons = Fx.apply('dry_corn', 'dryCorrectedTons', { wetTons, shrinkFactor: factor }, () => wetTons * factor)
-  const correctedBushels = Fx.apply('dry_corn', 'dryCorrectedBushels', { correctedTons }, () => correctedTons * BUSHELS_PER_TON)
+  const factor = 1 - (shrinkPctPerPoint / 100) * shrinkPoints
+  const correctedTons = wetTons * factor
+  const correctedBushels = correctedTons * BUSHELS_PER_TON
   const overnightApplied = Boolean(input.overnight) && settings.overnight.pointsOff > 0
   const premiumMoisturePct = overnightApplied ? Math.max(0, moisturePct - settings.overnight.pointsOff) : moisturePct
   const band = bandFor(premiumMoisturePct, settings.bands)
   const moisturePerBu = band ? band.perBu : 0
-  const cornValue = Fx.apply('dry_corn', 'dryCornValue', { pricePerBu: price, correctedBushels }, () => price * correctedBushels)
-  const premium = Fx.apply('dry_corn', 'dryMoisturePremium', { correctedBushels, moisturePerBu }, () => correctedBushels * moisturePerBu) || 0
+  const cornValue = price * correctedBushels
+  const premium = correctedBushels * moisturePerBu || 0
   const fmPct = Math.max(0, num(input.foreignMaterialPct))
   const fmOverPct = Math.max(0, fmPct - settings.foreignMaterial.freePct)
   const fmRate = settings.foreignMaterial.dockPerBuPerPoint
@@ -326,8 +325,8 @@ function calculateDryCornLoad(input = {}) {
   const assessmentPerBu = settings.assessment.enabled && !isPctAssessment ? settings.assessment.perBu : 0
   const assessment = isPctAssessment
     ? -(grossPay > 0 ? grossPay * Number(settings.assessment.ratePct) : 0)
-    : (Fx.apply('dry_corn', 'dryAssessment', { correctedBushels, assessmentPerBu }, () => -correctedBushels * assessmentPerBu) || 0)
-  const netPay = money(Fx.apply('dry_corn', 'dryNetPay', { cornValue, premium, fmDock, assessment }, () => grossPay + assessment))
+    : -correctedBushels * assessmentPerBu || 0
+  const netPay = money(grossPay + assessment)
 
   const { steps, add } = stepList()
   const base = settings.baseMoisturePct

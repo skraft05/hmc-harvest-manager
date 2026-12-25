@@ -80,6 +80,7 @@ chunk = once(
   'm=p+f;return{moisture:t,',
   'm=p+f,hmcRuleX=hmcRuleBlend(e.tranches,e.contractPricePerBu,l,d,f);return{moisture:t,',
   chunkName,
+  'hmcRuleX=hmcRuleBlend(e.tranches,e.contractPricePerBu,l,d',
 )
 chunk = once(
   'calculateLoad returns split pay',

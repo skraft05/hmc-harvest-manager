@@ -299,9 +299,9 @@ function PricingSection({ commodity, contract, patch }) {
       row.payoutDueDate = forms.primaryDue(row, row.commodity || commodity)
     })
   }
-  const kraft = forms.kraftDefaults(commodity)
-  const dryMatter = Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : kraft.payTargetDmPct
-  const moistureCap = Number(contract.maxMoisturePct) > 0 ? Number(contract.maxMoisturePct) : kraft.maxMoisturePct
+  const template = forms.templateDefaults(commodity)
+  const dryMatter = Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : template.payTargetDmPct
+  const moistureCap = Number(contract.maxMoisturePct) > 0 ? Number(contract.maxMoisturePct) : template.maxMoisturePct
   const priceLabel = forms.isStanding(commodity) ? `$ / ton, standing at ${dryMatter}% dry matter` : commodity === 'alfalfa_silage' ? 'Agreed dry hay base price $ / dry ton' : 'Agreed dry cereal hay base price $ / dry ton'
   const worked = forms.isHay(commodity) && Number(contract.pricePerPayTon) > 0 ? forms.wetTonFromDryHay(contract.pricePerPayTon, 36) : null
   return (
@@ -326,7 +326,11 @@ function PricingSection({ commodity, contract, patch }) {
           </button>
         ))}
       </div>
-      {total > 1.001 ? <div className="banner warn">Payout % totals {Math.round(total * 100)}% — should not exceed 100%.</div> : null}
+      {Math.abs(total - 1) > 0.0005 ? (
+        <div className="banner warn" data-payout-total="1">
+          Payout % totals {Math.round(total * 10000) / 100}%. It must be 100%. {total < 1 ? 'The rest is still owed, with no due date.' : 'Each payment is scaled down so the grower is not paid more than is owed.'}
+        </div>
+      ) : null}
       {tranches.map((row) => {
         const option = forms.payoutOption(commodity, row.option)
         const due = forms.trancheDue(contract, row, commodity)

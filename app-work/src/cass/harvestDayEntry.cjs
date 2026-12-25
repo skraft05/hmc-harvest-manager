@@ -15,6 +15,7 @@
 'use strict'
 
 const M = require('./cassMath.cjs')
+const { scaleNumber } = require('./loadIdentity.cjs')
 const Checkoff = require('./cornCheckoffStates.cjs')
 
 const { DC, DS, Held, Alloc } = M
@@ -238,9 +239,9 @@ function findLoad(harvest, ticket) {
   return { ticketNumber: load.ticketNumber, date: String(load.arrivedAt || '').slice(0, 10) }
 }
 
-/** The newest GAC reading for this ticket with the moisture the form is saving, if any. */
+/** The newest GAC reading for this ticket's own number with the moisture the form is saving, if any. */
 function readingFor(readings, ticket, moisture) {
-  const key = DS.ticketKey(ticket)
+  const key = DS.ticketKey(scaleNumber(ticket))
   const list = (readings || []).filter((reading) => DS.usableReading(reading) && DS.ticketKey(reading.sampleId) === key && Math.abs(num(reading.moisturePct) - moisture) < 1e-9)
   return list.length ? list[list.length - 1] : null
 }
@@ -435,17 +436,44 @@ function isSettled(assigned) {
  * pinned on the load, so a contract that was matched by scale name stays put too.
  * Returns { settled, skipped: [{ ticketNumber, reason }] }.
  */
-function settleLoads(draft, tickets, { as = 'finalized', now = new Date(), growers } = {}) {
+function localDateIso(now = new Date()) {
+  const d = now instanceof Date ? now : new Date(now)
+  if (!Number.isFinite(d.getTime())) return ''
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function normalizePaidDate(paidDate, now = new Date()) {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(paidDate || '').trim())
+  return m ? m[1] : localDateIso(now)
+}
+
+function settleLoads(draft, tickets, { as = 'finalized', now = new Date(), paidDate, growers } = {}) {
   const hv = draft.harvests[DRY]
   if (!hv.assign) hv.assign = {}
   const wanted = new Set((tickets || []).map((ticket) => DS.ticketKey(ticket)))
   const out = { settled: 0, skipped: [] }
   const stamp = (now instanceof Date ? now : new Date(now)).toISOString()
+  const effectivePaidDate = as === 'paid' ? normalizePaidDate(paidDate, now) : ''
   for (const line of presentLines(draft, growers)) {
     if (!wanted.has(DS.ticketKey(line.ticketNumber))) continue
     const current = hv.assign[line.ticketNumber] || {}
     const skip = (reason) => out.skipped.push({ ticketNumber: line.ticketNumber, reason })
-    if (isSettled(current)) continue
+    if (isSettled(current)) {
+      if (as === 'paid' && current.settledAs !== 'paid') {
+        hv.assign[line.ticketNumber] = {
+          ...current,
+          settled: true,
+          settledAs: 'paid',
+          settledAt: stamp,
+          paidDate: effectivePaidDate,
+        }
+        out.settled += 1
+      }
+      continue
+    }
     if (!line.contractId) skip('no contract')
     else if (!(num(line.wetTons) > 0)) skip('no tons yet')
     else if (!line.matched) skip('no moisture')
@@ -458,6 +486,7 @@ function settleLoads(draft, tickets, { as = 'finalized', now = new Date(), growe
         settled: true,
         settledAs: as === 'paid' ? 'paid' : 'finalized',
         settledAt: stamp,
+        ...(as === 'paid' ? { paidDate: effectivePaidDate } : {}),
       }
       out.settled += 1
     }
@@ -477,6 +506,7 @@ function unsettleLoads(draft, tickets) {
     delete next.settled
     delete next.settledAs
     delete next.settledAt
+    delete next.paidDate
     hv.assign[key] = next
     count += 1
   }

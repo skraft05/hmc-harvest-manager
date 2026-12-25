@@ -314,7 +314,7 @@ test('Dry Corn Harvest Day samples are guarded under their own source', async ()
 test('the shipped bundle uses the ledger for Apply and Save, and the bridge exposes it', () => {
   const main = mainBundle()
   assert.ok(main.includes('__cl=!!t?.silent;if(__cl&&!window.HmcCass.labelOnce.claim(__lk,n))'))
-  assert.ok(main.includes('d.autoPrintOnSample&&de({sampleId:o?.sampleId||c'), 'Save still asks de, which now decides')
+  assert.ok(main.includes('d.autoPrintOnSample&&de({sampleId:o?.sampleId||y.ticketNumber.trim()'), 'Save still asks de, which now decides')
   assert.ok(main.includes('onClick:()=>void de()'), 'the button is an explicit print')
   assert.ok(read('dist', 'assets', 'cass.js').includes('labelOnce'))
   assert.match(read('scripts', 'patch-main-label-once.mjs'), /silent:true/)

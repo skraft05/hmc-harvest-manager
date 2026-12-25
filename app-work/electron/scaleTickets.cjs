@@ -181,6 +181,7 @@ function matchScaleLoads(opts) {
     assignments.push({
       ...assignment,
       ticketNumber: load.ticketNumber,
+      arrivedAt: load.arrivedAt,
       customer: load.customer,
       tons: load.tons,
       gapMinutes: Number.isFinite(gapMs) ? Math.round(gapMs / 60000) : null,

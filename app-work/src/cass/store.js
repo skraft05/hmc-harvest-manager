@@ -1,8 +1,7 @@
 import M from './cassMath.cjs'
 import Rfv from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
-import Fx from './mathFormulas.cjs'
-import MathCheck from './mathCheck.cjs'
+import SavedFormulas from './savedFormulas.cjs'
 import Track from './simpleTrack.cjs'
 import Ship from './simpleTrackShipments.cjs'
 import QbIif from './quickbooksIif.cjs'
@@ -112,7 +111,7 @@ function load() {
   next.importHistory = normalizeHistory(saved.importHistory, saved.contracts)
   next.rfv = Rfv.normalizeRfvState(saved.rfv)
   next.cmeMarket = CmeSync.normalizeCmeMarket(saved.cmeMarket)
-  Object.assign(next, MathCheck.normalizeMathState(saved))
+  Object.assign(next, SavedFormulas.normalizeMathState(saved))
   next.track = Track.normalizeTrack(saved.track)
   next.quickbooksIif = QbIif.normalizeQbIifState(saved.quickbooksIif)
   next.quickbooksOnline = QbOnline.normalizeQbOnlineState(saved.quickbooksOnline)
@@ -144,7 +143,6 @@ function normalizePlace(place) {
 }
 
 let state = load()
-Fx.setActive(state.mathOverrides)
 const listeners = new Set()
 let saveTimer = 0
 
@@ -153,17 +151,15 @@ function persist() {
   saveTimer = setTimeout(() => {
     try {
       localStorage.setItem(KEY, JSON.stringify(state))
-      if (typeof window !== 'undefined' && window.hmcDesktop && typeof window.hmcDesktop.syncLocalSnapshot === 'function') {
-        window.hmcDesktop.syncLocalSnapshot(KEY, state).catch(() => {})
-      }
     } catch (error) {
       console.error('[cass] could not save', error)
     }
   }, 120)
 }
 
-function applySyncedCassState(merged) {
-  if (!merged || typeof merged !== 'object') return
+/** Show the records the company's computers share (recordSync.js). */
+export function applySyncedCassState(merged) {
+  clearTimeout(saveTimer)
   const base = blankState()
   const next = { ...base, ...merged }
   next.views = { ...base.views, ...(merged.views || {}) }
@@ -186,33 +182,19 @@ function applySyncedCassState(merged) {
   next.importHistory = normalizeHistory(merged.importHistory, merged.contracts)
   next.rfv = Rfv.normalizeRfvState(merged.rfv)
   next.cmeMarket = CmeSync.normalizeCmeMarket(merged.cmeMarket)
-  Object.assign(next, MathCheck.normalizeMathState(merged))
+  Object.assign(next, SavedFormulas.normalizeMathState(merged))
   next.track = Track.normalizeTrack(merged.track)
   next.quickbooksIif = QbIif.normalizeQbIifState(merged.quickbooksIif)
   next.quickbooksOnline = QbOnline.normalizeQbOnlineState(merged.quickbooksOnline)
   next.seededDemo = !!merged.seededDemo
   next.exampleTrucksApplied = !!merged.exampleTrucksApplied
   state = next
-  Fx.setActive(state.mathOverrides)
   try {
     localStorage.setItem(KEY, JSON.stringify(state))
   } catch (error) {
     console.error('[cass] could not save synced state', error)
   }
   for (const listener of listeners) listener()
-}
-
-if (
-  typeof window !== 'undefined'
-  && window.hmcDesktop
-  && typeof window.hmcDesktop.onSyncUpdated === 'function'
-  && typeof window.hmcDesktop.syncPullSnapshot === 'function'
-) {
-  window.hmcDesktop.onSyncUpdated(() => {
-    window.hmcDesktop.syncPullSnapshot(KEY, state)
-      .then((merged) => applySyncedCassState(merged))
-      .catch(() => {})
-  })
 }
 
 export function getCass() {
@@ -224,7 +206,6 @@ export function updateCass(mutate) {
   const draft = structuredClone(state)
   mutate(draft)
   state = draft
-  Fx.setActive(state.mathOverrides)
   persist()
   for (const listener of listeners) listener()
 }

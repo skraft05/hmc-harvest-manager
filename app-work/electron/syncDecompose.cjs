@@ -8,9 +8,8 @@
 'use strict'
 
 const crypto = require('crypto')
-
-const CASS_STORE_KEY = 'hmc-cass-v1'
-const HMC_STORE_KEY = 'hmc-harvest-manager-v1'
+const { canon } = require('./syncMerge.cjs')
+const { CASS_STORE_KEY, HMC_STORE_KEY, countCore, isPlainObject, unwrapHmcStore } = require('./recordCounts.cjs')
 
 const CASS_COLLECTIONS = new Set([
   'cass_contracts',
@@ -47,17 +46,20 @@ const HMC_LOCAL_UI_EXACT = new Set([
   'selectedGrowerId',
   'selectedContractId',
   'portalPinVault',
+  'lastSelfCheckReport',
 ])
+
+/** Each QuickBooks payment mark is a record of its own, so two computers can each record a payment. */
+const PAYMENT_MAPS = ['posted', 'postedLoads', 'postedInvoices']
+/** Versions up to 1.20.92 shared every payment mark as this one record. It is read, never written. */
+const LEGACY_PAYMENTS_ID = 'cass:quickbooks_online'
+const PAYMENT_SETTINGS_ID = 'pay:settings'
 
 const CASS_LOCAL_UI_EXACT = new Set([
   'commodity',
   'views',
   'profileFocus',
 ])
-
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
 
 function isHmcLocalKey(key) {
   if (HMC_LOCAL_UI_EXACT.has(key)) return true
@@ -66,44 +68,52 @@ function isHmcLocalKey(key) {
   return false
 }
 
-function stableStringify(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
-  const keys = Object.keys(value).sort()
-  const parts = []
-  for (const k of keys) {
-    if (value[k] === undefined) continue
-    parts.push(`${JSON.stringify(k)}:${stableStringify(value[k])}`)
-  }
-  return `{${parts.join(',')}}`
-}
-
 function entityMapKey(collection, entityId) {
   return `${collection}\0${entityId}`
 }
 
-function safeId(raw, fallbackPrefix, fallbackIndex) {
-  const s = typeof raw === 'string' ? raw.trim() : (typeof raw === 'number' ? String(raw) : '')
-  if (s && /^[A-Za-z0-9._:@-]{1,140}$/.test(s)) return s
-  if (s) {
-    const hash = crypto.createHash('sha256').update(s).digest('hex').slice(0, 16)
-    return `${fallbackPrefix}-${hash}`
+/**
+ * Whether two loads under one ticket number are the same truck. The arrival time
+ * decides, since tons and names get corrected later.
+ */
+function sameWeighing(a, b) {
+  const arrived = (load) => String(load.arrivedAt || '').slice(0, 16)
+  if (arrived(a) && arrived(b)) return arrived(a) === arrived(b)
+  const facts = (load) => `${Number(load.wetTons) || 0}|${String(load.customer || '').trim().toLowerCase()}`
+  return facts(a) === facts(b)
+}
+
+/** "5001 (restarted)": the name a second load under one number gets everywhere else in the app (loadIdentity.cjs). */
+function secondTicket(ticket, taken) {
+  for (let n = 1; ; n += 1) {
+    const name = `${String(ticket).trim()} (restarted${n > 1 ? ` ${n}` : ''})`
+    if (!taken(name)) return name
   }
-  return `${fallbackPrefix}-idx-${fallbackIndex}`
+}
+
+const shortHash = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16)
+
+function safeId(raw, prefix) {
+  const s = typeof raw === 'string' ? raw.trim() : (typeof raw === 'number' ? String(raw) : '')
+  if (!s) return ''
+  return /^[A-Za-z0-9._:@-]{1,140}$/.test(s) ? s : `${prefix}-${shortHash(s)}`
+}
+
+/**
+ * Adds one record. One without an id, or with an id another record already has,
+ * is told apart by its content, so neither is lost and two computers never give
+ * different records the same id.
+ */
+function addRecord(map, collection, rawId, prefix, payload, scope = '') {
+  const id = safeId(rawId, prefix)
+  let entityId = `${scope}${id || `${prefix}-${shortHash(canon(payload))}`}`
+  if (map.has(entityMapKey(collection, entityId))) entityId = `${entityId.slice(0, 120)}-${shortHash(canon(payload))}`
+  map.set(entityMapKey(collection, entityId), { collection, entityId, payload })
 }
 
 function addArrayCollection(map, collection, list, prefix, idExtractor) {
-  if (!Array.isArray(list)) return
-  for (let i = 0; i < list.length; i += 1) {
-    const item = list[i]
-    if (!isPlainObject(item)) continue
-    const rawId = idExtractor ? idExtractor(item, i) : item.id
-    const entityId = safeId(rawId, prefix, i)
-    map.set(entityMapKey(collection, entityId), {
-      collection,
-      entityId,
-      payload: item,
-    })
+  for (const item of Array.isArray(list) ? list : []) {
+    if (isPlainObject(item)) addRecord(map, collection, idExtractor ? idExtractor(item) : item.id, prefix, item)
   }
 }
 
@@ -114,6 +124,24 @@ function setSettingsDoc(map, entityId, payload) {
     entityId,
     payload: isPlainObject(payload) ? payload : { value: payload },
   })
+}
+
+function addPayments(map, quickbooksOnline) {
+  const settings = { ...quickbooksOnline }
+  for (const kind of PAYMENT_MAPS) {
+    if (isPlainObject(settings[kind])) settings[kind] = {}
+    for (const [key, record] of Object.entries(isPlainObject(quickbooksOnline[kind]) ? quickbooksOnline[kind] : {})) {
+      if (isPlainObject(record)) setSettingsDoc(map, `pay:${kind}:${safeId(key, 'k')}`, { kind, key, record })
+    }
+  }
+  setSettingsDoc(map, PAYMENT_SETTINGS_ID, settings)
+}
+
+/** The separate payment records inside the one record older versions shared. */
+function splitLegacyPayments(payload) {
+  const map = new Map()
+  if (isPlainObject(payload)) addPayments(map, payload)
+  return [...map.values()]
 }
 
 /**
@@ -138,58 +166,22 @@ function decomposeCassState(cassState) {
     seq: isPlainObject(cassState.track) ? (cassState.track.seq ?? 0) : 0,
     labSeq: isPlainObject(cassState.track) ? (cassState.track.labSeq ?? 0) : 0,
     manifestContact: isPlainObject(cassState.track) ? (cassState.track.manifestContact ?? null) : null,
+    ...(isPlainObject(cassState.track?.shipSeq) ? { shipSeq: cassState.track.shipSeq } : {}),
   })
 
   if (isPlainObject(cassState.harvests)) {
     for (const [commodity, hv] of Object.entries(cassState.harvests)) {
       if (!isPlainObject(hv)) continue
-      const safeCommodity = safeId(commodity, 'crop', 0)
-      if (Array.isArray(hv.loads)) {
-        for (let i = 0; i < hv.loads.length; i += 1) {
-          const item = hv.loads[i]
-          if (!isPlainObject(item)) continue
-          const id = `${safeCommodity}:${safeId(item.id || item.ticketNumber, 'ld', i)}`
-          map.set(entityMapKey('cass_loads', id), {
-            collection: 'cass_loads',
-            entityId: id,
-            payload: { ...item, _commodity: commodity },
-          })
-        }
-      }
-      if (Array.isArray(hv.held)) {
-        for (let i = 0; i < hv.held.length; i += 1) {
-          const item = hv.held[i]
-          if (!isPlainObject(item)) continue
-          const id = `${safeCommodity}:${safeId(item.id, 'hld', i)}`
-          map.set(entityMapKey('cass_held_loads', id), {
-            collection: 'cass_held_loads',
-            entityId: id,
-            payload: { ...item, _commodity: commodity },
-          })
-        }
-      }
-      if (Array.isArray(hv.samples)) {
-        for (let i = 0; i < hv.samples.length; i += 1) {
-          const item = hv.samples[i]
-          if (!isPlainObject(item)) continue
-          const id = `${safeCommodity}:${safeId(item.id || item.sampleId, 'smp', i)}`
-          map.set(entityMapKey('cass_lab_samples', id), {
-            collection: 'cass_lab_samples',
-            entityId: id,
-            payload: { ...item, _commodity: commodity },
-          })
-        }
-      }
-      if (Array.isArray(hv.readings)) {
-        for (let i = 0; i < hv.readings.length; i += 1) {
-          const item = hv.readings[i]
-          if (!isPlainObject(item)) continue
-          const id = `${safeCommodity}:${safeId(item.id, 'rdg', i)}`
-          map.set(entityMapKey('cass_inhouse_readings', id), {
-            collection: 'cass_inhouse_readings',
-            entityId: id,
-            payload: { ...item, _commodity: commodity },
-          })
+      const safeCommodity = safeId(commodity, 'crop')
+      const lists = [
+        ['cass_loads', hv.loads, 'ld', (item) => item.id || item.ticketNumber],
+        ['cass_held_loads', hv.held, 'hld', (item) => item.id],
+        ['cass_lab_samples', hv.samples, 'smp', (item) => item.id || item.sampleId],
+        ['cass_inhouse_readings', hv.readings, 'rdg', (item) => item.id],
+      ]
+      for (const [collection, list, prefix, idOf] of lists) {
+        for (const item of Array.isArray(list) ? list : []) {
+          if (isPlainObject(item)) addRecord(map, collection, idOf(item), prefix, { ...item, _commodity: commodity }, `${safeCommodity}:`)
         }
       }
       // Harvest metadata (excluding local `paths`)
@@ -213,7 +205,7 @@ function decomposeCassState(cassState) {
   setSettingsDoc(map, 'cass:rfv', isPlainObject(cassState.rfv) ? cassState.rfv : {})
   setSettingsDoc(map, 'cass:cme_market', isPlainObject(cassState.cmeMarket) ? cassState.cmeMarket : {})
   if (isPlainObject(cassState.quickbooksIif)) setSettingsDoc(map, 'cass:quickbooks_iif', cassState.quickbooksIif)
-  if (isPlainObject(cassState.quickbooksOnline)) setSettingsDoc(map, 'cass:quickbooks_online', cassState.quickbooksOnline)
+  if (isPlainObject(cassState.quickbooksOnline)) addPayments(map, cassState.quickbooksOnline)
 
   setSettingsDoc(map, 'cass:lab_review', {
     items: Array.isArray(cassState.labReview) ? cassState.labReview : [],
@@ -239,17 +231,6 @@ function decomposeCassState(cassState) {
   })
 
   return map
-}
-
-/**
- * Unwraps Zustand persist envelope `{ state, version }` if present.
- */
-function unwrapHmcStore(raw) {
-  if (!isPlainObject(raw)) return { state: null, version: 20, wrapped: false }
-  if (isPlainObject(raw.state)) {
-    return { state: raw.state, version: raw.version ?? 20, wrapped: true }
-  }
-  return { state: raw, version: 20, wrapped: false }
 }
 
 /**
@@ -302,7 +283,7 @@ function decomposeHmcState(rawHmc) {
 
 function isEntityInStoreScope(storeKey, collection, entityId) {
   if (storeKey === CASS_STORE_KEY) {
-    if (collection === 'company_settings') return String(entityId).startsWith('cass:')
+    if (collection === 'company_settings') return /^(?:cass|pay):/.test(entityId) && entityId !== LEGACY_PAYMENTS_ID
     return CASS_COLLECTIONS.has(collection)
   }
   if (storeKey === HMC_STORE_KEY) {
@@ -310,28 +291,6 @@ function isEntityInStoreScope(storeKey, collection, entityId) {
     return HMC_COLLECTIONS.has(collection)
   }
   return false
-}
-
-/**
- * Diffs a previous entity Map against a next entity Map.
- * Returns `{ upserts: [{ collection, entityId, payload }], deletes: [{ collection, entityId }] }`.
- */
-function diffEntityMaps(prevMap, nextMap) {
-  const upserts = []
-  const deletes = []
-
-  for (const [key, nextEnt] of nextMap.entries()) {
-    const prevEnt = prevMap.get(key)
-    if (!prevEnt || stableStringify(prevEnt.payload) !== stableStringify(nextEnt.payload)) {
-      upserts.push(nextEnt)
-    }
-  }
-  for (const [key, prevEnt] of prevMap.entries()) {
-    if (!nextMap.has(key)) {
-      deletes.push({ collection: prevEnt.collection, entityId: prevEnt.entityId })
-    }
-  }
-  return { upserts, deletes }
 }
 
 function stripCommodityMeta(payload) {
@@ -479,11 +438,15 @@ function rehydrateCassState(entities, localCassState = {}) {
         } else if (ent.entityId === 'cass:track_meta') {
           next.track.seq = p.seq ?? next.track.seq
           next.track.labSeq = p.labSeq ?? next.track.labSeq
+          if (p.shipSeq) next.track.shipSeq = p.shipSeq
           next.track.manifestContact = p.manifestContact ?? next.track.manifestContact
         } else if (ent.entityId === 'cass:quickbooks_iif') {
           next.quickbooksIif = p
-        } else if (ent.entityId === 'cass:quickbooks_online') {
-          next.quickbooksOnline = p
+        } else if (ent.entityId === PAYMENT_SETTINGS_ID) {
+          next.quickbooksOnline = { ...p, ...next.quickbooksOnline }
+        } else if (ent.entityId.startsWith('pay:') && PAYMENT_MAPS.includes(p.kind)) {
+          next.quickbooksOnline = next.quickbooksOnline || {}
+          next.quickbooksOnline[p.kind] = { ...next.quickbooksOnline[p.kind], [p.key]: p.record }
         } else if (ent.entityId === 'cass:misc') {
           next.version = p.version ?? 1
           next.importHistory = isPlainObject(p.importHistory) ? p.importHistory : {}
@@ -634,12 +597,17 @@ module.exports = {
   HMC_STORE_KEY,
   CASS_COLLECTIONS,
   HMC_COLLECTIONS,
+  LEGACY_PAYMENTS_ID,
   entityMapKey,
-  stableStringify,
+  splitLegacyPayments,
+  countCore,
+  safeId,
+  sameWeighing,
+  secondTicket,
+  isPlainObject,
   decomposeCassState,
   decomposeHmcState,
   isEntityInStoreScope,
-  diffEntityMaps,
   rehydrateCassState,
   rehydrateHmcState,
   stationCodeFromSeatId,

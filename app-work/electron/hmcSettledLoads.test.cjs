@@ -75,7 +75,7 @@ test('Finalize settlement settles the HMC loads in the pay and keeps everything 
   assert.equal(first.settledAs, 'finalized')
   assert.equal(first.settledAt, '2026-12-05T09:00:00.000Z')
   const { settled, settledAs, settledAt, ...rest } = first
-  assert.deepEqual(rest, loads[0], 'only the three marks are new, contract and weights stay')
+  assert.deepEqual(rest, { ...loads[0], docksApply: true }, 'only the marks are new, contract and weights stay')
   assert.equal(first.contractId, 'h1', 'the contract stays on the load')
 })
 

@@ -98,6 +98,7 @@ edit(
   'Load audit: no fallback to the first contract; the load is unpriced',
   'i=t.find(e=>e.id===n.contractId)??t.find(e=>e.growerId===n.growerId),o=i?.tranches?.[0]?ae(i.tranches[0]):0,c=L({',
   'i=t.find(e=>e.id===n.contractId&&e.growerId===n.growerId)??null,o=i?.tranches?.[0]?ae(i.tranches[0]):0,c0=L({',
+  ',o=i?.tranches?.[0]?ae(i.tranches[0]):0,c0=L({',
 )
 edit(
   'Load audit: unpriced result',
@@ -109,6 +110,7 @@ edit(
   'Load audit: UNPRICED in the price and net cells',
   'children:q(e.price)}),(0,X.jsx)(`td`,{children:q(e.result.coloradoCornAssessment)}),(0,X.jsx)(`td`,{children:q(e.result.netPayout)})',
   'children:e.unpriced?(0,X.jsx)(`span`,{className:`badge warn`,children:`UNPRICED`}):q(e.price)}),(0,X.jsx)(`td`,{children:e.unpriced?`—`:q(e.result.coloradoCornAssessment)}),(0,X.jsx)(`td`,{children:e.unpriced?`—`:q(e.result.netPayout)})',
+  '`UNPRICED`}):q(e.price)}),(0,X.jsx)(`td`,{children:e.unpriced?`—`:q(e.result.coloradoCornAssessment)}),',
 )
 edit(
   'Load audit CSV: unpriced loads',
@@ -129,7 +131,7 @@ edit(
   'HMC entry table: loads without a contract are unpriced',
   'n=t.find(t=>t.id===e.contractId)??B,r=n?.tranches[0]?ae(n.tranches[0]):ee,i=L({',
   'n=t.find(t=>t.id===e.contractId&&t.growerId===e.growerId)??null,r=n?.tranches?.[0]?ae(n.tranches[0]):0,i0=L({',
-  'n=t.find(t=>t.id===e.contractId&&t.growerId===e.growerId)??null,r=__dc?__dc.contractPrice(n):n?.tranches?.[0]?ae(n.tranches[0]):0,i0=(__dc?__dc.calculate:L)({',
+  '??null,e),r=__dc?__dc.contractPrice(n):n?.tranches?.[0]?ae(n.tranches[0]):0,i0=(__dc?__dc.calculate:L)({',
 )
 edit(
   'HMC entry table: unpriced result',

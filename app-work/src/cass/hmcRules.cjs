@@ -28,6 +28,14 @@
  *     dock stays inside the moisture premium. Pile before shrink is that
  *     all-in cost before feed shrink; with 0% shrink it equals it to the cent.
  *     What growers are paid (Net after fees) is not touched.
+ *  9. Exhibit B docks come out of the grower's pay, always in $/bu on the
+ *     corrected bushels: foreign material $0.05 per point over 2%, light corn
+ *     $0.02 per lb the corrected bushel weight is under the contract's limit,
+ *     heat damage $0.12 over 1%. Part points and part pounds are prorated. The
+ *     limit is 54 lb, or 52 lb on a contract signed on the older paper. Heat
+ *     over 1% is docked unless the office rejects the load; a rejected load
+ *     has no paid bushels and pays $0. Loads settled before these docks keep
+ *     the pay they were settled at.
  */
 
 'use strict'
@@ -72,6 +80,10 @@ function hmcRuleUnpriced(result) {
   return Object.assign({}, result, {
     grossPayout: 0,
     netPayout: 0,
+    fmDock: 0,
+    lightDock: 0,
+    heatDock: 0,
+    qualityDock: 0,
     premiumPerLoad: 0,
     coloradoCornAssessment: 0,
     blendedPricePerBu: 0,
@@ -110,6 +122,68 @@ function hmcRuleBlend(tranches, singlePrice, bushels, premium, cca) {
   return { price: weighted, gross, net, rows }
 }
 
+/** How far a percent as typed is over a limit in percent, or 0. */
+function hmcRuleOver(value, limit) {
+  const over = Math.round((hmcRuleEntryFraction(value) * 100 - limit) * 1e6) / 1e6
+  return over > 0 ? over : 0
+}
+
+/** Exhibit B's lowest bushel weight with no dock. A signed contract keeps the limit on its paper; one signed before the change says 52. */
+function hmcRuleLightLimit(contract) {
+  const lock = contract && contract.priceLock
+  if (lock && lock.status === 'signed') return Number(lock.lightLimit) || 52
+  return 54
+}
+
+/** A load settled before Exhibit B docks were taken. It keeps the pay it was settled at. */
+function hmcRuleNoDocks(load) {
+  return Boolean(load && (load.settled || load.settledAt) && !load.docksApply)
+}
+
+/** Heat damage over 1% that the office turned away. The load is paid nothing. */
+function hmcRuleRejected(load) {
+  return Boolean(load && load.heatDecision === 'reject' && hmcRuleOver(load.heatDamage, 1) > 0 && !load.noDocks && !hmcRuleNoDocks(load))
+}
+
+/** What the load calculator needs, beside the weights and tests, to figure the Exhibit B docks. */
+function hmcRuleQuality(load, contract) {
+  return {
+    heatDamage: load ? load.heatDamage : 0,
+    heatDecision: load ? load.heatDecision : '',
+    lightLimit: hmcRuleLightLimit(contract),
+    noDocks: hmcRuleNoDocks(load),
+  }
+}
+
+/** Exhibit B docks on one load, as positive dollars. `entry` is the calculator's input: the tests plus hmcRuleQuality. */
+function hmcRuleDocks(entry, correctedWeight, bushels) {
+  const none = { fmDock: 0, lightDock: 0, heatDock: 0, qualityDock: 0 }
+  if (!entry || entry.noDocks || !(bushels > 0)) return none
+  const under = Number(entry.testedBushelWeight) > 0 ? Math.round(((Number(entry.lightLimit) || 54) - correctedWeight) * 1e6) / 1e6 : 0
+  const fmDock = 0.05 * hmcRuleOver(entry.foreignMaterial, 2) * bushels
+  const lightDock = 0.02 * Math.max(0, under) * bushels
+  const heatDock = hmcRuleOver(entry.heatDamage, 1) > 0 ? 0.12 * bushels : 0
+  return { fmDock, lightDock, heatDock, qualityDock: fmDock + lightDock + heatDock }
+}
+
+/** The docks on a saved load, for screens that figure pay without the load calculator. */
+function hmcRuleLoadDock(load, contract, moisture, bushels) {
+  const slope = contract && contract.correctionSlope != null ? contract.correctionSlope : 0.25
+  const weight = hmcRuleCorrectedBushelWeight(load.testedBushelWeight, moisture, slope)
+  return hmcRuleDocks(Object.assign({ testedBushelWeight: load.testedBushelWeight, foreignMaterial: load.foreignMaterial }, hmcRuleQuality(load, contract)), weight, bushels).qualityDock
+}
+
+/** The docks on a load result in words, or ''. */
+function hmcRuleDockText(result) {
+  if (!result || result.unpriced) return ''
+  if (result.rejected) return 'Rejected for heat damage: paid $0.00'
+  const parts = []
+  if (result.fmDock > 0) parts.push(`foreign material -$${result.fmDock.toFixed(2)}`)
+  if (result.lightDock > 0) parts.push(`light corn -$${result.lightDock.toFixed(2)}`)
+  if (result.heatDock > 0) parts.push(`heat damage -$${result.heatDock.toFixed(2)}`)
+  return parts.length ? `Docks: ${parts.join(', ')}` : ''
+}
+
 function hmcRuleMoney(value) {
   return Math.round(Math.max(0, Number(value) || 0) * 100) / 100
 }
@@ -118,9 +192,10 @@ function hmcRuleMoney(value) {
  * Pad dock on a load that has it applied. A per-load rate wins (the old
  * per-ton field is treated as a per-load amount, as the settings screen always
  * has). Otherwise the per-ton rate times this load's tons. With no rate, the
- * fee saved on the load.
+ * fee saved on the load. A rejected load is charged no fees.
  */
 function hmcRulePadDock(load, fees) {
+  if (hmcRuleRejected(load)) return 0
   const rates = fees || {}
   const flat = Number(rates.padDockPerLoad) || Number(rates.padDockPerTon) || 0
   if (flat > 0) return hmcRuleMoney(flat)
@@ -131,6 +206,7 @@ function hmcRulePadDock(load, fees) {
 
 /** Pull-out on a load that has it applied: the current rate, else the fee saved on the load. */
 function hmcRulePullOut(load, fees) {
+  if (hmcRuleRejected(load)) return 0
   const rate = Number(fees && fees.pullOutPerLoad) || 0
   if (rate > 0) return hmcRuleMoney(rate)
   return Number(load && load.pullOutFee) || 0
@@ -183,7 +259,9 @@ function hmcRuleLoadBlock(contracts, load) {
   const ticket = String(load.ticketNumber || '').trim()
   const who = ticket ? `Ticket ${ticket}` : 'This load'
   if (!contract) return `${who} cannot be saved: pick one of the grower's contracts first. A load with no contract is unpriced.`
-  const problems = hmcRuleContractProblems(contract)
+  // A signed contract waiting for its paper price still takes loads: they are saved UNPRICED until it is entered.
+  const signed = Boolean(contract.priceLock && contract.priceLock.status === 'signed')
+  const problems = hmcRuleContractProblems(contract).filter((problem) => !(signed && problem.code === 'price'))
   if (!problems.length) return ''
   return `${who} cannot be saved: ${contract.name || 'the contract'} is not ready to price loads: ${problems.map((problem) => problem.message).join('; ')}. Finish the contract under Growers, then save the load.`
 }
@@ -191,7 +269,7 @@ function hmcRuleLoadBlock(contracts, load) {
 /**
  * Corrected bushel weight: Tested BW + Slope x (moisture % - 15.5). Moisture is the
  * fraction the app carries (35% = 0.35). A blank moisture leaves the weight as tested.
- * Display and the 54 lb flag only; it is never used in pay.
+ * Pay uses it only for the light corn dock.
  */
 function hmcRuleCorrectedBushelWeight(testedBushelWeight, moisture, slope) {
   const weight = Number(testedBushelWeight) || 0
@@ -269,6 +347,25 @@ function hmcRuleReconcile(amounts) {
 }
 
 /**
+ * One grower's loads over the contracted bushels. Loads are walked in the order
+ * they are saved, the way the Settlements screen does: once the corrected
+ * bushels reach the grower's total contracted bushels, the loads after that are
+ * held off the check.
+ */
+function hmcRuleOverContract(contracts, loads, bushelsOf) {
+  const total = (contracts || []).reduce((sum, contract) => sum + (Number(contract.contractedBushels) || 0), 0)
+  const held = new Set()
+  if (!(total > 0)) return held
+  let filled = 0
+  for (const load of loads || []) {
+    const bushels = typeof bushelsOf === 'function' ? Number(bushelsOf(load)) || 0 : 0
+    if ((filled > 0 && filled + bushels > total) || filled >= total) held.add(load)
+    else filled += bushels
+  }
+  return held
+}
+
+/**
  * Delivered tons on one load, as typed or imported. No truck on the road
  * carries more than 60 tons (120,000 lb) of corn, so anything over 60 was
  * typed in pounds. 1,000 to 120,000 is read as pounds and divided by 2,000.
@@ -325,9 +422,9 @@ function hmcRuleAllInCost(netAfterExtraFees, cca, padDockFees, pullOutFees, pgci
 /**
  * The all-in cost build-up as whole cents that add up. totals is a Dairy
  * Analytics totals row (grossCorn, moisturePremium, cca (signed), padDockFees,
- * pullOutFees, pgcilCost, netPayout, allInCost).
+ * pullOutFees, qualityDock, pgcilCost, netPayout, allInCost).
  *   corn + premium = gross
- *   net paid to growers + CCA + pad dock + pull-out = gross (what came off the grower check)
+ *   net paid to growers + CCA + Exhibit B docks + pad dock + pull-out = gross (what came off the grower check)
  *   net + PGCIL = all-in cost
  * The corn line takes any cent of rounding in the first group (PGCIL and the
  * premium are shown as they are everywhere else), and the pull-out line takes it
@@ -335,18 +432,65 @@ function hmcRuleAllInCost(netAfterExtraFees, cca, padDockFees, pullOutFees, pgci
  */
 function hmcRuleAllInLines(totals) {
   const t = totals || {}
-  const [pgcil, premium, corn] = hmcRuleReconcile([t.pgcilCost, t.moisturePremium, t.grossCorn])
+  const [pgcil, premium, corn] = hmcRuleReconcile([t.pgcilCost, t.moisturePremium, (Number(t.grossCorn) || 0) + (Number(t.qualityDock) || 0)])
   const gross = hmcRuleCents(corn + premium)
   const net = hmcRuleCents(t.netPayout)
   const cca = hmcRuleCents(-(Number(t.cca) || 0))
   const padDock = hmcRuleCents(t.padDockFees)
-  const pullOut = hmcRuleCents(gross - net - cca - padDock)
-  return { corn, premium, gross, net, cca, padDock, pullOut, pgcil, total: hmcRuleCents(net + pgcil) }
+  const quality = hmcRuleCents(t.qualityDock)
+  const pullOut = hmcRuleCents(gross - net - cca - padDock - quality)
+  return { corn, premium, gross, net, cca, quality, padDock, pullOut, pgcil, total: hmcRuleCents(net + pgcil) }
 }
 
-const SHARED_FUNCTIONS = [hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
+/**
+ * The contract a load is paid on. A load marked paid keeps the pricing it was
+ * paid at (paidPricing), so a price entered or changed on the contract later does
+ * not rewrite it. When the two differ, the load is on a stand-in contract with
+ * that pricing and no contracted amounts, so contract totals are not counted twice.
+ */
+function hmcRulePaidContract(contract, load) {
+  const paid = load && load.settledAs === 'paid' && Array.isArray(load.paidPricing) ? load.paidPricing : []
+  if (!contract || !paid.length) return contract
+  const key = (list) => JSON.stringify((list || []).map((t) => [t.option, Number(t.cmePrice) || 0, Number(t.basis) || 0, Number(t.setPricePerBu) || 0, Number(t.percentOfTons) || 0, t.payoutDueDate || '']))
+  if (key(paid) === key(contract.tranches)) return contract
+  return Object.assign({}, contract, {
+    id: `${contract.id}|paid|${key(paid)}`,
+    paidFrom: contract.id,
+    name: `${contract.name || 'Contract'} (paid loads)`,
+    tranches: paid,
+    contractedTons: 0,
+    contractedBushels: 0,
+    acres: 0,
+  })
+}
+
+/** [contracts, loads] with each paid load on the contract it was paid on. The same arrays when nothing differs. */
+function hmcRulePaidView(contracts, loads) {
+  const byId = new Map((contracts || []).filter(Boolean).map((contract) => [contract.id, contract]))
+  const extra = new Map()
+  const moved = (loads || []).map((load) => {
+    const contract = load ? byId.get(load.contractId) : null
+    const paidOn = hmcRulePaidContract(contract, load)
+    if (!paidOn || paidOn === contract) return load
+    if (!extra.has(paidOn.id)) extra.set(paidOn.id, paidOn)
+    return Object.assign({}, load, { contractId: paidOn.id })
+  })
+  return extra.size ? [[...contracts, ...extra.values()], moved] : [contracts, loads]
+}
+
+const SHARED_FUNCTIONS = [hmcRuleOver, hmcRuleLightLimit, hmcRuleNoDocks, hmcRuleRejected, hmcRuleQuality, hmcRuleDocks, hmcRuleLoadDock, hmcRuleDockText, hmcRulePaidContract, hmcRulePaidView, hmcRuleOverContract, hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
 
 module.exports = {
+  hmcRuleOver,
+  hmcRuleLightLimit,
+  hmcRuleNoDocks,
+  hmcRuleRejected,
+  hmcRuleQuality,
+  hmcRuleDocks,
+  hmcRuleLoadDock,
+  hmcRuleDockText,
+  hmcRulePaidContract,
+  hmcRulePaidView,
   hmcRuleAllInCost,
   hmcRuleAllInLines,
   hmcRuleTons,
@@ -358,6 +502,7 @@ module.exports = {
   hmcRuleContractPriced,
   hmcRuleUnpriced,
   hmcRuleBlend,
+  hmcRuleOverContract,
   hmcRuleMoney,
   hmcRulePadDock,
   hmcRulePullOut,

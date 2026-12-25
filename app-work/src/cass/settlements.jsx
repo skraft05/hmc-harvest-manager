@@ -17,6 +17,11 @@ const KINDS = [
   ['truck', 'Trucks'],
 ]
 
+function localToday() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
 export function CommoditySettlements({ commodity }) {
   const s = useCass()
   const present = useHarvestLines(commodity)
@@ -34,6 +39,7 @@ export function CommoditySettlements({ commodity }) {
   }, [])
   const [selected, setSelected] = R.useState('')
   const [docView, openDoc] = useDocument()
+  const [paidDate, setPaidDate] = R.useState(localToday)
   const program = F.normalizeProgram(programFor(s, commodity))
   const [settleNote, setSettleNote] = R.useState('')
 
@@ -70,10 +76,10 @@ export function CommoditySettlements({ commodity }) {
     const mine = lines.filter((line) => (line.growerId || '') === (current?.id || ''))
     let result = { settled: 0, skipped: [] }
     updateCass((d) => {
-      result = Entry.settleLoads(d, mine.map((line) => line.ticketNumber), { as, now: new Date(), growers })
+      result = Entry.settleLoads(d, mine.map((line) => line.ticketNumber), { as, now: new Date(), paidDate, growers })
     })
     const skipped = result.skipped.length ? ` ${result.skipped.length} not settled: ${result.skipped.slice(0, 6).map((row) => `${row.ticketNumber} (${row.reason})`).join(', ')}${result.skipped.length > 6 ? ', …' : ''}.` : ''
-    setSettleNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? 'paid' : 'finalized'}. Settled loads do not move.${skipped}`)
+    setSettleNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? `paid (${paidDate || localToday()})` : 'finalized'}. Settled loads do not move.${skipped}`)
   }
 
   function unsettle(tickets) {
@@ -253,8 +259,12 @@ export function CommoditySettlements({ commodity }) {
                       <h3 className="section-title">Settled loads</h3>
                       <p className="muted">Finalize or mark paid when this settlement is final. Every load it includes becomes settled and never moves: not when tons are entered on other loads, not when a contract date or amount changes. A load with no tons, no moisture, or held off this check is left open.</p>
                       <p data-settled-count="1">{done.length} of {mine.length} load{mine.length === 1 ? '' : 's'} settled.</p>
-                      <div className="btn-row">
+                      <div className="btn-row" style={{ alignItems: 'center' }}>
                         <button type="button" className="btn btn-primary" data-finalize-settlement="1" onClick={() => settleSelected('finalized')}>Finalize settlement</button>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.9em' }}>
+                          <span>Paid date</span>
+                          <input type="date" data-paid-date="1" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} />
+                        </label>
                         <button type="button" className="btn btn-secondary" data-mark-paid="1" onClick={() => settleSelected('paid')}>Mark paid</button>
                         {done.length ? <button type="button" className="btn btn-secondary" data-unsettle-all="1" onClick={() => unsettle(done.map((line) => line.ticketNumber))}>Unsettle all</button> : null}
                       </div>
@@ -267,7 +277,7 @@ export function CommoditySettlements({ commodity }) {
                               <tr key={line.ticketNumber} data-settled-row={line.ticketNumber}>
                                 <td>{line.ticketNumber}</td>
                                 <td>{(s.contracts || []).find((contract) => contract.id === line.contractId)?.name || '—'}</td>
-                                <td><span className="flag">Settled</span> {line.settledAs === 'paid' ? 'Paid' : 'Finalized'} {String(line.settledAt || '').slice(0, 10)}</td>
+                                <td><span className="flag">Settled</span> {line.settledAs === 'paid' ? `Paid ${line.paidDate || String(line.settledAt || '').slice(0, 10)}` : `Finalized ${String(line.settledAt || '').slice(0, 10)}`}</td>
                                 <td><button type="button" className="btn btn-secondary btn-sm" data-unsettle={line.ticketNumber} onClick={() => unsettle([line.ticketNumber])}>Unsettle</button></td>
                               </tr>
                             ))}
@@ -333,7 +343,7 @@ export function PayoutCalendar({ commodity }) {
   const { lines } = useHarvestLines(commodity === 'hmc' ? 'corn_silage' : commodity)
   const [docView, openDoc] = useDocument()
   const calendar = R.useMemo(() => {
-    if (commodity === 'hmc') return M.payoutCalendar({ commodity: 'hmc', growers, contracts: hmcContracts, loads: hmcLoads, settings })
+    if (commodity === 'hmc') return M.payoutCalendar({ commodity: 'hmc', growers, contracts: hmcContracts, loads: hmcLoads, settings, calculateLoad: D.calculateLoad })
     return M.payoutCalendar({ commodity, growers, contracts: cass.contracts, lines })
   }, [commodity, growers, hmcContracts, hmcLoads, settings, cass.contracts, lines])
   return (
@@ -384,6 +394,11 @@ export function PayoutCalendar({ commodity }) {
                       <td>{fmtMoney(row.lien.total)}</td>
                     </tr>
                   ) : null}
+                  {M.calendarNotes(row, commodity).map((note) => (
+                    <tr key={note} data-calendar-note="1">
+                      <td colSpan={calendar.dates.length + 2} className="muted">{note}</td>
+                    </tr>
+                  ))}
                 </Fragment>
               ))}
             </tbody>
@@ -493,6 +508,7 @@ function HmcSettledPanel() {
   const growerId = selected || growers[0]?.id || null
   const grower = growers.find((item) => item.id === growerId) || null
   const [note, setNote] = R.useState('')
+  const [paidDate, setPaidDate] = R.useState(localToday)
   if (!grower) return null
   const mine = loads.filter((load) => load.growerId === growerId)
   const done = mine.filter((load) => HmcSettled.isSettled(load))
@@ -500,10 +516,10 @@ function HmcSettledPanel() {
 
   function settle(as) {
     const state = D.useStore.getState()
-    const result = HmcSettled.settleLoads({ growerId, contracts: state.contracts, loads: state.loads, bushelsOf, as, now: new Date() })
+    const result = HmcSettled.settleLoads({ growerId, contracts: state.contracts, loads: state.loads, bushelsOf, as, now: new Date(), paidDate })
     if (result.settled) D.useStore.setState({ loads: result.loads })
     const skipped = result.skipped.length ? ` ${result.skipped.length} not settled: ${result.skipped.slice(0, 6).map((row) => `${row.ticketNumber} (${row.reason})`).join(', ')}${result.skipped.length > 6 ? ', …' : ''}.` : ''
-    setNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? 'paid' : 'finalized'}. Settled loads do not move.${skipped}`)
+    setNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? `paid (${paidDate || localToday()})` : 'finalized'}. Settled loads do not move.${skipped}`)
   }
 
   function unsettle(tickets) {
@@ -519,10 +535,14 @@ function HmcSettledPanel() {
   return (
     <section className="panel panel-pad" style={{ marginTop: 16 }} data-hmc-settle="1">
       <h2 className="section-title" style={{ marginTop: 0 }}>Settled loads — {grower.name}</h2>
-      <p className="muted">Finalize or mark paid when this grower's settlement is final. Every load in its pay becomes settled and never moves: its contract, weights and moisture cannot be changed and it cannot be removed. Loads with no contract, no tons, no moisture, no CME price, or held off the check (over the contracted bushels) are left open and named in the message. Pay is not changed.</p>
+      <p className="muted">Finalize or mark paid when this grower's settlement is final. Every load in its pay becomes settled and never moves: its contract, weights and moisture cannot be changed and it cannot be removed. Loads with no contract, no tons, no moisture, no CME price, or held off the check (over the contracted bushels) are left open and named in the message. Paid loads keep the prices they were paid at.</p>
       <p data-settled-count="1">{done.length} of {mine.length} load{mine.length === 1 ? '' : 's'} settled.</p>
-      <div className="btn-row">
+      <div className="btn-row" style={{ alignItems: 'center' }}>
         <button type="button" className="btn btn-primary" data-finalize-settlement="1" onClick={() => settle('finalized')}>Finalize settlement</button>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.9em' }}>
+          <span>Paid date</span>
+          <input type="date" data-paid-date="1" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} />
+        </label>
         <button type="button" className="btn btn-secondary" data-mark-paid="1" onClick={() => settle('paid')}>Mark paid</button>
         {done.length ? <button type="button" className="btn btn-secondary" data-unsettle-all="1" onClick={() => unsettle(done.map((load) => load.ticketNumber))}>Unsettle all</button> : null}
       </div>
@@ -535,7 +555,7 @@ function HmcSettledPanel() {
               <tr key={load.id || load.ticketNumber} data-settled-row={load.ticketNumber}>
                 <td>{load.ticketNumber}</td>
                 <td>{contracts.find((contract) => contract.id === load.contractId)?.name || '—'}</td>
-                <td><span className="flag">Settled</span> {load.settledAs === 'paid' ? 'Paid' : 'Finalized'} {String(load.settledAt || '').slice(0, 10)}</td>
+                <td><span className="flag">Settled</span> {load.settledAs === 'paid' ? `Paid ${load.paidDate || String(load.settledAt || '').slice(0, 10)}` : `Finalized ${String(load.settledAt || '').slice(0, 10)}`}</td>
                 <td><button type="button" className="btn btn-secondary btn-sm" data-unsettle={load.ticketNumber} onClick={() => unsettle([load.ticketNumber])}>Unsettle</button></td>
               </tr>
             ))}

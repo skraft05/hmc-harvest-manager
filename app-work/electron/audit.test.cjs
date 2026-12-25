@@ -36,6 +36,7 @@ async function hmcMath() {
     calculateLoad: mod[local(calc)],
     tranchePrice: mod[local(price)],
     padDock: mod[local('__hrPad')],
+    quality: mod[local('__hrQual')],
     pullOut: mod[local('__hrPull')],
     percentCell: mod[local('__hrPct')],
     loadBlock: mod[local('__hrBlock')],
@@ -386,7 +387,7 @@ test('rule 4: moisture and foreign material are percents exactly as typed', asyn
   assert.equal(math.percentCell(undefined), 0)
 })
 
-test('finding 1: corrected bushel weight is BW + slope x (moisture % - 15.5), and never changes pay', async () => {
+test('finding 1: corrected bushel weight is BW + slope x (moisture % - 15.5), and pay uses it only for the light corn dock', async () => {
   const math = await hmcMath()
   const run = (extra = {}) => math.calculateLoad({ testedBushelWeight: 56, testedMoisture: 29.8, foreignMaterial: 0.8, deliveredTons: 25.1, contractPricePerBu: 4.35, correctionSlope: 0.25, ...extra })
   // before: 56 + 0.25 / (0.298 - 0.155) = 57.75; now: 56 + 0.25 x 14.3
@@ -395,21 +396,24 @@ test('finding 1: corrected bushel weight is BW + slope x (moisture % - 15.5), an
   assert.equal(M.money(run({ testedMoisture: 35, correctionSlope: 0.5 }).correctedBushelWeight), 65.75)
   assert.equal(M.money(run({ testedMoisture: 12, correctionSlope: 0.25 }).correctedBushelWeight), 55.13, 'drier than 15.5% lowers it')
   assert.equal(run({ testedMoisture: 0 }).correctedBushelWeight, 56, 'a blank moisture leaves the weight as tested')
-  // pay does not move with the slope or the tested weight
+  // pay does not move with the slope or the tested weight at 54 lb or more
   const base = run()
-  for (const other of [run({ correctionSlope: 0 }), run({ correctionSlope: 5 }), run({ testedBushelWeight: 40 })]) {
+  for (const other of [run({ correctionSlope: 0 }), run({ correctionSlope: 5 }), run({ testedBushelWeight: 51 })]) {
     assert.equal(other.netPayout, base.netPayout)
     assert.equal(other.grossPayout, base.grossPayout)
     assert.equal(other.correctedBushels, base.correctedBushels)
   }
-  assert.equal(run({ testedBushelWeight: 40 }).bushelWeightPass, false, 'it only drives the 54 lb flag')
+  const light = run({ testedBushelWeight: 40 })
+  assert.equal(light.bushelWeightPass, false)
+  // 40 + 0.25 x 14.3 = 43.575 lb, 10.425 lb under 54, at $0.02 a bushel each
+  assert.equal(M.money(base.netPayout - light.netPayout), M.money(10.425 * 0.02 * base.correctedBushels))
   // the walkthrough shows the same math
   const trace = T.traceHmcLoad({ load: SPLIT_LOAD(), contracts: [SPLIT_CONTRACT()], growers: [], settings: normalSettings(math), asOf: '2026-11-25', ...math })
   const step = trace.steps.find((row) => row.id === 'bushelWeight')
   assert.match(step.formula, /Slope × \(Moisture % − 15\.5\)/)
   assert.equal(M.money(step.result), 59.58)
   assert.equal(step.ok, true)
-  assert.match(step.note, /does not change pay/)
+  assert.match(step.note, /only through the light corn dock/)
   assert.equal(trace.ok, true, JSON.stringify(trace.steps.filter((row) => !row.ok)))
 })
 
@@ -927,11 +931,11 @@ test('everywhere (a,b): Settlements totals match Dairy Analytics, fees included,
   const from = source.indexOf('function P(e){let t=k.find(t=>t.id===e.contractId)??null')
   const to = source.indexOf(',U=z.length||1', from)
   assert.ok(from > 0 && to > from, 'the Settlements math is in the shipped bundle')
-  const run = new Function('k', 'L', 'm', 'M', 'A', '__fe', '__hrFee', 'O', '__hrSplit', `${source.slice(from, to)};return{V,te,R,ee,z,__sm}`)
+  const run = new Function('k', 'L', 'm', 'M', 'A', '__fe', '__hrFee', 'O', '__hrSplit', '__hrQual', `${source.slice(from, to)};return{V,te,R,ee,z,__sm}`)
   const contract = SPLIT_CONTRACT()
   const loads = seasonLoads()
   const expected = totalsFor(math, contract, loads)
-  const settle = (all, fees = {}, selected = null) => run([contract], math.calculateLoad, undefined, 0, all, fees, math.loadFee, selected, math.loadSplit)
+  const settle = (all, fees = {}, selected = null) => run([contract], math.calculateLoad, undefined, 0, all, fees, math.loadFee, selected, math.loadSplit, math.quality)
   const clean = settle(loads)
   assert.equal(M.money(clean.V.gross), M.money(expected.gross))
   assert.equal(M.money(clean.V.net), 6947.96)
@@ -1440,12 +1444,12 @@ test('no CME price: Settlements totals leave the load out and say why, and the L
   const from = source.indexOf('function P(e){let t=k.find(t=>t.id===e.contractId)??null')
   const to = source.indexOf(',U=z.length||1', from)
   assert.ok(from > 0 && to > from)
-  const run = new Function('k', 'L', 'm', 'M', 'A', '__fe', '__hrFee', 'O', '__hrSplit', `${source.slice(from, to)};return{V,te,R,ee,z,__sm}`)
+  const run = new Function('k', 'L', 'm', 'M', 'A', '__fe', '__hrFee', 'O', '__hrSplit', '__hrQual', `${source.slice(from, to)};return{V,te,R,ee,z,__sm}`)
   const good = SPLIT_CONTRACT()
   const cleared = CLEARED_CME({ id: 'hc', growerId: 'g1' })
   const goodLoads = seasonLoads()
   const clearedLoad = CLEARED_LOAD({ padDockApplied: true, padDockFee: 50, pullOutApplied: true, pullOutFee: 40 })
-  const settle = (loads) => run([good, cleared], math.calculateLoad, undefined, 0, loads, {}, math.loadFee, null, math.loadSplit)
+  const settle = (loads) => run([good, cleared], math.calculateLoad, undefined, 0, loads, {}, math.loadFee, null, math.loadSplit, math.quality)
   const clean = settle(goodLoads)
   const withCleared = settle([...goodLoads, clearedLoad])
   assert.equal(withCleared.V.unpriced, 1)
@@ -1675,7 +1679,7 @@ test('Pile before shrink equals the all-in cost to the cent at 0% shrink (rechec
   assert.ok(Math.abs(build - totals.allInCost) < 1e-6, 'net after fees + PGCIL is the all-in cost')
   const R = require('../src/cass/hmcRules.cjs')
   const lines = R.hmcRuleAllInLines(totals)
-  assert.deepEqual(lines, { corn: 51235.57, premium: 521.32, gross: 51756.89, net: 51356.89, cca: 115, padDock: 225, pullOut: 60, pgcil: 1610.22, total: 52967.11 })
+  assert.deepEqual(lines, { corn: 51235.57, premium: 521.32, gross: 51756.89, net: 51356.89, cca: 115, quality: 0, padDock: 225, pullOut: 60, pgcil: 1610.22, total: 52967.11 })
   assert.equal(R.hmcRuleCents(lines.corn + lines.premium), lines.gross, 'corn + premium = gross')
   assert.equal(R.hmcRuleCents(lines.net + lines.cca + lines.padDock + lines.pullOut), lines.gross, 'paid to growers + CCA + fees = gross')
   assert.equal(R.hmcRuleCents(lines.net + lines.pgcil), lines.total, 'net + PGCIL = all-in cost')
@@ -1782,4 +1786,42 @@ test('Season Archive snapshot saves under this calendar year once, and its messa
   assert.ok(src.includes('p&&__arcAt!==`detail`?(0,X.jsx)(`div`,{className:`banner ok`'))
   assert.ok(src.includes('p&&__arcAt===`detail`?(0,X.jsx)(`div`,{className:`banner ok`'))
   assert.equal((src.match(/__arcAt=`detail`/g) || []).length, 2, 'recall and apply parameters answer in the archive card')
+})
+
+test('a Texas grower over contract is paid one figure on the settlement, calendar, QuickBooks, statement, Dairy Analytics and load sheet', async () => {
+  const math = await hmcMath()
+  const Checkoff = require('../src/cass/cornCheckoffStates.cjs')
+  const QbIif = require('../src/cass/quickbooksIif.cjs')
+  const contract = hmcContract({ contractedBushels: 2000 })
+  const loads = [1, 2, 3].map((n) => hmcLoad({ id: `load-${n}`, ticketNumber: `90${n}`, testedMoisture: 28, deliveredTons: 25 }))
+  const growers = [{ id: contract.growerId, name: 'Test Grower' }]
+  const settings = normalSettings(math)
+  const before = Checkoff.getActiveState()
+  const windowApi = globalThis.HmcCass
+  globalThis.HmcCass = { checkoff: Checkoff }
+  Checkoff.setActiveState('TX')
+  try {
+    const figured = loads.map((load) => math.calculateLoad({ ...load, correctionSlope: 0.25, tranches: contract.tranches }))
+    assert.ok(Math.abs(figured[0].coloradoCornAssessment + figured[0].correctedBushels * 0.02) < 1e-9, 'Texas takes 2 cents')
+    const payable = M.money(figured[0].netPayout + figured[1].netPayout)
+    const input = { commodity: 'hmc', growers, contracts: [contract], loads, settings }
+    for (const calculateLoad of [math.calculateLoad, undefined]) {
+      const [row] = M.payoutCalendar({ ...input, calculateLoad }).rows
+      assert.equal(row.total, payable)
+      assert.deepEqual(row.held.map((load) => load.ticketNumber), ['903'])
+      const entries = QbIif.collectCommodityEntries({ ...input, calculateLoad })
+      assert.equal(M.money(entries.reduce((sum, entry) => sum + entry.net, 0)), payable)
+      assert.equal(entries[0].loads.length, 2)
+    }
+    const paid = loads.slice(0, 2)
+    assert.equal(M.hmcCommodityStatement({ loads: paid, contracts: [contract], growers, settings, asOf: '2026-11-25' }).grower.total, payable)
+    const rows = math.dairyRows(growers, [contract], paid, settings)
+    assert.equal(M.money(rows.reduce((sum, row) => sum + row.netAfterExtraFees, 0)), payable)
+    const sheet = math.loadSheets(growers[0], [contract], loads, {}, {})
+    assert.equal(sheet.match(/>HELD</g).length, 1)
+    assert.ok(sheet.includes(payable.toLocaleString('en-US', { minimumFractionDigits: 2 })))
+  } finally {
+    Checkoff.setActiveState(before)
+    globalThis.HmcCass = windowApi
+  }
 })

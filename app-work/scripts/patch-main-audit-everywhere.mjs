@@ -70,6 +70,7 @@ inChunk(
   'document load helper uses every pricing option and returns unpriced without a contract',
   'function Kt(e,t,n=0){return de({testedBushelWeight:e.testedBushelWeight,testedMoisture:e.testedMoisture,foreignMaterial:e.foreignMaterial,deliveredTons:e.deliveredTons,nightBefore:e.nightBefore,correctionSlope:t?.correctionSlope??.25,contractPricePerBu:n})}',
   `function Kt(e,t,n=0){let r=de({testedBushelWeight:e.testedBushelWeight,testedMoisture:e.testedMoisture,foreignMaterial:e.foreignMaterial,deliveredTons:e.deliveredTons,nightBefore:e.nightBefore,correctionSlope:t?.correctionSlope??.25,contractPricePerBu:n,tranches:t?.tranches});return t?r:${UNPRICED_ZERO}}`,
+  'contractPricePerBu:n,tranches:t?.tranches});return t?r:',
 )
 
 /* ------------------------------- printed load sheet ------------------------------- */
@@ -90,6 +91,7 @@ inChunk(
   'load sheet row: each load shows its own blended price and UNPRICED when it has no contract',
   '        <td class="n">${T(n.premiumPerLoad)}</td>\n        <td class="n">${T(i)}</td>\n        <td class="n">${T(n.coloradoCornAssessment)}</td>\n        <td class="n">${T(n.netPayout)}</td>\n      </tr>`}).join(``),o=n.reduce((e,n)=>{let r=Kt(n,t,i);',
   '        <td class="n">${n.unpriced?`—`:T(n.premiumPerLoad)}</td>\n        <td class="n">${n.unpriced?`UNPRICED`:T(n.blendedPricePerBu)}</td>\n        <td class="n">${n.unpriced?`—`:T(n.coloradoCornAssessment)}</td>\n        <td class="n">${n.unpriced?`—`:T(n.netPayout)}</td>\n      </tr>`}).join(``),o=n.reduce((e,n)=>{let r=Kt(n,t&&n.contractId===t.id?t:null);',
+  '<td class="n">${n.unpriced?`UNPRICED`:T(n.blendedPricePerBu)}</td>',
 )
 
 /* ---------------------- daily progress email table (two sites) ---------------------- */
@@ -177,6 +179,7 @@ inMain(
   'Settlements: a load is priced only on its own contract, split by share',
   'function N(e){let t=(k.find(t=>t.id===e)??j)?.tranches[0];return t?ae(t):0}function P(e){let t=k.find(t=>t.id===e.contractId)??j;return L({testedBushelWeight:e.testedBushelWeight,testedMoisture:e.testedMoisture,foreignMaterial:e.foreignMaterial,deliveredTons:e.deliveredTons,nightBefore:e.nightBefore,correctionSlope:t?.correctionSlope??.25,contractPricePerBu:N(e.contractId),moistureBands:m})}',
   `function P(e){let t=k.find(t=>t.id===e.contractId)??null,r=L({testedBushelWeight:e.testedBushelWeight,testedMoisture:e.testedMoisture,foreignMaterial:e.foreignMaterial,deliveredTons:e.deliveredTons,nightBefore:e.nightBefore,correctionSlope:t?.correctionSlope??.25,contractPricePerBu:0,tranches:t?.tranches,moistureBands:m});return t?r:${UNPRICED_ZERO}}`,
+  'contractPricePerBu:0,tranches:t?.tranches,moistureBands:m});return t?r:',
 )
 inMain(
   'Settlements totals: weight the price by priced bushels only and count unpriced loads',

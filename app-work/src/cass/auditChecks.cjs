@@ -10,6 +10,7 @@
 const M = require('./cassMath.cjs')
 const T = require('./auditTrace.cjs')
 const R = require('./hmcRules.cjs')
+const PriceLock = require('./priceLock.cjs')
 const Rfv = require('./rfvMath.cjs')
 
 const { num, money } = M
@@ -271,8 +272,22 @@ function auditHmc(add, input, shared) {
     const name = contract.name || 'An HMC contract'
     const grower = byId(growers, contract.growerId)
     if (!grower) add('growers', 'error', 'Contract grower not found', `${name} points at a grower that is no longer on file.`, { link: { kind: 'screen', screen: 'growers' } })
-    if (contract.active === false) continue
-    const problems = R.hmcRuleContractProblems(contract)
+    const signed = PriceLock.isSigned(contract)
+    const onIt = loads.filter((load) => load.contractId === contract.id)
+    const unpaid = onIt.filter((load) => load.settledAs !== 'paid').length
+    const inactive = contract.active === false
+    if (inactive && !unpaid) continue
+    const who = `${name}${grower ? ` (${grower.name})` : ''}`
+    const open = grower ? { kind: 'grower', growerId: grower.id, commodity: 'hmc' } : null
+    const missing = PriceLock.missingKeys(contract)
+    if (missing.length) {
+      add('hmc', 'error', 'Signed contract needs its paper price', `${who}: enter the price on the signed paper for ${missing.map((key) => PriceLock.describeKey(contract, key)).join(', ')}. ${unpaid ? `${unpaid} unpaid load${unpaid === 1 ? ' is' : 's are'} held until it is entered.` : 'No unpaid loads are waiting on it.'} Loads already paid are not changed.`, { link: open })
+    }
+    if (inactive) continue
+    if (contract.priceLock && !signed && onIt.length) {
+      add('hmc', 'warn', 'Contract with loads is not marked signed', `${who} has ${onIt.length} load${onIt.length === 1 ? '' : 's'} but is not marked signed, so its board prices are not locked and still move. Mark it signed under Growers.`, { link: open })
+    }
+    const problems = R.hmcRuleContractProblems(contract).filter((problem) => !(signed && problem.code === 'price' && missing.length))
     if (!problems.length) continue
     const mineLoads = loads.filter((load) => load.contractId === contract.id)
     const saved = mineLoads.length
@@ -364,9 +379,12 @@ function auditHmc(add, input, shared) {
     const fm = T.asFraction(load.foreignMaterial)
     if (fmEntry > 0 && fmEntry < 0.1) {
       const asPercent = Math.round(fmEntry * 100 * 1e6) / 1e6
-      add('hmc', 'warn', 'Foreign material may be a fraction', `${where}: foreign material ${load.foreignMaterial} is read as ${pct(fmEntry, 3)} now that entries are always percents. Before this update it was read as ${pct(fmEntry * 100, 1)}. If ${asPercent}% was meant, convert it. Foreign material does not change pay.`, { link: to, fix: { loadId: load.id || '', field: 'foreignMaterial', value: asPercent, label: `Change to ${asPercent}` } })
+      add('hmc', 'warn', 'Foreign material may be a fraction', `${where}: foreign material ${load.foreignMaterial} is read as ${pct(fmEntry, 3)} now that entries are always percents. Before this update it was read as ${pct(fmEntry * 100, 1)}. If ${asPercent}% was meant, convert it. Foreign material over 2% is docked from pay.`, { link: to, fix: { loadId: load.id || '', field: 'foreignMaterial', value: asPercent, label: `Change to ${asPercent}` } })
     } else if (fm > 0.02) {
-      add('hmc', 'info', 'Foreign material over 2%', `${where} has ${pct(fm * 100)} foreign material.`, { link: to })
+      add('hmc', 'info', 'Foreign material over 2%', `${where} has ${pct(fm * 100)} foreign material. Exhibit B docks $0.05 a bushel for each point over 2%.`, { link: to })
+    }
+    if (R.hmcRuleOver(load.heatDamage, 1) > 0 && !['dock', 'reject'].includes(load.heatDecision) && !R.hmcRuleNoDocks(load)) {
+      add('hmc', 'warn', 'Heat damage over 1%: dock or reject', `${where} has ${load.heatDamage}% heat damage. The office picks dock or reject on the load in the Load audit; it is docked $0.12 a bushel until then.`, { link: to })
     }
     if (!(num(load.testedBushelWeight) > 0)) add('hmc', 'warn', 'No bushel weight', `${where} has no tested bushel weight.`, { link: to })
     const mine = contracts.filter((contract) => contract.growerId === load.growerId)
@@ -396,16 +414,17 @@ function auditHmc(add, input, shared) {
       steps += trace.steps.filter((step) => step.checked).length
       mathFindings(add, 'hmc', trace, to)
       if (trace.result && num(load.testedBushelWeight) > 0 && num(load.testedMoisture) > 0 && !trace.result.bushelWeightPass) {
-        add('hmc', 'info', 'Bushel weight under 54 lb', `${where}: corrected bushel weight is ${fixed(trace.result.correctedBushelWeight, 2)} lb.`, { link: to })
+        add('hmc', 'info', `Bushel weight under ${trace.result.lightLimit} lb`, `${where}: corrected bushel weight is ${fixed(trace.result.correctedBushelWeight, 2)} lb.`, { link: to })
       }
     }
   }
 
   if (canFigure && loads.length) {
-    const rows = loads.map((load) => ({ load, ...T.hmcLoadResult(load, input) }))
-    const sumTons = rows.reduce((sum, row) => sum + num(row.load.deliveredTons), 0)
+    const [paidOn, asPaid] = R.hmcRulePaidView(contracts, loads)
+    const rows = asPaid.map((load) => ({ load, ...T.hmcLoadResult(load, { ...input, contracts: paidOn }) }))
+    const sumTons = rows.reduce((sum, row) => sum + (row.result.rejected ? 0 : num(row.load.deliveredTons)), 0)
     const sumCorrected = rows.reduce((sum, row) => sum + row.result.correctedTons, 0)
-    const statement = M.hmcCommodityStatement({ loads, contracts, growers, settings, asOf: input.asOf })
+    const statement = M.hmcCommodityStatement({ loads: asPaid, contracts: paidOn, growers, settings, asOf: input.asOf })
     steps += 2
     if (Math.abs(statement.payTons - sumCorrected) > 0.01 || Math.abs(statement.wetTons - sumTons) > 0.01) {
       add('loadAudit', 'error', 'Load audit and Dairy Analytics tons differ', `Load audit: ${fixed(sumTons, 3)} delivered / ${fixed(sumCorrected, 3)} corrected tons. Dairy Analytics: ${fixed(statement.wetTons, 3)} / ${fixed(statement.payTons, 3)}. Dairy Analytics counts each pricing option's share of tons, so options that do not add up to 100% (or loads with no contract) change its tons.`, { link: { kind: 'screen', screen: 'audit' } })
@@ -423,7 +442,7 @@ function auditHmc(add, input, shared) {
         const charged = T.hmcLoadFees(row.load, settings)
         return sum + row.result.netPayout - charged.padDock - charged.pullOut
       }, 0)
-      const dairy = M.hmcCommodityStatement({ loads: mine.map((row) => row.load), contracts, growers, settings, asOf: input.asOf }).grower.total
+      const dairy = M.hmcCommodityStatement({ loads: mine.map((row) => row.load), contracts: paidOn, growers, settings, asOf: input.asOf }).grower.total
       steps += 1
       if (Math.abs(dairy - loadAudit) > 1) {
         const grower = byId(growers, contract.growerId)

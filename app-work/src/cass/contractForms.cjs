@@ -1,5 +1,5 @@
 /**
- * Contract setup taken from the Kraft Word files in incoming/.
+ * Contract setup taken from the starting Word contracts.
  * Corn and sorghum are priced per ton standing at 30% dry matter.
  * Their payout choices are the dates those contracts actually name.
  * Alfalfa haylage and small grains are priced from dry hay at 12% moisture
@@ -107,9 +107,10 @@ const PAYOUT_OPTIONS = {
 const STANDING = new Set(['corn_silage', 'sorghum_silage'])
 const HAY = new Set(['alfalfa_silage', 'small_grains_silage'])
 const figuring = require('../harvest-day/figuring.cjs')
+const { fillBuyer, fillBuyerMarkup } = require('./contractBuyer.cjs')
 
-/** Kraft Family Dairies price basis and moisture cap. A customer's file overrides these only when it names a different value. */
-function kraftDefaults(commodity) {
+/** The starting contract's price basis and moisture cap. A customer's file overrides these only when it names a different value. */
+function templateDefaults(commodity) {
   const rule = figuring.contractRule(commodity) || {}
   return {
     payTargetDmPct: rule.payTargetDmPct || 0,
@@ -354,44 +355,6 @@ function markBox(text, label, on) {
   return text.replace(new RegExp(`☐\\s*${label}`), `${box}${label}`)
 }
 
-const DEMO_BUYER = {
-  legalName: 'Cedar Ridge Grain, LLC',
-  contactName: 'Alex Morgan',
-  phone: '(970) 555-0148',
-  mailingAddress: '400 Harvest Lane',
-  cityStateZip: 'Harrow Bend, CO 80500',
-}
-
-/** Printed buyer lines follow the company the office saved. A blank company stays the sample buyer. */
-function applyBuyer(text, company) {
-  const saved = company || {}
-  const legal = String(saved.legalName || '').trim() || DEMO_BUYER.legalName
-  const contact = String(saved.contactName || '').trim() || DEMO_BUYER.contactName
-  const phone = String(saved.phone || '').trim() || DEMO_BUYER.phone
-  const address = String(saved.mailingAddress || '').trim() || DEMO_BUYER.mailingAddress
-  const city = String(saved.cityStateZip || '').trim() || DEMO_BUYER.cityStateZip
-  let next = String(text)
-  next = next.replace(/Kraft Family Dairies(?:, LLC\.?| LLC)?/gi, legal)
-  next = next.replaceAll(DEMO_BUYER.legalName, legal)
-  next = next.replace(/Attn:\s*Stratton Kraft/g, `Attn: ${contact}`)
-  next = next.replace(/Attn:\s*Alex Morgan/g, `Attn: ${contact}`)
-  next = next.replace(/\(970\)\s*768-2750\s*Stratton Cell\s*/gi, `${phone} `)
-  next = next.replaceAll(DEMO_BUYER.phone, phone)
-  next = next.replace(/\(970\)\s*768-2747\s*chris cell/gi, '(970) 555-0149')
-  next = next.replace(/\(970\)\s*768-2749\s*Mary Cell/gi, '(970) 555-0150')
-  next = next.replace(/15960\s+(?:MCR|County Road)\s+21/gi, address)
-  next = next.replaceAll(DEMO_BUYER.mailingAddress, address)
-  next = next.replace(/FORT MORGAN, CO 80701/g, city.toUpperCase())
-  next = next.replace(/Fort Morgan, CO 80701/g, city)
-  next = next.replaceAll('HARROW BEND, CO 80500', city.toUpperCase())
-  next = next.replaceAll(DEMO_BUYER.cityStateZip, city)
-  next = next.replace(/the KFD yard/g, "the buyer's yard")
-  next = next.replace(/KFD yard/g, "the buyer's yard")
-  next = next.replace(/Badger Creek Farm or Quail Ridge Dairy/g, "the buyer's scale")
-  next = next.replace(/Quail Ridge Dairy/g, "the buyer's scale")
-  return next
-}
-
 function fillOpening(text, { day, month, year, grower }) {
   let next = text
   if (day && month && year) {
@@ -401,7 +364,8 @@ function fillOpening(text, { day, month, year, grower }) {
   return next
 }
 
-function fillOne(paragraph, model) {
+/** Everything but the buyer's marks, which are filled last so a blank buyer line is never taken for one of the form's own blanks. */
+function fillBlanks(paragraph, model) {
   const grower = model.grower || {}
   const contract = model.contract || {}
   const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(contract.contractDate || '')
@@ -485,7 +449,11 @@ function fillOne(paragraph, model) {
     if (/^GROWER:/.test(text) && grower.name) {
       text = text.replace('GROWER:', `GROWER: ${grower.name}    `)
     }
-    return applyBuyer(text, model.company)
+    return text
+}
+
+function fillOne(paragraph, model) {
+  return fillBuyer(fillBlanks(paragraph, model), model.company)
 }
 
 function fillParagraphs(commodity, model) {
@@ -523,7 +491,7 @@ module.exports = {
   PAYOUT_OPTIONS,
   payoutOptions,
   payoutOption,
-  kraftDefaults,
+  templateDefaults,
   isStanding,
   isHay,
   CUTTINGS,
@@ -545,7 +513,9 @@ module.exports = {
   trancheDue,
   payoutWarning,
   primaryDue,
+  fillBlanks,
   fillOne,
+  fillBuyerMarkup,
   fillParagraphs,
   contractHtml,
   moneyText,
