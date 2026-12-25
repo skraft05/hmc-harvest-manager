@@ -85,6 +85,7 @@ inChunk(
   'shared helpers: load fee and per-contract load sheets',
   'function Kt(e,t,n=0){let r=de(',
   `${HELPERS}function Kt(e,t,n=0){let r=de(`,
+  'function hmcLoadSheets(e,t,n,r,f){[t,n]=hmcRulePaidView(t,n);let h=hmcRuleOverContract(',
 )
 share('hmcLoadFee', '__hrFee')
 share('hmcLoadSheets', '__hrSheets')
@@ -95,11 +96,13 @@ inChunk(
   'load sheet takes the fee settings',
   'function Zt(e,t,n,r=zt){let i=hmcRuleBlend(',
   'function Zt(e,t,n,r=zt,__f={}){let i=hmcRuleBlend(',
+  'function Zt(e,t,n,r=zt,__f={},__h=new Set){',
 )
 inChunk(
   'load sheet totals add the fees',
   'o=n.reduce((e,n)=>{let r=Kt(n,t&&n.contractId===t.id?t:null);return e.del+=n.deliveredTons,',
   'o=n.reduce((e,n)=>{let r=Kt(n,t&&n.contractId===t.id?t:null);return e.fee+=r.unpriced?0:hmcLoadFee(n,__f),e.del+=n.deliveredTons,',
+  'if(__h.has(n))return e;let r=Kt(n,t&&n.contractId===t.id?t:null);return e.fee+=',
 )
 inChunk(
   'load sheet totals start the fee at zero',

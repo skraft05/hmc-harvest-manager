@@ -52,33 +52,26 @@ function hasMoisture(load) {
   return raw !== '' && raw != null && Number.isFinite(Number(raw)) && Number(raw) > 0
 }
 
-/**
- * Why a grower's load is not in the settlement's pay, or '' when it is. Loads
- * are walked in the order they are saved, the way the Settlements screen does:
- * once the corrected bushels delivered reach the grower's total contracted
- * bushels, the loads after that are held off the check.
- */
+/** The grower's loads the settlement holds off the check, over the contracted bushels. */
+function overContract(growerId, contracts, loads, bushelsOf) {
+  const mine = (list) => (list || []).filter((item) => item && item.growerId === growerId)
+  return R.hmcRuleOverContract(mine(contracts), mine(loads), bushelsOf)
+}
+
+/** Why a grower's load is not in the settlement's pay, or '' when it is. */
 function pay(growerId, contracts, loads, bushelsOf) {
   const mine = (contracts || []).filter((contract) => contract && contract.growerId === growerId)
-  const total = mine.reduce((sum, contract) => sum + num(contract.contractedBushels), 0)
+  const over = overContract(growerId, mine, loads, bushelsOf)
   const out = new Map()
-  let filled = 0
   for (const load of loads || []) {
     if (!load || load.growerId !== growerId) continue
-    const bushels = typeof bushelsOf === 'function' ? num(bushelsOf(load)) : 0
-    let held = false
-    if (total > 0) {
-      if (filled > 0 && filled + bushels > total) held = true
-      else if (filled < total) filled += bushels
-      else held = true
-    }
     const contract = mine.find((item) => item.id === load.contractId) || null
     let reason = ''
     if (!contract) reason = 'no contract'
     else if (!(num(load.deliveredTons) > 0)) reason = 'no tons'
     else if (!hasMoisture(load)) reason = 'no moisture'
     else if (!R.hmcRuleContractPriced(contract)) reason = 'unpriced'
-    else if (held) reason = 'held off the check'
+    else if (over.has(load)) reason = 'held off the check'
     out.set(load, reason)
   }
   return out
@@ -152,4 +145,4 @@ function unsettleLoads(loads, tickets) {
   return { loads: next, count }
 }
 
-module.exports = { isSettled, settleLoads, unsettleLoads, pay }
+module.exports = { isSettled, settleLoads, unsettleLoads, pay, overContract }

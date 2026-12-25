@@ -1891,18 +1891,11 @@ test('tranche toggle: Mode A pays 100% of selected loads now, Mode B keeps multi
     qboTxnId: '801',
     loads: [modeA[0].loads[0]],
   })
-  assert.equal(
-    QbOnline.isLoadPosted(postedLoads, { commodity: 'hmc', role: 'grower', loadId: 'L1:2026-12-10', baseLoadId: 'L1', realmId: 'R1' }),
-    true,
-  )
-  assert.equal(
-    QbOnline.isLoadPosted(postedLoads, { commodity: 'hmc', role: 'grower', loadId: 'L1:2027-01-15', baseLoadId: 'L1', realmId: 'R1' }),
-    true,
-  )
-  assert.equal(
-    QbOnline.isLoadPosted(postedLoads, { commodity: 'hmc', role: 'grower', loadId: 'L2:2026-12-10', baseLoadId: 'L2', realmId: 'R1' }),
-    false,
-  )
+  for (const entry of modeB) {
+    const { rows } = QbOnline.getEntryLoadSelectionSummary(entry, [], postedLoads, 'R1')
+    assert.equal(rows[0].remaining, 0, 'L1 is fully paid on every due date')
+    assert.equal(rows[1].remaining, rows[1].figured, 'L2 is not paid')
+  }
 })
 
 test('load selection state supports partial indeterminate summary and undo of single-load and all-loads changes', () => {

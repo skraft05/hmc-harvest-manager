@@ -36,8 +36,8 @@ let chunk = fs.readFileSync(chunkPath, 'utf8')
 
 const changes = []
 
-function once(label, text, from, to, file) {
-  if (text.includes(to)) {
+function once(label, text, from, to, file, done) {
+  if (text.includes(to) || (done && text.includes(done))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -68,7 +68,7 @@ const chunkEdits = [
   ['grower snapshot: docks per load', 'nightBefore:e.nightBefore,correctionSlope:t?.correctionSlope??.25,contractPricePerBu:n,tranches:t?.tranches,moistureBands:i}),r=t?r0', 'nightBefore:e.nightBefore,...hmcRuleQuality(e,t),correctionSlope:t?.correctionSlope??.25,contractPricePerBu:n,tranches:t?.tranches,moistureBands:i}),r=t?r0'],
   ['settlement sheet: docks summed', 'e.prem+=n.premiumPerLoad,e.cca+=n.coloradoCornAssessment,e.gross', 'e.prem+=n.premiumPerLoad,e.dock=(e.dock||0)+(n.unpriced?0:n.qualityDock),e.rej=(e.rej||0)+(n.rejected?1:0),e.cca+=n.coloradoCornAssessment,e.gross'],
   ['settlement sheet: docks line', '${E(`Total Moisture Premium`,', '${v.dock>0||v.rej?E(`Exhibit B Docks: Foreign Material, Light Corn, Heat`,M(0-v.dock),`Loads Rejected for Heat Damage`,String(v.rej),`mid`):``}${E(`Total Moisture Premium`,'],
-  ['load sheet: docks under the net', '<td class="n">${n.unpriced?`—`:T(n.netPayout)}</td>\n      </tr>`}).join(``),o=n.reduce(', '<td class="n">${n.unpriced?`—`:T(n.netPayout)}${hmcRuleDockText(n)?`<br/><small>${D(hmcRuleDockText(n))}</small>`:``}</td>\n      </tr>`}).join(``),o=n.reduce('],
+  ['load sheet: docks under the net', '<td class="n">${n.unpriced?`—`:T(n.netPayout)}</td>\n      </tr>`}).join(``),o=n.reduce(', '<td class="n">${n.unpriced?`—`:T(n.netPayout)}${hmcRuleDockText(n)?`<br/><small>${D(hmcRuleDockText(n))}</small>`:``}</td>\n      </tr>`}).join(``),o=n.reduce(', '${hmcRuleDockText(n)?`<br/><small>${D(hmcRuleDockText(n))}</small>`:``}</td>'],
   ['load sheet: docks summed', 'e.cca+=r.coloradoCornAssessment,e.net+=r.netPayout,e},', 'e.cca+=r.coloradoCornAssessment,e.net+=r.netPayout,e.dock=(e.dock||0)+(r.unpriced?0:r.qualityDock),e},'],
   ['load sheet: docks total', '        <tr>\n          <td colspan="20" class="n">Pad dock and pull-out fees</td>', '        ${o.dock>0?`<tr>\n          <td colspan="20" class="n">Exhibit B docks: foreign material, light corn, heat damage (already in the net payout)</td>\n          <td class="n">${T(0-o.dock)}</td>\n        </tr>`:``}\n        <tr>\n          <td colspan="20" class="n">Pad dock and pull-out fees</td>'],
   ['progress sheet: docks summed', 'e.prem+=i.premiumPerLoad,e.cca+=i.coloradoCornAssessment,', 'e.prem+=i.premiumPerLoad,e.dock=(e.dock||0)+(i.unpriced?0:i.qualityDock),e.cca+=i.coloradoCornAssessment,'],
@@ -78,7 +78,7 @@ const chunkEdits = [
   // portal is restored against the end of it.
   ['shared chunk exports', ',hmcRulePaidView as hmcRulePaid,', ',hmcRuleQuality as hmcRuleQual,hmcRuleOver as hmcRuleOverPct,hmcRuleDockText as hmcRuleDockWords,hmcRuleLightLimit as hmcRuleLight,hmcRulePaidView as hmcRulePaid,'],
 ]
-for (const [label, from, to] of chunkEdits) chunk = once(label, chunk, from, to, chunkName)
+for (const [label, from, to, done] of chunkEdits) chunk = once(label, chunk, from, to, chunkName, done)
 
 /* ------------------------------- main bundle ------------------------------ */
 

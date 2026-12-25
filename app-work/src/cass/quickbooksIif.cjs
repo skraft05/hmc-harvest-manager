@@ -1,7 +1,6 @@
 'use strict'
 
 const M = require('./cassMath.cjs')
-const R = require('./hmcRules.cjs')
 
 const DEFAULT_AP_ACCOUNT = 'Accounts Payable'
 const DEFAULT_AR_ACCOUNT = 'Accounts Receivable'
@@ -15,6 +14,8 @@ const ACCOUNT_FIELDS = [
   { key: 'fuelDeduct', label: 'Fuel deduct / offset', hint: 'Only needed when a chopper or hauler has a fuel deduction' },
   { key: 'mileageDeduct', label: 'Mileage deduct / offset', hint: 'Only needed when a grower has a mileage deduction' },
 ]
+
+const UNSCHEDULED = 'unscheduled'
 
 function num(value) {
   const n = Number(value)
@@ -168,211 +169,109 @@ function customerKey(customerId, customerName) {
   return slug ? `customer:${slug}` : ''
 }
 
-function reconcileLoadAmounts(items, targetTotal) {
-  const list = items.filter((item) => item && num(item.net) > 0).map((item) => ({ ...item, net: money(item.net) }))
-  if (!list.length) return list
-  const target = money(targetTotal)
-  const sum = money(list.reduce((acc, item) => acc + item.net, 0))
-  const diff = money(target - sum)
-  if (Math.abs(diff) >= 0.005 && Math.abs(diff) <= 0.1) {
-    list[list.length - 1].net = money(list[list.length - 1].net + diff)
-  }
-  return list
-}
-
-function buildHmcPerLoadTranches({ grower, contracts: onFile, loads: saved, settings }) {
-  const [contracts, loads] = R.hmcRulePaidView(onFile || [], saved || [])
-  const bands = settings?.moistureBands
-  const fees = settings?.fees || {}
-  const activeContracts = (contracts || []).filter((c) => c && c.active !== false && c.growerId === grower.id && R.hmcRuleContractPriced(c))
-  const contractById = new Map(activeContracts.map((c) => [c.id, c]))
-  const growerLoads = (loads || []).filter((l) => l && l.growerId === grower.id)
-  const rows = []
-
-  for (const load of growerLoads) {
-    const contract = contractById.get(load.contractId)
-    if (!contract || R.hmcRuleRejected(load)) continue
-    const moisture = R.hmcRuleEntryFraction(load.testedMoisture ?? load.moisturePct)
-    const premiumMoisture = load.nightBefore ? Math.max(0, moisture - 0.02) : moisture
-    const deliveredTons = num(load.deliveredTons)
-    const corrected = deliveredTons * (1 - (moisture - 0.155))
-    const bushels = corrected * 35.71
-    const premium = bushels * M.hmcBandPayout(premiumMoisture, bands) - R.hmcRuleLoadDock(load, contract, moisture, bushels)
-    const padDock = (load.padDockApplied ?? num(load.padDockFee) > 0) ? R.hmcRulePadDock(load, fees) : 0
-    const pullOut = (load.pullOutApplied ?? num(load.pullOutFee) > 0) ? R.hmcRulePullOut(load, fees) : 0
-    const owner = R.hmcRuleLandowner(contract, grower)
-    const tranches = contract.tranches && contract.tranches.length
-      ? contract.tranches
-      : [{ percentOfTons: 1, payoutDueDate: '2026-12-10', label: 'Option 2' }]
-
-    const baseLoadId = cleanText(load.id || load.ticketNumber || '')
-    const ticketNumber = cleanText(load.ticketNumber || load.id || '')
-    const date = cleanText(String(load.date || '').slice(0, 10))
-    const ownerKey = cleanText(contract.id || owner.name || '')
-
-    for (const tranche of tranches) {
-      const share = num(tranche.percentOfTons)
-      const price = R.hmcRuleTranchePrice(tranche)
-      const tBushels = bushels * share
-      const netAfter = price * tBushels + premium * share + tBushels * -0.01 - padDock * share - pullOut * share
-      const dueDate = cleanText(String(tranche.payoutDueDate || '').slice(0, 10))
-      const split = R.hmcRuleSplit(netAfter, owner)
-      rows.push({
-        baseLoadId,
-        ticketNumber,
-        date,
-        tons: deliveredTons,
-        contractId: contract.id || '',
-        ownerKey,
-        dueDate,
-        growerNet: split.grower,
-        landownerNet: owner.on ? split.landowner : 0,
-      })
-    }
-  }
-  return rows
-}
-
-function aggregateLoadItems(trancheRows, { amountField, dueDateFilter = '', targetTotal = 0 }) {
+/**
+ * One payee's loads, from the payout calendar's shares: what each load pays on
+ * each due date. `amountField` is `grower` or `landowner`.
+ */
+function payeeLoadsFrom(shares, amountField, idOf) {
   const byLoad = new Map()
-  for (const row of trancheRows) {
-    if (dueDateFilter && row.dueDate !== dueDateFilter) continue
-    const amt = num(row[amountField])
-    if (!(amt > 0)) continue
-    const key = row.baseLoadId || row.ticketNumber
-    if (!key) continue
-    const loadId = dueDateFilter ? `${key}:${dueDateFilter}` : key
-    if (!byLoad.has(loadId)) {
-      byLoad.set(loadId, {
-        loadId,
-        baseLoadId: key,
-        ticketNumber: row.ticketNumber || key,
-        date: row.date || '',
-        tons: num(row.tons),
-        net: 0,
-        mileageDeduct: 0,
-        dueDate: dueDateFilter || '',
-        contractId: row.contractId || '',
+  for (const share of shares) {
+    const amount = num(share[amountField])
+    if (!(amount > 0)) continue
+    const facts = share.load
+    const id = idOf(share)
+    if (!byLoad.has(id)) {
+      byLoad.set(id, {
+        baseLoadId: id,
+        // Payments recorded before loads were keyed by their saved id are under the ticket number.
+        ticketKey: cleanText(facts.ticketNumber),
+        ticketNumber: cleanText(facts.ticketNumber) || id,
+        date: facts.date,
+        tons: facts.tons,
+        moisturePct: facts.moisturePct,
+        rate: facts.rate,
+        contractId: share.contractId,
+        // The mileage deduction taken out of each dollar on the check.
+        deductRate: facts.onCheck > 0 ? facts.deduct / facts.onCheck : 0,
+        dues: [],
       })
     }
-    const item = byLoad.get(loadId)
-    item.net = money(item.net + amt)
-    if (row.mileageDeduct) {
-      item.mileageDeduct = money(item.mileageDeduct + num(row.mileageDeduct))
-    }
+    const { dues } = byLoad.get(id)
+    const due = dues.find((item) => item.key === share.key)
+    if (due) due.amount = money(due.amount + amount)
+    else dues.push({ key: share.key, amount })
   }
-  return reconcileLoadAmounts([...byLoad.values()], targetTotal)
+  for (const load of byLoad.values()) load.dues.sort((x, y) => dueOrder(x.key, y.key))
+  return [...byLoad.values()]
 }
 
-function buildCassPerLoadRows({ commodity, grower, contracts, lines }) {
-  const dry = M.isDryCorn(commodity)
-  const activeContracts = (contracts || []).filter((c) => c && c.commodity === commodity && c.active !== false)
-  const contractById = new Map(activeContracts.map((c) => [c.id, c]))
-  const growerItems = []
-  const ownerItemsByKey = new Map()
+/** Dates in order, with money that has no date last. */
+function dueOrder(a, b) {
+  if (a === b) return 0
+  if (a === UNSCHEDULED) return 1
+  if (b === UNSCHEDULED) return -1
+  return a < b ? -1 : 1
+}
 
-  for (const line of lines || []) {
-    const lineNet = money(line.growerOnCheck)
-    if (!(lineNet > 0)) continue
-    const baseLoadId = cleanText(line.ticketNumber || '')
-    if (!baseLoadId) continue
-    const ticketNumber = baseLoadId
-    const date = cleanText(String(line.arrivedAt || line.arrivedWall || line.sampleDate || '').slice(0, 10))
-    const tons = line.payTons != null ? num(line.payTons) : num(line.wetTons)
-    const lineDeduct = money(line.mileageDeduct)
-
-    const portions = dry && Array.isArray(line.portions) && line.portions.length > 1
-      ? line.portions
-      : [{ contractId: line.contractId || '', share: 1, amount: lineNet }]
-
-    let growerShareTotal = 0
-    let hasLandownerSplit = false
-
-    for (const part of portions) {
-      const partAmount = money(part.amount ?? lineNet)
-      if (!(partAmount > 0)) continue
-      const contract = contractById.get(part.contractId) || null
-      const owner = R.hmcRuleLandowner(contract, grower)
-      const split = R.hmcRuleSplit(partAmount, owner)
-      growerShareTotal = money(growerShareTotal + split.grower)
-      if (owner.on && split.landowner > 0) {
-        hasLandownerSplit = true
-        const ownerKey = cleanText(contract?.id || owner.name || '')
-        if (!ownerItemsByKey.has(ownerKey)) ownerItemsByKey.set(ownerKey, [])
-        ownerItemsByKey.get(ownerKey).push({
-          loadId: portions.length > 1 && contract?.id ? `${baseLoadId}:${contract.id}` : baseLoadId,
-          baseLoadId,
-          ticketNumber,
-          date,
-          tons: portions.length > 1 ? num(tons) * num(part.share || 1) : tons,
-          net: split.landowner,
-          mileageDeduct: 0,
-          dueDate: '',
-          contractId: contract?.id || '',
-          payouts: dry && Array.isArray(line.payouts)
-            ? line.payouts.filter((p) => p.contractId === contract?.id).map((p) => ({
-                date: cleanText(String(p.date || '').slice(0, 10)),
-                amount: R.hmcRuleSplit(p.amount, owner).landowner,
-              }))
-            : null,
-        })
-      }
-    }
-
-    if (growerShareTotal > 0) {
-      const growerPayouts = []
-      if (dry && Array.isArray(line.payouts) && line.payouts.length) {
-        for (const p of line.payouts) {
-          const c = contractById.get(p.contractId) || null
-          const o = R.hmcRuleLandowner(c, grower)
-          const sp = R.hmcRuleSplit(p.amount, o)
-          if (sp.grower > 0) {
-            growerPayouts.push({ date: cleanText(String(p.date || '').slice(0, 10)), amount: sp.grower })
-          }
+/**
+ * One payee's checks. Tranche mode is one check per due date, each listing only
+ * the loads paid on that date. Full mode is one check for everything.
+ */
+function payeeEntries({ settlementKey, payeeLoads, trancheMode, withDeduct, describe, ...common }) {
+  const keys = [...new Set(payeeLoads.flatMap((load) => load.dues.map((due) => due.key)))].sort(dueOrder)
+  const split = trancheMode === 'tranche' && keys.length > 1
+  return (split ? keys : ['']).map((key) => {
+    const loads = payeeLoads
+      .map(({ dues, ticketKey, deductRate, ...load }) => {
+        const net = money(dues.filter((due) => !key || due.key === key).reduce((sum, due) => sum + due.amount, 0))
+        return {
+          loadId: key ? `${load.baseLoadId}:${key}` : load.baseLoadId,
+          ...load,
+          net,
+          mileageDeduct: withDeduct ? money(net * deductRate) : 0,
+          dueDate: key,
         }
-      }
-      growerItems.push({
-        loadId: baseLoadId,
-        baseLoadId,
-        ticketNumber,
-        date,
-        tons,
-        net: growerShareTotal,
-        mileageDeduct: hasLandownerSplit ? 0 : lineDeduct,
-        dueDate: '',
-        contractId: line.contractId || '',
-        payouts: growerPayouts.length ? growerPayouts : null,
       })
+      .filter((load) => load.net > 0)
+    const net = money(loads.reduce((sum, load) => sum + load.net, 0))
+    const deduct = money(loads.reduce((sum, load) => sum + load.mileageDeduct, 0))
+    const text = describe(key)
+    const onlyDate = trancheMode === 'tranche' && keys.length === 1 ? keys[0] : key
+    return {
+      ...common,
+      id: key ? `${settlementKey}:${key}` : settlementKey,
+      settlementKey,
+      dueDate: onlyDate === UNSCHEDULED ? '' : onlyDate,
+      net,
+      memo: text.memo,
+      lines: deduct > 0
+        ? [
+            { accountKey: 'grower', amount: money(net + deduct), memo: `${common.commodityName} grower gross payout` },
+            { accountKey: 'mileageDeduct', amount: money(-deduct), memo: `${common.commodityName} mileage deduction` },
+          ]
+        : [{ accountKey: common.role, amount: net, memo: text.line }],
+      loads,
+      payeeLoads,
     }
-  }
-
-  return { growerItems, ownerItemsByKey }
+  })
 }
 
-function buildCassLoadsForDueDate(items, dueDateKey, ratio, targetTotal) {
-  const out = []
-  for (const item of items) {
-    let amt = 0
-    if (Array.isArray(item.payouts) && item.payouts.length) {
-      amt = money(item.payouts.filter((p) => p.date === dueDateKey).reduce((s, p) => s + num(p.amount), 0))
-    } else {
-      amt = money(num(item.net) * num(ratio))
-    }
-    if (!(amt > 0)) continue
-    out.push({
-      ...item,
-      loadId: `${item.baseLoadId}:${dueDateKey}`,
-      net: amt,
-      mileageDeduct: money(num(item.mileageDeduct) * num(ratio)),
-      dueDate: dueDateKey,
-      payouts: undefined,
-    })
-  }
-  return reconcileLoadAmounts(out, targetTotal)
+function calendarFor(input) {
+  return M.payoutCalendar({
+    commodity: input.commodity || 'corn_silage',
+    growers: input.growers || [],
+    contracts: input.contracts || [],
+    loads: input.loads || [],
+    lines: input.lines || [],
+    settings: input.settings || {},
+    calculateLoad: input.calculateLoad,
+  })
 }
 
-function stripInternalLoadFields(items) {
-  return items.map(({ payouts: _payouts, ...rest }) => rest)
+/** What to know before paying: loads held off the check, which are never exported or sent, and payout shares that do not add up to 100%. */
+function collectPayNotes(input = {}) {
+  return calendarFor(input).rows.flatMap((row) =>
+    M.calendarNotes(row, input.commodity || 'corn_silage').map((note) => ({ payeeName: row.growerName, note })))
 }
 
 /**
@@ -397,324 +296,63 @@ function collectCommodityEntries(input = {}) {
   const growers = Array.isArray(input.growers) ? input.growers : []
   const choppers = Array.isArray(input.choppers) ? input.choppers : []
   const truckingCompanies = Array.isArray(input.truckingCompanies) ? input.truckingCompanies : []
-  const contracts = Array.isArray(input.contracts) ? input.contracts : []
   const lines = Array.isArray(input.lines) ? input.lines : []
   const entries = []
 
-  if (commodity === 'hmc') {
-    const loads = Array.isArray(input.loads) ? input.loads : []
-    const settings = input.settings || {}
-    const calendar = M.payoutCalendar({
-      commodity: 'hmc',
-      growers,
-      contracts,
-      loads,
-      settings,
-    })
-    for (const row of calendar.rows || []) {
-      const grower = growers.find((item) => item.id === row.growerId) || { id: row.growerId, name: row.growerName }
-      const growerContact = extractPartyContact(grower, row.growerName || 'Grower')
-      const scheduledDates = (calendar.dates || []).filter((d) => d.key !== 'unscheduled')
-      const perLoadTranches = buildHmcPerLoadTranches({ grower, contracts, loads, settings })
-
-      if (include.grower && row.total > 0) {
-        const dueDates = scheduledDates.filter((d) => num(row.cells?.[d.key]) > 0)
-        if (trancheMode === 'tranche' && dueDates.length > 1) {
-          for (const d of dueDates) {
-            const amt = money(row.cells[d.key])
-            if (!(amt > 0)) continue
-            const entryLoads = aggregateLoadItems(perLoadTranches, {
-              amountField: 'growerNet',
-              dueDateFilter: d.key,
-              targetTotal: amt,
-            })
-            entries.push({
-              id: `hmc:grower:${row.growerId}:${d.key}`,
-              role: 'grower',
-              commodity,
-              commodityName,
-              payeeKey: payeeKey('grower', row.growerId || row.growerName),
-              payeeName: grower.name || row.growerName || 'Grower',
-              contact: growerContact,
-              dueDate: d.key,
-              net: amt,
-              memo: `${commodityName} grower settlement (${d.key})`,
-              lines: [{ accountKey: 'grower', amount: amt, memo: `${commodityName} grower payout` }],
-              loads: entryLoads,
-            })
-          }
-        } else {
-          const singleDue = trancheMode === 'full' ? '' : (dueDates.length === 1 ? dueDates[0].key : '')
-          const totalNet = money(row.total)
-          const entryLoads = aggregateLoadItems(perLoadTranches, {
-            amountField: 'growerNet',
-            dueDateFilter: '',
-            targetTotal: totalNet,
-          })
-          entries.push({
-            id: `hmc:grower:${row.growerId}`,
-            role: 'grower',
-            commodity,
-            commodityName,
-            payeeKey: payeeKey('grower', row.growerId || row.growerName),
-            payeeName: grower.name || row.growerName || 'Grower',
-            contact: growerContact,
-            dueDate: singleDue,
-            net: totalNet,
-            memo: `${commodityName} grower settlement`,
-            lines: [{ accountKey: 'grower', amount: totalNet, memo: `${commodityName} grower payout` }],
-            loads: entryLoads,
-          })
-        }
-      }
-      if (include.landowner && Array.isArray(row.landowners) && row.landowners.length) {
-        for (const owner of row.landowners) {
-          if (!(owner.total > 0)) continue
-          const ownerContact = extractPartyContact(owner, owner.name || 'Landowner')
-          const ownerDueDates = scheduledDates.filter((d) => num(owner.cells?.[d.key]) > 0)
-          const ownerKey = cleanText(owner.contractId || owner.name || '')
-          const ownerTranches = perLoadTranches.filter((t) => t.ownerKey === ownerKey && t.landownerNet > 0)
-          if (trancheMode === 'tranche' && ownerDueDates.length > 1) {
-            for (const d of ownerDueDates) {
-              const amt = money(owner.cells[d.key])
-              if (!(amt > 0)) continue
-              const entryLoads = aggregateLoadItems(ownerTranches, {
-                amountField: 'landownerNet',
-                dueDateFilter: d.key,
-                targetTotal: amt,
-              })
-              entries.push({
-                id: `hmc:landowner:${row.growerId}:${owner.contractId || owner.name}:${d.key}`,
-                role: 'landowner',
-                commodity,
-                commodityName,
-                payeeKey: landownerPayeeKey(owner.name),
-                payeeName: owner.name || 'Landowner',
-                contact: ownerContact,
-                dueDate: d.key,
-                net: amt,
-                memo: `${commodityName} landowner split (${owner.percent}% for ${grower.name || row.growerName}, ${d.key})`,
-                lines: [{ accountKey: 'landowner', amount: amt, memo: `${commodityName} landowner share (${owner.percent}%)` }],
-                loads: entryLoads,
-              })
-            }
-          } else {
-            const singleDue = trancheMode === 'full' ? '' : (ownerDueDates.length === 1 ? ownerDueDates[0].key : '')
-            const ownerNet = money(owner.total)
-            const entryLoads = aggregateLoadItems(ownerTranches, {
-              amountField: 'landownerNet',
-              dueDateFilter: '',
-              targetTotal: ownerNet,
-            })
-            entries.push({
-              id: `hmc:landowner:${row.growerId}:${owner.contractId || owner.name}`,
-              role: 'landowner',
-              commodity,
-              commodityName,
-              payeeKey: landownerPayeeKey(owner.name),
-              payeeName: owner.name || 'Landowner',
-              contact: ownerContact,
-              dueDate: singleDue,
-              net: ownerNet,
-              memo: `${commodityName} landowner split (${owner.percent}% for ${grower.name || row.growerName})`,
-              lines: [{ accountKey: 'landowner', amount: ownerNet, memo: `${commodityName} landowner share (${owner.percent}%)` }],
-              loads: entryLoads,
-            })
-          }
-        }
-      }
-    }
-    return entries
-  }
-
-  // CASS commodities (corn_silage, sorghum_silage, small_grains_silage, alfalfa_silage, dry_corn)
-  const activeContracts = contracts.filter((c) => c && c.commodity === commodity && c.active !== false)
-
   if (include.grower || include.landowner) {
-    const growerIds = M.settlementParties('grower', lines).filter(Boolean)
-    const calendar = M.payoutCalendar({
-      commodity,
-      growers,
-      contracts: activeContracts,
-      lines,
-    })
-    const calByGrower = new Map((calendar.rows || []).map((row) => [row.growerId, row]))
-
-    for (const growerId of growerIds) {
-      const grower = growers.find((item) => item.id === growerId) || { id: growerId, name: 'Grower' }
-      const growerContact = extractPartyContact(grower, 'Grower')
-      const settlement = M.settlementFor('grower', growerId, lines, { commodity })
-      const net = money(settlement.net)
-      if (!(net > 0)) continue
-
-      const calRow = calByGrower.get(growerId)
-      const landowners = Array.isArray(calRow?.landowners) ? calRow.landowners.filter((o) => num(o.total) > 0) : []
-      const scheduledDates = (calendar.dates || []).filter((d) => d.key !== 'unscheduled')
-      const { growerItems, ownerItemsByKey } = buildCassPerLoadRows({
-        commodity,
-        grower,
-        contracts: activeContracts,
-        lines: settlement.lines,
-      })
-
-      if (landowners.length > 0) {
-        const landownerSum = money(landowners.reduce((sum, o) => sum + num(o.total), 0))
-        const growerNet = money(net - landownerSum)
-        const growerDueDates = scheduledDates.filter((d) => num(calRow?.cells?.[d.key]) > 0)
-
-        if (include.grower && growerNet > 0) {
-          if (trancheMode === 'tranche' && growerDueDates.length > 1) {
-            for (const d of growerDueDates) {
-              const amt = money(calRow.cells[d.key])
-              if (!(amt > 0)) continue
-              const ratio = growerNet > 0 ? amt / growerNet : 0
-              const entryLoads = buildCassLoadsForDueDate(growerItems, d.key, ratio, amt)
-              entries.push({
-                id: `${commodity}:grower:${growerId}:${d.key}`,
-                role: 'grower',
-                commodity,
-                commodityName,
-                payeeKey: payeeKey('grower', growerId),
-                payeeName: grower.name || 'Grower',
-                contact: growerContact,
-                dueDate: d.key,
-                net: amt,
-                memo: `${commodityName} grower settlement (after landowner split, ${d.key})`,
-                lines: [{ accountKey: 'grower', amount: amt, memo: `${commodityName} grower share` }],
-                loads: entryLoads,
-              })
+    const hmc = commodity === 'hmc'
+    for (const row of calendarFor({ ...input, commodity }).rows) {
+      const grower = growers.find((item) => item.id === row.growerId) || { id: row.growerId, name: row.growerName }
+      const growerName = grower.name || row.growerName || 'Grower'
+      const common = { commodity, commodityName, trancheMode }
+      // One dry corn load can fill two contracts, each with its own landowner.
+      const contractsOf = new Map()
+      for (const { load, contractId } of row.shares) contractsOf.set(load.loadId, (contractsOf.get(load.loadId) || new Set()).add(contractId))
+      const loadIdOf = ({ load }) => cleanText(load.loadId) || `no-ticket-${load.date}-${load.tons}`
+      if (include.grower && row.total > 0) {
+        const afterSplit = !hmc && row.landowners.some((owner) => owner.total > 0)
+        entries.push(...payeeEntries({
+          ...common,
+          settlementKey: `${commodity}:grower:${row.growerId}`,
+          role: 'grower',
+          payeeKey: payeeKey('grower', row.growerId || row.growerName),
+          payeeName: growerName,
+          contact: extractPartyContact(grower, growerName),
+          payeeLoads: payeeLoadsFrom(row.shares, 'grower', loadIdOf),
+          withDeduct: !afterSplit,
+          describe: (key) => {
+            const notes = [afterSplit ? 'after landowner split' : '', key].filter(Boolean).join(', ')
+            return {
+              memo: `${commodityName} grower settlement${notes ? ` (${notes})` : ''}`,
+              line: `${commodityName} grower ${afterSplit ? 'share' : 'payout'}`,
             }
-          } else {
-            const growerDue = trancheMode === 'full' ? '' : (growerDueDates.length === 1 ? growerDueDates[0].key : '')
-            const entryLoads = reconcileLoadAmounts(stripInternalLoadFields(growerItems), growerNet)
-            entries.push({
-              id: `${commodity}:grower:${growerId}`,
-              role: 'grower',
-              commodity,
-              commodityName,
-              payeeKey: payeeKey('grower', growerId),
-              payeeName: grower.name || 'Grower',
-              contact: growerContact,
-              dueDate: growerDue,
-              net: growerNet,
-              memo: `${commodityName} grower settlement (after landowner split)`,
-              lines: [{ accountKey: 'grower', amount: growerNet, memo: `${commodityName} grower share` }],
-              loads: entryLoads,
-            })
-          }
-        }
-
-        if (include.landowner) {
-          for (const owner of landowners) {
-            const ownerNet = money(owner.total)
-            if (!(ownerNet > 0)) continue
-            const ownerDueDates = scheduledDates.filter((d) => num(owner.cells?.[d.key]) > 0)
-            const ownerKey = cleanText(owner.contractId || owner.name || '')
-            const ownerRawItems = ownerItemsByKey.get(ownerKey) || []
-
-            if (trancheMode === 'tranche' && ownerDueDates.length > 1) {
-              for (const d of ownerDueDates) {
-                const amt = money(owner.cells[d.key])
-                if (!(amt > 0)) continue
-                const ratio = ownerNet > 0 ? amt / ownerNet : 0
-                const entryLoads = buildCassLoadsForDueDate(ownerRawItems, d.key, ratio, amt)
-                entries.push({
-                  id: `${commodity}:landowner:${growerId}:${owner.contractId || owner.name}:${d.key}`,
-                  role: 'landowner',
-                  commodity,
-                  commodityName,
-                  payeeKey: landownerPayeeKey(owner.name),
-                  payeeName: owner.name || 'Landowner',
-                  contact: extractPartyContact(owner, owner.name || 'Landowner'),
-                  dueDate: d.key,
-                  net: amt,
-                  memo: `${commodityName} landowner split (${owner.percent}% for ${grower.name || 'Grower'}, ${d.key})`,
-                  lines: [{ accountKey: 'landowner', amount: amt, memo: `${commodityName} landowner share (${owner.percent}%)` }],
-                  loads: entryLoads,
-                })
-              }
-            } else {
-              const ownerDue = trancheMode === 'full' ? '' : (ownerDueDates.length === 1 ? ownerDueDates[0].key : '')
-              const entryLoads = reconcileLoadAmounts(stripInternalLoadFields(ownerRawItems), ownerNet)
-              entries.push({
-                id: `${commodity}:landowner:${growerId}:${owner.contractId || owner.name}`,
-                role: 'landowner',
-                commodity,
-                commodityName,
-                payeeKey: landownerPayeeKey(owner.name),
-                payeeName: owner.name || 'Landowner',
-                contact: extractPartyContact(owner, owner.name || 'Landowner'),
-                dueDate: ownerDue,
-                net: ownerNet,
-                memo: `${commodityName} landowner split (${owner.percent}% for ${grower.name || 'Grower'})`,
-                lines: [{ accountKey: 'landowner', amount: ownerNet, memo: `${commodityName} landowner share (${owner.percent}%)` }],
-                loads: entryLoads,
-              })
-            }
-          }
-        }
-      } else if (include.grower) {
-        // No landowner split: check if grower has mileage deductions so we can show gross + deduction split lines
-        const growerDueDates = scheduledDates.filter((d) => num(calRow?.cells?.[d.key]) > 0)
-        const deduct = money(settlement.deductions)
-
-        if (trancheMode === 'tranche' && growerDueDates.length > 1) {
-          for (const d of growerDueDates) {
-            const amt = money(calRow.cells[d.key])
-            if (!(amt > 0)) continue
-            const ratio = net > 0 ? amt / net : 0
-            const trancheDeduct = money(deduct * ratio)
-            const splLines = []
-            if (trancheDeduct > 0) {
-              splLines.push({ accountKey: 'grower', amount: money(amt + trancheDeduct), memo: `${commodityName} grower gross payout` })
-              splLines.push({ accountKey: 'mileageDeduct', amount: money(-trancheDeduct), memo: `${commodityName} mileage deduction` })
-            } else {
-              splLines.push({ accountKey: 'grower', amount: amt, memo: `${commodityName} grower payout` })
-            }
-            const entryLoads = buildCassLoadsForDueDate(growerItems, d.key, ratio, amt)
-            entries.push({
-              id: `${commodity}:grower:${growerId}:${d.key}`,
-              role: 'grower',
-              commodity,
-              commodityName,
-              payeeKey: payeeKey('grower', growerId),
-              payeeName: grower.name || 'Grower',
-              contact: growerContact,
-              dueDate: d.key,
-              net: amt,
-              memo: `${commodityName} grower settlement (${d.key})`,
-              lines: splLines,
-              loads: entryLoads,
-            })
-          }
-        } else {
-          const growerDue = trancheMode === 'full' ? '' : (growerDueDates.length === 1 ? growerDueDates[0].key : '')
-          const splLines = []
-          if (deduct > 0) {
-            const grossOnCheck = money(net + deduct)
-            splLines.push({ accountKey: 'grower', amount: grossOnCheck, memo: `${commodityName} grower gross payout` })
-            splLines.push({ accountKey: 'mileageDeduct', amount: money(-deduct), memo: `${commodityName} mileage deduction` })
-          } else {
-            splLines.push({ accountKey: 'grower', amount: net, memo: `${commodityName} grower payout` })
-          }
-          const entryLoads = reconcileLoadAmounts(stripInternalLoadFields(growerItems), net)
-          entries.push({
-            id: `${commodity}:grower:${growerId}`,
-            role: 'grower',
-            commodity,
-            commodityName,
-            payeeKey: payeeKey('grower', growerId),
-            payeeName: grower.name || 'Grower',
-            contact: growerContact,
-            dueDate: growerDue,
-            net,
-            memo: `${commodityName} grower settlement`,
-            lines: splLines,
-            loads: entryLoads,
-          })
-        }
+          },
+        }))
+      }
+      if (!include.landowner) continue
+      for (const owner of row.landowners) {
+        if (!(owner.total > 0)) continue
+        entries.push(...payeeEntries({
+          ...common,
+          settlementKey: `${commodity}:landowner:${row.growerId}:${owner.contractId || owner.name}`,
+          role: 'landowner',
+          payeeKey: landownerPayeeKey(owner.name),
+          payeeName: owner.name || 'Landowner',
+          contact: extractPartyContact(owner, owner.name || 'Landowner'),
+          payeeLoads: payeeLoadsFrom(
+            row.shares.filter((share) => share.contractId === owner.contractId),
+            'landowner',
+            (share) => (contractsOf.get(share.load.loadId).size > 1 ? `${loadIdOf(share)}:${share.contractId}` : loadIdOf(share)),
+          ),
+          withDeduct: false,
+          describe: (key) => ({
+            memo: `${commodityName} landowner split (${owner.percent}% for ${growerName}${key ? `, ${key}` : ''})`,
+            line: `${commodityName} landowner share (${owner.percent}%)`,
+          }),
+        }))
       }
     }
+    if (hmc) return entries
   }
 
   const dry = M.isDryCorn(commodity)
@@ -1324,6 +962,7 @@ module.exports = {
   formatIifDate,
   formatIifAmount,
   collectCommodityEntries,
+  collectPayNotes,
   collectResellInvoiceEntries,
   validateQbIifExport,
   validateResellIifExport,

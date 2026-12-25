@@ -820,6 +820,9 @@ async function syncSettlements({
           baseLoadId: String(l.baseLoadId || l.loadId || ''),
           ticketNumber: String(l.ticketNumber || l.baseLoadId || l.loadId || ''),
           net: Number(l.net) || 0,
+          tons: l.tons,
+          moisturePct: l.moisturePct,
+          rate: l.rate,
         })).filter((l) => l.loadId)
       : []
     const loadIds = entryLoads.map((l) => l.loadId)
