@@ -368,9 +368,12 @@ function auditHmc(add, input, shared) {
     const fm = T.asFraction(load.foreignMaterial)
     if (fmEntry > 0 && fmEntry < 0.1) {
       const asPercent = Math.round(fmEntry * 100 * 1e6) / 1e6
-      add('hmc', 'warn', 'Foreign material may be a fraction', `${where}: foreign material ${load.foreignMaterial} is read as ${pct(fmEntry, 3)} now that entries are always percents. Before this update it was read as ${pct(fmEntry * 100, 1)}. If ${asPercent}% was meant, convert it. Foreign material does not change pay.`, { link: to, fix: { loadId: load.id || '', field: 'foreignMaterial', value: asPercent, label: `Change to ${asPercent}` } })
+      add('hmc', 'warn', 'Foreign material may be a fraction', `${where}: foreign material ${load.foreignMaterial} is read as ${pct(fmEntry, 3)} now that entries are always percents. Before this update it was read as ${pct(fmEntry * 100, 1)}. If ${asPercent}% was meant, convert it. Foreign material over 2% is docked from pay.`, { link: to, fix: { loadId: load.id || '', field: 'foreignMaterial', value: asPercent, label: `Change to ${asPercent}` } })
     } else if (fm > 0.02) {
-      add('hmc', 'info', 'Foreign material over 2%', `${where} has ${pct(fm * 100)} foreign material.`, { link: to })
+      add('hmc', 'info', 'Foreign material over 2%', `${where} has ${pct(fm * 100)} foreign material. Exhibit B docks $0.05 a bushel for each point over 2%.`, { link: to })
+    }
+    if (R.hmcRuleOver(load.heatDamage, 1) > 0 && !['dock', 'reject'].includes(load.heatDecision) && !R.hmcRuleNoDocks(load)) {
+      add('hmc', 'warn', 'Heat damage over 1%: dock or reject', `${where} has ${load.heatDamage}% heat damage. The office picks dock or reject on the load in the Load audit; it is docked $0.12 a bushel until then.`, { link: to })
     }
     if (!(num(load.testedBushelWeight) > 0)) add('hmc', 'warn', 'No bushel weight', `${where} has no tested bushel weight.`, { link: to })
     const mine = contracts.filter((contract) => contract.growerId === load.growerId)
@@ -400,7 +403,7 @@ function auditHmc(add, input, shared) {
       steps += trace.steps.filter((step) => step.checked).length
       mathFindings(add, 'hmc', trace, to)
       if (trace.result && num(load.testedBushelWeight) > 0 && num(load.testedMoisture) > 0 && !trace.result.bushelWeightPass) {
-        add('hmc', 'info', 'Bushel weight under 54 lb', `${where}: corrected bushel weight is ${fixed(trace.result.correctedBushelWeight, 2)} lb.`, { link: to })
+        add('hmc', 'info', `Bushel weight under ${trace.result.lightLimit} lb`, `${where}: corrected bushel weight is ${fixed(trace.result.correctedBushelWeight, 2)} lb.`, { link: to })
       }
     }
   }
@@ -408,7 +411,7 @@ function auditHmc(add, input, shared) {
   if (canFigure && loads.length) {
     const [paidOn, asPaid] = R.hmcRulePaidView(contracts, loads)
     const rows = asPaid.map((load) => ({ load, ...T.hmcLoadResult(load, { ...input, contracts: paidOn }) }))
-    const sumTons = rows.reduce((sum, row) => sum + num(row.load.deliveredTons), 0)
+    const sumTons = rows.reduce((sum, row) => sum + (row.result.rejected ? 0 : num(row.load.deliveredTons)), 0)
     const sumCorrected = rows.reduce((sum, row) => sum + row.result.correctedTons, 0)
     const statement = M.hmcCommodityStatement({ loads: asPaid, contracts: paidOn, growers, settings, asOf: input.asOf })
     steps += 2

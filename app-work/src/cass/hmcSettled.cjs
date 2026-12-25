@@ -7,6 +7,8 @@
  * Marks are added to the load (settled, settledAs, settledAt). A paid load also
  * keeps the pricing it was paid at (paidPricing), so a later price on the
  * contract does not change what it was paid.
+ * docksApply marks a load settled with its Exhibit B docks taken; a settled load
+ * without it was settled before those docks and keeps that pay.
  *
  * Pure functions. `bushelsOf(load)` is the corrected bushels of a load, the same
  * figure the Settlements screen uses to decide which loads are over the
@@ -50,33 +52,26 @@ function hasMoisture(load) {
   return raw !== '' && raw != null && Number.isFinite(Number(raw)) && Number(raw) > 0
 }
 
-/**
- * Why a grower's load is not in the settlement's pay, or '' when it is. Loads
- * are walked in the order they are saved, the way the Settlements screen does:
- * once the corrected bushels delivered reach the grower's total contracted
- * bushels, the loads after that are held off the check.
- */
+/** The grower's loads the settlement holds off the check, over the contracted bushels. */
+function overContract(growerId, contracts, loads, bushelsOf) {
+  const mine = (list) => (list || []).filter((item) => item && item.growerId === growerId)
+  return R.hmcRuleOverContract(mine(contracts), mine(loads), bushelsOf)
+}
+
+/** Why a grower's load is not in the settlement's pay, or '' when it is. */
 function pay(growerId, contracts, loads, bushelsOf) {
   const mine = (contracts || []).filter((contract) => contract && contract.growerId === growerId)
-  const total = mine.reduce((sum, contract) => sum + num(contract.contractedBushels), 0)
+  const over = overContract(growerId, mine, loads, bushelsOf)
   const out = new Map()
-  let filled = 0
   for (const load of loads || []) {
     if (!load || load.growerId !== growerId) continue
-    const bushels = typeof bushelsOf === 'function' ? num(bushelsOf(load)) : 0
-    let held = false
-    if (total > 0) {
-      if (filled > 0 && filled + bushels > total) held = true
-      else if (filled < total) filled += bushels
-      else held = true
-    }
     const contract = mine.find((item) => item.id === load.contractId) || null
     let reason = ''
     if (!contract) reason = 'no contract'
     else if (!(num(load.deliveredTons) > 0)) reason = 'no tons'
     else if (!hasMoisture(load)) reason = 'no moisture'
     else if (!R.hmcRuleContractPriced(contract)) reason = 'unpriced'
-    else if (held) reason = 'held off the check'
+    else if (over.has(load)) reason = 'held off the check'
     out.set(load, reason)
   }
   return out
@@ -123,7 +118,9 @@ function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'fin
             paidPricing: PriceLock.paidPricing((contracts || []).find((contract) => contract && contract.id === load.contractId)),
           }
         : {}
-    out.loads.push({ ...load, settled: true, settledAs: as === 'paid' ? 'paid' : 'finalized', settledAt: stamp, ...paid })
+    // A load finalized before the docks stays at that pay when it is marked paid.
+    const docks = R.hmcRuleNoDocks(load) ? {} : { docksApply: true }
+    out.loads.push({ ...load, ...docks, settled: true, settledAs: as === 'paid' ? 'paid' : 'finalized', settledAt: stamp, ...paid })
     out.settled += 1
   }
   return out
@@ -141,10 +138,11 @@ function unsettleLoads(loads, tickets) {
     delete copy.settledAt
     delete copy.paidDate
     delete copy.paidPricing
+    delete copy.docksApply
     count += 1
     return copy
   })
   return { loads: next, count }
 }
 
-module.exports = { isSettled, settleLoads, unsettleLoads, pay }
+module.exports = { isSettled, settleLoads, unsettleLoads, pay, overContract }

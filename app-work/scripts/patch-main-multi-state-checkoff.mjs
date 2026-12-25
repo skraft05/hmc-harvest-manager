@@ -77,7 +77,7 @@ chunk = once(
 chunk = once(
   'chunk: calculateLoad uses hmcStateAssessment',
   chunk,
-  'f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d)',
+  'f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d',
   'f=l*ne,',
   'f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d),',
   chunkName,

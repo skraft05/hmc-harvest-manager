@@ -23,7 +23,8 @@ const syncStoreMod = require('./syncStore.cjs')
 const decompose = require('./syncDecompose.cjs')
 const { createRecordVault } = require('./recordVault.cjs')
 const { countCore, totalCore } = require('./recordCounts.cjs')
-const { canon, same, merge, putAt } = require('./syncMerge.cjs')
+const { canon, same, putAt } = require('./syncMerge.cjs')
+const { mergeRecord } = require('./syncPayments.cjs')
 
 const DEFAULT_POLL_INTERVAL_MS = 8000
 const MAX_BACKOFF_MS = 60000
@@ -255,7 +256,7 @@ function createSyncEngine({
       return
     }
     if (same(record.payload, item.payload)) return
-    const { value, conflicts, sameRows } = merge(base, item.payload, record.payload, { recordId: item.entityId })
+    const { value, conflicts, sameRows } = mergeRecord(base, item.payload, record.payload, { recordId: item.entityId })
     if (!same(value, record.payload)) putMine(s, record, value)
     moveLoads(s, item.collection, sameRows)
     reportFields(s, record, conflicts)
@@ -311,7 +312,7 @@ function createSyncEngine({
     }
 
     if (!ops.length) {
-      const value = trusted ? payload : merge(undefined, record.payload, payload, { recordId: entityId, keepReal: true }).value
+      const value = trusted ? payload : mergeRecord(undefined, record.payload, payload, { recordId: entityId, keepReal: true }).value
       const changed = !same(value, record.payload)
       const next = { ...record, ...server, payload: value, rev: changed ? rev : record.rev }
       if (same(value, payload)) s.putRecord(next)
@@ -325,7 +326,7 @@ function createSyncEngine({
       putUnderNewTicket(s, record.payload)
       return true
     }
-    const { value, conflicts, sameRows } = merge(record.serverPayload, record.payload, payload, { recordId: entityId, keepReal: !trusted })
+    const { value, conflicts, sameRows } = mergeRecord(record.serverPayload, record.payload, payload, { recordId: entityId, keepReal: !trusted })
     const changed = !same(value, record.payload)
     const next = { ...record, ...server, payload: value, rev: changed ? rev : record.rev }
     if (same(value, payload)) s.putRecord(next)

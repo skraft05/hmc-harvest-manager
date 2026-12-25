@@ -85,6 +85,7 @@ inChunk(
   'shared helpers: load fee and per-contract load sheets',
   'function Kt(e,t,n=0){let r=de(',
   `${HELPERS}function Kt(e,t,n=0){let r=de(`,
+  'function hmcLoadSheets(e,t,n,r,f){[t,n]=hmcRulePaidView(t,n);let h=hmcRuleOverContract(',
 )
 share('hmcLoadFee', '__hrFee')
 share('hmcLoadSheets', '__hrSheets')
@@ -95,11 +96,13 @@ inChunk(
   'load sheet takes the fee settings',
   'function Zt(e,t,n,r=zt){let i=hmcRuleBlend(',
   'function Zt(e,t,n,r=zt,__f={}){let i=hmcRuleBlend(',
+  'function Zt(e,t,n,r=zt,__f={},__h=new Set){',
 )
 inChunk(
   'load sheet totals add the fees',
   'o=n.reduce((e,n)=>{let r=Kt(n,t&&n.contractId===t.id?t:null);return e.del+=n.deliveredTons,',
   'o=n.reduce((e,n)=>{let r=Kt(n,t&&n.contractId===t.id?t:null);return e.fee+=r.unpriced?0:hmcLoadFee(n,__f),e.del+=n.deliveredTons,',
+  'if(__h.has(n))return e;let r=Kt(n,t&&n.contractId===t.id?t:null);return e.fee+=',
 )
 inChunk(
   'load sheet totals start the fee at zero',
@@ -110,6 +113,7 @@ inChunk(
   'load sheet shows the fees and the net after fees',
   '</tr>\n      </tfoot>\n    </table>\n    ${Ht(r)}',
   '</tr>\n        <tr>\n          <td colspan="20" class="n">Pad dock and pull-out fees</td>\n          <td class="n">${T(0-o.fee)}</td>\n        </tr>\n        <tr>\n          <td colspan="20" class="n"><strong>Net payout after fees</strong></td>\n          <td class="n"><strong>${T(me(o.net-o.fee))}</strong></td>\n        </tr>\n      </tfoot>\n    </table>\n    ${Ht(r)}',
+  '<td colspan="20" class="n">Pad dock and pull-out fees</td>',
 )
 
 /* ------------------------------ progress sheet campaign totals ------------------------------ */
@@ -229,6 +233,7 @@ inMain(
   'Settlements net is after pad dock and pull-out',
   'children:`Net payout (w/ CCA)`}),(0,X.jsx)(`div`,{className:`value`,children:q(ge(V.net))}),(0,X.jsxs)(`div`,{className:`hint`,children:[`CCA `,q(V.cca),` · gross`,` `,q(ge(V.gross))]})',
   'children:`Net payout (after fees)`}),(0,X.jsx)(`div`,{className:`value`,children:q(ge(V.net-V.fees))}),(0,X.jsxs)(`div`,{className:`hint`,children:[`CCA `,q(V.cca),` · pad dock / pull-out `,q(0-V.fees),` · gross`,` `,q(ge(V.gross))]})',
+  'children:`Net payout (after fees)`',
 )
 inMain(
   'Settlements settlement sheet gets the fee settings',

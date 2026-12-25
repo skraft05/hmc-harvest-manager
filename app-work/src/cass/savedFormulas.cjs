@@ -126,7 +126,7 @@ function growerPay(sources, commodity, changes) {
     for (const load of hmc.loads || []) {
       if (!(num(load.deliveredTons) > 0) || !(T.asFraction(load.testedMoisture) > 0)) continue
       const { contract, unpriced, result } = T.hmcLoadResult(load, { contracts: hmc.contracts, settings: hmc.settings, calculateLoad: sources.calculateLoad })
-      if (unpriced) continue
+      if (unpriced || result.rejected) continue
       loads += 1
       saved += hmcPay(load, contract, result, step)
       standard += result.netPayout

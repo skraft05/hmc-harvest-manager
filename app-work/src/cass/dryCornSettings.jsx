@@ -127,7 +127,7 @@ export function DryCornSettings() {
           </Field>
         </div>
         <h2 className="section-title" style={{ marginTop: 18 }}>Foreign material and overnight loads</h2>
-        <p className="muted">Both start at 0, which means no dock: pay is the same whether or not a load is marked overnight or has foreign material. High Moisture Corn has no foreign material dock; its overnight rule is fixed at 2 points. Set the numbers here only if your Dry Corn contracts dock these.</p>
+        <p className="muted">Both start at 0, which means no dock: pay is the same whether or not a load is marked overnight or has foreign material. High Moisture Corn uses its own contract’s Exhibit B docks; its overnight rule is fixed at 2 points. Set the numbers here only if your Dry Corn contracts dock these.</p>
         <div className="field-grid cols-4" data-dry-corn-docks="1">
           <Field label="Foreign material allowed %" hint="Foreign material up to this percent is not docked. 2 matches the HMC pass limit.">
             <NumberBox label="Foreign material allowed percent" step="0.1" value={draft.foreignMaterial.freePct} onChange={(v) => set('foreignMaterial', { ...draft.foreignMaterial, freePct: v })} />

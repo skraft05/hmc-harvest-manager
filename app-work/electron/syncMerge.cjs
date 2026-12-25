@@ -11,7 +11,7 @@
 'use strict'
 
 /** Numbers handed out in order. The higher one is right, so a number is never handed out twice. */
-const COUNTERS = new Set(['nextQuoteNumber', 'nextSaleNumber', 'seq', 'labSeq', 'shipSeq'])
+const COUNTERS = new Set(['nextQuoteNumber', 'nextSaleNumber', 'seq', 'labSeq', 'shipSeq', 'rev'])
 /** Notes, stamps, fetched quotes and password hashes: the shared value stands and nobody is asked. */
 const QUIET = /(?:At|Salt|Hash)$|^(?:fileNote|importHistory|adminRecovery|seededDemo|exampleTrucksApplied|version)$/
 const QUIET_RECORDS = new Set(['cass:cme_market'])

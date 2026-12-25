@@ -14,6 +14,8 @@
 const F = require('../harvest-day/figuring.cjs')
 const forms = require('./contractForms.cjs')
 const R = require('./hmcRules.cjs')
+const HmcSettled = require('./hmcSettled.cjs')
+const Checkoff = require('./cornCheckoffStates.cjs')
 const DC = require('./dryCorn.cjs')
 const DS = require('./dryCornSamples.cjs')
 const Alloc = require('./dryCornAlloc.cjs')
@@ -223,6 +225,7 @@ function hmcLoadBushels(load, calculateLoad) {
     foreignMaterial: load.foreignMaterial,
     deliveredTons: load.deliveredTons,
     nightBefore: load.nightBefore,
+    ...R.hmcRuleQuality(load, null),
   })
   return num(result && result.correctedBushels)
 }
@@ -603,6 +606,7 @@ function presentHarvestLines(ctx) {
     const dryMatterPct = matched ? (dry ? 100 - typed : num(sample.dryMatterPct)) : null
     const status = matched ? moistureStatus(moisturePct, pricing) : 'unmatched'
     return {
+      loadId: String(load.id || ''),
       ticketNumber: String(load.ticketNumber || ''),
       customer: load.customer || '',
       arrivedAt: load.arrivedAt || '',
@@ -1135,12 +1139,19 @@ function hmcTranchePrice(tranche) {
   return R.hmcRuleTranchePrice(tranche)
 }
 
-function hmcPool(loads, bands, fees) {
+/** The state corn checkoff held from a grower's pay (negative), at the rate of the company's state. */
+function hmcAssessment(tranches, pool) {
+  const grossValue = R.hmcRuleBlend(tranches, 0, pool.correctedBushels, pool.premium - num(pool.qualityDock), 0).gross
+  return Checkoff.computeAssessment(Checkoff.getActiveConfig(), { correctedBushels: pool.correctedBushels, grossValue })
+}
+
+function hmcPool(loads, bands, fees, contract) {
   const pool = {
     deliveredTons: 0,
     correctedTons: 0,
     correctedBushels: 0,
     premium: 0,
+    qualityDock: 0,
     padDock: 0,
     pullOut: 0,
     moistureWeighted: 0,
@@ -1156,6 +1167,7 @@ function hmcPool(loads, bands, fees) {
     pool.correctedTons += corrected
     pool.correctedBushels += bushels
     pool.premium += bushels * hmcBandPayout(premiumMoisture, bands)
+    pool.qualityDock += R.hmcRuleLoadDock(load, contract, moisture, bushels)
     if (load.padDockApplied ?? num(load.padDockFee) > 0) pool.padDock += R.hmcRulePadDock(load, fees)
     if (load.pullOutApplied ?? num(load.pullOutFee) > 0) pool.pullOut += R.hmcRulePullOut(load, fees)
     if (moisture > 0 && corrected > 0) {
@@ -1227,7 +1239,9 @@ function statementFromParts(parts) {
  * contract, or on a contract with no CME price, is unpriced: it adds tons and no dollars.
  */
 function hmcCommodityStatement(input = {}) {
-  const [contracts, loads] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+  const [contracts, saved] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+  // A rejected load never went in the pile, so it adds no tons and no dollars.
+  const loads = saved.filter((load) => !R.hmcRuleRejected(load))
   const settings = input.settings || {}
   const interest = settings.interest || {}
   const fees = settings.fees || {}
@@ -1273,7 +1287,7 @@ function hmcCommodityStatement(input = {}) {
     if (truck) truckKeys.add(truck)
   }
   for (const bucket of buckets.values()) {
-    const pool = hmcPool(bucket.loads, bands, fees)
+    const pool = hmcPool(bucket.loads, bands, fees, bucket.contract)
     const start =
       interest.pgcilStartMode === 'fixed'
         ? String(interest.carryStartDate || '').slice(0, 10)
@@ -1281,6 +1295,7 @@ function hmcCommodityStatement(input = {}) {
     const tranches = bucket.contract.tranches && bucket.contract.tranches.length
       ? bucket.contract.tranches
       : [{ option: 'opt2_dec_2026', cmePrice: 0, basis: 0, setPricePerBu: 0, percentOfTons: 1, payoutDueDate: '2026-12-10' }]
+    const assessment = hmcAssessment(tranches, pool)
     const average = pool.moistureW > 0 ? pool.moistureWeighted / pool.moistureW : null
     for (const load of bucket.loads) remember(load)
     for (const tranche of tranches) {
@@ -1289,7 +1304,7 @@ function hmcCommodityStatement(input = {}) {
       const delivered = pool.deliveredTons * share
       const corrected = pool.correctedTons * share
       const bushels = pool.correctedBushels * share
-      const netAfter = price * bushels + pool.premium * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
+      const netAfter = price * bushels + pool.premium * share - pool.qualityDock * share + assessment * share - pool.padDock * share - pool.pullOut * share
       const rate = hmcPgcilPerTon(settings.pgcil)
       const finish = Math.max(0, (price / 56) * 2000 + rate)
       const remain = 1 - shrinkPercent / 100
@@ -1625,7 +1640,103 @@ function addCell(cells, key, amount) {
 }
 
 /**
+ * What one high moisture corn load pays, by pricing option, before its docks.
+ * `calculateLoad` is the main window's load math, the one the Settlements screen
+ * pays from. Without the main window (node, or before it has loaded) the same
+ * rules are worked out here.
+ */
+function hmcLoadPay(load, contract, settings, calculateLoad) {
+  const testedMoisture = load.testedMoisture ?? load.moisturePct
+  const priced = R.hmcRuleContractPriced(contract)
+  const tranches = priced ? contract.tranches.filter(Boolean) : []
+  let result
+  if (typeof calculateLoad === 'function') {
+    result = calculateLoad({
+      testedBushelWeight: load.testedBushelWeight,
+      testedMoisture,
+      foreignMaterial: load.foreignMaterial,
+      deliveredTons: load.deliveredTons,
+      nightBefore: load.nightBefore,
+      ...R.hmcRuleQuality(load, contract),
+      correctionSlope: contract?.correctionSlope ?? 0.25,
+      contractPricePerBu: 0,
+      tranches,
+      moistureBands: settings.moistureBands,
+    })
+  } else {
+    const pool = hmcPool([load], settings.moistureBands, {}, contract)
+    const blend = R.hmcRuleBlend(tranches, 0, pool.correctedBushels, pool.premium - pool.qualityDock, hmcAssessment(tranches, pool))
+    result = { correctedBushels: pool.correctedBushels, blendedPricePerBu: blend.price, tranchePayouts: blend.rows }
+  }
+  const fees = settings.fees || {}
+  const padDock = (load.padDockApplied ?? num(load.padDockFee) > 0) ? R.hmcRulePadDock(load, fees) : 0
+  const pullOut = (load.pullOutApplied ?? num(load.pullOutFee) > 0) ? R.hmcRulePullOut(load, fees) : 0
+  const shares = tranches.reduce((sum, tranche) => sum + num(tranche.percentOfTons), 0)
+  return {
+    bushels: num(result.correctedBushels),
+    pricePerBu: num(result.blendedPricePerBu),
+    byTranche: tranches.map((tranche, index) => {
+      const row = result.tranchePayouts[index]
+      return { tranche, amount: num(row.share) * num(row.net) - ((padDock + pullOut) * num(tranche.percentOfTons)) / shares }
+    }),
+  }
+}
+
+/** What the calendar says under a grower: loads held off the check, and payout shares that do not add up. */
+function calendarNotes(row, commodity) {
+  const usd = (value) => num(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+  const notes = []
+  for (const reason of new Set(row.held.map((load) => load.reason))) {
+    const loads = row.held.filter((load) => load.reason === reason)
+    notes.push(`Held, not in the totals: ${loads.length} load${loads.length === 1 ? '' : 's'} ${reason}, ${usd(loads.reduce((sum, load) => sum + load.amount, 0))} (ticket ${loads.map((load) => load.ticketNumber).join(', ')})`)
+  }
+  for (const { contractName, percent } of row.shareWarnings) {
+    const effect =
+      commodity === 'hmc' || isDryCorn(commodity)
+        ? 'Fix the shares on the contract before you pay.'
+        : percent < 100
+          ? 'The rest is owed and listed as not scheduled.'
+          : 'Each payment is scaled down to the total owed.'
+    notes.push(`Payout shares on ${contractName} add up to ${percent}%, not 100%. ${effect}`)
+  }
+  return notes
+}
+
+/** Splits a total to the cent over loads in proportion to what each one figures to. The parts always add up to the total. */
+function shareCents(total, weights) {
+  const target = Math.round(num(total) * 100)
+  const parts = weights.map((weight) => Math.max(0, num(weight)))
+  const sum = parts.reduce((acc, part) => acc + part, 0)
+  if (!(sum > 0) || !(target > 0)) return parts.map(() => 0)
+  const exact = parts.map((part) => (part * target) / sum)
+  const out = exact.map(Math.floor)
+  const left = target - out.reduce((acc, value) => acc + value, 0)
+  const order = exact.map((value, index) => index).sort((a, b) => exact[b] - out[b] - (exact[a] - out[a]) || a - b)
+  for (let i = 0; i < left; i++) out[order[i % order.length]] += 1
+  return out.map((value) => value / 100)
+}
+
+/** The facts of a load a payment is made on: which load it is and what it was paid for. */
+function payFacts(line) {
+  return {
+    loadId: line.loadId || line.ticketNumber || '',
+    ticketNumber: String(line.ticketNumber || line.loadId || ''),
+    date: String(line.arrivedAt || line.arrivedWall || line.sampleDate || '').slice(0, 10),
+    tons: line.payTons != null ? num(line.payTons) : num(line.wetTons),
+    moisturePct: line.moisturePct ?? null,
+    rate: num(line.growerPrice),
+    deduct: num(line.mileageDeduct),
+    onCheck: num(line.growerOnCheck),
+  }
+}
+
+/**
+ * What every grower is paid and when. This is the one payable figure: the
+ * calendar shows it, and the QuickBooks export and sync send it.
+ *
  * One row per grower. Columns are payout dates from the contract tranches.
+ * `row.shares` is each load's part of each payout, and always adds up to the
+ * cells. `row.held` is the loads the settlement holds off the check.
  * A landowner split, when the contract asks for separate checks, is a sub row.
  * The lien holder is a sub row on the grower's check, not a second payment.
  */
@@ -1639,8 +1750,20 @@ function payoutCalendar(input = {}) {
   }
   remember('unscheduled', 'Not scheduled')
 
-  function pushRow(grower, contracts, payments) {
+  /** Contracts whose payout shares do not add up to 100%. */
+  function badShares(contracts) {
+    const out = []
+    for (const contract of contracts) {
+      const tranches = (contract.tranches || []).filter(Boolean)
+      const percent = Math.round(tranches.reduce((sum, tranche) => sum + num(tranche.percentOfTons), 0) * 10000) / 100
+      if (tranches.length && Math.abs(percent - 100) > 0.05) out.push({ contractId: contract.id, contractName: contract.name || 'Contract', percent })
+    }
+    return out
+  }
+
+  function pushRow(grower, payments, held, shareWarnings) {
     const growerCells = {}
+    const shares = []
     const owners = new Map()
     for (const payment of payments) {
       const owner = R.hmcRuleLandowner(payment.contract, grower)
@@ -1648,6 +1771,12 @@ function payoutCalendar(input = {}) {
       const key = payment.date || 'unscheduled'
       remember(key, key === 'unscheduled' ? 'Not scheduled' : payment.label || payment.date)
       addCell(growerCells, key, share.grower)
+      const weights = payment.items.map((item) => item.amount)
+      const growerParts = shareCents(share.grower, weights)
+      const ownerParts = shareCents(share.landowner, weights)
+      payment.items.forEach((item, index) => {
+        shares.push({ load: item.load, key, contractId: payment.contract?.id || '', grower: growerParts[index], landowner: ownerParts[index] })
+      })
       if (!owner.on) continue
       const id = payment.contract?.id || ''
       if (!owners.has(id)) {
@@ -1677,6 +1806,9 @@ function payoutCalendar(input = {}) {
       growerName: grower?.name || 'Grower',
       cells: growerCells,
       total: money(Object.values(growerCells).reduce((sum, value) => sum + num(value), 0)),
+      shares,
+      held,
+      shareWarnings,
       landowners,
       landowner: landowners.length
         ? {
@@ -1703,11 +1835,11 @@ function payoutCalendar(input = {}) {
   }
 
   if (commodity === 'hmc') {
-    const [allContracts, loads] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+    const [allContracts, saved] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+    const loads = saved.filter((load) => !R.hmcRuleRejected(load))
     const contracts = allContracts.filter((contract) => contract && contract.active !== false)
     const settings = input.settings || {}
-    const bands = settings.moistureBands
-    const fees = settings.fees || {}
+    const { calculateLoad } = input
     const byGrower = new Map()
     for (const load of loads) {
       const id = load.growerId || ''
@@ -1716,40 +1848,51 @@ function payoutCalendar(input = {}) {
     }
     const growerIds = [...byGrower.keys()].filter(Boolean)
     for (const contract of contracts) {
-      if (contract.growerId && !growerIds.includes(contract.growerId)) growerIds.push(contract.growerId)
+      if (contract.active !== false && contract.growerId && !growerIds.includes(contract.growerId)) growerIds.push(contract.growerId)
     }
     for (const growerId of growerIds) {
       const grower = growers.find((item) => item.id === growerId) || { id: growerId, name: 'Grower' }
       const mine = contracts.filter((contract) => contract.growerId === growerId)
-      const growerLoads = byGrower.get(growerId) || []
+      const figured = new Map()
+      for (const load of byGrower.get(growerId) || []) {
+        figured.set(load, hmcLoadPay(load, mine.find((contract) => contract.id === load.contractId) || null, settings, calculateLoad))
+      }
+      const over = HmcSettled.overContract(growerId, mine, [...figured.keys()], (load) => figured.get(load).bushels)
       const payments = []
-      const used = new Set()
+      const held = []
       for (const contract of mine) {
-        if (!R.hmcRuleContractPriced(contract)) continue
-        const priced = growerLoads.filter((load) => load.contractId === contract.id)
-        if (!priced.length) continue
-        priced.forEach((load) => used.add(load))
-        const pool = hmcPool(priced, bands, fees)
-        const tranches = contract.tranches && contract.tranches.length ? contract.tranches : [{ percentOfTons: 1, payoutDueDate: '2026-12-10', label: 'Option 2' }]
-        for (const tranche of tranches) {
-          const share = num(tranche.percentOfTons)
-          const price = hmcTranchePrice(tranche)
-          const bushels = pool.correctedBushels * share
-          const netAfter = price * bushels + pool.premium * share + bushels * -0.01 - pool.padDock * share - pool.pullOut * share
+        const rows = new Map()
+        for (const [load, pay] of figured) {
+          if (load.contractId !== contract.id || !pay.byTranche.length) continue
+          const facts = {
+            loadId: String(load.id || load.ticketNumber || ''),
+            ticketNumber: String(load.ticketNumber || load.id || ''),
+            date: String(load.date || '').slice(0, 10),
+            tons: num(load.deliveredTons),
+            moisturePct: load.testedMoisture ?? load.moisturePct ?? null,
+            rate: pay.pricePerBu,
+            deduct: 0,
+            onCheck: 0,
+          }
+          if (over.has(load)) {
+            held.push({ ...facts, amount: money(pay.byTranche.reduce((sum, row) => sum + row.amount, 0)), reason: 'over the contracted bushels' })
+            continue
+          }
+          for (const { tranche, amount } of pay.byTranche) {
+            if (!rows.has(tranche)) rows.set(tranche, [])
+            rows.get(tranche).push({ load: facts, amount })
+          }
+        }
+        for (const [tranche, items] of rows) {
           const date = String(tranche.payoutDueDate || '').slice(0, 10)
-          payments.push({ date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', amount: netAfter, contract })
+          payments.push({ date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', amount: items.reduce((sum, item) => sum + item.amount, 0), items, contract })
         }
       }
       const rounded = R.hmcRuleReconcile(payments.map((payment) => payment.amount))
       payments.forEach((payment, index) => {
         payment.amount = rounded[index]
       })
-      const loose = growerLoads.filter((load) => !used.has(load))
-      if (loose.length) {
-        const pool = hmcPool(loose, bands, fees)
-        payments.push({ date: '', label: 'Not scheduled', amount: 0, tons: pool.deliveredTons })
-      }
-      if (payments.length || mine.length) pushRow(grower, mine, payments.filter((payment) => payment.date || payment.amount))
+      if (payments.length || held.length || mine.length) pushRow(grower, payments, held, badShares(mine.filter((contract) => [...figured.keys()].some((load) => load.contractId === contract.id))))
     }
   } else {
     const lines = input.lines || []
@@ -1774,35 +1917,46 @@ function payoutCalendar(input = {}) {
       for (const contract of mine) {
         const priced = growerLines.filter((line) => line.contractId === contract.id || (line.portions || []).some((part) => part.contractId === contract.id))
         priced.forEach((line) => used.add(line))
-        const net = priced.reduce((sum, line) => sum + num(line.growerOnCheck), 0)
         if (isDryCorn(commodity)) {
           // Each load already carries what this contract is owed and when (line.payouts), split by payout month.
-          const owed = priced.flatMap((line) => (line.payouts || []).filter((row) => row.contractId === contract.id))
-          const dates = new Map(Alloc.payoutSchedule(contract).map((row) => [row.date, 0]))
-          for (const row of owed) dates.set(row.date, money(num(dates.get(row.date)) + num(row.amount)))
-          for (const [date, amount] of dates) payments.push({ date, label: date ? forms.formatLong(date) : 'Payout', amount, contract })
+          const dates = new Map(Alloc.payoutSchedule(contract).map((row) => [row.date, []]))
+          for (const line of priced) {
+            for (const row of line.payouts || []) {
+              if (row.contractId !== contract.id) continue
+              if (!dates.has(row.date)) dates.set(row.date, [])
+              dates.get(row.date).push({ load: payFacts(line), amount: num(row.amount) })
+            }
+          }
+          for (const [date, items] of dates) {
+            payments.push({ date, label: date ? forms.formatLong(date) : 'Payout', amount: money(items.reduce((sum, item) => sum + item.amount, 0)), items, contract })
+          }
           continue
         }
         const tranches = contract.tranches && contract.tranches.length ? contract.tranches : [forms.blankTranche(commodity)]
-        for (const tranche of tranches) {
-          const date = forms.trancheDue(contract, tranche, commodity)
-          payments.push({
-            date,
-            label: date ? forms.formatLong(date) : tranche.label || 'Payout',
-            amount: net * num(tranche.percentOfTons),
-            contract,
+        const percents = tranches.reduce((sum, tranche) => sum + num(tranche.percentOfTons), 0)
+        const scale = percents > 1 ? 1 / percents : 1
+        const parts = tranches
+          .filter((tranche) => num(tranche.percentOfTons) > 0)
+          .map((tranche) => {
+            const date = forms.trancheDue(contract, tranche, commodity)
+            return { date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', percent: num(tranche.percentOfTons) * scale }
           })
-        }
+        // Shares that do not reach 100% leave part of the settlement with no date. It is still owed.
+        if (percents < 0.9999) parts.push({ date: '', label: 'Not scheduled', percent: 1 - percents })
+        const owed = priced.reduce((sum, line) => sum + num(line.growerOnCheck), 0)
+        const amounts = R.hmcRuleReconcile(parts.map((part) => owed * part.percent))
+        parts.forEach(({ date, label, percent }, index) => {
+          payments.push({ date, label, amount: amounts[index], items: priced.map((line) => ({ load: payFacts(line), amount: num(line.growerOnCheck) * percent })), contract })
+        })
       }
       const loose = growerLines.filter((line) => !used.has(line))
       if (loose.length) {
-        payments.push({
-          date: '',
-          label: 'Not scheduled',
-          amount: loose.reduce((sum, line) => sum + num(line.growerOnCheck), 0),
-        })
+        const items = loose.map((line) => ({ load: payFacts(line), amount: num(line.growerOnCheck) }))
+        payments.push({ date: '', label: 'Not scheduled', amount: items.reduce((sum, item) => sum + item.amount, 0), items })
       }
-      if (payments.length) pushRow(grower, mine, payments)
+      const held = growerLines.filter((line) => line.holdGrower && num(line.growerHeld) > 0).map((line) => ({ ...payFacts(line), amount: num(line.growerHeld), reason: 'held by the office' }))
+      const warned = mine.filter((contract) => growerLines.some((line) => line.contractId === contract.id || (line.portions || []).some((part) => part.contractId === contract.id)))
+      if (payments.length) pushRow(grower, payments, held, badShares(warned))
     }
   }
 
@@ -2590,6 +2744,7 @@ module.exports = {
   rateCardFor,
   describeChopperRates,
   payoutCalendar,
+  calendarNotes,
   scaleTicket,
   netFromWeights,
   loadTons,

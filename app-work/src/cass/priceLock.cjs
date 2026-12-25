@@ -10,6 +10,7 @@
  *     months:  { ZCZ26: { price, source, provider, quotedAt, lockedAt } },
  *     average: { price, source, lockedAt } | null,   the average typed from the paper
  *     rows:    { trancheId: { option, price, source, lockedAt } },
+ *     lightLimit: 54 | 52,   Exhibit B's light corn limit on the signed paper; none means 52
  *     history: [{ at, what, from, to, reason }] }
  *
  * tranche.cmePrice is worked out from it, so every settlement, calendar, export
@@ -33,6 +34,8 @@ const MAX_MARKET_AGE_DAYS = 4
 const MONTH_OPTIONS = ['opt1_sept_2026', 'opt2_dec_2026', 'opt3_mar_2027', 'opt4_may_2027', 'opt5_jul_2027']
 const AVERAGE = 'average'
 const SET_OFFER = 'opt7_set_offer'
+/** Contracts printed from this day on say 54 lb/bu in Exhibit B; older paper says 52. */
+const LIGHT_54_FROM = '2026-12-25'
 
 function num(value) {
   const n = Number(value)
@@ -152,6 +155,11 @@ function applyLock(contract, now = new Date()) {
   return changed ? { ...contract, tranches } : contract
 }
 
+/** The light corn limit printed on a contract signed that day. */
+function lightLimitOn(signedOn) {
+  return isDay(signedOn) && signedOn >= LIGHT_54_FROM ? 54 : 52
+}
+
 function withLock(contract, patch, now) {
   const lock = contract.priceLock || openLock()
   return applyLock({ ...contract, priceLock: { ...lock, ...patch, v: VERSION, rev: num(lock.rev) + 1, updatedAt: now.toISOString() } }, now)
@@ -177,10 +185,11 @@ function quoteProblem(quote, now = new Date()) {
  *   quotes    { symbol: quote } fetched just now; only used when signedOn is today
  *   paper     { symbol | 'average': price } typed from the signed paper; wins over the board
  *   usePaper  the paper was printed with other prices, so the board is not used
+ *   lightLimit  52 or 54, the light corn limit on the paper; worked out from signedOn when left out
  * Months with no usable price are left out, and are asked for when the contract
  * prices from them. A price is never filled in for another day.
  */
-function signContract(contract, { signedOn, quotes = {}, paper = {}, usePaper = false, now = new Date() } = {}) {
+function signContract(contract, { signedOn, quotes = {}, paper = {}, usePaper = false, lightLimit, now = new Date() } = {}) {
   if (isSigned(contract)) throw new Error('This contract is already signed.')
   if (!isDay(signedOn)) throw new Error('Enter the date the contract was signed.')
   const today = localDay(now)
@@ -208,7 +217,7 @@ function signContract(contract, { signedOn, quotes = {}, paper = {}, usePaper = 
     else months[key] = entry
   }
   const history = [...((contract.priceLock && contract.priceLock.history) || []), { at: lockedAt, what: 'Marked signed', from: null, to: null, reason: `Signed ${signedOn}` }]
-  return withLock(contract, { status: 'signed', inferred: false, signedOn, seasonYear: rfvMath.deriveTrancheSeasonYear(contract, null, { now }), months, average, rows: {}, history }, now)
+  return withLock(contract, { status: 'signed', inferred: false, signedOn, lightLimit: [52, 54].includes(Number(lightLimit)) ? Number(lightLimit) : lightLimitOn(signedOn), seasonYear: rfvMath.deriveTrancheSeasonYear(contract, null, { now }), months, average, rows: {}, history }, now)
 }
 
 /** Enter a price from the signed paper where nothing is locked yet. */
@@ -248,6 +257,17 @@ function changeLockedPrice(contract, { key, price, reason, admin, now = new Date
   if (!(from > 0)) throw new Error('That month has no locked price to change.')
   if (from === num(price)) throw new Error('That is already the locked price.')
   return putPrice(contract, key, num(price), { what: 'Locked price changed', from, reason: String(reason).trim() }, now)
+}
+
+/** Correct the light corn limit when the signed paper says something else: admin only, with a reason. */
+function changeLightLimit(contract, { reason, admin, now = new Date() }) {
+  if (!isSigned(contract)) throw new Error('Mark the contract signed first.')
+  if (!admin) throw new Error('Unlock admin to change the light corn limit.')
+  if (!String(reason || '').trim()) throw new Error('Enter the reason for the change.')
+  const from = R.hmcRuleLightLimit(contract)
+  const to = from === 54 ? 52 : 54
+  const history = [...(contract.priceLock.history || []), { at: now.toISOString(), what: `Light corn limit changed from ${from} to ${to} lb/bu`, from: null, to: null, reason: String(reason).trim() }]
+  return withLock(contract, { lightLimit: to, history }, now)
 }
 
 /**
@@ -308,7 +328,7 @@ function adoptContract(contract, { grower, loads = [], now = new Date() } = {}) 
     else months[key] = entry(list[0])
   }
   return applyLock(
-    { ...contract, priceLock: { v: VERSION, rev: 0, status: 'signed', inferred: true, signedOn: isDay(date) ? date : '', seasonYear: rfvMath.deriveTrancheSeasonYear(contract, null, { now }), updatedAt: lockedAt, months, average, rows, history: [] } },
+    { ...contract, priceLock: { v: VERSION, rev: 0, status: 'signed', inferred: true, signedOn: isDay(date) ? date : '', lightLimit: lightLimitOn(date), seasonYear: rfvMath.deriveTrancheSeasonYear(contract, null, { now }), updatedAt: lockedAt, months, average, rows, history: [] } },
     now,
   )
 }
@@ -437,6 +457,8 @@ module.exports = {
   signContract,
   enterPaperPrice,
   changeLockedPrice,
+  lightLimitOn,
+  changeLightLimit,
   unsignContract,
   adoptContract,
   newerLock,

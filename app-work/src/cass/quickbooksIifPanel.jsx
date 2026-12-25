@@ -31,6 +31,7 @@ function buildInputsForCommodity(cass, commodity, extras) {
         contracts: extras.hmcContracts,
         loads: extras.hmcLoads,
         settings: extras.dairySettings,
+        calculateLoad: D.calculateLoad,
       },
     ]
   }
@@ -114,6 +115,8 @@ export function QuickBooksIifPanel({ commodity, style }) {
       }),
     [cass, commodity, growers, hmcContracts, hmcLoads, truckUnits, truckingCompanies, dairySettings],
   )
+
+  const payNotes = R.useMemo(() => inputs.flatMap((input) => QbIif.collectPayNotes(input)), [inputs])
 
   const built = R.useMemo(
     () =>
@@ -347,6 +350,19 @@ export function QuickBooksIifPanel({ commodity, style }) {
           <strong>{unmappedCount}</strong>
         </div>
       </div>
+
+      {!isResell && payNotes.length ? (
+        <div className="banner warn" style={{ marginTop: 12 }} data-pay-notes="1">
+          <strong>Check before you pay:</strong>
+          <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+            {payNotes.map(({ payeeName, note }) => (
+              <li key={`${payeeName}:${note}`}>
+                <strong>{payeeName}</strong>: {note}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {hasEntries && !built.ok ? (
         <div className="banner bad" style={{ marginTop: 16 }} data-qb-iif-validation="1">

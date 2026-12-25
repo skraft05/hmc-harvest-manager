@@ -45,17 +45,17 @@ const WHY = {
   allIn: 'All-in is what the load cost: the grower amount plus every PGCIL and CPHT charge.',
   perPayTon: 'All-in per pay ton lets loads of different sizes be compared.',
   moisture: 'Moisture is typed as a percent, so 24.7 means 24.7%. The math uses it as a fraction.',
-  foreignMaterial: 'Foreign material is typed as a percent. The load passes at 2% or less.',
+  foreignMaterial: 'Foreign material is typed as a percent. The load passes at 2% or less; Exhibit B docks $0.05 a bushel for each point over.',
   premiumMoisture: 'A load that came in the night before is judged on moisture 2 points lower for the premium.',
   shrink: 'Corn is bought at 15.5% moisture. Each point wetter than that shrinks away, so the factor is 1 minus the moisture over 15.5%.',
-  bushelWeight: 'Bushel weight is corrected to 15.5% moisture. It is a quality check and does not change pay.',
+  bushelWeight: 'Bushel weight is corrected to 15.5% moisture. Under the limit in the contract’s Exhibit B, the light corn dock comes off pay.',
   correctedTons: 'Corrected tons are the delivered tons after shrink to 15.5% moisture.',
   correctedBushels: 'A corrected ton of corn is 35.71 bushels, so bushels are the corrected tons times 35.71.',
   unpriced: 'A load with no price on its contract is paid nothing until the contract has a CME price.',
   band: 'The moisture premium or dock comes from the band the moisture falls in.',
   premium: 'The premium or dock is the corrected bushels times the band amount per bushel.',
   cca: 'The Colorado Corn Assessment is a one cent per bushel check-off taken from the grower.',
-  gross: 'Gross payout is the price times corrected bushels plus the premium, split across the pricing options by their shares.',
+  gross: 'Gross payout is the price times corrected bushels plus the premium less the Exhibit B docks, split across the pricing options by their shares.',
   padDock: 'Pad dock is a fee charged when the load was dumped on the pad.',
   pullOut: 'Pull-out is a fee charged when the load had to be pulled out.',
   dairy: 'Dairy Analytics adds this load into the grower dollars by the same rules.',
@@ -63,6 +63,7 @@ const WHY = {
 }
 
 const HMC_WHY = {
+  docks: 'Exhibit B docks foreign material over 2%, light corn, and heat damage over 1%, each in dollars per corrected bushel. A load the office rejects is paid nothing.',
   net: 'Net payout is the gross less the Colorado Corn Assessment, split across the pricing options.',
   price: 'The contract price per bushel is the CME price plus the basis (or the set offer price) of each pricing option, blended by their shares.',
   dryMatter: 'Dry matter is what is left once the water is taken out: 1 minus the moisture.',

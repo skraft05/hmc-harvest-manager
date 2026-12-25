@@ -14,6 +14,7 @@ const syncStore = require('./syncStore.cjs')
 const decompose = require('./syncDecompose.cjs')
 const syncEngine = require('./syncEngine.cjs')
 const { merge, putAt } = require('./syncMerge.cjs')
+const QbOnline = require('../src/cass/quickbooksOnline.cjs')
 
 const HMC = 'hmc-harvest-manager-v1'
 const CASS = 'hmc-cass-v1'
@@ -390,6 +391,45 @@ test('five computers change different loads and payments at once and every chang
     assert.equal(c.cass.harvests.corn_silage.loads.length, 7)
     assert.deepEqual(c.conflicts(), [])
   }
+})
+
+test('payments two computers made on one load and one settlement are all kept, and are not asked about', async (t) => {
+  const { computer, settle } = await company(t)
+  const list = []
+  for (const name of ['a', 'b', 'c']) list.push(await computer(name, name === 'a' ? { hmc: realHmc(), cass: realCass() } : {}))
+  await settle()
+  const pay = (c, n, extra = {}) => c.save(CASS, (d) => {
+    const record = {
+      settlementId: 'hmc:grower:g1', commodity: 'hmc', role: 'grower', realmId: 'r1', entryType: 'check', qboTxnId: `t${n}`,
+      postedAt: `2026-10-0${n}T10:00:00Z`, txnDate: `2026-10-0${n}`, net: 100 * n, amount: 100 * n, loads: [{ loadId: 'l0', net: 100 * n }], ...extra,
+    }
+    const qbo = QbOnline.normalizeQbOnlineState(d.quickbooksOnline)
+    d.quickbooksOnline = { ...qbo, posted: QbOnline.recordPostedSettlement(qbo.posted, record), postedLoads: QbOnline.recordPostedLoads(qbo.postedLoads, record) }
+  })
+  const check = (paid, ids) => {
+    for (const c of list) {
+      sameRecords(list[0], c)
+      const { posted, postedLoads } = c.cass.quickbooksOnline
+      const load = postedLoads['r1:hmc:grower:l0']
+      const settlement = posted['r1:hmc:grower:g1']
+      assert.deepEqual(load.payments.map((item) => item.qboTxnId), ids)
+      assert.equal(load.net, paid)
+      assert.deepEqual(settlement.transactions.map((item) => item.qboTxnId), ids)
+      assert.equal(settlement.postedTotal, paid)
+      assert.deepEqual(c.conflicts(), [])
+    }
+  }
+  // The first payment ever on the load, from two computers at once, then one more from each.
+  pay(list[0], 1)
+  pay(list[1], 2)
+  await Promise.all(list.map((c) => c.engine.syncNow()))
+  await settle()
+  check(300, ['t1', 't2'])
+  pay(list[1], 3)
+  pay(list[2], 4)
+  await Promise.all(list.map((c) => c.engine.syncNow()))
+  await settle()
+  check(1000, ['t1', 't2', 't3', 't4'])
 })
 
 test('two computers change the same field: the shared value stands, the other is reported, and it can be put back', async (t) => {
