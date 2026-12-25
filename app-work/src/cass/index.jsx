@@ -31,6 +31,7 @@ import { HmcWaiting } from './heldLoads.jsx'
 import { useHarvestDayEntry } from './harvestDayEntry.jsx'
 import { RfvPricingScreen } from './rfvPricing.jsx'
 import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
+import { installPriceLocks } from './priceLockStore.js'
 import { UpdateBanner } from './updateBanner.jsx'
 import { FormulaNotice } from './formulaNotice.jsx'
 import rfvMath from './rfvMath.cjs'
@@ -90,6 +91,7 @@ function install(deps) {
     })
   }
   settleExamples()
+  installPriceLocks()
   bootstrapCmeMarket()
   installed = {
     Cass: CassScreen,

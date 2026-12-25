@@ -505,7 +505,7 @@ function HmcSettledPanel() {
   return (
     <section className="panel panel-pad" style={{ marginTop: 16 }} data-hmc-settle="1">
       <h2 className="section-title" style={{ marginTop: 0 }}>Settled loads — {grower.name}</h2>
-      <p className="muted">Finalize or mark paid when this grower's settlement is final. Every load in its pay becomes settled and never moves: its contract, weights and moisture cannot be changed and it cannot be removed. Loads with no contract, no tons, no moisture, no CME price, or held off the check (over the contracted bushels) are left open and named in the message. Pay is not changed.</p>
+      <p className="muted">Finalize or mark paid when this grower's settlement is final. Every load in its pay becomes settled and never moves: its contract, weights and moisture cannot be changed and it cannot be removed. Loads with no contract, no tons, no moisture, no CME price, or held off the check (over the contracted bushels) are left open and named in the message. Paid loads keep the prices they were paid at.</p>
       <p data-settled-count="1">{done.length} of {mine.length} load{mine.length === 1 ? '' : 's'} settled.</p>
       <div className="btn-row">
         <button type="button" className="btn btn-primary" data-finalize-settlement="1" onClick={() => settle('finalized')}>Finalize settlement</button>

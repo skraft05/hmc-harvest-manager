@@ -884,9 +884,10 @@ function hmcSteps(load, input, contract, r) {
  * Walkthrough for one HMC load.
  * @param {object} input { load, contracts, growers, settings (dairySettings), calculateLoad, tranchePrice, asOf }
  */
-function traceHmcLoad(input) {
-  const load = input.load
-  if (!load || typeof input.calculateLoad !== 'function') return null
+function traceHmcLoad(given) {
+  if (!given.load || typeof given.calculateLoad !== 'function') return null
+  const [contracts, [load]] = R.hmcRulePaidView(given.contracts || [], [given.load])
+  const input = { ...given, contracts, load }
   const { contract, result } = hmcLoadResult(load, input)
   const steps = hmcSteps(load, input, contract, result)
   const failed = steps.filter((step) => !step.ok)

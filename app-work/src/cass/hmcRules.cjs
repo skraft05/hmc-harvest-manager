@@ -183,7 +183,9 @@ function hmcRuleLoadBlock(contracts, load) {
   const ticket = String(load.ticketNumber || '').trim()
   const who = ticket ? `Ticket ${ticket}` : 'This load'
   if (!contract) return `${who} cannot be saved: pick one of the grower's contracts first. A load with no contract is unpriced.`
-  const problems = hmcRuleContractProblems(contract)
+  // A signed contract waiting for its paper price still takes loads: they are saved UNPRICED until it is entered.
+  const signed = Boolean(contract.priceLock && contract.priceLock.status === 'signed')
+  const problems = hmcRuleContractProblems(contract).filter((problem) => !(signed && problem.code === 'price'))
   if (!problems.length) return ''
   return `${who} cannot be saved: ${contract.name || 'the contract'} is not ready to price loads: ${problems.map((problem) => problem.message).join('; ')}. Finish the contract under Growers, then save the load.`
 }
@@ -344,9 +346,47 @@ function hmcRuleAllInLines(totals) {
   return { corn, premium, gross, net, cca, padDock, pullOut, pgcil, total: hmcRuleCents(net + pgcil) }
 }
 
-const SHARED_FUNCTIONS = [hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
+/**
+ * The contract a load is paid on. A load marked paid keeps the pricing it was
+ * paid at (paidPricing), so a price entered or changed on the contract later does
+ * not rewrite it. When the two differ, the load is on a stand-in contract with
+ * that pricing and no contracted amounts, so contract totals are not counted twice.
+ */
+function hmcRulePaidContract(contract, load) {
+  const paid = load && load.settledAs === 'paid' && Array.isArray(load.paidPricing) ? load.paidPricing : []
+  if (!contract || !paid.length) return contract
+  const key = (list) => JSON.stringify((list || []).map((t) => [t.option, Number(t.cmePrice) || 0, Number(t.basis) || 0, Number(t.setPricePerBu) || 0, Number(t.percentOfTons) || 0, t.payoutDueDate || '']))
+  if (key(paid) === key(contract.tranches)) return contract
+  return Object.assign({}, contract, {
+    id: `${contract.id}|paid|${key(paid)}`,
+    paidFrom: contract.id,
+    name: `${contract.name || 'Contract'} (paid loads)`,
+    tranches: paid,
+    contractedTons: 0,
+    contractedBushels: 0,
+    acres: 0,
+  })
+}
+
+/** [contracts, loads] with each paid load on the contract it was paid on. The same arrays when nothing differs. */
+function hmcRulePaidView(contracts, loads) {
+  const byId = new Map((contracts || []).filter(Boolean).map((contract) => [contract.id, contract]))
+  const extra = new Map()
+  const moved = (loads || []).map((load) => {
+    const contract = load ? byId.get(load.contractId) : null
+    const paidOn = hmcRulePaidContract(contract, load)
+    if (!paidOn || paidOn === contract) return load
+    if (!extra.has(paidOn.id)) extra.set(paidOn.id, paidOn)
+    return Object.assign({}, load, { contractId: paidOn.id })
+  })
+  return extra.size ? [[...contracts, ...extra.values()], moved] : [contracts, loads]
+}
+
+const SHARED_FUNCTIONS = [hmcRulePaidContract, hmcRulePaidView, hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
 
 module.exports = {
+  hmcRulePaidContract,
+  hmcRulePaidView,
   hmcRuleAllInCost,
   hmcRuleAllInLines,
   hmcRuleTons,
