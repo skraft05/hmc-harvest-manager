@@ -1,18 +1,12 @@
 #!/usr/bin/env node
 /**
- * Adds the Math Check page to the built main window and lets the high moisture
- * corn math honor a formula changed on this computer.
+ * Adds the Math Check page to the built main window: the "Math Check" sidebar
+ * entry (between Export and Season Archive), scale-house access, and the route to
+ * the CASS-bundle screen (src/cass/mathCheck.jsx).
  *
- *  - main bundle: the "Math Check" sidebar entry (between Export and Season Archive), scale-house
- *    access, and the route to the CASS-bundle screen (src/cass/mathCheck.jsx).
- *    The Health check's golden-case test runs on the stock math so a formula
- *    changed on purpose is not reported as the math drifting.
- *  - shared chunk: calculateLoad's shrink factor, corrected tons, corrected
- *    bushels and corn assessment call hmcFormulaFx. With no local change it
- *    returns the original number, so every other install is unchanged.
- *
- * The formulas and the local changes live in src/cass (mathFormulas.cjs, saved in
- * this install's own CASS data). window.HmcCass.formulas hands them to the chunk.
+ * Earlier versions also let high moisture corn math use a formula changed on one
+ * computer. This takes those hooks out, so calculateLoad has only the standard
+ * formulas.
  *
  * Same method as the other patch scripts: exact-text replacements, each must match
  * once, safe to run again.  Usage: node scripts/patch-main-math-check.mjs
@@ -56,31 +50,40 @@ main = once(
   'e===`auditall`&&__cass&&__cass.AuditAll?(0,X.jsx)(__cass.AuditAll,{}):null,e===`mathcheck`&&__cass&&__cass.MathCheck?(0,X.jsx)(__cass.MathCheck,{}):null,',
   mainName,
 )
-main = once(
-  'health check golden case runs on the stock math',
+/** Takes out an edit an earlier version of this script (or patch-main-multi-state-checkoff.mjs) made. */
+function undo(label, text, from, to, file) {
+  const count = text.split(from).length - 1
+  if (count > 1) throw new Error(`${label}: expected at most one match in ${file}, found ${count}`)
+  console.log(`${label}: ${count ? 'removed' : 'not there'}`)
+  return count ? text.replace(from, () => to) : text
+}
+
+main = undo(
+  'health check wrapper for changed formulas',
   main,
-  'window.HmcCass?.formulas?.stock',
-  'let e=L({testedBushelWeight:53.6,testedMoisture:24.7,foreignMaterial:.3,deliveredTons:32.09}),',
   'let e=(window.HmcCass?.formulas?.stock||(e=>e()))(()=>L({testedBushelWeight:53.6,testedMoisture:24.7,foreignMaterial:.3,deliveredTons:32.09})),',
+  'let e=L({testedBushelWeight:53.6,testedMoisture:24.7,foreignMaterial:.3,deliveredTons:32.09}),',
   mainName,
 )
-
-chunk = once(
-  'calculateLoad asks for a local formula change',
+chunk = undo('shrink factor hook', chunk, 'o=hmcFormulaFx(`shrinkFactor`,{moisture:t},()=>ue(t))', 'o=ue(t)', chunkName)
+chunk = undo('corrected tons hook', chunk, 'c=hmcFormulaFx(`correctedTons`,{deliveredTons:e.deliveredTons,shrinkFactor:o},()=>e.deliveredTons*o)', 'c=e.deliveredTons*o', chunkName)
+chunk = undo('corrected bushels hook', chunk, 'l=hmcFormulaFx(`correctedBushels`,{correctedTons:c},()=>c*te)', 'l=c*te', chunkName)
+chunk = undo('assessment hook', chunk, 'f=hmcFormulaFx(`coloradoCornAssessment`,{correctedBushels:l},()=>l*ne)', 'f=l*ne', chunkName)
+chunk = undo(
+  'state assessment hook',
   chunk,
-  'function hmcFormulaFx(',
-  'function fe(e){return e/56/x*2e3*x}',
-  'function hmcFormulaFx(e,t,n){let r=typeof globalThis<`u`&&globalThis.HmcCass&&globalThis.HmcCass.formulas;return r&&r.apply?r.apply(`hmc`,e,t,n):n()}function fe(e){return e/56/x*2e3*x}',
+  'f=hmcFormulaFx(`coloradoCornAssessment`,{correctedBushels:l},()=>hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d))',
+  'f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d)',
   chunkName,
 )
-chunk = once(
-  'shrink factor, corrected tons, corrected bushels and assessment use it',
+chunk = undo(
+  'changed formula lookup',
   chunk,
-  'a=1-t,o=hmcFormulaFx(`shrinkFactor`',
-  'a=1-t,o=ue(t),s=le(e.testedBushelWeight,t,r),c=e.deliveredTons*o,l=c*te,u=ce(i,e.moistureBands),d=l*u.payout,f=l*ne,',
-  'a=1-t,o=hmcFormulaFx(`shrinkFactor`,{moisture:t},()=>ue(t)),s=le(e.testedBushelWeight,t,r),c=hmcFormulaFx(`correctedTons`,{deliveredTons:e.deliveredTons,shrinkFactor:o},()=>e.deliveredTons*o),l=hmcFormulaFx(`correctedBushels`,{correctedTons:c},()=>c*te),u=ce(i,e.moistureBands),d=l*u.payout,f=hmcFormulaFx(`coloradoCornAssessment`,{correctedBushels:l},()=>l*ne),',
+  'function hmcFormulaFx(e,t,n){let r=typeof globalThis<`u`&&globalThis.HmcCass&&globalThis.HmcCass.formulas;return r&&r.apply?r.apply(`hmc`,e,t,n):n()}',
+  '',
   chunkName,
 )
+if (main.includes('HmcCass?.formulas') || chunk.includes('hmcFormulaFx')) throw new Error('a changed-formula hook is still in the built window')
 
 fs.writeFileSync(mainPath, main)
 fs.writeFileSync(chunkPath, chunk)

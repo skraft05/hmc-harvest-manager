@@ -1,8 +1,7 @@
 import M from './cassMath.cjs'
 import Rfv from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
-import Fx from './mathFormulas.cjs'
-import MathCheck from './mathCheck.cjs'
+import SavedFormulas from './savedFormulas.cjs'
 import Track from './simpleTrack.cjs'
 import Ship from './simpleTrackShipments.cjs'
 import QbIif from './quickbooksIif.cjs'
@@ -112,7 +111,7 @@ function load() {
   next.importHistory = normalizeHistory(saved.importHistory, saved.contracts)
   next.rfv = Rfv.normalizeRfvState(saved.rfv)
   next.cmeMarket = CmeSync.normalizeCmeMarket(saved.cmeMarket)
-  Object.assign(next, MathCheck.normalizeMathState(saved))
+  Object.assign(next, SavedFormulas.normalizeMathState(saved))
   next.track = Track.normalizeTrack(saved.track)
   next.quickbooksIif = QbIif.normalizeQbIifState(saved.quickbooksIif)
   next.quickbooksOnline = QbOnline.normalizeQbOnlineState(saved.quickbooksOnline)
@@ -144,7 +143,6 @@ function normalizePlace(place) {
 }
 
 let state = load()
-Fx.setActive(state.mathOverrides)
 const listeners = new Set()
 let saveTimer = 0
 
@@ -186,14 +184,13 @@ function applySyncedCassState(merged) {
   next.importHistory = normalizeHistory(merged.importHistory, merged.contracts)
   next.rfv = Rfv.normalizeRfvState(merged.rfv)
   next.cmeMarket = CmeSync.normalizeCmeMarket(merged.cmeMarket)
-  Object.assign(next, MathCheck.normalizeMathState(merged))
+  Object.assign(next, SavedFormulas.normalizeMathState(merged))
   next.track = Track.normalizeTrack(merged.track)
   next.quickbooksIif = QbIif.normalizeQbIifState(merged.quickbooksIif)
   next.quickbooksOnline = QbOnline.normalizeQbOnlineState(merged.quickbooksOnline)
   next.seededDemo = !!merged.seededDemo
   next.exampleTrucksApplied = !!merged.exampleTrucksApplied
   state = next
-  Fx.setActive(state.mathOverrides)
   try {
     localStorage.setItem(KEY, JSON.stringify(state))
   } catch (error) {
@@ -224,7 +221,6 @@ export function updateCass(mutate) {
   const draft = structuredClone(state)
   mutate(draft)
   state = draft
-  Fx.setActive(state.mathOverrides)
   persist()
   for (const listener of listeners) listener()
 }
