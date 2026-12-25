@@ -1,16 +1,9 @@
 /**
- * Formulas the Math Check page can show, verify and (on this computer only)
- * replace.
+ * The standard formulas the Math Check page shows and proves.
  *
- * Each editable step has a stock formula written as plain arithmetic over named
- * numbers. The app's own math calls apply() at that step: with no local change
- * it runs the original code, with a local change it evaluates the written
- * formula instead. A formula that fails to evaluate, or gives a number that is
- * not finite, is ignored and the stock result is used, so a typo can never
- * blank a payout.
- *
- * Nothing here is sent anywhere. The active changes are the ones saved in this
- * install's own CASS data (mathOverrides); a new app version never touches them.
+ * Each step's formula is written as plain arithmetic over named numbers, so the
+ * page can work it out on its own and compare it with the number the app's math
+ * gave. The app's math does not read this file: nothing here can change a payout.
  *
  * The expression language is deliberately tiny and is parsed here, never passed
  * to eval or Function: numbers, names, + - * / ^, parentheses, and
@@ -223,12 +216,12 @@ function plugIn(text, vars) {
   return show(tree)
 }
 
-/* ------------------------------ editable steps ----------------------------- */
+/* ----------------------------- standard formulas ---------------------------- */
 
 const CASS_IDS = ['corn_silage', 'alfalfa_silage', 'sorghum_silage', 'small_grains_silage']
 
 /**
- * id: the step id used for saving and for the report.
+ * id: the step id. Older versions saved changed formulas under it.
  * trace: the id the Audit all step list uses for the same step.
  * vars: the numbers a formula at this step may use, with what each one means.
  * cents: the app rounds this result to the cent after the formula.
@@ -420,61 +413,6 @@ function formulasFor(commodity) {
   return FORMULAS.filter((item) => item.commodities.includes(commodity))
 }
 
-/* ---------------------------- active local changes ---------------------------- */
-
-let active = {}
-let suspended = 0
-
-/** Sets the local changes the app math uses. Shape: { [commodity]: { [stepId]: { expr } } }. */
-function setActive(overrides) {
-  active = overrides && typeof overrides === 'object' ? overrides : {}
-}
-
-function activeFor(commodity, id) {
-  if (suspended) return null
-  const row = active[commodity] && active[commodity][id]
-  return row && typeof row.expr === 'string' && row.expr.trim() ? row : null
-}
-
-function getActive() {
-  return active
-}
-
-/** The app's own math calls this at an editable step. `stock` runs the original code. */
-function apply(commodity, id, vars, stock) {
-  const row = activeFor(commodity, id)
-  if (!row) return stock()
-  try {
-    return evaluate(row.expr, vars)
-  } catch {
-    return stock()
-  }
-}
-
-/** Runs fn with these changes active (or none), then puts the real ones back. */
-function withOverrides(overrides, fn) {
-  const before = active
-  const hold = suspended
-  active = overrides && typeof overrides === 'object' ? overrides : {}
-  suspended = 0
-  try {
-    return fn()
-  } finally {
-    active = before
-    suspended = hold
-  }
-}
-
-/** Runs fn with every local change switched off: the stock math. */
-function stock(fn) {
-  suspended += 1
-  try {
-    return fn()
-  } finally {
-    suspended -= 1
-  }
-}
-
 module.exports = {
   FORMULAS,
   formulaFor,
@@ -485,10 +423,4 @@ module.exports = {
   validate,
   plugIn,
   parse,
-  setActive,
-  getActive,
-  activeFor,
-  apply,
-  withOverrides,
-  stock,
 }

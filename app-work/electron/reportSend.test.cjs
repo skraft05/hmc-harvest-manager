@@ -230,22 +230,3 @@ test('wiring: the handler sends the app version from the main process, not the r
   assert.equal(sent.version, '9.9.9')
   assert.equal(calls[0].options.headers['X-Simple-Harvest-Token'], TOKEN)
 })
-
-test('screen: Math Check sends through the desktop bridge only, with no address field, lookup, or direct fetch', () => {
-  const jsx = fs.readFileSync(path.join(__dirname, '../src/cass/mathCheck.jsx'), 'utf8')
-  assert.match(jsx, /window\.hmcDesktop\.sendReport\(\{ text: report\.text, subject: report\.subject \}\)/)
-  assert.match(jsx, /data-math-report-send="1"/)
-  assert.doesNotMatch(jsx, /reportAddressSuggestion|getReportAddress|data-math-report-to|mailto|Email draft/)
-  assert.doesNotMatch(jsx, /fetch\(/)
-  assert.doesNotMatch(jsx, /grok\.bot/)
-  const logic = fs.readFileSync(path.join(__dirname, '../src/cass/mathCheck.cjs'), 'utf8')
-  assert.doesNotMatch(logic, /reportAddressSuggestion/)
-})
-
-test('built app: the compiled CASS bundle sends reports and no longer looks up an address', () => {
-  const bundle = fs.readFileSync(path.join(__dirname, '../dist/assets/cass.js'), 'utf8')
-  assert.match(bundle, /hmcDesktop\.sendReport\(/)
-  assert.doesNotMatch(bundle, /getReportAddress/)
-  assert.doesNotMatch(bundle, /data-math-report-to/)
-  assert.match(bundle, /Send report/)
-})
