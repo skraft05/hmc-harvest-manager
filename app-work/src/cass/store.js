@@ -151,17 +151,15 @@ function persist() {
   saveTimer = setTimeout(() => {
     try {
       localStorage.setItem(KEY, JSON.stringify(state))
-      if (typeof window !== 'undefined' && window.hmcDesktop && typeof window.hmcDesktop.syncLocalSnapshot === 'function') {
-        window.hmcDesktop.syncLocalSnapshot(KEY, state).catch(() => {})
-      }
     } catch (error) {
       console.error('[cass] could not save', error)
     }
   }, 120)
 }
 
-function applySyncedCassState(merged) {
-  if (!merged || typeof merged !== 'object') return
+/** Show the records the company's computers share (recordSync.js). */
+export function applySyncedCassState(merged) {
+  clearTimeout(saveTimer)
   const base = blankState()
   const next = { ...base, ...merged }
   next.views = { ...base.views, ...(merged.views || {}) }
@@ -197,19 +195,6 @@ function applySyncedCassState(merged) {
     console.error('[cass] could not save synced state', error)
   }
   for (const listener of listeners) listener()
-}
-
-if (
-  typeof window !== 'undefined'
-  && window.hmcDesktop
-  && typeof window.hmcDesktop.onSyncUpdated === 'function'
-  && typeof window.hmcDesktop.syncPullSnapshot === 'function'
-) {
-  window.hmcDesktop.onSyncUpdated(() => {
-    window.hmcDesktop.syncPullSnapshot(KEY, state)
-      .then((merged) => applySyncedCassState(merged))
-      .catch(() => {})
-  })
 }
 
 export function getCass() {

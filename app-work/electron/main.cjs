@@ -40,6 +40,7 @@ const labelPrint = require('./labelPrint.cjs')
 const demoLicense = require('./demoLicense.cjs')
 const companyMove = require('./companyMove.cjs')
 const syncEngine = require('./syncEngine.cjs')
+const recordVault = require('./recordVault.cjs')
 const quickbooksOnlineIpc = require('./quickbooksOnlineIpc.cjs')
 
 security.enableAppSandbox()
@@ -553,14 +554,35 @@ demoLicense.register({
   userDataDir: () => app.getPath('userData'),
   openExternal: (url) => shell.openExternal(url),
 })
-companyMove.register({ ipcMain, dialog, userDataDir: () => app.getPath('userData') })
+const vault = recordVault.createRecordVault({ userDataDir: () => app.getPath('userData') })
 const companySync = syncEngine.register({
   ipcMain,
   userDataDir: () => app.getPath('userData'),
+  vault,
   getWindows: () => BrowserWindow.getAllWindows(),
   onDisableEmailSender: () => progressEmailSchedule.setProgressEmailSchedule('off', '17:00'),
 })
+recordVault.register({
+  ipcMain,
+  dialog,
+  vault,
+  getWindow: () => mainWindow,
+  isShared: () => companySync.getStatus().enabled,
+  onReplaced: (keys) => companySync.forgetJoin(keys),
+})
+companyMove.register({
+  ipcMain,
+  dialog,
+  userDataDir: () => app.getPath('userData'),
+  beforeImport: () => vault.backupBefore('import'),
+  afterImport: () => companySync.forgetJoin(),
+})
 app.on('before-quit', () => {
+  try {
+    vault.flush()
+  } catch (error) {
+    console.error('[record-vault] could not write the backup', error)
+  }
   try {
     companySync.close()
   } catch {
