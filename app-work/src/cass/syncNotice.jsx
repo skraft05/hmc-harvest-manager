@@ -50,22 +50,41 @@ function valueText(value) {
   if (typeof value === 'boolean') return value ? 'yes' : 'no'
   if (Array.isArray(value) && value.some((row) => row?.percentOfTons !== undefined)) return pricingText(value)
   if (typeof value === 'object') return Array.isArray(value) ? `a list of ${value.length}` : 'other details'
+  if (typeof value === 'number') return value.toLocaleString('en-US', { maximumFractionDigits: 4 })
   const text = String(value)
   return text.length > 60 ? `${text.slice(0, 57)}…` : text
 }
 
-function Item({ item, onAnswer }) {
+/** One entry per record: its fields belong together, such as acres and the tons worked out from them. */
+function byRecord(conflicts) {
+  const groups = new Map()
+  for (const item of conflicts) {
+    const key = item.kind === 'field' ? `${item.collection}/${item.entityId}` : item.id
+    groups.set(key, [...(groups.get(key) || []), item])
+  }
+  return [...groups.values()]
+}
+
+function Item({ items, onAnswer }) {
+  const item = items[0]
   const name = <strong>{nameOf(item)}</strong>
+  const answer = (choice) => onAnswer(items, choice)
   if (item.kind === 'field') {
-    const isDetail = typeof item.mine === 'object' && item.mine !== null
+    const one = items.length === 1 && (typeof item.mine !== 'object' || item.mine === null)
     return (
       <li>
-        {name}, {fieldOf(item.path)}: another computer saved <strong>{valueText(item.theirs)}</strong> and this one <strong>{valueText(item.mine)}</strong>. {valueText(item.theirs)} is in use.{' '}
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAnswer(item.id, 'theirs')}>
-          Keep {isDetail ? 'what is in use' : valueText(item.theirs)}
+        {name}:{' '}
+        {items.map((field, n) => (
+          <span key={field.id}>
+            {n ? '; ' : ''}{fieldOf(field.path)} <strong>{valueText(field.theirs)}</strong> from another computer, <strong>{valueText(field.mine)}</strong> from this one
+          </span>
+        ))}
+        . The other computer’s {items.length === 1 ? 'is' : 'are'} in use.{' '}
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => answer('theirs')}>
+          Keep {one ? valueText(item.theirs) : 'the other computer’s'}
         </button>{' '}
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAnswer(item.id, 'mine')}>
-          Use {isDetail ? 'this computer’s' : valueText(item.mine)}
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => answer('mine')}>
+          Use {one ? valueText(item.mine) : 'this computer’s'}
         </button>
       </li>
     )
@@ -79,7 +98,7 @@ function Item({ item, onAnswer }) {
   return (
     <li>
       {text}{' '}
-      <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAnswer(item.id, 'theirs')}>OK</button>
+      <button type="button" className="btn btn-secondary btn-sm" onClick={() => answer('theirs')}>OK</button>
     </li>
   )
 }
@@ -89,7 +108,14 @@ export function SyncNotice() {
   const status = R.useSyncExternalStore(subscribeSync, getSyncStatus)
   if (!status || !(status.enabled || status.pausedReason)) return null
   const { conflicts = [], notShared = [] } = status
-  const answer = (id, choice) => window.hmcDesktop.syncResolve(id, choice).catch((error) => console.error('[sync]', error))
+  const groups = byRecord(conflicts)
+  const answer = async (items, choice) => {
+    try {
+      for (const item of items) await window.hmcDesktop.syncResolve(item.id, choice)
+    } catch (error) {
+      console.error('[sync]', error)
+    }
+  }
   const paused = PAUSED[status.pausedReason]
   return (
     <div data-sync-notice="1">
@@ -109,13 +135,13 @@ export function SyncNotice() {
         <section className="banner warn" role="status" style={{ marginBottom: 16 }}>
           <strong>Changed on two computers at once</strong>
           <ul style={{ margin: '6px 0', paddingLeft: 20, lineHeight: 2 }}>
-            {conflicts.slice(0, SHOWN).map((item) => <Item key={item.id} item={item} onAnswer={answer} />)}
+            {groups.slice(0, SHOWN).map((items) => <Item key={items[0].id} items={items} onAnswer={answer} />)}
           </ul>
-          {conflicts.length > SHOWN ? (
+          {groups.length > SHOWN ? (
             <span>
-              {conflicts.length - SHOWN} more.{' '}
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => conflicts.forEach((item) => answer(item.id, 'theirs'))}>
-                Keep what is in use for all {conflicts.length}
+              {groups.length - SHOWN} more.{' '}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => answer(conflicts, 'theirs')}>
+                Keep what is in use for all {groups.length}
               </button>
             </span>
           ) : null}
