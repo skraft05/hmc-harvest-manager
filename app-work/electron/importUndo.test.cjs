@@ -8,6 +8,7 @@ const { parseContractText } = require('../src/cass/contractImport.cjs')
 const { buildReview, applyReview, defaultPicks } = require('../src/cass/importReview.cjs')
 const U = require('../src/cass/importUndo.cjs')
 const core = require('../src/season/seasonCore.cjs')
+const Closed = require('../src/cass/closedSeasons.cjs')
 
 const infoForm = 'Information Premium CS Form: $0.50/Ton Add-on to Contract Price\nGrower Name: Bernie Hoogland Primary County: Morgan\nCorn Acres: 90\nVariety(s): Pioneer 1366 Brand(s): Pioneer\nField 1 North pivot Lat 40.251 Long -103.812'
 const contactPaper = 'Between Bernie Hoogland, (“Grower”)\nPricing: $42 / ton, standing at 30% dry matter\nNumber of Acres Contracted: 90\nGrower Contact: Jane Hoogland Telephone number: 970-555-0199'
@@ -101,9 +102,10 @@ test('history for contracts that no longer exist is dropped when the data is rea
 test('clearing the season also clears the saved undo history', async () => {
   const { store } = await freshCassStore({})
   const blank = store.blankState()
-  const cass = { ...blank, importHistory: { c1: [{ id: 'x' }] } }
-  const plan = core.planClear({ modules: ['cass'], options: { cpht: true, pgcil: true }, hmc: {}, cass, blankCass: blank })
-  assert.deepEqual(plan.cassPatch.importHistory, {})
+  const cass = { ...blank, contracts: [{ id: 'c1', commodity: 'corn_silage' }, { id: 'c2', commodity: 'dry_corn' }], importHistory: { c1: [{ id: 'x' }], c2: [{ id: 'y' }] } }
+  const seasons = { corn_silage: Closed.closeSeason({ commodity: 'corn_silage', hmc: {}, cass }) }
+  const plan = core.planClose({ commodities: ['corn_silage'], seasons, hmc: {}, cass, blankCass: blank, closed: Closed })
+  assert.deepEqual(plan.cassPatch.importHistory, { c2: [{ id: 'y' }] })
 })
 
 test('history is bounded: the newest 5 imports per contract are kept, newest first', async () => {

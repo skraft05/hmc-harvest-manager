@@ -177,7 +177,7 @@ test('a parked HMC load keeps its whole record and becomes a normal load on assi
 
 test('the season counts and archive see parked loads so a reset does not lose track of them', () => {
   const counts = Season.liveCounts({}, { harvests: { dry_corn: { loads: [row('D1', 25, 18)], held: [heldEntry('D9')] }, hmc: { held: [heldEntry('H1')] } } })
-  assert.equal(counts.cass.loads, 3)
+  assert.deepEqual([counts.dry_corn.loads, counts.dry_corn.waiting, counts.hmc.waiting], [1, 1, 1])
 })
 
 test('the stored book gives every commodity and the HMC list a parked-loads list', () => {

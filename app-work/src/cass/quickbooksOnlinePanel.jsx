@@ -1,6 +1,6 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
-import { useCass, updateCass, programFor, M, QbIif, QbOnline } from './store.js'
+import { useCass, updateCass, programFor, M, QbIif, QbOnline, Closed } from './store.js'
 import { fmtMoney } from './ui.jsx'
 
 const ALL = 'cass'
@@ -320,8 +320,12 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     for (const input of inputs) {
       all.push(...QbIif.collectCommodityEntries({ ...input, include, trancheMode }))
     }
+    if (inputs.length) {
+      const hmc = { growers, truckingCompanies }
+      all.push(...Closed.payableEntries({ cass, hmc, commodities: inputs.map((input) => input.commodity), include, connection: conn }))
+    }
     return all
-  }, [inputs, include, trancheMode])
+  }, [inputs, include, trancheMode, cass, growers, truckingCompanies, conn])
 
   const resellEntries = R.useMemo(
     () =>
@@ -560,7 +564,8 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
   }, [entries, loadSummaryByEntryId])
   const postedResellCount = resellEntries.filter((e) => QbOnline.isResellInvoiceSynced(qboConfig.postedInvoices, e.id, activeRealmId, e.paidAt)).length
   const inactiveVendorsForAll = listsLoaded ? vendorMatch.unmatched.filter((u) => u.inactiveInQbo) : []
-  const vendorsToCreateForAll = listsLoaded ? vendorMatch.unmatched.filter((u) => !u.inactiveInQbo) : []
+  const missingPayeeKeys = new Set(entries.filter((e) => e.missingPayee).map((e) => e.payeeKey))
+  const vendorsToCreateForAll = listsLoaded ? vendorMatch.unmatched.filter((u) => !u.inactiveInQbo && !missingPayeeKeys.has(u.payeeKey)) : []
   const inactiveCustomersForAll = listsLoaded ? customerMatch.unmatched.filter((u) => u.inactiveInQbo) : []
   const customersToCreateForAll = listsLoaded ? customerMatch.unmatched.filter((u) => !u.inactiveInQbo) : []
   const hasResellFreight = R.useMemo(
@@ -1569,7 +1574,10 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                             </div>
                           </td>
                           <td>{ROLE_LABELS[entry.role] || entry.role}</td>
-                          <td>{entry.payeeName}</td>
+                          <td>
+                            {entry.payeeName}
+                            {entry.lien ? <div className="muted">Lien holder: {entry.lien.name}</div> : null}
+                          </td>
                           <td data-qbo-loads-summary={entry.id}>
                             {isPerLoad ? (
                               <span>
@@ -1582,7 +1590,10 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                               <span className="muted">Settlement</span>
                             )}
                           </td>
-                          <td>{entry.commodityName}</td>
+                          <td>
+                            {entry.commodityName}
+                            {entry.closedAt ? <div className="muted">Season closed {entry.closedAt.slice(0, 10)}</div> : null}
+                          </td>
                           <td>{entry.dueDate || '—'}</td>
                           <td>{fmtMoney(isPerLoad ? summary.totalNet : (balance?.currentNet ?? entry.net))}</td>
                           <td>{rowPostedTotal > 0 ? fmtMoney(rowPostedTotal) : '—'}</td>
@@ -1598,7 +1609,9 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                             )}
                           </td>
                           <td>
-                            {!listsLoaded ? (
+                            {entry.missingPayee ? (
+                              <strong style={{ color: 'var(--danger, #b42318)' }}>No matching {entry.missingPayee.role} on file</strong>
+                            ) : !listsLoaded ? (
                               <span className="muted">Connect to verify ({expectedName})</span>
                             ) : matchedVendor ? (
                               <span>{matchedVendor.displayName}</span>

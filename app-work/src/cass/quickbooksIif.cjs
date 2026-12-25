@@ -282,8 +282,36 @@ function collectPayNotes(input = {}) {
  * `input.trancheMode`:
  * - `'tranche'` (default): keeps existing multi-tranche due-date splits
  * - `'full'`: collapses multi-tranche due dates into one 100% pay-now entry per grower/landowner
+ *
+ * Each entry has `partyId`, and `missingPayee` when that grower or company is not
+ * on file. A payment with a missing payee must never be sent.
  */
 function collectCommodityEntries(input = {}) {
+  return collectEntries(input).map((entry) => {
+    const [, role, partyId] = entry.id.split(':')
+    const onFile = { grower: input.growers, landowner: input.growers, hauler: input.truckingCompanies, chopper: input.choppers }[role]
+    if ((Array.isArray(onFile) ? onFile : []).some((item) => item && item.id === partyId)) return { ...entry, partyId, missingPayee: null }
+    const party = role === 'landowner' ? 'grower' : role
+    const loads = entry.commodity === 'hmc' ? input.loads : input.lines
+    const field = { grower: 'growerId', hauler: 'truckingCompanyId', chopper: 'chopperId' }[party]
+    const tickets = (loads || []).filter((load) => load && load[field] === partyId).map((load) => cleanText(load.ticketNumber || load.id)).filter(Boolean)
+    return { ...entry, partyId, missingPayee: { role: party, tickets } }
+  })
+}
+
+/** Why each payment with no matching grower or company was stopped, naming its loads. */
+function missingPayeeErrors(entries) {
+  return (entries || [])
+    .filter((entry) => entry && entry.missingPayee && num(entry.net) > 0)
+    .map((entry) => {
+      const { role, tickets } = entry.missingPayee
+      const what = `${entry.commodityName} ${entry.role} payment of $${money(entry.net).toFixed(2)}`
+      const loads = tickets.length ? ` Tickets: ${tickets.join(', ')}.` : ''
+      return `Not sent: the ${what} has no matching ${role} on file.${loads} Set the ${role} on these loads or add it back, then send again.`
+    })
+}
+
+function collectEntries(input = {}) {
   const commodity = input.commodity || 'corn_silage'
   const commodityName = M.commodityLabel(commodity)
   const trancheMode = input.trancheMode === 'full' ? 'full' : 'tranche'
@@ -451,7 +479,7 @@ function validateQbIifExport({ entries = [], config = {}, entryType = 'check' })
   for (const entry of entries) {
     if (!entry || !(num(entry.net) > 0)) continue
     const vendorName = cleanText(cfg.vendors[entry.payeeKey])
-    if (!vendorName && !seenVendorKeys.has(entry.payeeKey)) {
+    if (!vendorName && !entry.missingPayee && !seenVendorKeys.has(entry.payeeKey)) {
       seenVendorKeys.add(entry.payeeKey)
       missingVendors.push({
         payeeKey: entry.payeeKey,
@@ -472,7 +500,7 @@ function validateQbIifExport({ entries = [], config = {}, entryType = 'check' })
     }
   }
 
-  const errors = []
+  const errors = missingPayeeErrors(entries)
   for (const acct of missingAccounts) {
     errors.push(`Missing QuickBooks account name: ${acct.label}`)
   }
@@ -963,6 +991,8 @@ module.exports = {
   formatIifAmount,
   collectCommodityEntries,
   collectPayNotes,
+  missingPayeeErrors,
+  partyContact: extractPartyContact,
   collectResellInvoiceEntries,
   validateQbIifExport,
   validateResellIifExport,

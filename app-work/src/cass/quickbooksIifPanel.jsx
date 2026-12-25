@@ -1,6 +1,6 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
-import { useCass, updateCass, programFor, M, QbIif, QbOnline } from './store.js'
+import { useCass, updateCass, programFor, M, QbIif, QbOnline, Closed } from './store.js'
 import { buildQuickBooksIifExport, buildQuickBooksResellIifExport } from './cassExport.js'
 import { fmtMoney } from './ui.jsx'
 
@@ -130,14 +130,17 @@ export function QuickBooksIifPanel({ commodity, style }) {
           })
         : buildQuickBooksIifExport({
             inputs,
+            closed: Closed.payableEntries({ cass, hmc: { growers, truckingCompanies }, commodities: inputs.map((input) => input.commodity), include }),
             config,
             entryType,
             txnDate,
             include,
             label,
           }),
-    [isResell, cass.sales, resellCustomers, inputs, config, entryType, txnDate, include, commodity, label],
+    [isResell, cass, growers, truckingCompanies, resellCustomers, inputs, config, entryType, txnDate, include, commodity, label],
   )
+
+  const closedCount = isResell ? 0 : built.entries.filter((entry) => entry.closedAt).length
 
   const resellBuyers = R.useMemo(() => {
     if (!isResell) return []
@@ -340,6 +343,7 @@ export function QuickBooksIifPanel({ commodity, style }) {
         <div className="dash-season-stat">
           <span className="dash-season-label">{isResell ? 'Resell invoices ready' : (entryType === 'bill' ? 'Bills ready' : 'Checks ready')}</span>
           <strong>{built.entries.length}</strong>
+          {closedCount ? <span className="muted" data-qb-iif-closed="1">{closedCount} from closed seasons. After you import the file, mark them paid on the payout calendar so they are not exported again.</span> : null}
         </div>
         <div className="dash-season-stat">
           <span className="dash-season-label">{isResell ? 'Total billed' : 'Total payout'}</span>
@@ -366,7 +370,7 @@ export function QuickBooksIifPanel({ commodity, style }) {
 
       {hasEntries && !built.ok ? (
         <div className="banner bad" style={{ marginTop: 16 }} data-qb-iif-validation="1">
-          <strong>Map these QuickBooks names before exporting:</strong>
+          <strong>Fix these before exporting:</strong>
           <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
             {built.errors.map((msg) => (
               <li key={msg}>{msg}</li>

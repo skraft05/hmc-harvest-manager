@@ -17,7 +17,8 @@ const { stripSecrets, SECRET_KEYS } = require('../src/season/seasonCore.cjs')
 
 const ARCHIVE_DIR = 'season-archives'
 const FORMAT = 'hmc-season-archive'
-const FORMAT_VERSION = 1
+// 2: one season per commodity, with its payment records. Older versions would restore only part of it.
+const FORMAT_VERSION = 2
 const ID_PATTERN = /^sa-[a-z0-9]{6,}-[a-z0-9]{4,}$/
 
 /** Season files outside localStorage. Everything else in app data is app config. */
