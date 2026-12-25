@@ -180,7 +180,8 @@ function reconcileLoadAmounts(items, targetTotal) {
   return list
 }
 
-function buildHmcPerLoadTranches({ grower, contracts, loads, settings }) {
+function buildHmcPerLoadTranches({ grower, contracts: onFile, loads: saved, settings }) {
+  const [contracts, loads] = R.hmcRulePaidView(onFile || [], saved || [])
   const bands = settings?.moistureBands
   const fees = settings?.fees || {}
   const activeContracts = (contracts || []).filter((c) => c && c.active !== false && c.growerId === grower.id && R.hmcRuleContractPriced(c))

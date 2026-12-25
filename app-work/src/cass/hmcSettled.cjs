@@ -4,8 +4,9 @@
  * its contract (the store refuses to change, remove, or re-weigh it) until
  * someone unsettles it on purpose in Settlements.
  *
- * Only marks are added to the load (settled, settledAs, settledAt). No pay
- * figure reads them, so HMC pay is unchanged.
+ * Marks are added to the load (settled, settledAs, settledAt). A paid load also
+ * keeps the pricing it was paid at (paidPricing), so a later price on the
+ * contract does not change what it was paid.
  *
  * Pure functions. `bushelsOf(load)` is the corrected bushels of a load, the same
  * figure the Settlements screen uses to decide which loads are over the
@@ -15,6 +16,7 @@
 'use strict'
 
 const R = require('./hmcRules.cjs')
+const PriceLock = require('./priceLock.cjs')
 
 function num(value) {
   const n = Number(value)
@@ -68,7 +70,8 @@ function pay(growerId, contracts, loads, bushelsOf) {
 
 /**
  * Finalize (as 'finalized') or mark paid (as 'paid') the grower's HMC loads
- * that are in the pay. `tickets` limits it to some loads. Returns
+ * that are in the pay; marking paid also moves finalized loads on to paid.
+ * `tickets` limits it to some loads. Returns
  * { loads, settled, skipped: [{ ticketNumber, reason }] } where `loads` is the
  * new list for the store; loads that do not qualify are left exactly as they were.
  */
@@ -78,7 +81,7 @@ function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'fin
   const status = pay(growerId, contracts, loads, bushelsOf)
   const out = { loads: [], settled: 0, skipped: [] }
   for (const load of loads || []) {
-    if (!status.has(load) || isSettled(load) || (wanted && !wanted.has(key(load.ticketNumber)))) {
+    if (!status.has(load) || (isSettled(load) && !(as === 'paid' && load.settledAs === 'finalized')) || (wanted && !wanted.has(key(load.ticketNumber)))) {
       out.loads.push(load)
       continue
     }
@@ -88,7 +91,8 @@ function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'fin
       out.loads.push(load)
       continue
     }
-    out.loads.push({ ...load, settled: true, settledAs: as === 'paid' ? 'paid' : 'finalized', settledAt: stamp })
+    const paid = as === 'paid' ? { paidPricing: PriceLock.paidPricing((contracts || []).find((contract) => contract && contract.id === load.contractId)) } : {}
+    out.loads.push({ ...load, settled: true, settledAs: as === 'paid' ? 'paid' : 'finalized', settledAt: stamp, ...paid })
     out.settled += 1
   }
   return out
@@ -104,6 +108,7 @@ function unsettleLoads(loads, tickets) {
     delete copy.settled
     delete copy.settledAs
     delete copy.settledAt
+    delete copy.paidPricing
     count += 1
     return copy
   })

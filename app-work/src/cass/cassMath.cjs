@@ -1231,8 +1231,7 @@ function statementFromParts(parts) {
  * contract, or on a contract with no CME price, is unpriced: it adds tons and no dollars.
  */
 function hmcCommodityStatement(input = {}) {
-  const loads = input.loads || []
-  const contracts = input.contracts || []
+  const [contracts, loads] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
   const settings = input.settings || {}
   const interest = settings.interest || {}
   const fees = settings.fees || {}
@@ -1708,8 +1707,8 @@ function payoutCalendar(input = {}) {
   }
 
   if (commodity === 'hmc') {
-    const loads = input.loads || []
-    const contracts = (input.contracts || []).filter((contract) => contract && contract.active !== false)
+    const [allContracts, loads] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+    const contracts = allContracts.filter((contract) => contract && contract.active !== false)
     const settings = input.settings || {}
     const bands = settings.moistureBands
     const fees = settings.fees || {}

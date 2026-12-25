@@ -14,6 +14,7 @@
 'use strict'
 
 const States = require('./cornCheckoffStates.cjs')
+const R = require('./hmcRules.cjs')
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -92,7 +93,8 @@ function defaultTranchePrice(tranche) {
   return cme + basis > 0 ? cme + basis : 0
 }
 
-function defaultGrowerTotals(grower, contracts, loads, calculateLoad, tranchePrice) {
+function defaultGrowerTotals(grower, onFile, saved, calculateLoad, tranchePrice) {
+  const [contracts, loads] = R.hmcRulePaidView(onFile || [], saved || [])
   const gLoads = (loads || []).filter((l) => l.growerId === grower.id)
   const byId = new Map((contracts || []).map((c) => [c.id, c]))
   const fallback = (contracts || []).find((c) => c.growerId === grower.id && c.active !== false) || (contracts || []).find((c) => c.growerId === grower.id)
