@@ -11,6 +11,7 @@ import { InhouseMoisture } from './inhouseMoisture.jsx'
 import { takeCassFocus } from './auditFocus.js'
 import Checkoff from './cornCheckoffStates.cjs'
 import Scale from './scaleImport.cjs'
+import Identity from './loadIdentity.cjs'
 import Haulers from './scaleHaulers.cjs'
 import { createScaleProfiles, truckOf } from './scaleHaulers.jsx'
 import Info from './missingInfo.cjs'
@@ -338,9 +339,8 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     return [...keyed.values(), ...unkeyed]
   }
 
-  function applyImportedHarvest(draft, id, built, paths, extraNote = '') {
+  function applyImportedHarvest(draft, id, built, merged, paths, extraNote = '') {
     const hv = draft.harvests[id]
-    const merged = Scale.mergeLoads(hv, (built.loads || []).map((load) => Scale.loadFromTicket({ ...load, tons: load.wetTons, commodity: load.profileId }, fmtWhen)))
     const forOneTicket = (hv.samples || []).filter((sample) => sample.ticketNumber)
     hv.samples = [
       ...mergeImported(
@@ -353,7 +353,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     hv.paths = paths
     const truckCount = new Set(hv.loads.map((load) => load.truckNumber).filter(Boolean)).size
     const haulerCount = new Set(hv.loads.map((load) => load.haulerName).filter(Boolean)).size
-    hv.fileNote = `${merged.added + merged.updated} imported or updated;${merged.settled ? ` ${merged.settled} settled and not changed;` : ''} ${hv.loads.length} scale loads, ${hv.samples.length} lab samples, ${built.matchedLoads || 0} newly lab-matched, ${built.unmatchedLoads || 0} needing a sample, ${truckCount} truck numbers${haulerCount ? `, ${haulerCount} haulers` : ''} for ${M.commodityLabel(id)}.${extraNote ? ` ${extraNote}` : ''}`
+    hv.fileNote = `${merged.added + merged.updated} imported or updated;${merged.settled ? ` ${merged.settled} settled and not changed;` : ''}${merged.stopped ? ` ${merged.stopped} not saved, because another load has the ticket number (open this file in Scale Import to compare them);` : ''} ${hv.loads.length} scale loads, ${hv.samples.length} lab samples, ${built.matchedLoads || 0} newly lab-matched, ${built.unmatchedLoads || 0} needing a sample, ${truckCount} truck numbers${haulerCount ? `, ${haulerCount} haulers` : ''} for ${M.commodityLabel(id)}.${extraNote ? ` ${extraNote}` : ''}`
   }
 
   async function importFiles(withLab, mixed = false) {
@@ -387,32 +387,31 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       const warnings = built.warnings || []
       const hmc = (mixed && built.hmcTickets) || []
       const store = D.useStore.getState()
-      let hmcFill = []
+      const lists = mixed ? Object.entries(built.commodities || {}).map(([id, result]) => [id, result.loads]) : [[commodity, built.loads]]
+      const byCommodity = Object.fromEntries([['hmc', hmc], ...lists].filter(([, loads]) => loads?.length).map(([id, loads]) => [id, loads.map((load, rowNo) => ({ ...load, tons: load.tons ?? load.wetTons, commodity: id, rowNo }))]))
+      let out = null
       updateCass((d) => {
-        let hmcNote = ''
-        if (hmc.length) {
-          const result = Scale.importHmc(d, hmc, { hmcLoads: store.loads, growers: store.growers, newId })
-          hmcFill = result.fill
-          hmcNote = ` ${Scale.hmcText(result)}`
-        }
+        const known = { hmcLoads: store.loads, growers: store.growers }
+        const place = Identity.locationOfFile(d, Object.values(byCommodity).flat(), known)
+        out = Scale.saveTickets(d, byCommodity, { ...known, newId, place, whenText: fmtWhen })
+        const hmcNote = out.results.hmc ? ` ${Scale.hmcText(out.results.hmc)}` : ''
+        const merged = (id) => out.results[id] || { added: 0, updated: 0 }
         if (mixed) {
           for (const [id, result] of Object.entries(built.commodities || {})) {
-            applyImportedHarvest(d, id, result, paths)
+            applyImportedHarvest(d, id, result, merged(id), paths)
           }
           const loaded = Object.keys(built.commodities || {})
           const review = warnings.length ? ` ${warnings.length} row${warnings.length === 1 ? '' : 's'} left out for review.` : ''
           d.harvests[commodity].fileNote = loaded.length
-            ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${hmcNote}${review}`
+            ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${loaded.some((id) => merged(id).stopped) ? ' Some loads were not saved, because another load has the ticket number. Open this file in Scale Import to compare them.' : ''}${hmcNote}${review}`
             : `No CASS commodity loads were found.${hmcNote}${review}`
         } else {
-          applyImportedHarvest(d, commodity, built, paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out. Use Scale import to bring in every commodity.` : '')
+          applyImportedHarvest(d, commodity, built, merged(commodity), paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out. Use Scale import to bring in every commodity.` : '')
         }
         if (d.harvests.dry_corn) Entry.settleProvisional(d, { growers })
       })
-      if (hmcFill.length) store.applyScaleTons(hmcFill)
-      const lists = mixed ? Object.entries(built.commodities || {}).map(([id, result]) => [id, result.loads]) : [[commodity, built.loads]]
-      const saved = new Set([['hmc', hmc], ...lists].flatMap(([id, loads]) => (loads || []).map((load) => Scale.savedKey(id, load.ticketNumber))))
-      const profiles = Haulers.createdText(createScaleProfiles(saved, hmc))
+      if (out.fill.length) store.applyScaleTons(out.fill)
+      const profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
       if (profiles) updateCass((d) => { d.harvests[commodity].fileNote += ` ${profiles}` })
       setPlaceNote(warnings.length ? warnings.join(' ') : '')
     } catch (error) {

@@ -1,5 +1,5 @@
 /**
- * Reads a signed or blank Kraft contract (Word, PDF, or plain text)
+ * Reads a signed or blank contract (Word, PDF, or plain text)
  * back into the contract page. Only values the form can place are returned.
  */
 
@@ -110,9 +110,9 @@ function moistureCap(flat) {
 }
 
 const PAYMENT_MONTHS = { january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8, september: 9, october: 10, november: 11, december: 12 }
-const KRAFT_PAY_DATES = new Set(['2026-12-10', '2027-01-10', '2027-02-10'])
+const TEMPLATE_PAY_DATES = new Set(['2026-12-10', '2027-01-10', '2027-02-10'])
 
-/** Checked payment dates that are not the Kraft Family Dairies dates already on the template. */
+/** Checked payment dates that are not the dates already on the template. */
 function customPaymentDates(source) {
   const start = String(source || '').search(/Preferred Payment Date|Payment schedule/i)
   if (start < 0) return []
@@ -128,7 +128,7 @@ function customPaymentDates(source) {
     const year = Number(match[3])
     if (!month || !day || !year) continue
     const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-    if (KRAFT_PAY_DATES.has(iso)) continue
+    if (TEMPLATE_PAY_DATES.has(iso)) continue
     found.push(iso)
   }
   return [...new Set(found)]

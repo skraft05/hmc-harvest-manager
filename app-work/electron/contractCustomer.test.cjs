@@ -27,7 +27,7 @@ const load = (ticket, customer, wetTons, dm) => ({
   moisturePct: 100 - dm,
 })
 
-test('a new contract is the Kraft template until the customer file is imported', () => {
+test('a new contract is the starting template until the customer file is imported', () => {
   const template = forms.blankSilageContract('g1', 'corn_silage', 0, 'c-new')
   assert.equal(template.live, false)
   const pricing = { ...M.defaultPricing('corn_silage'), growerPerPayTon: 40 }
@@ -70,7 +70,7 @@ test('a new contract is the Kraft template until the customer file is imported',
   assert.equal(after.lines[0].overCap, false)
 })
 
-test('a missing imported value keeps the Kraft default, and the templates and HMC labels stay', () => {
+test('a missing imported value keeps the starting default, and the templates and HMC labels stay', () => {
   const template = forms.blankSilageContract('g1', 'alfalfa_silage', 0, 'c-hay')
   const scan = parseContractText('Between Ada Farm, (“Grower”)\nAgreed dry hay base Price: $80 /dry ton\nNumber of Acres Contracted: 12')
   assert.equal(scan.payTargetDmPct, null)
@@ -79,10 +79,10 @@ test('a missing imported value keeps the Kraft default, and the templates and HM
   const applied = applyReview(review, defaultPicks(review), { grower: { id: 'g1' }, contract: template, commodity: 'alfalfa_silage' })
   assert.equal(applied.contractPatch.payTargetDmPct, undefined)
   assert.equal(applied.contractPatch.maxMoisturePct, undefined)
-  assert.equal(forms.kraftDefaults('alfalfa_silage').payTargetDmPct, 88)
-  assert.equal(forms.kraftDefaults('alfalfa_silage').maxMoisturePct, 66.9)
-  assert.equal(forms.kraftDefaults('corn_silage').payTargetDmPct, 30)
-  assert.equal(forms.kraftDefaults('corn_silage').maxMoisturePct, 68)
+  assert.equal(forms.templateDefaults('alfalfa_silage').payTargetDmPct, 88)
+  assert.equal(forms.templateDefaults('alfalfa_silage').maxMoisturePct, 66.9)
+  assert.equal(forms.templateDefaults('corn_silage').payTargetDmPct, 30)
+  assert.equal(forms.templateDefaults('corn_silage').maxMoisturePct, 68)
   const hmc = M.COMMODITIES.find((item) => item.id === 'hmc')
   assert.equal(hmc.label, 'High Moisture Corn')
   assert.equal(hmc.short, 'HMC')
