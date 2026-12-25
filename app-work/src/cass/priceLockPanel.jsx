@@ -2,6 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { today, fmtDate } from './ui.jsx'
 import PriceLock from './priceLock.cjs'
+import HmcRules from './hmcRules.cjs'
 import { changeContract } from './priceLockStore.js'
 
 const SOURCES = {
@@ -30,6 +31,7 @@ function SignForm({ contract, fetchQuotes, onDone }) {
   const [signedOn, setSignedOn] = R.useState(today())
   const [usePaper, setUsePaper] = R.useState(false)
   const [picks, setPicks] = R.useState({})
+  const [limit, setLimit] = R.useState('')
   const [busy, setBusy] = R.useState(false)
   const [error, setError] = R.useState('')
   const typed = Object.entries(typedPrices(contract))
@@ -43,7 +45,7 @@ function SignForm({ contract, fetchQuotes, onDone }) {
     try {
       const quotes = fromBoard ? await fetchQuotes(PriceLock.monthSpecs(contract)) : {}
       const paper = Object.fromEntries(Object.entries(picks).filter(([, value]) => Number(value) > 0))
-      changeContract(contract.id, (current) => PriceLock.signContract(current, { signedOn, quotes, paper, usePaper }))
+      changeContract(contract.id, (current) => PriceLock.signContract(current, { signedOn, quotes, paper, usePaper, lightLimit: limit }))
       onDone()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not mark the contract signed.')
@@ -57,6 +59,13 @@ function SignForm({ contract, fetchQuotes, onDone }) {
         <div className="field">
           <label htmlFor="priceLockDate">Date signed</label>
           <input id="priceLockDate" type="date" max={today()} value={signedOn} onChange={(event) => setSignedOn(event.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="lightLimitPick">Exhibit B light corn limit on the signed paper</label>
+          <select id="lightLimitPick" value={limit || PriceLock.lightLimitOn(signedOn)} onChange={(event) => setLimit(event.target.value)}>
+            <option value="54">54 lb/bu</option>
+            <option value="52">52 lb/bu (older paper)</option>
+          </select>
         </div>
         {typed.map(([key, values]) => (
           <div className="field" key={key}>
@@ -238,7 +247,22 @@ function SignedPanel({ contract }) {
           </tbody>
         </table>
       </div>
-      {editing && editing !== 'unsign' ? (
+      <p style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }} data-light-limit={HmcRules.hmcRuleLightLimit(contract)}>
+        <span>
+          Exhibit B light corn limit: <strong>{HmcRules.hmcRuleLightLimit(contract)} lb/bu</strong>
+        </span>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={!admin} title={admin ? '' : 'Unlock admin to change the limit'} onClick={() => setEditing('light')}>
+          Paper says {HmcRules.hmcRuleLightLimit(contract) === 54 ? 52 : 54}
+        </button>
+      </p>
+      {editing === 'light' ? (
+        <ReasonForm
+          label="Light corn limit"
+          onSave={({ reason }) => changeContract(contract.id, (current) => PriceLock.changeLightLimit(current, { reason, admin: D.useStore.getState().adminUnlocked }))}
+          onCancel={() => setEditing('')}
+        />
+      ) : null}
+      {editing && editing !== 'unsign' && editing !== 'light' ? (
         <ReasonForm
           key={editing}
           label={PriceLock.describeKey(contract, editing)}

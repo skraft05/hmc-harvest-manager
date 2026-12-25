@@ -17,7 +17,7 @@
 const M = require('./cassMath.cjs')
 const { COMMODITIES, commodityById } = require('./commodities.cjs')
 const { hmcKey } = require('./scaleImport.cjs')
-const { hmcRuleContractPriced, hmcRuleEntryFraction, hmcRulePaidContract } = require('./hmcRules.cjs')
+const { hmcRuleContractPriced, hmcRuleEntryFraction, hmcRulePaidContract, hmcRuleRejected } = require('./hmcRules.cjs')
 
 const NOT_ENTERED = 'Not entered'
 
@@ -140,8 +140,10 @@ function cassLoads(id, { cass, growers, truckUnits, truckingCompanies, programFo
 
 /** High Moisture Corn: the finished loads in the main store, and the Harvest Day waiting list. */
 function mainLoads(id, { cass, hmcLoads, hmcContracts, growers, truckingCompanies }) {
-  const loads = hmcLoads || []
-  const seen = new Set(loads.map((load) => hmcKey(load.ticketNumber)))
+  // The office turned a rejected load away, so it is not in the pile.
+  const all = hmcLoads || []
+  const loads = all.filter((load) => !hmcRuleRejected(load))
+  const seen = new Set(all.map((load) => hmcKey(load.ticketNumber)))
   const waiting = []
   for (const entry of cass.harvests?.[id]?.held || []) {
     const key = hmcKey(entry.ticketNumber)

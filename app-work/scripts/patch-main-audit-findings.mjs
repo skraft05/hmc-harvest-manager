@@ -110,6 +110,7 @@ edit(
   'Load audit: UNPRICED in the price and net cells',
   'children:q(e.price)}),(0,X.jsx)(`td`,{children:q(e.result.coloradoCornAssessment)}),(0,X.jsx)(`td`,{children:q(e.result.netPayout)})',
   'children:e.unpriced?(0,X.jsx)(`span`,{className:`badge warn`,children:`UNPRICED`}):q(e.price)}),(0,X.jsx)(`td`,{children:e.unpriced?`—`:q(e.result.coloradoCornAssessment)}),(0,X.jsx)(`td`,{children:e.unpriced?`—`:q(e.result.netPayout)})',
+  '`UNPRICED`}):q(e.price)}),(0,X.jsx)(`td`,{children:e.unpriced?`—`:q(e.result.coloradoCornAssessment)}),',
 )
 edit(
   'Load audit CSV: unpriced loads',

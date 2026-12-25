@@ -7,6 +7,8 @@
  * Marks are added to the load (settled, settledAs, settledAt). A paid load also
  * keeps the pricing it was paid at (paidPricing), so a later price on the
  * contract does not change what it was paid.
+ * docksApply marks a load settled with its Exhibit B docks taken; a settled load
+ * without it was settled before those docks and keeps that pay.
  *
  * Pure functions. `bushelsOf(load)` is the corrected bushels of a load, the same
  * figure the Settlements screen uses to decide which loads are over the
@@ -123,7 +125,9 @@ function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'fin
             paidPricing: PriceLock.paidPricing((contracts || []).find((contract) => contract && contract.id === load.contractId)),
           }
         : {}
-    out.loads.push({ ...load, settled: true, settledAs: as === 'paid' ? 'paid' : 'finalized', settledAt: stamp, ...paid })
+    // A load finalized before the docks stays at that pay when it is marked paid.
+    const docks = R.hmcRuleNoDocks(load) ? {} : { docksApply: true }
+    out.loads.push({ ...load, ...docks, settled: true, settledAs: as === 'paid' ? 'paid' : 'finalized', settledAt: stamp, ...paid })
     out.settled += 1
   }
   return out
@@ -141,6 +145,7 @@ function unsettleLoads(loads, tickets) {
     delete copy.settledAt
     delete copy.paidDate
     delete copy.paidPricing
+    delete copy.docksApply
     count += 1
     return copy
   })

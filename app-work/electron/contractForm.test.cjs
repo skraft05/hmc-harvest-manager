@@ -251,11 +251,12 @@ test('HMC Word contract template fill preserves XML entities without double-esca
     'ae',
     'ue',
     'K',
+    '__hrLight',
     `${slice}; return { xr, pr };`,
   )
   const ae = (t) => (t?.option === 'opt7_set_offer' ? t.setPricePerBu || 0 : (t?.cmePrice || 0) + (t?.basis || 0))
   const K = (n, d = 2) => (Number.isFinite(Number(n)) ? Number(n).toFixed(d) : '0.00')
-  const { xr, pr } = factory(ae, 35.71, K)
+  const { xr, pr } = factory(ae, 35.71, K, require('../src/cass/hmcRules.cjs').hmcRuleLightLimit)
 
   const JSZip = require('jszip')
   const tpl = fs.readFileSync(path.join(__dirname, '../dist/templates/2026_HMC_Contract.docx'))
