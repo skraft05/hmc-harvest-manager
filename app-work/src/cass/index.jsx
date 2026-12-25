@@ -1,4 +1,4 @@
-import { setReact } from './react.js'
+import { setReact, h, Fragment } from './react.js'
 import { D, setDeps } from './deps.js'
 import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track, QbOnline } from './store.js'
 import { pdfToText } from './contractImport.cjs'
@@ -26,10 +26,10 @@ import { SimpleTrackScreen } from './simpleTrack.jsx'
 import { HarvestDayScreen } from './dryCornDay.jsx'
 import { HmcWaiting } from './heldLoads.jsx'
 import { useHarvestDayEntry } from './harvestDayEntry.jsx'
-import Formulas from './mathFormulas.cjs'
 import { RfvPricingScreen } from './rfvPricing.jsx'
 import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
 import { UpdateBanner } from './updateBanner.jsx'
+import { FormulaNotice } from './formulaNotice.jsx'
 import rfvMath from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
 import { CompanyStateSelector } from './companyStateSelector.jsx'
@@ -50,6 +50,16 @@ function carryScale(ticket) {
   const { deliveredTons, tonsConvertedFromLb, ...rest } = patch
   if (Object.keys(rest).length) D.useStore.setState({ loads: store.loads.map((item) => (item === load ? { ...item, ...rest } : item)) })
   if (deliveredTons) store.applyScaleTons([{ ticketNumber: load.ticketNumber, deliveredTons, tonsConvertedFromLb }])
+}
+
+/** The main window puts this above every screen. Nothing about saved data shows while the app is locked. */
+function TopBanners({ demo }) {
+  return (
+    <Fragment>
+      <UpdateBanner demo={demo} />
+      {demo?.pending || demo?.locked ? null : <FormulaNotice />}
+    </Fragment>
+  )
 }
 
 let installed = null
@@ -94,7 +104,7 @@ function install(deps) {
     Facilities,
     CmeSettings: CmeSettingsPanel,
     CompanyStateSelector,
-    UpdateBanner,
+    UpdateBanner: TopBanners,
     cme: cmeApi,
     checkoff: checkoffApi,
   }
@@ -103,7 +113,7 @@ function install(deps) {
 
 window.HmcCass = {
   install,
-  UpdateBanner,
+  UpdateBanner: TopBanners,
   CompanyStateSelector,
   checkoff: checkoffApi,
   getCass,
@@ -113,7 +123,6 @@ window.HmcCass = {
   math: M,
   rfvMath,
   cmeSync: CmeSync,
-  formulas: Formulas,
   cme: cmeApi,
   pdfToText,
   FieldGround,

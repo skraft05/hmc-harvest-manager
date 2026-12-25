@@ -8,8 +8,7 @@
  *        every existing Colorado company stays 100% backward compatible.
  *      - adds `hmcStateAssessment()` and wires `calculateLoad` to compute
  *        per-bushel, percent-of-value, or $0 withholding from the active
- *        company state (still honoring Math Check local formula overrides via
- *        `hmcFormulaFx('coloradoCornAssessment', ...)`).
+ *        company state.
  *      - updates Settlement, Load, and Progress sheet assessment labels from
  *        the active state (exact existing Colorado wording when state === 'CO').
  *  - main bundle (main-*.js):
@@ -70,17 +69,17 @@ chunk = once(
   'chunk: add hmcStateAssessment & label helpers',
   chunk,
   'function hmcStateAssessment(',
-  'function hmcFormulaFx(',
-  'function hmcCheckoffCfg(){let c=typeof globalThis<`u`&&globalThis.HmcCass&&globalThis.HmcCass.checkoff;return c&&c.getActiveConfig?c.getActiveConfig():null}function hmcStateAssessment(bu,tranches,singlePrice,premium){let c=typeof globalThis<`u`&&globalThis.HmcCass&&globalThis.HmcCass.checkoff;if(!c||!c.getActiveConfig||!c.computeAssessment)return bu*ne;let cfg=c.getActiveConfig();if(!cfg.hasAssessment||cfg.rateType===`none`)return 0;if(cfg.rateType===`percent_of_value`){let g=hmcRuleBlend(tranches,singlePrice,bu,premium,0).gross;return c.computeAssessment(cfg,{correctedBushels:bu,grossValue:g})}return c.computeAssessment(cfg,{correctedBushels:bu})}function hmcCheckoffSettlementLabel(){let c=typeof globalThis<`u`&&globalThis.HmcCass&&globalThis.HmcCass.checkoff;return c&&c.settlementLineLabel?c.settlementLineLabel(c.getActiveConfig()):`Colorado Corn Assessment $0.01/Bushel total`}function hmcCheckoffShortLabel(){let cfg=hmcCheckoffCfg();return cfg?cfg.shortLabel:`CCA`}function hmcFormulaFx(',
+  'function fe(e){return e/56/x*2e3*x}',
+  'function hmcCheckoffCfg(){let c=typeof globalThis<`u`&&globalThis.HmcCass&&globalThis.HmcCass.checkoff;return c&&c.getActiveConfig?c.getActiveConfig():null}function hmcStateAssessment(bu,tranches,singlePrice,premium){let c=typeof globalThis<`u`&&globalThis.HmcCass&&globalThis.HmcCass.checkoff;if(!c||!c.getActiveConfig||!c.computeAssessment)return bu*ne;let cfg=c.getActiveConfig();if(!cfg.hasAssessment||cfg.rateType===`none`)return 0;if(cfg.rateType===`percent_of_value`){let g=hmcRuleBlend(tranches,singlePrice,bu,premium,0).gross;return c.computeAssessment(cfg,{correctedBushels:bu,grossValue:g})}return c.computeAssessment(cfg,{correctedBushels:bu})}function hmcCheckoffSettlementLabel(){let c=typeof globalThis<`u`&&globalThis.HmcCass&&globalThis.HmcCass.checkoff;return c&&c.settlementLineLabel?c.settlementLineLabel(c.getActiveConfig()):`Colorado Corn Assessment $0.01/Bushel total`}function hmcCheckoffShortLabel(){let cfg=hmcCheckoffCfg();return cfg?cfg.shortLabel:`CCA`}function fe(e){return e/56/x*2e3*x}',
   chunkName,
 )
 
 chunk = once(
   'chunk: calculateLoad uses hmcStateAssessment',
   chunk,
-  '()=>hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d)',
-  'f=hmcFormulaFx(`coloradoCornAssessment`,{correctedBushels:l},()=>l*ne)',
-  'f=hmcFormulaFx(`coloradoCornAssessment`,{correctedBushels:l},()=>hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d))',
+  'f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d)',
+  'f=l*ne,',
+  'f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d),',
   chunkName,
 )
 
