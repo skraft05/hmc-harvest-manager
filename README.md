@@ -73,7 +73,7 @@ A paid event emails the code for that computer. A failed or declined event recor
 
 ### Customer contracts
 
-The Word contracts shipped with the app are Kraft Family Dairies templates. A customer does not start with those as a live contract. On each commodity they import their own file. If that file sets a price, dry matter, payment schedule, or moisture, the app uses those values. If it leaves one out, the Kraft setup stays the default. The template files stay in the app. High moisture corn labels stay as they are.
+The Word contracts shipped with the app are starting templates. The buyer name, contact, phone, and address on them come from Company & access, and a blank setting prints as a blank line. A customer does not start with those as a live contract. On each commodity they import their own file. If that file sets a price, dry matter, payment schedule, or moisture, the app uses those values. If it leaves one out, the starting setup stays the default. The template files stay in the app. High moisture corn labels stay as they are.
 
 ### Move company data to a new computer
 

@@ -10,7 +10,7 @@
  * commodity its customer names.
  *
  * Reading the same file again never adds a ticket twice and never replaces a value
- * a person typed.
+ * a person typed. Which load a repeated number is, is decided in loadIdentity.cjs.
  */
 
 'use strict'
@@ -18,6 +18,7 @@
 const M = require('./cassMath.cjs')
 const { COMMODITIES, commodityById, commodityInCustomer, commodityOfPlainName } = require('./commodities.cjs')
 const Missing = require('./missingInfo.cjs')
+const Identity = require('./loadIdentity.cjs')
 const { readSheets } = require('../../electron/scaleRows.cjs')
 const { readSheetFile } = require('../../electron/sheetFile.cjs')
 const { resolveHarvestProfile } = require('../../electron/harvestProfiles.cjs')
@@ -37,12 +38,7 @@ const productKey = (product) => String(product || '').trim().toLowerCase()
 /** HMC loads are saved by the digits of the ticket. */
 const hmcTicket = (ticket) => ticketKey(ticket).replace(/\D/g, '') || ticketKey(ticket)
 
-/** The same ticket however it was typed: "T-50001" and "50001". The main window's own rule. */
-function hmcKey(ticket) {
-  const plain = ticketKey(ticket).replace(/\s+/g, '')
-  const digits = plain.replace(/\D/g, '')
-  return digits.length >= 3 && digits.length >= plain.length - 2 ? digits : plain.toLowerCase()
-}
+const { hmcKey } = Identity
 
 /** The program commodity a product names, or '' when it does not say. */
 function commodityOf(product) {
@@ -85,43 +81,54 @@ function suggestedCommodity(ticket) {
 /**
  * Sort tickets by commodity. A product that names none is a row in `unmatched`,
  * one for each commodity its customers name; `choices` maps the row's key to the
- * commodity picked on screen, or to '' to leave it out. A ticket listed twice
- * counts once, and the last row wins.
+ * commodity picked on screen, or to '' to leave it out. A row repeated exactly
+ * counts once (`repeats`); a number with something else on it stays, to be asked about.
  */
 function routeTickets(tickets, choices = {}) {
   const byCommodity = {}
   const unmatched = new Map()
   const rowFor = new Map()
-  for (const ticket of tickets || []) {
+  const seen = new Map()
+  let repeats = 0
+  for (const [rowNo, ticket] of (tickets || []).entries()) {
     let commodity = ticket.commodity
     if (!commodity) {
-      const seen = `${productKey(ticket.product)}|${ticket.customer || ''}`
-      if (!rowFor.has(seen)) {
+      const name = `${productKey(ticket.product)}|${ticket.customer || ''}`
+      if (!rowFor.has(name)) {
         const { stated, suggested } = suggestedCommodity(ticket)
         const key = `${productKey(ticket.product)}|${stated}`
         const chosen = choices[key]
         if (!unmatched.has(key)) unmatched.set(key, { key, product: ticket.product || NO_PRODUCT, stated, count: 0, commodity: chosen === '' || PROGRAM_IDS.includes(chosen) ? chosen : suggested })
-        rowFor.set(seen, unmatched.get(key))
+        rowFor.set(name, unmatched.get(key))
       }
-      const row = rowFor.get(seen)
+      const row = rowFor.get(name)
       row.count += 1
       commodity = row.commodity
     }
     if (!commodity) continue
     const ticketNumber = commodityById(commodity).cass ? ticketKey(ticket.ticketNumber) : hmcTicket(ticket.ticketNumber)
-    if (!byCommodity[commodity]) byCommodity[commodity] = new Map()
-    byCommodity[commodity].set(ticketNumber, { ...ticket, ticketNumber, commodity })
+    const number = `${commodity}:${ticketNumber}`
+    const marks = seen.get(number) || seen.set(number, []).get(number)
+    const mark = `${ticket.location || ''}|${Identity.rowMark(ticket)}`
+    if (marks.includes(mark)) {
+      repeats += 1
+      continue
+    }
+    marks.push(mark)
+    if (!byCommodity[commodity]) byCommodity[commodity] = []
+    byCommodity[commodity].push({ ...ticket, ticketNumber, commodity, rowNo, ...(marks.length > 1 ? { copy: marks.length } : {}) })
   }
   return {
-    byCommodity: Object.fromEntries(PROGRAM_IDS.filter((id) => byCommodity[id]).map((id) => [id, [...byCommodity[id].values()]])),
+    byCommodity: Object.fromEntries(PROGRAM_IDS.filter((id) => byCommodity[id]).map((id) => [id, byCommodity[id]])),
     unmatched: [...unmatched.values()].sort((a, b) => b.count - a.count),
+    repeats,
   }
 }
 
 /** One saved load, however its ticket was typed. */
 const savedKey = (commodity, ticketNumber) => `${commodity}:${hmcKey(ticketNumber)}`
 
-const selectionKey = (ticket) => `${ticket.commodity}:${ticket.ticketNumber}`
+const selectionKey = (ticket) => `${ticket.commodity}:${ticket.ticketNumber}${ticket.copy ? `:${ticket.copy}` : ''}`
 
 /** The routed tickets without the ones unticked on screen. */
 function selectedTickets(byCommodity, skipped) {
@@ -131,6 +138,12 @@ function selectedTickets(byCommodity, skipped) {
       .filter(([, tickets]) => tickets.length),
   )
 }
+
+/** Where a load was weighed, and the rows of scale files it came from. */
+const fromScale = (ticket) => ({
+  ...(ticket.scalePlace ? { scalePlace: ticket.scalePlace } : {}),
+  ...(ticket.scaleRows ? { scaleRows: ticket.scaleRows } : {}),
+})
 
 /** The load a CASS list keeps for a scale ticket. */
 function loadFromTicket(ticket, whenText) {
@@ -149,6 +162,8 @@ function loadFromTicket(ticket, whenText) {
     product: ticket.product || '',
     ...(ticket.fieldName ? { fieldName: ticket.fieldName } : {}),
     importCommodity: ticket.commodity || '',
+    ...fromScale(ticket),
+    ...(ticket.tested && M.HARVEST_DAY_IDS.includes(ticket.commodity) ? ticket.tested.load : {}),
   }
 }
 
@@ -157,26 +172,35 @@ const isEmpty = (value) => value == null || value === ''
 /** A load a person typed or changed. Its values win over the file's, and only its blanks are filled. */
 const isTyped = (load) => load.handEntered === true || !load.importCommodity
 
-function overlay(fresh, previous) {
+/** `corrected`: a person saw both and took the file's values, so they win over typed ones too. */
+function overlay(fresh, previous, corrected = false) {
   const next = M.DS.keepDeviceFields(fresh, previous)
   if (!previous) return next
-  const typed = isTyped(previous)
+  const typed = isTyped(previous) && !corrected
+  for (const key of ['scalePlace', 'scaleRows']) if (isEmpty(next[key]) && previous[key]) next[key] = previous[key]
   const typedWeights = typed && WEIGHT_FIELDS.some((key) => Number(previous[key]) > 0)
   for (const key of SCALE_FIELDS) {
     if (typedWeights && WEIGHT_FIELDS.includes(key)) next[key] = previous[key] ?? null
     else if (!isEmpty(previous[key]) && (isEmpty(next[key]) || (typed && !WEIGHT_FIELDS.includes(key)))) next[key] = previous[key]
   }
-  if (typed) next.handEntered = true
+  if (isTyped(previous)) next.handEntered = true
   return next
+}
+
+/** The places a load was given for the farm it no longer comes from. */
+function withoutFarm(assigned) {
+  const { contractId: _contract, fieldId: _field, split: _split, auto: _auto, provisional: _provisional, ...rest } = assigned || {}
+  return rest
 }
 
 /**
  * Put scale loads on one commodity's harvest (a store draft). The same ticket
  * updates its load and keeps its moisture and assignments. A settled load is
  * never changed. A load parked without a grower moves to the list once the
- * scale names its customer.
+ * scale names its customer. `corrected` holds the tickets a person said are a
+ * correction, and whether the farm changed with it.
  */
-function mergeLoads(harvest, loads) {
+function mergeLoads(harvest, loads, corrected = new Map()) {
   const out = { added: 0, updated: 0, settled: 0, loads: [] }
   const list = new Map((harvest.loads || []).map((load, index) => [ticketKey(load.ticketNumber) || `blank:${index}`, load]))
   if (!harvest.assign) harvest.assign = {}
@@ -191,7 +215,11 @@ function mergeLoads(harvest, loads) {
     }
     const previous = list.get(key)
     const waiting = previous ? null : parked.get(key)
-    const next = overlay(load, previous || waiting?.row)
+    const next = overlay(load, previous || waiting?.row, corrected.has(key))
+    if (corrected.get(key)) {
+      if (assigned) harvest.assign[key] = withoutFarm(assigned)
+      if (waiting) Object.assign(waiting, { growerId: '', contractId: '', fieldId: '', assign: withoutFarm(waiting.assign) })
+    }
     if (waiting && !next.customer) {
       waiting.row = next
       out.updated += 1
@@ -199,7 +227,7 @@ function mergeLoads(harvest, loads) {
     }
     if (waiting) {
       const kept = Object.fromEntries(Object.entries(waiting.assign || {}).filter(([, value]) => value))
-      harvest.assign[key] = { ...kept, ...assigned }
+      harvest.assign[key] = { ...kept, ...harvest.assign[key] }
       harvest.held = harvest.held.filter((entry) => entry !== waiting)
     }
     list.set(key, next)
@@ -229,7 +257,7 @@ function importCass(draft, byCommodity, { whenText, fileName = '', growers = [] 
   const results = {}
   for (const [id, tickets] of Object.entries(byCommodity)) {
     if (!M.isCass(id)) continue
-    const result = mergeLoads(draft.harvests[id], tickets.map((ticket) => loadFromTicket(ticket, whenText)))
+    const result = mergeLoads(draft.harvests[id], tickets.map((ticket) => loadFromTicket(ticket, whenText)), new Map(tickets.filter((ticket) => ticket.corrects).map((ticket) => [ticketKey(ticket.ticketNumber), ticket.newFarm])))
     linkFields(draft, id, result.loads, growers)
     draft.harvests[id].fileNote = `Scale import${fileName ? ` of ${fileName}` : ''}: ${resultText(id, result)}`
     results[id] = result
@@ -237,43 +265,79 @@ function importCass(draft, byCommodity, { whenText, fileName = '', growers = [] 
   return results
 }
 
-/**
- * The commodity that already has each of these tickets from an earlier import,
- * when it is not the one the ticket goes to now. Two scales can reuse a number,
- * so the ticket time has to be the same too.
- */
-function savedElsewhere(cass, byCommodity) {
-  const where = new Map()
-  const put = (ticket, when, id) => {
-    const key = `${hmcKey(ticket)}|${when}`
-    if (when) where.set(key, [...(where.get(key) || []), id])
+/** Take a load out of the commodity it was saved under by mistake. Its test goes with it, its contract does not. */
+function takeOut(draft, load, out) {
+  const harvest = draft.harvests[load.commodity]
+  const ticket = load.label
+  const pinned = (harvest.samples || []).find((sample) => sample.ticketNumber && ticketKey(sample.ticketNumber) === ticket)
+  const row = load.kind === 'main'
+    ? out.hmcLoads.find((item) => item.id === load.id)
+    : load.kind === 'load' ? (harvest.loads || []).find((item) => ticketKey(item.ticketNumber) === ticket) : (harvest.held || []).find((item) => item.id === load.id)
+  const saved = row?.row || row?.load || row || {}
+  const moisture = Number(pinned?.moisturePct) || Number(saved.moisturePct) || Number(saved.testedMoisture) || null
+  const weight = Number(saved.testWeightLbsBu) || Number(saved.testedBushelWeight) || null
+  if (load.kind === 'main') out.remove.push(load.id)
+  else if (load.kind === 'held') harvest.held = harvest.held.filter((item) => item !== row)
+  else {
+    harvest.loads = harvest.loads.filter((item) => item !== row)
+    forgetTicket(harvest, ticket)
   }
-  for (const { id, cass: listed } of COMMODITIES) {
-    const harvest = cass.harvests?.[id] || {}
-    if (listed) {
-      for (const load of harvest.loads || []) if (load.importCommodity) put(load.ticketNumber, load.arrivedAt, id)
-    } else {
-      for (const entry of harvest.held || []) if (entry.fromScale) put(entry.ticketNumber, entry.load?.createdAt, id)
-    }
+  if (!moisture && !weight) return null
+  const source = Object.fromEntries(M.DS.DEVICE_FIELDS.filter((key) => !isEmpty(saved[key])).map((key) => [key, saved[key]]))
+  return {
+    moisture,
+    weight,
+    sample: pinned,
+    load: { moistureSource: 'typed', ...source, ...(moisture ? { moisturePct: moisture } : {}), ...(weight ? { testWeightLbsBu: weight } : {}) },
   }
-  const out = new Map()
-  for (const [id, tickets] of Object.entries(byCommodity)) {
-    for (const ticket of tickets) {
-      const found = where.get(`${hmcKey(ticket.ticketNumber)}|${ticket.arrivedAt}`)
-      if (found && !found.includes(id)) out.set(selectionKey(ticket), found[0])
-    }
-  }
-  return out
+}
+
+/** Drop everything saved for a ticket, so another load given the number later does not inherit it. */
+function forgetTicket(harvest, ticket) {
+  for (const key of ['assign', 'holds', 'moistureChoice']) if (harvest[key]) delete harvest[key][ticket]
+  if (harvest.samples) harvest.samples = harvest.samples.filter((sample) => !sample.ticketNumber || ticketKey(sample.ticketNumber) !== ticket)
+}
+
+/** A moisture that came with a load moved from another commodity, for the ones that keep it as a lab sample. */
+function pinTested(harvest, ticket) {
+  const { moisture, sample } = ticket.tested || {}
+  if (!moisture) return
+  const ticketNumber = ticketKey(ticket.ticketNumber)
+  harvest.samples = [...(harvest.samples || []), { id: `kept|${ticketNumber}`, sampleId: ticketNumber, labNumber: '', moisturePct: moisture, dryMatterPct: Math.round((100 - moisture) * 100) / 100, sampledAt: ticket.arrivedAt, ...sample, ticketNumber }]
+}
+
+/** Remember that a settled load was left as it is, so the same row does not ask again. */
+function leaveSettled(draft, { load, mark }) {
+  const harvest = draft.harvests[load.commodity]
+  const left = [...new Set([...load.leftAsSettled, mark])]
+  if (load.kind === 'main') {
+    if (!harvest.assign) harvest.assign = {}
+    harvest.assign[hmcKey(load.label)] = { ...harvest.assign[hmcKey(load.label)], loadId: load.id || '', scaleLeft: left }
+  } else harvest.loads = harvest.loads.map((item) => (ticketKey(item.ticketNumber) === load.label ? { ...item, scaleLeft: left } : item))
 }
 
 /**
  * The one save: every selected ticket of every commodity, each onto its own
- * list (a store draft). `fill` is what the main store's applyScaleTons takes, and
+ * list (a store draft). `place` is the file's location and `answers` what a
+ * person said about repeated numbers (loadIdentity.cjs); a ticket still in
+ * question is not saved and comes back in `conflicts`.
+ *
+ * For the main store: `fill` is what applyScaleTons takes, `patches` the
+ * corrections of its loads by id, and `remove` the ids of loads that left it.
  * `saved` says which loads are the file's, as savedKey.
  */
-function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, now = new Date(), whenText, fileName = '' }) {
-  const elsewhere = savedElsewhere(draft, byCommodity)
-  const own = selectedTickets(byCommodity, elsewhere)
+function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, now = new Date(), whenText, fileName = '', place = '', answers = {} }) {
+  const plan = Identity.planTickets(draft, byCommodity, { hmcLoads, growers, place, answers })
+  const main = { hmcLoads, remove: [], patches: {} }
+  const own = {}
+  for (const row of plan.rows) {
+    if (row.corrects && row.corrects.commodity !== row.commodity) {
+      row.tested = takeOut(draft, row.corrects, main)
+      delete row.corrects
+    }
+    own[row.commodity] = [...(own[row.commodity] || []), row]
+  }
+  for (const item of plan.older) if (item.settled) leaveSettled(draft, item)
   const listed = importCass(draft, own, { whenText, fileName, growers })
   const results = {}
   let fill = []
@@ -281,14 +345,29 @@ function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, n
     if (!byCommodity[id]) continue
     let result = listed[id]
     if (!cass) {
-      result = importHmc(draft, own[id] || [], { hmcLoads, growers, newId, now })
+      result = importHmc(draft, own[id] || [], { hmcLoads, growers, newId, now, main })
       fill = result.fill
+    } else if (!M.HARVEST_DAY_IDS.includes(id)) for (const row of own[id] || []) pinTested(draft.harvests[id], row)
+    const kept = plan.elsewhere.filter((item) => item.ticket.commodity === id).map((item) => item.commodity)
+    const older = plan.older.filter((item) => item.ticket.commodity === id)
+    results[id] = { added: 0, updated: 0, ...result, settled: (result?.settled || 0) + older.filter((item) => item.settled).length, elsewhere: kept.length, elsewhereIn: [...new Set(kept)] }
+    const more = {
+      older: older.filter((item) => !item.settled).length,
+      renamed: (own[id] || []).filter((row) => row.ownNumber).map((row) => row.ticketNumber),
+      stopped: plan.conflicts.filter((item) => item.ticket.commodity === id).reduce((sum, item) => sum + 1 + item.waiting.more, 0),
     }
-    const kept = byCommodity[id].map((ticket) => elsewhere.get(selectionKey(ticket))).filter(Boolean)
-    results[id] = { added: 0, updated: 0, settled: 0, ...result, elsewhere: kept.length, elsewhereIn: [...new Set(kept)] }
+    if (more.older) results[id].older = more.older
+    if (more.renamed.length) results[id].renamed = more.renamed
+    if (more.stopped) results[id].stopped = more.stopped
   }
-  const saved = new Set(Object.entries(byCommodity).flatMap(([id, tickets]) => tickets.map((ticket) => savedKey(elsewhere.get(selectionKey(ticket)) || id, ticket.ticketNumber))))
-  return { results, fill, saved }
+  const saved = new Set([...plan.rows.map((row) => savedKey(row.commodity, row.ticketNumber)), ...plan.elsewhere.map((item) => savedKey(item.commodity, item.label))])
+  return { results, fill, saved, patches: main.patches, remove: main.remove, hmcTickets: own.hmc || [], conflicts: plan.conflicts }
+}
+
+/** The main store's loads after a save: corrections on them, and loads that left it gone. */
+function correctedLoads(loads, { patches = {}, remove = [] }) {
+  if (!remove.length && !Object.keys(patches).length) return loads
+  return loads.filter((load) => !remove.includes(load.id)).map((load) => (patches[load.id] ? { ...load, ...patches[load.id] } : load))
 }
 
 function resultText(id, result) {
@@ -330,7 +409,7 @@ function hmcScaleFields(ticket, now) {
  * The tons each import filled are remembered, so tons a person corrected after
  * it are told apart and kept.
  */
-function importHmc(draft, tickets, { hmcLoads = [], growers = [], newId, now = new Date() }) {
+function importHmc(draft, tickets, { hmcLoads = [], growers = [], newId, now = new Date(), main = { patches: {}, remove: [] } }) {
   const harvest = draft.harvests.hmc
   if (!harvest.assign) harvest.assign = {}
   const saved = new Map(hmcLoads.map((load) => [hmcKey(load.ticketNumber), load]))
@@ -343,12 +422,33 @@ function importHmc(draft, tickets, { hmcLoads = [], growers = [], newId, now = n
     if (load) {
       if (entry) harvest.held = harvest.held.filter((item) => item !== entry)
       const have = Number(load.deliveredTons) || 0
+      const remember = () => { harvest.assign[key] = { ...harvest.assign[key], ...fromScale(ticket), scaleTons: ticket.tons, ...(load.id ? { loadId: load.id } : {}) } }
       if (load.settled || load.settledAt) out.settled += 1
-      else if (have && have !== ticket.tons && have !== harvest.assign[key]?.scaleTons) out.kept += 1
+      else if (ticket.corrects && ticket.newFarm) {
+        // Its grower and contract were the other farm's, so it waits for the right ones.
+        const growerId = M.bestGrower(ticket.customer, growers)?.id || ''
+        const { truckingCompanyId: _company, truckUnitId: _unit, driverId: _driver, ...tested } = load
+        harvest.held = [...(harvest.held || []), {
+          id: newId('held'), ticketNumber: load.ticketNumber, growerId, contractId: '', fieldId: '', fromScale: true, savedAt: now.toISOString(),
+          load: { ...tested, ...hmcScaleFields(ticket, now), ...fromScale(ticket), growerId, contractId: '', fieldId: '' },
+        }]
+        main.remove.push(load.id)
+        delete harvest.assign[key]
+        out.updated += 1
+      } else if (!ticket.corrects && have && have !== ticket.tons && have !== harvest.assign[key]?.scaleTons) out.kept += 1
       else {
         out.fill.push({ ticketNumber: load.ticketNumber, deliveredTons: ticket.tons, tonsConvertedFromLb: ticket.tonsConvertedFromLb })
         out.filled += 1
-        harvest.assign[key] = { ...harvest.assign[key], scaleTons: ticket.tons }
+        remember()
+        if (ticket.corrects) {
+          const scale = hmcScaleFields(ticket, now)
+          const take = [
+            ...(ticket.arrivedAt ? ['date', 'timeArrived', 'createdAt'] : []),
+            ...(load.truckingCompanyId || load.truckUnitId ? [] : ['haulerName', 'truckingCompanyName', 'truckNumber', 'driverName']),
+            'scaleCustomer', 'fieldName', 'product', 'grossLb', 'tareLb', 'netLb',
+          ]
+          main.patches[load.id] = Object.fromEntries(take.filter((name) => scale[name] != null).map((name) => [name, scale[name]]))
+        }
       }
       continue
     }
@@ -357,9 +457,15 @@ function importHmc(draft, tickets, { hmcLoads = [], growers = [], newId, now = n
       const { date, timeArrived, createdAt, ...rest } = fields
       if (entry.load?.truckingCompanyId) delete rest.truckingCompanyName
       const scale = { ...(ticket.arrivedAt ? { date, timeArrived, createdAt } : {}), ...rest }
-      const typed = entry.typed || !entry.fromScale
+      const typed = (entry.typed || !entry.fromScale) && !ticket.corrects
       entry.load = typed ? M.Held.withScale({ load: scale }, entry.load) : { ...entry.load, ...scale }
+      Object.assign(entry.load, fromScale(ticket))
       if (typed) entry.typed = true
+      if (ticket.newFarm) {
+        const growerId = M.bestGrower(ticket.customer, growers)?.id || ''
+        Object.assign(entry, { growerId, contractId: '', fieldId: '' })
+        Object.assign(entry.load, { growerId, contractId: '', fieldId: '' })
+      }
       entry.fromScale = true
       out.updated += 1
       continue
@@ -374,7 +480,7 @@ function importHmc(draft, tickets, { hmcLoads = [], growers = [], newId, now = n
       fieldId: '',
       fromScale: true,
       savedAt: now.toISOString(),
-      load: { id: newId('l'), growerId, contractId: '', fieldId: '', ticketNumber: ticketKey(ticket.ticketNumber), testedBushelWeight: null, testedMoisture: null, foreignMaterial: 0, nightBefore: false, ...fields },
+      load: { id: newId('l'), growerId, contractId: '', fieldId: '', ticketNumber: ticketKey(ticket.ticketNumber), testedBushelWeight: ticket.tested?.weight || null, testedMoisture: ticket.tested?.moisture || null, foreignMaterial: 0, nightBefore: false, ...fields, ...fromScale(ticket) },
     })
     waiting.set(key, harvest.held[harvest.held.length - 1])
     out.added += 1
@@ -382,12 +488,13 @@ function importHmc(draft, tickets, { hmcLoads = [], growers = [], newId, now = n
   return out
 }
 
-function hmcText({ filled = 0, kept = 0, settled = 0, added = 0, updated = 0 }) {
+function hmcText({ filled = 0, kept = 0, settled = 0, added = 0, updated = 0, stopped = 0 }) {
   const parts = []
   if (filled) parts.push(`tons filled on ${filled} Harvest Day load${filled === 1 ? '' : 's'}`)
   if (added || updated) parts.push(`${added} added and ${updated} updated on the Harvest Day waiting list, needing moisture and bushel weight`)
   if (kept) parts.push(`${kept} already had different tons and ${kept === 1 ? 'was' : 'were'} kept`)
   if (settled) parts.push(`${settled} settled and not changed`)
+  if (stopped) parts.push(`${stopped} not saved, because another load has the ticket number`)
   return `${M.commodityLabel('hmc')}: ${parts.join('; ') || 'nothing to import'}.`
 }
 
@@ -409,4 +516,6 @@ module.exports = {
   importHmc,
   hmcText,
   saveTickets,
+  correctedLoads,
+  forgetTicket,
 }

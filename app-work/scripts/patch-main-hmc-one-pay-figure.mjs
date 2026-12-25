@@ -37,17 +37,17 @@ const block = `${START}${rules.SHARED_FUNCTIONS.map((fn) => fn.toString()).join(
 chunk = chunk.slice(0, chunk.indexOf(START)) + block + chunk.slice(chunk.indexOf(END) + END.length)
 
 const edits = [
-  ['Dairy Analytics uses the state checkoff', 'y=m*ne,b=i*m+v', 'y=hmcStateAssessment(l.correctedBushels,t.tranches,0,l.premium)*n,b=i*m+v'],
+  ['Dairy Analytics uses the state checkoff', 'y=m*ne,__qk=l.qualityDock*n,b=i*m+v-__qk', 'y=hmcStateAssessment(l.correctedBushels,t.tranches,0,l.premium-l.qualityDock)*n,__qk=l.qualityDock*n,b=i*m+v-__qk'],
   [
     'load sheets know which loads are held',
-    'function hmcLoadSheets(e,t,n,r,f){let a=t.filter(c=>n.some(l=>l.contractId===c.id)).map(c=>Zt(e,c,n.filter(l=>l.contractId===c.id),r,f)).join(``),o=n.filter(l=>!t.some(c=>c.id===l.contractId));return n.length?a+(o.length?Zt(e,null,o,r,f):``):``}',
-    'function hmcLoadSheets(e,t,n,r,f){let h=hmcRuleOverContract(t,n,l=>Kt(l,t.find(c=>c.id===l.contractId)||null).correctedBushels),a=t.filter(c=>n.some(l=>l.contractId===c.id)).map(c=>Zt(e,c,n.filter(l=>l.contractId===c.id),r,f,h)).join(``),o=n.filter(l=>!t.some(c=>c.id===l.contractId));return n.length?a+(o.length?Zt(e,null,o,r,f,h):``):``}',
+    'function hmcLoadSheets(e,t,n,r,f){[t,n]=hmcRulePaidView(t,n);let a=t.filter(c=>n.some(l=>l.contractId===c.id)).map(c=>Zt(e,c,n.filter(l=>l.contractId===c.id),r,f)).join(``),o=n.filter(l=>!t.some(c=>c.id===l.contractId));return n.length?a+(o.length?Zt(e,null,o,r,f):``):``}',
+    'function hmcLoadSheets(e,t,n,r,f){[t,n]=hmcRulePaidView(t,n);let h=hmcRuleOverContract(t,n,l=>Kt(l,t.find(c=>c.id===l.contractId)||null).correctedBushels),a=t.filter(c=>n.some(l=>l.contractId===c.id)).map(c=>Zt(e,c,n.filter(l=>l.contractId===c.id),r,f,h)).join(``),o=n.filter(l=>!t.some(c=>c.id===l.contractId));return n.length?a+(o.length?Zt(e,null,o,r,f,h):``):``}',
   ],
   ['load sheet takes the held loads', 'function Zt(e,t,n,r=zt,__f={}){', 'function Zt(e,t,n,r=zt,__f={},__h=new Set){'],
   [
     'load sheet row says HELD',
-    '<td class="n">${n.unpriced?`—`:T(n.netPayout)}</td>\n      </tr>`}).join(``),o=n.reduce((e,n)=>{let r=',
-    '<td class="n">${__h.has(e)?`HELD`:n.unpriced?`—`:T(n.netPayout)}</td>\n      </tr>`}).join(``),o=n.reduce((e,n)=>{if(__h.has(n))return e;let r=',
+    '<td class="n">${n.unpriced?`—`:T(n.netPayout)}${hmcRuleDockText(n)?`<br/><small>${D(hmcRuleDockText(n))}</small>`:``}</td>\n      </tr>`}).join(``),o=n.reduce((e,n)=>{let r=',
+    '<td class="n">${__h.has(e)?`HELD`:n.unpriced?`—`:T(n.netPayout)}${hmcRuleDockText(n)?`<br/><small>${D(hmcRuleDockText(n))}</small>`:``}</td>\n      </tr>`}).join(``),o=n.reduce((e,n)=>{if(__h.has(n))return e;let r=',
   ],
   [
     'load sheet lists the held loads under the totals',

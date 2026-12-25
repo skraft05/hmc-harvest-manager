@@ -31,16 +31,14 @@ function buildProfile({ profileId, scaleLoads, labSamples, opts }) {
     truckPerTon: opts?.truckPerTon,
     choppingPerTon: opts?.choppingPerTon,
   }
-  const loadByTicket = new Map(scaleLoads.map((load) => [load.ticketNumber, load]))
   const lines = []
   for (const row of matched.assignments) {
-    const load = loadByTicket.get(row.ticketNumber)
     lines.push(
       settleHarvestLoad({
         ...rates,
         ticketNumber: row.ticketNumber,
         customer: row.customer,
-        arrivedAt: load ? load.arrivedAt : null,
+        arrivedAt: row.arrivedAt || null,
         wetTons: row.tons,
         moisturePct: row.moisturePct,
         dryMatterPct: row.dryMatterPct,
@@ -88,6 +86,7 @@ function buildProfile({ profileId, scaleLoads, labSamples, opts }) {
       netLb: load.netLb,
       product: load.product,
       fieldName: load.fieldName || '',
+      ...(load.location ? { location: load.location } : {}),
       profileId,
     })),
   }

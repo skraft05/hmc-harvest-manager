@@ -3,6 +3,8 @@ import { D } from './deps.js'
 import { getCass, updateCass, useCass } from './store.js'
 import rfvMath from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
+import PriceLock from './priceLock.cjs'
+import { PriceLockPanel } from './priceLockPanel.jsx'
 
 const inFlightByKey = new Map()
 let bootstrapped = false
@@ -596,6 +598,23 @@ export function CmeSettingsPanel({ compact = false }) {
   )
 }
 
+/** Today's board prices for these months, straight from the feed. Only quotes that came back now. */
+async function fetchSigningQuotes(specs) {
+  const { resultsBySymbol } = await refreshCmeSpecs(specs, { bypassDedupe: true, bypassCache: true, forceBatch: true })
+  return Object.fromEntries(Object.entries(resultsBySymbol || {}).filter(([, result]) => result && result.ok && result.quote).map(([symbol, result]) => [symbol, result.quote]))
+}
+
+/** Above the pricing rows: whether the prices are locked, then the live board while they are not. */
+export function HmcContractBanner({ contract }) {
+  if (!contract) return null
+  return (
+    <Fragment>
+      <PriceLockPanel contract={contract} fetchQuotes={fetchSigningQuotes} />
+      {PriceLock.isSigned(contract) ? null : <HmcContractCmeBanner contract={contract} />}
+    </Fragment>
+  )
+}
+
 export function HmcContractCmeBanner({ contract }) {
   const cass = useCass()
   const market = CmeSync.normalizeCmeMarket(cass.cmeMarket)
@@ -694,7 +713,21 @@ export function HmcTrancheCmeStatus({ contract, tranche, onPatchTranche }) {
   const spec = CmeSync.trancheContractSpec(contract, tranche)
   if (!spec) return null
 
-  const quote = CmeSync.lookupQuoteForSpec(market, spec)
+  if (PriceLock.isSigned(contract)) {
+    const locked = PriceLock.lockedFor(contract, tranche)
+    return (
+      <div className="cass-hint" style={{ marginTop: 6 }} data-tranche-cme-status={locked.price > 0 ? 'locked' : 'needs-paper'}>
+        {locked.price > 0 ? (
+          <span className="muted">Locked price. Change it in the locked prices above.</span>
+        ) : (
+          <span style={{ color: 'var(--warn)', fontWeight: 600 }}>Enter the price on the signed paper above. Unpaid loads are held until then.</span>
+        )}
+      </div>
+    )
+  }
+
+  const isAverage = tranche.option === 'opt6_average'
+  const quote = CmeSync.quoteForTranche(market, contract, tranche)
   const symStatus = market.statusBySymbol[spec.symbol] || 'idle'
   const lastErr = market.lastErrorBySymbol[spec.symbol] || (quote && quote.lastError) || ''
 
@@ -712,32 +745,19 @@ export function HmcTrancheCmeStatus({ contract, tranche, onPatchTranche }) {
     >
       {isAuto && price > 0 ? (
         <span className="muted">
-          Auto ({tranche.cmeSymbol || spec.symbol} · {tranche.cmeProvider || quote?.providerLabel || 'CME'} · {delayNote} · Updated{' '}
+          Not locked · follows the board ({isAverage ? 'five-month average' : tranche.cmeSymbol || spec.symbol} · {tranche.cmeProvider || quote?.providerLabel || 'CME'} · {delayNote} · Updated{' '}
           {fmtQuoteTime(tranche.cmeUpdatedAt || quote?.fetchedAt)})
-          {spec.fallbackToDecember ? ' · Uses Dec of season year' : null}
           {tranche.cmeStale ? <strong style={{ color: 'var(--warn)', marginLeft: 6 }}>· STALE (kept last good quote)</strong> : null}
         </span>
       ) : isManual && price > 0 ? (
-        <span className="muted">Manual override ({spec.symbol} · auto-import will not overwrite)</span>
+        <span className="muted">Not locked · typed price{isAverage ? '' : ` (${spec.symbol})`}</span>
       ) : isManual && price <= 0 ? (
-        <span style={{ color: 'var(--warn)', fontWeight: 600 }}>Cleared manually ({spec.symbol}) — loads on this contract are UNPRICED</span>
+        <span style={{ color: 'var(--warn)', fontWeight: 600 }}>Cleared manually{isAverage ? '' : ` (${spec.symbol})`} — loads on this contract are UNPRICED</span>
       ) : (
         <span style={{ color: 'var(--warn)', fontWeight: 600 }}>
-          No CME price ({spec.symbol}
-          {lastErr ? `: ${lastErr}` : ''}) — loads on this contract are UNPRICED
+          {isAverage ? 'No average: one or more of the five months has no board price' : `No CME price (${spec.symbol}${lastErr ? `: ${lastErr}` : ''})`} — loads on this contract are UNPRICED
         </span>
       )}
-
-      {isAuto ? (
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          style={{ minHeight: 28, padding: '2px 8px', fontSize: 12 }}
-          onClick={() => onPatchTranche({ cmeSource: 'manual', cmeStale: false })}
-        >
-          Lock manual
-        </button>
-      ) : null}
 
       {!isAuto && quote && Number(quote.pricePerBu) > 0 ? (
         <button
@@ -746,11 +766,11 @@ export function HmcTrancheCmeStatus({ contract, tranche, onPatchTranche }) {
           style={{ minHeight: 28, padding: '2px 8px', fontSize: 12 }}
           onClick={() => onPatchTranche(CmeSync.applyQuoteToTranche(tranche, quote, { manual: false }))}
         >
-          Use live {spec.symbol} ({fmtQuotePrice(quote.pricePerBu)})
+          Use live {isAverage ? 'average' : spec.symbol} ({fmtQuotePrice(quote.pricePerBu)})
         </button>
       ) : null}
 
-      {market.provider !== 'manual' ? (
+      {market.provider !== 'manual' && !isAverage ? (
         <button
           type="button"
           className="btn btn-secondary btn-sm"
@@ -779,7 +799,9 @@ export const cmeApi = {
   contractYear: (contract, tranche) => CmeSync.contractCmeYear(contract, tranche),
   decemberContract: (year) => rfvMath.decemberCornContractForYear(year),
   trancheContractSpec: (contract, tranche) => CmeSync.trancheContractSpec(contract, tranche),
-  HmcContractBanner: HmcContractCmeBanner,
+  HmcContractBanner,
+  isSigned: PriceLock.isSigned,
+  printParts: PriceLock.printParts,
   HmcTrancheStatus: HmcTrancheCmeStatus,
   SettingsPanel: CmeSettingsPanel,
 }

@@ -12,7 +12,7 @@ const { pathToFileURL } = require('node:url')
 const M = require('../src/cass/cassMath.cjs')
 const Fx = require('../src/cass/mathFormulas.cjs')
 const MC = require('../src/cass/mathCheck.cjs')
-const T = require('../src/cass/auditTrace.cjs')
+const Checkoff = require('../src/cass/cornCheckoffStates.cjs')
 
 const F = M.F
 const dist = (...parts) => path.join(__dirname, '../dist', ...parts)
@@ -33,9 +33,6 @@ async function hmcMath() {
   shipped = { calculateLoad: mod[local(calc)], tranchePrice: mod[local(price)] }
   return shipped
 }
-
-globalThis.HmcCass = { formulas: Fx }
-test.afterEach(() => Fx.setActive({}))
 
 function program() {
   return {
@@ -149,7 +146,6 @@ test('every stock formula gives the app’s own number for CASS and HMC loads', 
       for (const step of check.steps.filter((row) => row.formulaId)) {
         covered.add(`${id}:${step.formulaId}`)
         assert.equal(step.ok, true, `${id} ${ticket} ${step.id}: ${step.plugged} gives ${step.expected}, app says ${step.result}`)
-        assert.equal(step.expression, step.stock)
       }
     }
   }
@@ -177,202 +173,18 @@ test('every step carries a plain-language reason and the numbers plugged in', as
   }
 })
 
-/* ----------------------------- overrides in the real math ----------------------------- */
-
-test('with no local change the app math is untouched', () => {
-  const plain = M.presentHarvest(cassCtx())
-  const hooked = Fx.withOverrides({}, () => M.presentHarvest(cassCtx()))
-  assert.deepEqual(hooked.lines, plain.lines)
-  assert.equal(Fx.apply('corn_silage', 'payTons', { wetTons: 1, dryMatterPct: 1, payTargetDmPct: 1 }, () => 'stock'), 'stock')
-})
-
-test('a local CASS change reaches pay tons, grower dollars and the all-in, for the picked commodity only', () => {
-  const baseline = M.presentHarvest(cassCtx('corn_silage')).lines
-  const other = M.presentHarvest(cassCtx('sorghum_silage')).lines
-  const change = { corn_silage: { payTons: { expr: 'wetTons * (dryMatterPct / (payTargetDmPct + 2))' } } }
-  Fx.setActive(change)
-  const changed = M.presentHarvest(cassCtx('corn_silage')).lines
-  const unchanged = M.presentHarvest(cassCtx('sorghum_silage')).lines
-  const row = changed.find((line) => line.ticketNumber === '5001')
-  const was = baseline.find((line) => line.ticketNumber === '5001')
-  assert.ok(Math.abs(row.payTons - 25.7 * (33 / 32)) < 1e-9)
-  assert.ok(row.payTons < was.payTons)
-  assert.ok(row.growerGross < was.growerGross)
-  assert.ok(row.pgcil.total < was.pgcil.total, 'per pay ton PGCIL follows the pay tons')
-  assert.deepEqual(unchanged, other, 'a commodity that was not picked is unchanged')
-  Fx.setActive({})
-  assert.deepEqual(M.presentHarvest(cassCtx('corn_silage')).lines, baseline, 'reverting returns the stock numbers exactly')
-})
-
-test('each editable CASS step really changes the number it names', () => {
-  const was = M.presentHarvest(cassCtx()).lines.find((line) => line.ticketNumber === '5001')
-  const run = (id, expr) => {
-    Fx.setActive({ corn_silage: { [id]: { expr } } })
-    return M.presentHarvest(cassCtx()).lines.find((line) => line.ticketNumber === '5001')
-  }
-  assert.equal(run('growerGross', 'payTons * growerPrice + 100').growerGross, M.money(was.payTons * was.growerPrice + 100))
-  assert.equal(run('mileageDeduct', 'extraMiles * ratePerWetTonMile * wetTons * 2').mileageDeduct, M.money(was.mileageDeduct * 2))
-  assert.equal(run('growerAmount', 'growerGross - mileageDeduct - 5').growerAmount, M.money(was.growerAmount - 5))
-})
-
-test('a local HMC change reaches the shipped calculateLoad and stock() switches it off', async () => {
-  const math = await hmcMath()
-  const input = { testedBushelWeight: 53.6, testedMoisture: 24.7, foreignMaterial: 0.3, deliveredTons: 32.09 }
-  const was = math.calculateLoad(input)
-  assert.ok(Math.abs(was.bushelWeightAdjFactor - 0.908) < 1e-9)
-  Fx.setActive({ hmc: { shrinkFactor: { expr: '1 - (moisture - 0.14)' } } })
-  const now = math.calculateLoad(input)
-  assert.ok(Math.abs(now.bushelWeightAdjFactor - 0.893) < 1e-9)
-  assert.ok(now.correctedTons < was.correctedTons)
-  assert.ok(now.correctedBushels < was.correctedBushels, 'bushels follow the changed tons')
-  assert.deepEqual(Fx.stock(() => math.calculateLoad(input)), was, 'the health check golden case still runs on the stock math')
-  Fx.setActive({ hmc: { correctedBushels: { expr: 'correctedTons * 36' }, coloradoCornAssessment: { expr: 'correctedBushels * -0.02' } } })
-  const bushels = math.calculateLoad(input)
-  assert.ok(Math.abs(bushels.correctedBushels - was.correctedTons * 36) < 1e-9)
-  assert.ok(Math.abs(bushels.coloradoCornAssessment - bushels.correctedBushels * -0.02) < 1e-9)
-  Fx.setActive({})
-  assert.deepEqual(math.calculateLoad(input), was)
-})
-
-test('a formula that fails never blanks the app: the stock number is used', () => {
-  for (const expr of ['wetTons /', 'wetTons / (dryMatterPct - dryMatterPct)', 'unknownName * 2', 'process.exit()']) {
-    Fx.setActive({ corn_silage: { payTons: { expr } } })
-    const row = M.presentHarvest(cassCtx()).lines.find((line) => line.ticketNumber === '5001')
-    assert.ok(Math.abs(row.payTons - 25.7 * (33 / 30)) < 1e-9, expr)
-  }
-})
-
-test('Audit all does not call a deliberate local change a math error', () => {
-  Fx.setActive({ corn_silage: { payTons: { expr: 'wetTons * (dryMatterPct / (payTargetDmPct + 2))' } } })
-  const trace = T.traceCassLoad(cassCtx(), '5001')
-  const step = trace.steps.find((row) => row.id === 'payTons')
-  assert.equal(step.localChange, true)
-  assert.equal(step.ok, true)
-  assert.match(step.note, /changed on this computer|saved on this computer/)
-})
-
-/* ------------------------------ proposing and applying ------------------------------ */
-
-test('a proposed formula needs a real written explanation, a changed formula and commodities', () => {
-  const ok = { formulaId: 'payTons', expr: 'wetTons * (dryMatterPct / 32)', explanation: 'The target dry matter on our contract is 32, not 30, so the divisor must follow it.', commodities: ['corn_silage'] }
-  assert.deepEqual(MC.proposalProblems(ok), [])
-  assert.match(MC.proposalProblems({ ...ok, explanation: '' })[0], /cannot be saved without/)
-  assert.match(MC.proposalProblems({ ...ok, explanation: 'it is wrong' })[0], /Say more/)
-  assert.match(MC.proposalProblems({ ...ok, expr: 'wetTons * (dryMatterPct / payTargetDmPct)' }).join(' '), /same as the app/)
-  assert.match(MC.proposalProblems({ ...ok, expr: 'wetTons * moisture' }).join(' '), /"moisture" is not available/)
-  assert.match(MC.proposalProblems({ ...ok, commodities: [] }).join(' '), /at least one commodity/)
-  assert.match(MC.proposalProblems({ ...ok, commodities: ['hmc'] }).join(' '), /does not have this step/)
-  assert.match(MC.proposalProblems({ ...ok, formulaId: 'nothing' })[0], /cannot be changed/)
-})
-
-test('applying a change refuses without an explanation and saves only the chosen commodities', () => {
-  const draft = { programs: {}, mathOverrides: {} }
-  const change = { formulaId: 'payTons', expr: 'wetTons * (dryMatterPct / 32)', explanation: 'The target dry matter on our contract is 32, so the divisor must follow it.', commodities: ['corn_silage', 'sorghum_silage'] }
-  assert.throws(() => MC.applyChange(draft, { ...change, explanation: '' }, '2026-12-02T10:00:00.000Z'), /cannot be saved without/)
-  assert.deepEqual(draft.mathOverrides, {}, 'nothing was saved')
-  MC.applyChange(draft, change, '2026-12-02T10:00:00.000Z')
-  assert.deepEqual(Object.keys(draft.mathOverrides).sort(), ['corn_silage', 'sorghum_silage'])
-  assert.equal(draft.mathOverrides.alfalfa_silage, undefined, 'a commodity that was not picked stays stock')
-  assert.equal(draft.mathOverrides.corn_silage.payTons.explanation, change.explanation)
-  assert.equal(draft.mathOverrides.corn_silage.payTons.changedAt, '2026-12-02T10:00:00.000Z')
-  assert.equal(draft.mathLog.length, 2)
-  assert.deepEqual(draft.mathLog.map((row) => [row.action, row.commodity, row.from, row.to]), [
-    ['apply', 'corn_silage', 'wetTons * (dryMatterPct / payTargetDmPct)', 'wetTons * (dryMatterPct / 32)'],
-    ['apply', 'sorghum_silage', 'wetTons * (dryMatterPct / payTargetDmPct)', 'wetTons * (dryMatterPct / 32)'],
-  ])
-  assert.ok(draft.mathLog.every((row) => row.explanation === change.explanation && row.at === '2026-12-02T10:00:00.000Z'))
-})
-
-test('a change can be put back to the stock formula, and the log keeps both events', () => {
-  const draft = {}
-  const change = { formulaId: 'growerGross', expr: 'payTons * growerPrice + 1', explanation: 'There is a one dollar load fee that belongs in the gross, so it is added.', commodities: ['corn_silage'] }
-  MC.applyChange(draft, change, '2026-12-02T10:00:00.000Z')
-  assert.equal(MC.activeChanges(draft.mathOverrides).length, 1)
-  assert.equal(MC.revertChange(draft, 'corn_silage', 'growerGross', '2026-12-03T10:00:00.000Z'), true)
-  assert.deepEqual(draft.mathOverrides, {})
-  assert.equal(MC.revertChange(draft, 'corn_silage', 'growerGross', '2026-12-03T10:00:00.000Z'), false)
-  assert.deepEqual(draft.mathLog.map((row) => row.action), ['apply', 'revert'])
-  assert.equal(draft.mathLog[1].to, 'payTons * growerPrice')
-})
-
-test('saved changes that no longer make sense are dropped when the data loads', () => {
-  const saved = {
-    mathOverrides: {
-      corn_silage: { payTons: { expr: 'wetTons * 2', explanation: 'kept', changedAt: '2026-12-01' }, gone: { expr: '1' }, growerGross: { expr: 'process.exit()' } },
-      hmc: { payTons: { expr: 'wetTons * 2' }, shrinkFactor: { expr: '1 - (moisture - 0.15)' } },
-    },
-    mathLog: 'not a list',
-  }
-  const clean = MC.normalizeMathState(saved)
-  assert.deepEqual(Object.keys(clean.mathOverrides.corn_silage), ['payTons'])
-  assert.deepEqual(Object.keys(clean.mathOverrides.hmc), ['shrinkFactor'])
-  assert.deepEqual(clean.mathLog, [])
-  assert.deepEqual(MC.normalizeMathState(undefined), { mathOverrides: {}, mathLog: [], mathReports: [], mathChecks: [], mathReportTo: '' })
-})
-
-test('the proposed formula is confirmed only when it gives the calculator answer', () => {
-  const discrepancy = { formulaId: 'payTons', vars: { wetTons: 25.7, dryMatterPct: 33, payTargetDmPct: 30 }, expectedValue: 25.7 * (33 / 32) }
-  assert.equal(MC.proposalMatchesHandMath(discrepancy, 'wetTons * (dryMatterPct / 32)').ok, true)
-  assert.equal(MC.proposalMatchesHandMath(discrepancy, 'wetTons * (dryMatterPct / 31)').ok, false)
-  assert.equal(MC.proposalMatchesHandMath(discrepancy, 'wetTons * (').ok, false)
-})
-
-test('before and after run through the real math and leave the program as it was', async () => {
+test('the corn assessment step proves itself in a state with its own rate', async () => {
   const src = await sources()
-  const samples = [{ commodity: 'corn_silage', key: '5001' }, { commodity: 'hmc', key: 'l1' }]
-  const change = { formulaId: 'payTons', expr: 'wetTons * (dryMatterPct / (payTargetDmPct + 2))', commodities: ['corn_silage'] }
-  Fx.setActive({})
-  const rows = MC.previewChange(src, change, {}, samples)
-  assert.ok(rows.length >= 3 && rows.every((row) => row.commodity === 'corn_silage'))
-  const first = rows.find((row) => row.key === '5001')
-  assert.ok(first.changed)
-  assert.ok(Math.abs(first.stepBefore - 25.7 * (33 / 30)) < 1e-9)
-  assert.ok(Math.abs(first.stepAfter - 25.7 * (33 / 32)) < 1e-9)
-  const amount = (row) => row.headlines.find((item) => item.label === 'Grower amount')
-  assert.ok(amount(first).after < amount(first).before)
-  assert.deepEqual(Fx.getActive(), {}, 'the preview did not leave the change switched on')
-
-  const hmc = MC.previewChange(src, { formulaId: 'correctedBushels', expr: 'correctedTons * 36', commodities: ['hmc'] }, {}, samples)
-  const bu = hmc.find((row) => row.key === 'l1').headlines.find((item) => item.label === 'Corrected bushels')
-  assert.ok(Math.abs(bu.after / bu.before - 36 / 35.71) < 1e-9)
-})
-
-/* ------------------------------------- the walk ------------------------------------- */
-
-test('the calculator runs the plugged-in numbers of a real step and compares with the app', async () => {
-  const src = await sources()
-  const check = MC.buildCheck(src, 'corn_silage', '5001')
-  const pay = check.steps.find((step) => step.id === 'payTons')
-  assert.equal(pay.calc.expression, '25.7 × (33 ÷ 30)')
-  assert.equal(MC.compareStep(pay, MC.calculate(pay.calc.expression).value).agree, true)
-  assert.equal(MC.compareStep(pay, MC.calculate('25.7 × (33 ÷ 32)').value).agree, false)
-  const gross = check.steps.find((step) => step.id === 'growerGross')
-  assert.equal(MC.compareStep(gross, MC.calculate(String(gross.result)).value).agree, true)
-  assert.equal(MC.calculate('$1,234.50 × 2').value, 2469)
-  assert.equal(MC.calculate('2 +').ok, false)
-  assert.equal(MC.pluggedToExpression('$1,234.50 × 2 ÷ 4'), '1234.50 × 2 ÷ 4')
-  assert.equal(MC.pluggedToExpression('No sample matched this load'), '')
-  const printed = check.steps.filter((step) => step.result != null && step.calc.expression)
-  assert.ok(printed.length >= 6, 'most steps can be re-run on the calculator from what is printed')
-})
-
-test('the walk records the first step marked as differing, with the app value against the calculator value', async () => {
-  const src = await sources()
-  const check = MC.buildCheck(src, 'corn_silage', '5001')
-  const marks = {
-    net: { verdict: 'ok', expression: '80000 − 28600' },
-    payTons: { verdict: 'differs', expression: '25.7 × (33 ÷ 32)' },
-    growerGross: { verdict: 'differs', expression: '1 + 1' },
+  globalThis.HmcCass = { checkoff: Checkoff }
+  Checkoff.setActiveState('TX')
+  try {
+    const step = MC.buildCheck(src, 'hmc', 'l1').steps.find((row) => row.id === 'cca')
+    assert.equal(step.checked, true)
+    assert.equal(step.ok, true, `${step.expected} against ${step.result}`)
+  } finally {
+    Checkoff.setActiveState('CO')
+    delete globalThis.HmcCass
   }
-  const found = MC.discrepancyFrom(check, marks, 'growerGross')
-  assert.equal(found.stepId, 'payTons')
-  assert.equal(found.stepTitle, 'Pay tons')
-  assert.ok(Math.abs(found.appValue - 25.7 * (33 / 30)) < 1e-9)
-  assert.ok(Math.abs(found.expectedValue - 25.7 * (33 / 32)) < 1e-9)
-  assert.equal(found.formulaId, 'payTons')
-  assert.equal(found.suspectedStepTitle, 'Grower gross')
-  assert.equal(found.suspectedWasRight, false)
-  assert.equal(MC.discrepancyFrom(check, { net: { verdict: 'ok', expression: '1' } }, ''), null)
 })
 
 /* ------------------------------------ random loads ------------------------------------ */
@@ -405,57 +217,9 @@ test('loads with no moisture match or tons are not offered', async () => {
   assert.ok(pool.every((item) => item.rank === 0), 'an unmatched scale load is only a last resort')
 })
 
-/* --------------------------------------- report --------------------------------------- */
-
-test('the report has the discrepancy, both formulas, the reason, the samples and the commodities, and no names', async () => {
-  const src = await sources()
-  const check = MC.buildCheck(src, 'corn_silage', '5001')
-  const discrepancy = MC.discrepancyFrom(check, { payTons: { verdict: 'differs', expression: '25.7 × (33 ÷ 32)' } }, 'payTons')
-  const explanation = 'Our contract target is 32 percent dry matter, so wet tons are restated against 32.'
-  const preview = MC.previewChange(src, { formulaId: 'payTons', expr: 'wetTons * (dryMatterPct / 32)', commodities: ['corn_silage'] }, {}, [{ commodity: 'corn_silage', key: '5001' }])
-  const report = MC.buildReport({
-    id: 'MC-20261202-101500',
-    createdAt: '2026-12-02T10:15:00.000Z',
-    appVersion: '1.20.78',
-    verdicts: [{ commodity: 'corn_silage', commodityLabel: 'Corn Silage', ticket: '5001', verdict: 'fails' }],
-    discrepancy,
-    proposal: { formulaId: 'payTons', label: 'Pay tons', stock: Fx.formulaFor('corn_silage', 'payTons').stock, expr: 'wetTons * (dryMatterPct / 32)', vars: Fx.formulaFor('corn_silage', 'payTons').vars, explanation, commodities: ['corn_silage', 'sorghum_silage'], preview, applied: true, appliedAt: '2026-12-02T10:15:00.000Z' },
-  })
-  const text = report.text
-  for (const part of ['Math Check report', 'App version: 1.20.78', 'WHERE THE MATH DIFFERS', 'Step 5: Pay tons', "App's value: 28.270 pay tons", 'Original (stock) formula: wetTons * (dryMatterPct / payTargetDmPct)', 'Proposed formula: wetTons * (dryMatterPct / 32)', 'WHY THE FORMULA MOVES THE WAY IT DOES', explanation, 'Corn Silage, Sorghum Silage', 'Applied on this computer only on 2026-12-02', 'SAMPLE LOADS: BEFORE → AFTER', 'ticket 5001']) {
-    assert.ok(text.includes(part), `report says: ${part}`)
-  }
-  assert.ok(!/Sample Grower|Sample Hauling|Sample Custom/.test(text + report.json), 'no grower, hauler or driver names')
-  assert.ok(!/HMC Harvest Manager/.test(text), 'the app is Simple Harvest')
-  const parsed = JSON.parse(report.json)
-  assert.equal(parsed.proposal.expr, 'wetTons * (dryMatterPct / 32)')
-  assert.equal(parsed.discrepancy.stepId, 'payTons')
-  assert.equal(report.filename, 'Simple_Harvest_Math_Check_MC-20261202-101500')
-})
-
-test('the email draft goes to the app owner with a short body, and a suggestion says it was not applied', () => {
-  const report = MC.buildReport({
-    id: 'MC-1',
-    createdAt: '2026-12-02T10:15:00.000Z',
-    verdicts: [],
-    discrepancy: { commodity: 'hmc', ticket: '33066', stepNumber: 7, stepTitle: 'Corrected tons', formula: 'a', plugged: 'b', appValue: 1, appShown: '1', expectedValue: 2, expectedExpression: '1 + 1' },
-    proposal: { label: 'Corrected tons', stock: 'a', expr: 'b', vars: {}, explanation: 'x '.repeat(900), commodities: ['hmc'], preview: [], applied: false },
-  })
-  assert.match(report.text, /Not applied on this computer\. This is a suggestion only\./)
-  assert.equal(MC.reportMailto(report, ''), '', 'no draft without an address')
-  assert.equal(MC.reportMailto(report, 'not an address'), '')
-  assert.equal(MC.validAddress('office@example.com'), true)
-  const url = MC.reportMailto(report, 'office@example.com')
-  assert.ok(url.startsWith('mailto:office%40example.com?subject='))
-  assert.ok(url.length < 4500, 'short enough for a mail link')
-  assert.match(decodeURIComponent(url), /full report is saved as a file/)
-  const passed = MC.buildReport({ id: 'MC-2', createdAt: '2026-12-02T10:15:00.000Z', verdicts: [{ commodity: 'hmc', commodityLabel: 'High Moisture Corn', ticket: '33066', verdict: 'passes' }] })
-  assert.match(passed.text, /Every load checked was marked as passing/)
-})
-
 /* ---------------------------------- shipped wiring ---------------------------------- */
 
-test('the shipped app has the Math Check tab, route, screen and the HMC hook, and stays Simple Harvest', () => {
+test('the shipped app has the Math Check tab, route and screen, and stays Simple Harvest', () => {
   const html = fs.readFileSync(dist('index.html'), 'utf8')
   const main = fs.readFileSync(dist('assets', html.match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
   const chunk = fs.readFileSync(dist('assets', main.match(/from"\.\/(jsx-runtime-[\w-]+\.js)"/)[1]), 'utf8')
@@ -463,20 +227,21 @@ test('the shipped app has the Math Check tab, route, screen and the HMC hook, an
   assert.ok(main.includes('{id:`export`,label:`Export`},{id:`mathcheck`,label:`Math Check`},{id:`archive`,label:`Season Archive`'), 'sidebar tab sits between Export and Season Archive')
   assert.match(main, /Te=\[[^\]]*`auditall`,`mathcheck`/, 'scale-house users can open it')
   assert.ok(main.includes('e===`mathcheck`&&__cass&&__cass.MathCheck?(0,X.jsx)(__cass.MathCheck,{}):null'))
-  assert.ok(main.includes('window.HmcCass?.formulas?.stock'))
-  assert.ok(chunk.includes('function hmcFormulaFx('))
-  assert.equal(chunk.split('hmcFormulaFx(`').length - 1, 4, 'shrink, tons, bushels and assessment')
-  assert.ok(cass.includes('MathCheck:') && cass.includes('Send report') && cass.includes('Pick new random loads'))
+  assert.ok(cass.includes('MathCheck:') && cass.includes('Pick new random loads') && cass.includes('How the app got each answer'))
   assert.ok(!/HMC Harvest Manager/.test(cass), 'the screens bundle keeps the old name out')
   for (const file of ['mathCheck.jsx', 'mathCheck.cjs', 'mathFormulas.cjs']) assert.ok(!/HMC Harvest Manager/.test(fs.readFileSync(path.join(__dirname, '../src/cass', file), 'utf8')))
 })
 
-test('a fresh install has no local changes, and the only place they are saved is this install’s own CASS data', () => {
-  const store = fs.readFileSync(path.join(__dirname, '../src/cass/store.js'), 'utf8')
-  assert.match(store, /mathOverrides: \{\},\n\s+mathLog: \[\],\n\s+mathReports: \[\],/)
-  assert.match(store, /Fx\.setActive\(state\.mathOverrides\)/)
-  assert.match(store, /localStorage\.setItem\(KEY/)
-  const stockSources = ['cassMath.cjs', 'mathFormulas.cjs'].map((file) => fs.readFileSync(path.join(__dirname, '../src/cass', file), 'utf8')).join('\n')
-  assert.ok(!/fetch\(|XMLHttpRequest|https?:\/\//.test(fs.readFileSync(path.join(__dirname, '../src/cass/mathFormulas.cjs'), 'utf8')), 'the formula engine never reaches the network')
-  assert.ok(stockSources.includes('wetTons * (dryMatterPct / payTargetDmPct)'))
+test('nothing in the shipped app can change a formula', () => {
+  const html = fs.readFileSync(dist('index.html'), 'utf8')
+  const main = fs.readFileSync(dist('assets', html.match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
+  const chunk = fs.readFileSync(dist('assets', main.match(/from"\.\/(jsx-runtime-[\w-]+\.js)"/)[1]), 'utf8')
+  const cass = fs.readFileSync(dist('assets', 'cass.js'), 'utf8')
+  assert.doesNotMatch(cass, /Fails my math|Apply to my program only|Send as a suggestion only|data-math-fix/)
+  assert.doesNotMatch(main, /HmcCass\?\.formulas/)
+  assert.doesNotMatch(chunk, /hmcFormulaFx|HmcCass\.formulas/)
+  for (const name of ['setActive', 'apply', 'withOverrides']) assert.equal(Fx[name], undefined, name)
+  for (const file of ['cassMath.cjs', 'dryCorn.cjs', 'auditTrace.cjs', 'hmcRules.cjs']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../src/cass', file), 'utf8'), /mathFormulas|savedFormulas|mathOverrides/, file)
+  }
 })

@@ -50,6 +50,7 @@ Tip: run `bash "$f" --dry-run` first to preview the removals. (The one-paste lin
 The app posts a Math Check report to the Simple Harvest site, and the site emails it. The app never knows the
 mailbox address; the site holds it. The site accepts a report only from a request that carries the site's
 `REPORT_ADDRESS_TOKEN` secret.
+No screen sends Math Check reports right now, so a build without the token loses nothing today.
 - [ ] Before building, create `app-work/electron/reportToken.cjs` (git-ignored, never commit it) containing
   `module.exports = '<the same value as the site secret REPORT_ADDRESS_TOKEN>'`.
   The value must be at least 32 characters. A build without that file, or with a shorter value, still works,

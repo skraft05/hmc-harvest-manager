@@ -1,5 +1,5 @@
 /**
- * Fills the original Kraft Word contract for a commodity.
+ * Fills the starting Word contract for a commodity.
  * The legal paragraphs stay the file's own words. Blanks are filled from
  * the contract page, and the Word checkbox controls are checked to match.
  */
@@ -52,7 +52,7 @@ function fillDocumentXml(xml, model) {
     if (index === parts.length - 1 || !part.includes('<w:t')) return part
     const before = plainText(part)
     if (!before.trim()) return part
-    const after = forms.fillOne(before, model)
+    const after = forms.fillBlanks(before, model)
     if (after === before) return part
     if (part.includes('w14:checkbox')) {
       const checked = applyChecks(part, before, after)
@@ -60,7 +60,8 @@ function fillDocumentXml(xml, model) {
     }
     return rewriteParagraph(part, after)
   })
-  let next = filled.join('</w:p>')
+  // The buyer goes in run by run, so those lines keep the template's fonts and tabs.
+  let next = forms.fillBuyerMarkup(filled.join('</w:p>'), model.company)
   const additions = [
     model.contract?.specialRecitals ? ['Special recitals: ', model.contract.specialRecitals] : null,
     model.contract?.contractAdditions ? ['Contract additions: ', model.contract.contractAdditions] : null,

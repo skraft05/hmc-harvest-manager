@@ -32,6 +32,7 @@ const COLUMN_PATTERNS = [
   ['gross', [/^gross$/, /^gross (?!tons?\b)/]],
   ['tare', [/^tare$/, /^tare (?!tons?\b)/]],
   ['net', [/^net$/, /^net (?!tons?\b)/, /^netlbs?$/]],
+  ['location', [/^(scale|weigh) (location|site|house|name)( name)?$/, /^(ticket )?(location|site|facility|yard|branch|plant)( name)?$/]],
   ['quantity', [/^(quantity|qty)$/]],
   ['units', [/^(units?|uom|unit of measure)$/]],
 ]
@@ -178,6 +179,7 @@ function readRow(cells, columns) {
     driverName: text(cell('driver')),
     customer,
     fieldName: idText(cell('field')),
+    ...(columns.location != null ? { location: idText(cell('location')) } : {}),
     product,
     grossLb: gross,
     tareLb: tare,

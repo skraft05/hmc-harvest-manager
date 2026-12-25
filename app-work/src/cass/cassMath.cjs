@@ -19,7 +19,6 @@ const Checkoff = require('./cornCheckoffStates.cjs')
 const DC = require('./dryCorn.cjs')
 const DS = require('./dryCornSamples.cjs')
 const Alloc = require('./dryCornAlloc.cjs')
-const Fx = require('./mathFormulas.cjs')
 const Moist = require('./inhouseMoisture.cjs')
 const Held = require('./heldLoads.cjs')
 const { COMMODITIES } = require('./commodities.cjs')
@@ -136,7 +135,7 @@ function contractIsLive(contract) {
   return Boolean(contract) && contract.live !== false && contract.active !== false
 }
 
-/** A live customer contract replaces the Kraft basis only for the numbers it names. */
+/** A live customer contract replaces the starting contract's basis only for the numbers it names. */
 function contractTerms(pricing, contract) {
   if (!contractIsLive(contract)) return pricing
   const next = { ...pricing }
@@ -180,9 +179,7 @@ function yearOf(load) {
 }
 
 function payTons(wetTons, dryMatterPct, commodity, pricing) {
-  const stock = F.payTonsFor(wetTons, dryMatterPct, commodity, pricing?.payTargetDmPct)
-  if (stock == null) return stock
-  return Fx.apply(commodity, 'payTons', { wetTons: num(wetTons), dryMatterPct: num(dryMatterPct), payTargetDmPct: num(pricing?.payTargetDmPct) }, () => stock)
+  return F.payTonsFor(wetTons, dryMatterPct, commodity, pricing?.payTargetDmPct)
 }
 
 function moistureStatus(moisturePct, pricing) {
@@ -197,14 +194,13 @@ function moistureStatus(moisturePct, pricing) {
  * delivery miles are. With no home distance on the field the deduct is figured on the
  * delivery miles as before (Audit all flags the missing distance).
  */
-function mileageDeduct(wetTons, miles, pricing, homeMiles, commodity) {
+function mileageDeduct(wetTons, miles, pricing, homeMiles) {
   const included = num(pricing?.includedMiles)
   const rate = num(pricing?.extraMileDeductPerTon)
   const extra = Math.max(0, num(miles) - included)
   if (!(rate > 0) || !(extra > 0) || !(num(wetTons) > 0)) return 0
   if (homeMiles != null && Number.isFinite(Number(homeMiles)) && Number(homeMiles) <= included) return 0
-  const stock = () => extra * rate * num(wetTons)
-  return money(Fx.apply(commodity, 'mileageDeduct', { extraMiles: extra, ratePerWetTonMile: rate, wetTons: num(wetTons) }, stock))
+  return money(extra * rate * num(wetTons))
 }
 
 /** A field's road distance from the company's home location: a typed distance wins over the route. */
@@ -229,6 +225,7 @@ function hmcLoadBushels(load, calculateLoad) {
     foreignMaterial: load.foreignMaterial,
     deliveredTons: load.deliveredTons,
     nightBefore: load.nightBefore,
+    ...R.hmcRuleQuality(load, null),
   })
   return num(result && result.correctedBushels)
 }
@@ -685,10 +682,10 @@ function presentHarvestLines(ctx) {
     const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
     price += infoPremium
     note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
-    const growerGross = dryCalc ? (price > 0 ? dryCalc.netPay : null) : line.payTons != null && price > 0 ? money(Fx.apply(commodity, 'growerGross', { payTons: line.payTons, growerPrice: price }, () => line.payTons * price)) : null
+    const growerGross = dryCalc ? (price > 0 ? dryCalc.netPay : null) : line.payTons != null && price > 0 ? money(line.payTons * price) : null
     const home = homeMilesOf(field)
-    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles, commodity) : 0
-    const growerAmount = growerGross == null ? null : money(Fx.apply(commodity, 'growerAmount', { growerGross, mileageDeduct: deduct }, () => growerGross - deduct))
+    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles) : 0
+    const growerAmount = growerGross == null ? null : money(growerGross - deduct)
     const holdGrower = Boolean(holds[line.ticketNumber])
     const dryPay = dryParts ? dryCornPayouts(dryParts.parts, growerAmount, deduct, holdGrower, ctx.contracts) : { portions: [], payouts: [] }
     const chopperId = chopperFor(full, field, assigned)
@@ -762,7 +759,7 @@ function presentHarvestLines(ctx) {
       growerId: contract ? contract.growerId : bestGrower(line.customer, ctx.growers)?.id || '',
       growerPrice: price,
       dryCorn: dryCalc ? DC.lineFigures(dryCalc) : null,
-      ...(dry ? { portions: dryPay.portions, payouts: dryPay.payouts, splitContracts: dryParts && dryParts.split ? dryParts.parts.length : 0, contractAuto: Boolean(assigned.auto), settled: Boolean(assigned.settled || assigned.settledAt), settledAs: assigned.settledAs || '', settledAt: assigned.settledAt || '', contractProvisional: Boolean(assigned.auto && !assigned.settled && (assigned.provisional || !(num(line.wetTons) > 0))) } : {}),
+      ...(dry ? { portions: dryPay.portions, payouts: dryPay.payouts, splitContracts: dryParts && dryParts.split ? dryParts.parts.length : 0, contractAuto: Boolean(assigned.auto), settled: Boolean(assigned.settled || assigned.settledAt), settledAs: assigned.settledAs || '', settledAt: assigned.settledAt || '', paidDate: assigned.paidDate || '', contractProvisional: Boolean(assigned.auto && !assigned.settled && (assigned.provisional || !(num(line.wetTons) > 0))) } : {}),
       growerGross,
       mileageDeduct: deduct,
       homeMiles: home.miles,
@@ -1144,16 +1141,17 @@ function hmcTranchePrice(tranche) {
 
 /** The state corn checkoff held from a grower's pay (negative), at the rate of the company's state. */
 function hmcAssessment(tranches, pool) {
-  const grossValue = R.hmcRuleBlend(tranches, 0, pool.correctedBushels, pool.premium, 0).gross
+  const grossValue = R.hmcRuleBlend(tranches, 0, pool.correctedBushels, pool.premium - num(pool.qualityDock), 0).gross
   return Checkoff.computeAssessment(Checkoff.getActiveConfig(), { correctedBushels: pool.correctedBushels, grossValue })
 }
 
-function hmcPool(loads, bands, fees) {
+function hmcPool(loads, bands, fees, contract) {
   const pool = {
     deliveredTons: 0,
     correctedTons: 0,
     correctedBushels: 0,
     premium: 0,
+    qualityDock: 0,
     padDock: 0,
     pullOut: 0,
     moistureWeighted: 0,
@@ -1169,6 +1167,7 @@ function hmcPool(loads, bands, fees) {
     pool.correctedTons += corrected
     pool.correctedBushels += bushels
     pool.premium += bushels * hmcBandPayout(premiumMoisture, bands)
+    pool.qualityDock += R.hmcRuleLoadDock(load, contract, moisture, bushels)
     if (load.padDockApplied ?? num(load.padDockFee) > 0) pool.padDock += R.hmcRulePadDock(load, fees)
     if (load.pullOutApplied ?? num(load.pullOutFee) > 0) pool.pullOut += R.hmcRulePullOut(load, fees)
     if (moisture > 0 && corrected > 0) {
@@ -1240,8 +1239,9 @@ function statementFromParts(parts) {
  * contract, or on a contract with no CME price, is unpriced: it adds tons and no dollars.
  */
 function hmcCommodityStatement(input = {}) {
-  const loads = input.loads || []
-  const contracts = input.contracts || []
+  const [contracts, saved] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+  // A rejected load never went in the pile, so it adds no tons and no dollars.
+  const loads = saved.filter((load) => !R.hmcRuleRejected(load))
   const settings = input.settings || {}
   const interest = settings.interest || {}
   const fees = settings.fees || {}
@@ -1287,7 +1287,7 @@ function hmcCommodityStatement(input = {}) {
     if (truck) truckKeys.add(truck)
   }
   for (const bucket of buckets.values()) {
-    const pool = hmcPool(bucket.loads, bands, fees)
+    const pool = hmcPool(bucket.loads, bands, fees, bucket.contract)
     const start =
       interest.pgcilStartMode === 'fixed'
         ? String(interest.carryStartDate || '').slice(0, 10)
@@ -1304,7 +1304,7 @@ function hmcCommodityStatement(input = {}) {
       const delivered = pool.deliveredTons * share
       const corrected = pool.correctedTons * share
       const bushels = pool.correctedBushels * share
-      const netAfter = price * bushels + pool.premium * share + assessment * share - pool.padDock * share - pool.pullOut * share
+      const netAfter = price * bushels + pool.premium * share - pool.qualityDock * share + assessment * share - pool.padDock * share - pool.pullOut * share
       const rate = hmcPgcilPerTon(settings.pgcil)
       const finish = Math.max(0, (price / 56) * 2000 + rate)
       const remain = 1 - shrinkPercent / 100
@@ -1657,14 +1657,15 @@ function hmcLoadPay(load, contract, settings, calculateLoad) {
       foreignMaterial: load.foreignMaterial,
       deliveredTons: load.deliveredTons,
       nightBefore: load.nightBefore,
+      ...R.hmcRuleQuality(load, contract),
       correctionSlope: contract?.correctionSlope ?? 0.25,
       contractPricePerBu: 0,
       tranches,
       moistureBands: settings.moistureBands,
     })
   } else {
-    const pool = hmcPool([load], settings.moistureBands, {})
-    const blend = R.hmcRuleBlend(tranches, 0, pool.correctedBushels, pool.premium, hmcAssessment(tranches, pool))
+    const pool = hmcPool([load], settings.moistureBands, {}, contract)
+    const blend = R.hmcRuleBlend(tranches, 0, pool.correctedBushels, pool.premium - pool.qualityDock, hmcAssessment(tranches, pool))
     result = { correctedBushels: pool.correctedBushels, blendedPricePerBu: blend.price, tranchePayouts: blend.rows }
   }
   const fees = settings.fees || {}
@@ -1834,8 +1835,9 @@ function payoutCalendar(input = {}) {
   }
 
   if (commodity === 'hmc') {
-    const loads = input.loads || []
-    const contracts = (input.contracts || []).filter(Boolean)
+    const [allContracts, saved] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
+    const loads = saved.filter((load) => !R.hmcRuleRejected(load))
+    const contracts = allContracts.filter((contract) => contract && contract.active !== false)
     const settings = input.settings || {}
     const { calculateLoad } = input
     const byGrower = new Map()
