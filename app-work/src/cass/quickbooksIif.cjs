@@ -305,7 +305,7 @@ function missingPayeeErrors(entries) {
     .filter((entry) => entry && entry.missingPayee && num(entry.net) > 0)
     .map((entry) => {
       const { role, tickets } = entry.missingPayee
-      const what = `${entry.commodityName} ${entry.role} payment of $${money(entry.net).toFixed(2)}`
+      const what = `${entry.commodityName} ${entry.role} payment of $${money(entry.net).toFixed(2)}${entry.dueDate ? ` due ${entry.dueDate}` : ''}`
       const loads = tickets.length ? ` Tickets: ${tickets.join(', ')}.` : ''
       return `Not sent: the ${what} has no matching ${role} on file.${loads} Set the ${role} on these loads or add it back, then send again.`
     })
