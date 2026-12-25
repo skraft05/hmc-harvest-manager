@@ -1,5 +1,6 @@
 import { h, Fragment, R } from './react.js'
 import { ScaleImport } from './scaleImport.jsx'
+import { PossibleDuplicates } from './scaleHaulers.jsx'
 import { D } from './deps.js'
 import { useCass, updateCass, M } from './store.js'
 import { Header, Text, Select, Empty } from './ui.jsx'
@@ -699,7 +700,7 @@ export function HaulersScreen() {
   const [selection, setSelection] = R.useState(null)
   const [notice, setNotice] = R.useState('')
   const active = focusSelection(cass.profileFocus) || selection
-  const ordered = [...truckingCompanies].sort((a, b) => {
+  const ordered = truckingCompanies.filter((company) => !company.mergedInto).sort((a, b) => {
     const rank = (company) => (M.companyProfileReady(company) ? 1 : 0)
     return rank(a) - rank(b) || String(a.name || '').localeCompare(String(b.name || ''))
   })
@@ -720,6 +721,7 @@ export function HaulersScreen() {
         lead="Chopper and packer rates live on each company. Hauler companies, trucks, and drivers are entered here too. A scale import that names someone without a finished profile is flagged until the rest of the information is filled in."
       />
       {notice ? <div className={`banner ${notice.ok ? 'ok' : 'warn'}`}>{notice.message}</div> : null}
+      <PossibleDuplicates />
       <div className="hauler-layout">
         <section className="panel panel-pad">
           <button type="button" className="btn btn-primary" onClick={() => choose({ type: 'new', name: '' })}>

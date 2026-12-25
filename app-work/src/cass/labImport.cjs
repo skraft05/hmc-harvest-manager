@@ -845,6 +845,7 @@ function keepLoadValues(draft, result, load, options) {
 }
 
 module.exports = {
+  editDistance,
   commodityOf,
   readLabSheets,
   combineResults,

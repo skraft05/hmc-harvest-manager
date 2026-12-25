@@ -11,6 +11,8 @@ import { InhouseMoisture } from './inhouseMoisture.jsx'
 import { takeCassFocus } from './auditFocus.js'
 import Checkoff from './cornCheckoffStates.cjs'
 import Scale from './scaleImport.cjs'
+import Haulers from './scaleHaulers.cjs'
+import { createScaleProfiles, truckOf } from './scaleHaulers.jsx'
 import Info from './missingInfo.cjs'
 import { openMissingInfo, scrollToList, takeLoadsFocus } from './openLoads.js'
 
@@ -161,7 +163,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     })
     if (key === 'truckingCompanyId' && value && truck && typeof D.useStore.getState === 'function') {
       const store = D.useStore.getState()
-      if (store.ensureTruckUnit) store.ensureTruckUnit(value, String(truck).trim())
+      if (store.addTruckUnit) truckOf(value, String(truck).trim())
     }
   }
 
@@ -385,23 +387,11 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       const warnings = built.warnings || []
       const hmc = (mixed && built.hmcTickets) || []
       const store = D.useStore.getState()
-      const importedLoads = [
-        ...hmc,
-        ...(mixed ? Object.values(built.commodities || {}).flatMap((result) => result.loads || []) : built.loads || []),
-      ]
-      Scale.ensureScaleHaulers(importedLoads, {
-        companies: store.truckingCompanies,
-        units: store.truckUnits,
-        addCompany: store.addTruckingCompany,
-        addUnit: store.addTruckUnit,
-        updateUnit: store.updateTruckUnit,
-      })
-      const fresh = D.useStore.getState()
       let hmcFill = []
       updateCass((d) => {
         let hmcNote = ''
         if (hmc.length) {
-          const result = Scale.importHmc(d, hmc, { hmcLoads: fresh.loads, growers: fresh.growers, companies: fresh.truckingCompanies, units: fresh.truckUnits, newId })
+          const result = Scale.importHmc(d, hmc, { hmcLoads: store.loads, growers: store.growers, newId })
           hmcFill = result.fill
           hmcNote = ` ${Scale.hmcText(result)}`
         }
@@ -420,6 +410,10 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
         if (d.harvests.dry_corn) Entry.settleProvisional(d, { growers })
       })
       if (hmcFill.length) store.applyScaleTons(hmcFill)
+      const lists = mixed ? Object.entries(built.commodities || {}).map(([id, result]) => [id, result.loads]) : [[commodity, built.loads]]
+      const saved = new Set([['hmc', hmc], ...lists].flatMap(([id, loads]) => (loads || []).map((load) => Scale.savedKey(id, load.ticketNumber))))
+      const profiles = Haulers.createdText(createScaleProfiles(saved, hmc))
+      if (profiles) updateCass((d) => { d.harvests[commodity].fileNote += ` ${profiles}` })
       setPlaceNote(warnings.length ? warnings.join(' ') : '')
     } catch (error) {
       updateCass((d) => {
