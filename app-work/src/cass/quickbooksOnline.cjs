@@ -1010,7 +1010,8 @@ function computeLoadBalances(entry, { posted = {}, postedLoads = {} } = {}, real
       const over = money(due.paid - due.amount)
       due.over = over > CENT_SLACK ? over : 0
     }
-    let credit = money(state.dues.reduce((sum, due) => sum + due.over, 0))
+    // Rounding cents count here, so they are not paid again on a later date.
+    let credit = money(state.dues.reduce((sum, due) => sum + Math.max(0, money(due.paid - due.amount)), 0))
     for (const due of state.dues) {
       const open = money(due.amount - due.paid)
       if (due.paid > 0 ? open <= CENT_SLACK : open <= 0) continue
@@ -1018,7 +1019,7 @@ function computeLoadBalances(entry, { posted = {}, postedLoads = {} } = {}, real
       credit = money(credit - due.credit)
       due.remaining = money(open - due.credit)
     }
-    state.overpaid = credit
+    state.overpaid = credit > CENT_SLACK ? credit : 0
     state.figured = money(state.dues.reduce((sum, due) => sum + due.amount, 0))
   }
 

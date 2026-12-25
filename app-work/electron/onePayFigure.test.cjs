@@ -50,6 +50,57 @@ test('after one due date is paid, the other payout mode sends only what is left'
   assert.equal(owed(other, byDate), 500.01, 'only the load that was not paid in full')
 })
 
+test('moving a due date after a part payment never makes a paid load look unpaid', () => {
+  const [december] = silage(HALVES, TWO_LOADS)
+  const old = (id, amount) => ({ loadId: `T-${id}:2026-12-10`, baseLoadId: `T-${id}`, ticketNumber: `T-${id}`, commodity: 'corn_silage', role: 'grower', settlementId: 'corn_silage:grower:g1:2026-12-10', realmId: 'R1', entryType: 'check', qboTxnId: '7', txnDate: '2026-12-10', net: amount })
+  const ledgers = {
+    current: pay(unpaid, december, null),
+    'older version, by ticket': { posted: {}, postedLoads: Object.fromEntries(december.loads.map((load) => [`R1:corn_silage:grower:T-${load.baseLoadId}:2026-12-10`, old(load.baseLoadId, load.net)])) },
+    'older version, settlement only': { posted: QbOnline.recordPostedSettlement({}, { settlementId: december.id, realmId: 'R1', entryType: 'check', qboTxnId: '8', txnDate: '2026-12-10', amount: december.net, net: december.net, commodity: 'corn_silage', role: 'grower' }), postedLoads: {} },
+  }
+  const left = cents(1500.01 - december.net)
+  const moves = {
+    'a few days later': ['2026-12-20', '2027-01-10'],
+    'past the other payment': ['2027-03-10', '2027-01-10'],
+    'onto the other payment': ['2027-01-10', '2027-01-10'],
+    'the unpaid one onto the paid date': ['2027-02-10', '2026-12-10'],
+    'cleared': ['', '2027-01-10'],
+    'both': ['2027-02-10', '2027-03-10'],
+  }
+  for (const [name, config] of Object.entries(ledgers)) {
+    for (const [move, dates] of Object.entries(moves)) {
+      const contracts = [contract('c1', dates.map((date, i) => ({ ...tranche(0.5, date), id: `t${i}` })))]
+      for (const mode of ['tranche', 'full']) {
+        const entries = silage(contracts, TWO_LOADS, mode)
+        assert.equal(owed(config, entries), left, `${name}, ${move}, ${mode}`)
+        let after = config
+        entries.forEach((entry, i) => {
+          if (QbOnline.buildEntryFromSelectedLoads(entry, null, after.postedLoads, 'R1', after.posted)) after = pay(after, entry, null, { qboTxnId: `later-${i}` })
+        })
+        assert.equal(owed(after, entries), 0, `${name}, ${move}, ${mode}: settled once the rest is paid`)
+      }
+    }
+  }
+
+  const whole = [contract('c1', [tranche(1, '2026-12-10')])]
+  const paid = pay(unpaid, silage(whole, TWO_LOADS)[0], null)
+  const [moved] = silage([contract('c1', [tranche(1, '2027-01-10')])], TWO_LOADS)
+  const summary = summaryOf(paid, moved)
+  assert.deepEqual(summary.rows.map((row) => [row.paid, row.remaining, row.over]), [[1000, 0, 0], [500.01, 0, 0]])
+  assert.deepEqual(QbOnline.loadIdsDueBy(summary, '2027-12-31'), [])
+})
+
+test('moving a due date while a bill waits for its payment never makes a second bill', () => {
+  const waiting = { entryType: 'bill', partial: true, qboBillId: 'B1', qboTxnId: 'B1' }
+  const one = pay(unpaid, silage([contract('c1', [tranche(1, '2026-12-10')])], TWO_LOADS)[0], null, waiting)
+  const [moved] = silage([contract('c1', [tranche(1, '2027-01-10')])], TWO_LOADS)
+  assert.equal(QbOnline.buildEntryFromSelectedLoads(moved, null, one.postedLoads, 'R1', one.posted).pendingBillId, 'B1', 'the same bill is finished')
+
+  const split = pay(unpaid, silage(HALVES, TWO_LOADS)[0], null, waiting)
+  const later = silage([contract('c1', [tranche(0.5, '2026-12-20'), tranche(0.5, '2027-01-10')])], TWO_LOADS)
+  assert.equal(owed(split, later), 0, 'the loads wait until the bill is finished')
+})
+
 test('building an entry a second time in the main process gives the same check', () => {
   const [first, second] = silage(HALVES, TWO_LOADS)
   const config = pay(unpaid, first, null)
