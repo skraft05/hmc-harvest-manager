@@ -770,6 +770,10 @@
   font-weight: 600;
 }
 
+.chopper-hold {
+  margin: 12px 0;
+}
+
 .chopper-hold ul {
   margin: 6px 0;
   padding-left: 18px;
