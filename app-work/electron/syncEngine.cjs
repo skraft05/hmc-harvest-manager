@@ -155,6 +155,24 @@ function createSyncEngine({
     s.queue(record.collection, record.entityId, payload, deleted)
   }
 
+  const rowIds = (s) => JSON.parse(s.getMeta('row_ids') || '{}')
+
+  /** The load, on the id its field has on every computer. */
+  function onSharedField(s, collection, payload) {
+    const id = collection === 'hmc_loads' && payload.fieldId ? rowIds(s)[payload.fieldId] : undefined
+    return id ? { ...payload, fieldId: id } : payload
+  }
+
+  /** A contract's field had another id here. The loads from that field follow it. */
+  function moveLoads(s, collection, sameRows) {
+    if (collection !== 'hmc_contracts' || !sameRows.length) return
+    s.setMeta('row_ids', JSON.stringify({ ...rowIds(s), ...Object.fromEntries(sameRows) }))
+    for (const record of s.listRecords()) {
+      const payload = onSharedField(s, record.collection, record.payload)
+      if (payload !== record.payload) putMine(s, { ...record, rev: record.rev + 1 }, payload)
+    }
+  }
+
   const isOtherTruck = (collection, base, mine, theirs) =>
     collection === 'cass_loads' && base === undefined && !decompose.sameWeighing(mine, theirs)
 
@@ -224,7 +242,8 @@ function createSyncEngine({
   }
 
   /** A record this computer has and the working copy may have too. `base` is what both started from. */
-  function takeMine(s, item, base) {
+  function takeMine(s, { collection, entityId, payload }, base) {
+    const item = { collection, entityId, payload: onSharedField(s, collection, payload) }
     const record = s.getRecord(item.collection, item.entityId)
     if (!record) {
       putMine(s, { ...item, deleted: false, rev: 0, serverVersion: 0, serverPayload: base }, item.payload)
@@ -236,8 +255,9 @@ function createSyncEngine({
       return
     }
     if (same(record.payload, item.payload)) return
-    const { value, conflicts } = merge(base, item.payload, record.payload, { recordId: item.entityId })
+    const { value, conflicts, sameRows } = merge(base, item.payload, record.payload, { recordId: item.entityId })
     if (!same(value, record.payload)) putMine(s, record, value)
+    moveLoads(s, item.collection, sameRows)
     reportFields(s, record, conflicts)
   }
 
@@ -305,11 +325,12 @@ function createSyncEngine({
       putUnderNewTicket(s, record.payload)
       return true
     }
-    const { value, conflicts } = merge(record.serverPayload, record.payload, payload, { recordId: entityId, keepReal: !trusted })
+    const { value, conflicts, sameRows } = merge(record.serverPayload, record.payload, payload, { recordId: entityId, keepReal: !trusted })
     const changed = !same(value, record.payload)
     const next = { ...record, ...server, payload: value, rev: changed ? rev : record.rev }
     if (same(value, payload)) s.putRecord(next)
     else putMine(s, next, value)
+    moveLoads(s, collection, sameRows)
     reportFields(s, next, conflicts)
     return changed
   }

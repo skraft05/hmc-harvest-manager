@@ -55,28 +55,36 @@ const shareOf = (item) => (isObject(item) ? Number(item.percentOfTons) : NaN)
 const isShares = (list) => list.some((item) => Number.isFinite(shareOf(item)))
 const shareTotal = (list) => Math.round(list.reduce((sum, item) => sum + (shareOf(item) || 0), 0) * 1e6)
 
+/** Nothing in one row speaks against it being the other: every value is the same, or blank in one. */
+const agree = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])]
+  .every((key) => key === 'id' || same(a[key], b[key]) || isBlank(a[key]) || isBlank(b[key]))
+
 /**
- * The app gives a contract without pricing rows its first ones with a random id, so
- * one row can have another id on each computer. `mine` gets the shared id back.
+ * The app gives a contract without fields or pricing rows its first ones with a random
+ * id, so one row can have another id on each computer. `mine` gets the shared id.
  */
-function withSharedIds(mine, theirs) {
-  const content = (item) => canon({ ...item, id: undefined })
+function withSharedIds(mine, theirs, sameRows) {
   const mineIds = new Set(mine.map(idOf))
   const theirIds = new Set(theirs.map(idOf))
-  const free = theirs.filter((item) => !mineIds.has(idOf(item)))
+  const free = theirs.filter((item) => idOf(item) && !mineIds.has(idOf(item)))
   return mine.map((item) => {
-    if (theirIds.has(idOf(item))) return item
-    const at = free.findIndex((other) => content(other) === content(item))
-    return at < 0 ? item : free.splice(at, 1)[0]
+    if (!idOf(item) || theirIds.has(idOf(item))) return item
+    const at = free.findIndex((other) => agree(other, item))
+    if (at < 0) return item
+    const [{ id }] = free.splice(at, 1)
+    sameRows.push([item.id, id])
+    return { ...item, id }
   })
 }
 
 /**
- * @returns {{ value: any, conflicts: { path: string[], mine: any, theirs: any }[] }}
+ * @returns {{ value: any, conflicts: { path: string[], mine: any, theirs: any }[], sameRows: [string, string][] }}
+ * `sameRows` are rows that had two ids: the one in `mine`, then the one that stays.
  * With `keepReal`, a blank in `theirs` never replaces something real in `mine`.
  */
 function merge(base, mine, theirs, { recordId = '', keepReal = false } = {}) {
   const conflicts = []
+  const sameRows = []
   const quietRecord = QUIET_RECORDS.has(recordId)
 
   function walk(b, m, t, path) {
@@ -96,7 +104,7 @@ function merge(base, mine, theirs, { recordId = '', keepReal = false } = {}) {
     if (Array.isArray(m) && Array.isArray(t)) {
       const shares = isShares(m) && isShares(t)
       const before = conflicts.length
-      const merged = walkList(b, shares ? withSharedIds(m, t) : m, t, path)
+      const merged = walkList(b, shares || path.at(-1) === 'fields' ? withSharedIds(m, t, sameRows) : m, t, path)
       const total = merged && shares ? shareTotal(merged) : null
       if (merged && (!shares || total === shareTotal(m) || total === shareTotal(t))) return merged
       conflicts.length = before
@@ -146,7 +154,7 @@ function merge(base, mine, theirs, { recordId = '', keepReal = false } = {}) {
     return [...t, ...m.filter((item) => !inTheirs.has(canon(item)))]
   }
 
-  return { value: walk(base, mine, theirs, []), conflicts }
+  return { value: walk(base, mine, theirs, []), conflicts, sameRows }
 }
 
 /** Put `value` at `path` (as merge reports it) in a copy of `record`. A row that is gone is left out. */

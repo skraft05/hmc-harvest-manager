@@ -523,7 +523,7 @@ test('two different silage loads under one ticket both stay, each with its own c
   assert.deepEqual(b.conflicts().map((item) => [item.kind, item.newTicket]), [['renamed', '7000 (restarted)']])
 })
 
-test('pricing options are never added up from two versions of one contract', async (t) => {
+test('pricing options are never added up from two versions of one contract', () => {
   const row = (id, share, price = 4.5) => ({ id, percentOfTons: share, cmePrice: price })
   const mix = (base, mine, theirs) => {
     const { value, conflicts } = merge(base && { tranches: base }, { tranches: mine }, { tranches: theirs })
@@ -533,16 +533,33 @@ test('pricing options are never added up from two versions of one contract', asy
   assert.deepEqual(mix(undefined, [row('m', 1, 4.7)], [row('t', 1)]), [[['t', 1, 4.5]], 1], 'another price: the shared one stands and it is asked about')
   assert.deepEqual(mix([row('a', 0.5)], [row('a', 0.5), row('m', 0.5, 5)], [row('a', 0.5), row('t', 0.5, 6)]), [[['a', 0.5, 4.5], ['t', 0.5, 6]], 1])
   assert.deepEqual(mix([row('a', 0.5), row('b', 0.5)], [row('a', 0.5, 5), row('b', 0.5)], [row('a', 0.5), row('b', 0.5, 6)]), [[['a', 0.5, 5], ['b', 0.5, 6]], 0], 'prices on different rows both count')
+})
 
+test('first rows the app made on each computer are one row, and loads follow their field', async (t) => {
   const { computer, settle } = await company(t)
   const all = []
   for (const name of ['a', 'b', 'c']) {
     const hmc = realHmc()
-    for (const contract of hmc.state.contracts) contract.tranches = [row(`t_${name}_${contract.id}`, 1)]
+    for (const contract of hmc.state.contracts) {
+      contract.tranches = [{ id: `t_${name}_${contract.id}`, percentOfTons: 1, cmePrice: 4.5 }]
+      contract.fields = [{ id: `f_${name}_${contract.id}`, name: 'Field 1', location: name === 'b' ? 'County Road 1' : '', active: true }]
+    }
+    const [contract] = hmc.state.contracts
+    hmc.state.loads.push({ id: `own-${name}`, ticketNumber: `own-${name}`, contractId: contract.id, growerId: contract.growerId, fieldId: contract.fields[0].id })
     all.push(await computer(name, { hmc, cass: realCass() }))
   }
   await settle()
-  for (const c of all) for (const contract of c.hmc.contracts) assert.deepEqual(contract.tranches.map((item) => item.percentOfTons), [1])
+  await settle()
+  for (const c of all) {
+    for (const contract of c.hmc.contracts) {
+      assert.deepEqual(contract.tranches.map((item) => item.percentOfTons), [1])
+      assert.deepEqual(contract.fields.map((item) => item.location), ['County Road 1'])
+    }
+    const [contract] = c.hmc.contracts
+    const own = c.hmc.loads.filter((item) => item.id.startsWith('own-'))
+    assert.deepEqual(own.map((item) => item.fieldId), Array(3).fill(contract.fields[0].id))
+    assert.deepEqual(c.conflicts(), [])
+  }
   sameRecords(all[0], all[1])
   sameRecords(all[1], all[2])
 })
