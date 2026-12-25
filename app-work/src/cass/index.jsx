@@ -1,3 +1,4 @@
+import './recordGate.js'
 import { setReact, h, Fragment } from './react.js'
 import { D, setDeps } from './deps.js'
 import { settleExamples, getCass, updateCass, flushCass, blankState, newId, recordGacLabel, M, Track, QbOnline } from './store.js'
@@ -34,6 +35,8 @@ import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
 import { installPriceLocks } from './priceLockStore.js'
 import { UpdateBanner } from './updateBanner.jsx'
 import { FormulaNotice } from './formulaNotice.jsx'
+import { startRecordSync } from './recordSync.js'
+import { SyncNotice } from './syncNotice.jsx'
 import rfvMath from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
 import { CompanyStateSelector } from './companyStateSelector.jsx'
@@ -67,6 +70,7 @@ function TopBanners({ demo }) {
   return (
     <Fragment>
       <UpdateBanner demo={demo} />
+      {demo?.pending || demo?.locked ? null : <SyncNotice />}
       {demo?.pending || demo?.locked ? null : <FormulaNotice />}
     </Fragment>
   )
@@ -93,6 +97,7 @@ function install(deps) {
   settleExamples()
   installPriceLocks()
   bootstrapCmeMarket()
+  startRecordSync(deps.useStore)
   installed = {
     Cass: CassScreen,
     Dashboard: DashboardScreen,

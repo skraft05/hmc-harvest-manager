@@ -1,0 +1,116 @@
+import { h, R } from './react.js'
+import { getSyncStatus, subscribeSync } from './recordSync.js'
+
+const SHOWN = 4
+
+const SETTINGS = {
+  'hmc:dairy_settings': 'High Moisture Corn settings',
+  'hmc:resell_settings': 'Resell settings',
+  'hmc:company_profile': 'Company details',
+  'hmc:carf_purchaser': 'Purchaser details',
+  'hmc:label_settings_shared': 'Label settings',
+  'hmc:shared_extras': 'Company settings',
+  'cass:programs': 'PGCIL settings',
+  'cass:pricing': 'Silage pricing',
+  'cass:home_location': 'Home location',
+  'cass:rfv': 'RFV pricing',
+  'pay:settings': 'QuickBooks settings',
+}
+
+const PAUSED = {
+  seat_revoked: 'This computer was removed from the company, so its records are no longer shared.',
+  auth_rejected: 'The company’s server did not accept this computer, so its records are not being shared. Check the license under Help.',
+  other_company: 'This computer holds another company’s records, so nothing is shared with the company it is now activated for. Export them, then clear them, to join it.',
+}
+
+function nameOf(item) {
+  if (item.collection !== 'company_settings' || item.entityId.startsWith('pay:post')) return item.title || 'A record'
+  if (item.entityId.startsWith('cass:harvest_meta:')) return `${words(item.entityId.split(':')[2])} loads`
+  return SETTINGS[item.entityId] || 'Company settings'
+}
+
+function words(key) {
+  const text = String(key).replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+const fieldOf = (path) => path.filter((part) => !part.startsWith('#')).map(words).join(', ')
+
+function valueText(value) {
+  if (value === null || value === '') return 'nothing'
+  if (typeof value === 'boolean') return value ? 'yes' : 'no'
+  if (typeof value === 'object') return Array.isArray(value) ? `a list of ${value.length}` : 'other details'
+  const text = String(value)
+  return text.length > 60 ? `${text.slice(0, 57)}…` : text
+}
+
+function Item({ item, onAnswer }) {
+  const name = <strong>{nameOf(item)}</strong>
+  if (item.kind === 'field') {
+    const isDetail = typeof item.mine === 'object' && item.mine !== null
+    return (
+      <li>
+        {name}, {fieldOf(item.path)}: another computer saved <strong>{valueText(item.theirs)}</strong> and this one <strong>{valueText(item.mine)}</strong>. {valueText(item.theirs)} is in use.{' '}
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAnswer(item.id, 'theirs')}>
+          Keep {isDetail ? 'what is in use' : valueText(item.theirs)}
+        </button>{' '}
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAnswer(item.id, 'mine')}>
+          Use {isDetail ? 'this computer’s' : valueText(item.mine)}
+        </button>
+      </li>
+    )
+  }
+  const text = {
+    kept: <span>{name} was deleted on one computer and changed on another, so it was kept.</span>,
+    kept_old: <span>{name} was deleted on a computer with an older version of the app, so it was kept. Update that computer, then delete it again if it should go.</span>,
+    renamed: <span>Two different loads came in as ticket {item.ticket}. The one from this computer is now <strong>{item.newTicket}</strong>.</span>,
+    same_ticket: <span>Two High Moisture Corn loads were saved with ticket <strong>{item.ticket}</strong> on different computers. Both were kept. Delete one if it is the same load.</span>,
+  }[item.kind]
+  return (
+    <li>
+      {text}{' '}
+      <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAnswer(item.id, 'theirs')}>OK</button>
+    </li>
+  )
+}
+
+/** Says, on every screen, what needs a look because several computers share these records. */
+export function SyncNotice() {
+  const status = R.useSyncExternalStore(subscribeSync, getSyncStatus)
+  if (!status || !(status.enabled || status.pausedReason)) return null
+  const { conflicts = [], notShared = [] } = status
+  const answer = (id, choice) => window.hmcDesktop.syncResolve(id, choice).catch((error) => console.error('[sync]', error))
+  const paused = PAUSED[status.pausedReason]
+  return (
+    <div data-sync-notice="1">
+      {paused ? <section className="banner warn" role="status" style={{ marginBottom: 16 }}>{paused}</section> : null}
+      {!paused && status.downloading ? (
+        <section className="banner" role="status" style={{ marginBottom: 16 }}>
+          Getting the company’s records from its other computers. Nothing from this computer is shared until that is done.
+          {status.lastError ? ' The server can’t be reached right now; the app keeps trying.' : ''}
+        </section>
+      ) : null}
+      {notShared.length ? (
+        <section className="banner warn" role="status" style={{ marginBottom: 16 }}>
+          Too large to share with the other computers, and saved only here: {notShared.map((item) => item.title || 'a record').join(', ')}.
+        </section>
+      ) : null}
+      {conflicts.length ? (
+        <section className="banner warn" role="status" style={{ marginBottom: 16 }}>
+          <strong>Changed on two computers at once</strong>
+          <ul style={{ margin: '6px 0', paddingLeft: 20, lineHeight: 2 }}>
+            {conflicts.slice(0, SHOWN).map((item) => <Item key={item.id} item={item} onAnswer={answer} />)}
+          </ul>
+          {conflicts.length > SHOWN ? (
+            <span>
+              {conflicts.length - SHOWN} more.{' '}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => conflicts.forEach((item) => answer(item.id, 'theirs'))}>
+                Keep what is in use for all {conflicts.length}
+              </button>
+            </span>
+          ) : null}
+        </section>
+      ) : null}
+    </div>
+  )
+}

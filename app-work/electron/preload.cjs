@@ -14,10 +14,15 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   syncStatus: () => ipcRenderer.invoke('hmc:sync-status'),
   syncRemoteStatus: () => ipcRenderer.invoke('hmc:sync-remote-status'),
   syncNow: () => ipcRenderer.invoke('hmc:sync-now'),
-  syncLocalSnapshot: (storeKey, snapshot) => ipcRenderer.invoke('hmc:sync-local-snapshot', storeKey, snapshot),
-  syncPullSnapshot: (storeKey, localState) => ipcRenderer.invoke('hmc:sync-pull-snapshot', storeKey, localState),
-  syncSeedWorkspace: (payload) => ipcRenderer.invoke('hmc:sync-seed-workspace', payload),
-  syncJoinWorkspace: (payload) => ipcRenderer.invoke('hmc:sync-join-workspace', payload),
+  syncLocalSnapshot: (storeKey, text, options) => ipcRenderer.invoke('hmc:sync-local-snapshot', storeKey, text, options),
+  syncPullSnapshot: (storeKey, snapshot, blankDefaults) => ipcRenderer.invoke('hmc:sync-pull-snapshot', storeKey, snapshot, blankDefaults),
+  syncShown: (storeKey, token, snapshot) => ipcRenderer.invoke('hmc:sync-shown', storeKey, token, snapshot),
+  syncResolve: (id, choice) => ipcRenderer.invoke('hmc:sync-resolve', id, choice),
+  /** Blocks until the saved records are judged, so nothing can open or save before that. */
+  recordsCheck: (raws) => ipcRenderer.sendSync('hmc:records-check', raws),
+  recordsRestore: (keys, id) => ipcRenderer.invoke('hmc:records-restore', keys, id),
+  recordsRestoreFile: (keys) => ipcRenderer.invoke('hmc:records-restore-file', keys),
+  recordsStartEmpty: (keys) => ipcRenderer.invoke('hmc:records-start-empty', keys),
   syncSetEmailSender: (enabled) => ipcRenderer.invoke('hmc:sync-set-email-sender', enabled),
   securityStatus: () => ipcRenderer.invoke('hmc:security-status'),
   sendReport: (report) => ipcRenderer.invoke('hmc:report-send', report),
@@ -145,71 +150,3 @@ function removeLegacyPins() {
 }
 
 removeLegacyPins()
-
-/**
- * Live sync bridge for `hmc-harvest-manager-v1` (Zustand persist store).
- * Forwards local writes to main-process SQLite outbox and applies remote deltas
- * while preserving station-local UI state and printer settings.
- */
-;(function installHmcSyncBridge() {
-  const HMC_COLLECTIONS = new Set([
-    'growers', 'hmc_contracts', 'hmc_loads', 'gac_readings',
-    'trucking_companies', 'truck_units', 'drivers',
-    'resell_customers', 'resell_deliveries', 'season_archives', 'company_settings',
-  ])
-  let applyingRemoteHmc = false
-  let pushTimer = null
-
-  try {
-    const origSetItem = Storage.prototype.setItem
-    Storage.prototype.setItem = function patchedSetItem(key, value) {
-      origSetItem.call(this, key, value)
-      if (this === window.localStorage && key === SAVED_STORE_KEY && !applyingRemoteHmc) {
-        clearTimeout(pushTimer)
-        pushTimer = setTimeout(() => {
-          try {
-            const parsed = JSON.parse(String(value || 'null'))
-            if (parsed && typeof parsed === 'object') {
-              ipcRenderer.invoke('hmc:sync-local-snapshot', SAVED_STORE_KEY, parsed).catch(() => {})
-            }
-          } catch {
-            // ignore non-JSON writes
-          }
-        }, 150)
-      }
-    }
-
-    ipcRenderer.on('hmc:sync-updated', (_event, info) => {
-      const cols = Array.isArray(info && info.changedCollections) ? info.changedCollections : []
-      if (cols.length > 0 && !cols.some((c) => HMC_COLLECTIONS.has(c))) return
-      let localParsed = {}
-      try {
-        localParsed = JSON.parse(window.localStorage.getItem(SAVED_STORE_KEY) || 'null') || {}
-      } catch {
-        localParsed = {}
-      }
-      ipcRenderer.invoke('hmc:sync-pull-snapshot', SAVED_STORE_KEY, localParsed)
-        .then((merged) => {
-          if (!merged || typeof merged !== 'object') return
-          const serialized = JSON.stringify(merged)
-          const prev = window.localStorage.getItem(SAVED_STORE_KEY)
-          if (serialized === prev) return
-          applyingRemoteHmc = true
-          try {
-            origSetItem.call(window.localStorage, SAVED_STORE_KEY, serialized)
-            window.dispatchEvent(new StorageEvent('storage', {
-              key: SAVED_STORE_KEY,
-              oldValue: prev,
-              newValue: serialized,
-              storageArea: window.localStorage,
-            }))
-          } finally {
-            applyingRemoteHmc = false
-          }
-        })
-        .catch(() => {})
-    })
-  } catch {
-    // non-browser / restricted context
-  }
-})()

@@ -144,7 +144,7 @@ function applyImport(userDataDir, payload, options = {}) {
   return { stores: pickStores(checked.stores), disk, status }
 }
 
-function register({ ipcMain, dialog, userDataDir }) {
+function register({ ipcMain, dialog, userDataDir, beforeImport = () => {}, afterImport = () => {} }) {
   ipcMain.handle('hmc:company-export', async (_event, stores) => {
     const dir = userDataDir()
     const { canceled, filePath } = await dialog.showSaveDialog({
@@ -173,7 +173,10 @@ function register({ ipcMain, dialog, userDataDir }) {
       return { ok: false, message: 'That file is not a Simple Harvest company export.' }
     }
     try {
+      assertExport(payload)
+      beforeImport()
       const applied = applyImport(dir, payload)
+      afterImport()
       return { ok: true, stores: applied.stores, status: applied.status }
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : 'Could not import company data.' }

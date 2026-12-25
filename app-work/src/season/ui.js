@@ -146,6 +146,12 @@ function moduleCounts(id, counts) {
 }
 
 function applyPlan(plan) {
+  // Closing a season can leave a store with no records, which any other save has to ask about.
+  const { allowBlank = (change) => change() } = window.HmcRecords || {}
+  allowBlank(() => savePlan(plan))
+}
+
+function savePlan(plan) {
   const store = ctx.store
   const api = cassApi()
   if (plan.hmcPatch && Object.keys(plan.hmcPatch).length) store.setState(plan.hmcPatch)
