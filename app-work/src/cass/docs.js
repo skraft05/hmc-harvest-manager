@@ -20,6 +20,10 @@ function tons(value, digits = 2) {
   return Number(value).toLocaleString('en-US', { maximumFractionDigits: digits, minimumFractionDigits: digits })
 }
 
+function acreText(value) {
+  return Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+}
+
 function pct(value) {
   return value == null || !Number.isFinite(Number(value)) ? '—' : `${Number(value).toFixed(2)}%`
 }
@@ -122,15 +126,19 @@ export function settlementSheet(opts) {
       ${pair('Held off this check', usd(s.held), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}
       ${lienNote(party)}`
   } else if (kind === 'chopper') {
-    const basisText =
-      program.chopping.basis === 'acre' ? 'acre' : program.chopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'
-    const acres = [...new Set(s.lines.map((l) => l.fieldId).filter(Boolean))]
+    const service = s.lines[0]?.rateCard?.chopping || program.chopping
+    const owned = service.costMode === 'owned'
+    const basisText = service.basis === 'acre' ? 'acre' : service.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'
+    const paid = s.lines.filter((l) => !l.chopperHold)
+    const shares = [...new Map(paid.filter((l) => l.chopperShare).map((l) => [l.chopperShare.key, l.chopperShare])).values()]
+    const acres = [...new Set(paid.filter((l) => !l.chopperShare).map((l) => l.fieldId).filter(Boolean))]
       .map((id) => opts.fields?.find((f) => f.id === id))
-      .reduce((sum, f) => sum + M.num(f?.acres), 0)
+      .reduce((sum, f) => sum + M.num(f?.acres), 0) + shares.reduce((sum, share) => sum + share.acres, 0)
     body = `
       ${pair('Loads chopped', String(t.loads), 'Harvest days', String(t.days), 'top')}
       ${pair('Wet tons', tons(t.wetTons), 'Adjusted (pay) tons', tons(t.payTons))}
-      ${pair('Acres on these fields', tons(acres, 1), `Rate $ / ${basisText}`, usd(program.chopping.rate), 'bot')}
+      ${pair(shares.length ? 'Acres chopped' : 'Acres on these fields', shares.length ? acreText(acres) : tons(acres, 1), owned ? 'Rate' : `Rate $ / ${basisText}`, owned ? 'Owned equipment' : usd(service.rate), 'bot')}
+      ${chopperNotes(shares, s.heldFields)}
       ${gap}
       ${pair('Chopping', usd(t.chopping), 'Swathing', usd(t.swathing), 'top')}
       ${pair('Merging', usd(t.merging), 'Support equipment', usd(t.supportVehiclesInhouse || 0))}
@@ -176,6 +184,14 @@ export function settlementSheet(opts) {
     ${truckSummary(kind, s)}
     ${company?.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
   </div>`
+}
+
+/** A chopper's part of each shared field, and the fields left out of this payment. */
+function chopperNotes(shares, held) {
+  const parts = shares.map((share) => `${esc(share.label)}: ${acreText(share.acres)} of ${acreText(share.fieldAcres)} acres (${pct(share.percent)} ${share.mode === 'percent' ? 'of the field' : 'of the delivered tons'})`)
+  const waiting = (held || []).map((hold) => `Not in this payment, ${esc(hold.label)}: ${esc(hold.message)}`)
+  const rows = [...parts, ...waiting]
+  return rows.length ? `${gap}<tr>${cell(rows.join('<br/>'), { colspan: 7, className: 'party left' })}</tr>` : ''
 }
 
 function lienNote(party) {
@@ -224,6 +240,7 @@ function amountOf(kind, line) {
 }
 
 function statusOf(kind, line) {
+  if (kind === 'chopper' && line.chopperHold) return 'Not payable yet'
   const base = line.overCap ? 'Over cap' : line.matched ? 'Paid' : 'Moisture needed'
   return line.holdGrower && kind === 'grower' ? `${base} · held` : base
 }
@@ -321,6 +338,7 @@ export function commodityStatementSheet(opts) {
       ${pair('Growers', String(statement.growers), 'Trucks', String(statement.trucks))}
       ${pair('Delivered wet tons', tons(statement.wetTons), 'Pay tons', tons(statement.payTons))}
       ${pair('Avg moisture', pct(statement.avgMoisturePct), 'DM pounds', statement.dmPounds == null ? '—' : Math.round(statement.dmPounds).toLocaleString('en-US'), 'bot')}
+      ${statement.chopperHeld ? `<tr>${cell(heldChoppingText(statement), { colspan: 7, className: 'party left' })}</tr>` : ''}
       ${gap}
       ${moneyLine('Grower $', statement.grower)}
       ${moneyLine('Chopping $', statement.chopping)}
@@ -334,6 +352,10 @@ export function commodityStatementSheet(opts) {
     </table>
     ${company.sheetFooter ? `<p style="margin-top:12px;font-size:9pt;text-align:center;white-space:pre-line">${esc(company.sheetFooter)}</p>` : ''}
   </div>`
+}
+
+function heldChoppingText(statement) {
+  return `Chopping is not figured yet on ${statement.chopperHeld} load${statement.chopperHeld === 1 ? '' : 's'}: the choppers on the field do not have their shares.`
 }
 
 function boardMoney(value) {
@@ -418,6 +440,7 @@ export function commodityStatementBoard(opts) {
         ${cell('All commodities', { colspan: 3, className: 'banner' })}
       </tr>
       <tr>${cell(esc(total.carryNote || 'Totalized at the bottom'), { colspan: 7, className: 'party left' })}</tr>
+      ${total.chopperHeld ? `<tr>${cell(heldChoppingText(total), { colspan: 7, className: 'party left' })}</tr>` : ''}
     </table>
     <table style="width:100%;border-collapse:collapse;margin-top:10px;font-size:6.8pt;line-height:1.15">
       <thead><tr>${heads.map((head) => boardCell(head, { strong: true, left: head === 'Commodity', head: true })).join('')}</tr></thead>

@@ -35,7 +35,7 @@ const WHY = {
   cover: 'Covering the pile is charged per pay ton at the PGCIL rate.',
   inoculant: 'Inoculant is charged per pay ton at the PGCIL rate.',
   labour: 'Labour is charged per pay ton at the PGCIL rate.',
-  chopping: 'Chopping is charged the way the chopper rate card says: per ton, per acre, or per load.',
+  chopping: 'Chopping is charged the way the chopper rate card says: per ton, per acre, or per load. When more than one chopper worked a field, each is charged their share of it at their own rate.',
   swathing: 'Swathing is charged the way the rate card says.',
   merging: 'Merging is charged the way the rate card says.',
   supportVehicles: 'Support vehicles are a flat charge per load, plus any in-house or company rate that applies.',

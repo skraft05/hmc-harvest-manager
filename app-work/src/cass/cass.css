@@ -714,6 +714,80 @@
   min-width: 104px;
 }
 
+.chopper-fields,
+.chopper-split-only {
+  margin-bottom: var(--space-4, 16px);
+}
+
+.chopper-field {
+  padding: var(--space-4, 16px) 0;
+  border-top: 1px solid var(--line, #d8dde6);
+}
+
+.chopper-field-head,
+.chopper-name-loads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+
+.chopper-field-head {
+  justify-content: space-between;
+}
+
+.chopper-field-head .section-title,
+.chopper-field-head .muted,
+.chopper-field-head .btn-row {
+  margin: 0;
+}
+
+.chopper-name-loads,
+.chopper-field .dairy-table-scroll {
+  margin: 12px 0;
+}
+
+.chopper-percent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chopper-percent input {
+  width: 84px;
+}
+
+.chopper-short {
+  color: var(--bad, #a32a1c);
+}
+
+.chopper-change {
+  margin: 0 0 var(--space-4, 16px);
+}
+
+.chopper-change summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.chopper-hold {
+  margin: 12px 0;
+}
+
+.chopper-hold ul {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+.chopper-fields select,
+.chopper-split-only select {
+  padding: 6px 8px;
+  border: 1px solid var(--line, #d8dde6);
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+}
+
 .ticket-conflict {
   margin-top: 20px;
   padding-top: 16px;

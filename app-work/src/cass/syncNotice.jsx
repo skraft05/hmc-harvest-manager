@@ -34,7 +34,7 @@ function words(key) {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-const fieldOf = (path) => path.filter((part) => !part.startsWith('#')).map((part) => (part === 'tranches' ? 'Pricing options' : words(part))).join(', ')
+const fieldOf = (path) => path.filter((part) => !/^(?:#|field:|contract:)/.test(part)).map((part) => (part === 'tranches' ? 'Pricing options' : words(part))).join(', ')
 
 /** A contract's pricing rows, such as "60% at $4.50, 40% at $4.80". */
 function pricingText(rows) {
@@ -49,6 +49,7 @@ function valueText(value) {
   if (value === null || value === '') return 'nothing'
   if (typeof value === 'boolean') return value ? 'yes' : 'no'
   if (Array.isArray(value) && value.some((row) => row?.percentOfTons !== undefined)) return pricingText(value)
+  if (Array.isArray(value) && value.some((row) => row?.percent !== undefined)) return value.map((row) => `${Number(row.percent) || 0}%`).join(' / ')
   if (typeof value === 'object') return Array.isArray(value) ? `a list of ${value.length}` : 'other details'
   if (typeof value === 'number') return value.toLocaleString('en-US', { maximumFractionDigits: 4 })
   const text = String(value)

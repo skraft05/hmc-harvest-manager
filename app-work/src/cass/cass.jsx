@@ -15,6 +15,7 @@ import Identity from './loadIdentity.cjs'
 import Haulers from './scaleHaulers.cjs'
 import { createScaleProfiles, truckOf } from './scaleHaulers.jsx'
 import Info from './missingInfo.cjs'
+import { ChopperHoldNote } from './chopperShares.jsx'
 import { openMissingInfo, scrollToList, takeLoadsFocus } from './openLoads.js'
 
 export function useHarvestLines(commodity) {
@@ -24,7 +25,7 @@ export function useHarvestLines(commodity) {
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   return R.useMemo(() => {
     if (!M.isCass(commodity)) return { lines: [], program: programFor(s, commodity), pricing: {} }
-    return M.presentHarvest({
+    const ctx = {
       commodity,
       harvest: s.harvests[commodity],
       program: programFor(s, commodity),
@@ -37,7 +38,8 @@ export function useHarvestLines(commodity) {
       choppers: s.choppers,
       pileScales: s.pileScales,
       homeLocation: s.homeLocation,
-    })
+    }
+    return { ...M.presentHarvest(ctx), ctx }
   }, [s, commodity, growers, truckUnits, truckingCompanies])
 }
 
@@ -509,7 +511,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           ...(dry ? [['Corn value', fmtMoney(totals.cornValue)], ['Moisture premium / discount', fmtMoney(totals.moistureAdjust)], ...(totals.fmDock ? [['Foreign material dock', fmtMoney(totals.fmDock)]] : []), [Checkoff.getActiveConfig().hasAssessment ? Checkoff.getActiveConfig().assessmentName : 'State Corn Assessment (None)', fmtMoney(totals.assessment)]] : []),
           ['Grower on check', fmtMoney(totals.growerOnCheck), 'is-good'],
           ['Held off check', fmtMoney(totals.growerHeld), totals.held ? 'is-warn' : ''],
-          ...(dry ? [] : [['Chopping', fmtMoney(totals.chopping)]]),
+          ...(dry ? [] : [['Chopping', fmtMoney(totals.chopping), totals.chopperHeld ? 'is-warn' : '']]),
           ...(alfalfa
             ? [
                 ['Swathing', fmtMoney(totals.swathing)],
@@ -520,6 +522,17 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           ...(dry ? [] : [['Trucking + fuel', fmtMoney(totals.trucking + totals.fuelSurcharge)], ['PGCIL total', fmtMoney(totals.pgcil)]]),
         ]}
       />
+
+      <ChopperHoldNote holds={M.chopperHolds(lines)}>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+          updateCass((d) => {
+            d.views = { ...(d.views || {}), settlements: commodity, settlementsKind: 'chopper' }
+          })
+          setScreen('settlements')
+        }}>
+          Fix it on Settlements
+        </button>
+      </ChopperHoldNote>
 
       <section ref={listPanel} className="panel panel-pad cass-table-panel" data-loads-list={commodity}>
         <div className="cass-toolbar">
@@ -693,6 +706,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                           </option>
                         ))}
                       </select>
+                      {line.chopperParts ? <div className="muted">Field split by percentage</div> : null}
                     </td>
                   )}
                   <td>
@@ -773,7 +787,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                     <input type="checkbox" checked={line.holdGrower} onChange={(e) => setHold(line.ticketNumber, e.target.checked)} aria-label="Hold grower" />
                   </td>
                   <td>{line.holdGrower ? <span className="cass-held">{fmtMoney(line.growerHeld)} held</span> : fmtMoney(line.growerOnCheck)}</td>
-                  {dry ? null : <td>{fmtMoney(line.pgcil.chopping)}</td>}
+                  {dry ? null : <td>{line.chopperHold ? <span className="cass-held">Not payable yet</span> : fmtMoney(line.pgcil.chopping)}</td>}
                   {alfalfa ? <td>{fmtMoney(line.pgcil.swathing)}</td> : null}
                   {alfalfa ? <td>{fmtMoney(line.pgcil.merging)}</td> : null}
                   {showOther && !dry ? <td>{fmtMoney(line.pgcil.other)}</td> : null}

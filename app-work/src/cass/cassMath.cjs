@@ -21,6 +21,7 @@ const DS = require('./dryCornSamples.cjs')
 const Alloc = require('./dryCornAlloc.cjs')
 const Moist = require('./inhouseMoisture.cjs')
 const Held = require('./heldLoads.cjs')
+const Split = require('./chopperSplit.cjs')
 const { COMMODITIES } = require('./commodities.cjs')
 
 const CASS_IDS = COMMODITIES.filter((c) => c.cass).map((c) => c.id)
@@ -422,6 +423,12 @@ function chopperFor(ctx, field, assigned) {
   return ctx.pricing.defaultChopperId || ''
 }
 
+function chopperSourceFor(ctx, field, assigned) {
+  if (assigned && assigned.chopperId) return 'load'
+  if (field && field.chopperId) return 'field'
+  return ctx.pricing.defaultChopperId ? 'default' : ''
+}
+
 /**
  * Pair each scale load with its lab sample (or the moisture already on the load).
  * A sample saved for one ticket (Lab Import) is that load's sample and no other's.
@@ -476,6 +483,7 @@ function customerMatchedLoads(harvest) {
  * @param {object[]} [ctx.fields]
  * @param {object[]} [ctx.truckUnits]
  * @param {object[]} [ctx.truckingCompanies]
+ * @param {boolean} [ctx.oldChopperMath]  figure choppers the way the app did before fields were shared
  */
 function presentHarvest(ctx) {
   if (typeof ctx?.trace !== 'function') return presentHarvestLines(ctx)
@@ -692,11 +700,7 @@ function presentHarvestLines(ctx) {
     const chopper = (ctx.choppers || []).find((item) => item.id === chopperId)
     const inhouse = chopper?.operatorType === 'inhouse'
     const card = rateCardFor(program, chopper, commodity)
-    const rateCard = {
-      chopping: card.chopping,
-      swathing: commodity === 'alfalfa_silage' ? card.swathing : { basis: 'adjusted_ton', rate: 0 },
-      merging: commodity === 'alfalfa_silage' ? card.merging : { basis: 'adjusted_ton', rate: 0 },
-    }
+    const rateCard = lineRateCard(card, commodity)
     const ownedChop = inhouse && rateCard.chopping?.costMode === 'owned'
     const metrics = {
       adjustedTons: line.payTons || 0,
@@ -712,9 +716,9 @@ function presentHarvestLines(ctx) {
       supportVehicles: card.own ? { rate: 0 } : program.supportVehicles,
     }
     const costs = F.calculateSilagePgcil(metrics, used)
-    const supportConfig = card.own ? card.support : inhouse ? program.supportVehiclesInhouse || {} : null
-    const supportInhouse = inhouse && supportConfig && supportConfig.costMode !== 'owned' ? money((line.payTons || 0) * num(supportConfig.rate)) : 0
-    const customSupport = !inhouse && card.own ? money(num(card.support?.rate)) : 0
+    const support = supportRatesFor(program, card, inhouse)
+    const supportInhouse = money((line.payTons || 0) * support.perPayTon)
+    const customSupport = card.own ? money(support.perLoad) : 0
     if (tracer) {
       note(line.ticketNumber, 'pgcil', {
         metrics,
@@ -728,7 +732,7 @@ function presentHarvestLines(ctx) {
         ownedChop,
         ownRates: card.own,
         inhouse,
-        supportRate: supportInhouse ? num(supportConfig.rate) : 0,
+        supportRate: supportInhouse ? support.perPayTon : 0,
         supportInhouse,
         customSupport,
         costs: { ...costs, extras: (costs.extras || []).map((row) => ({ ...row })) },
@@ -769,21 +773,27 @@ function presentHarvestLines(ctx) {
       growerOnCheck: !holdGrower && growerAmount != null ? growerAmount : null,
       growerHeld: holdGrower ? growerAmount : null,
       chopperId,
-      inhouse,
-      ownRates: card.own,
-      ownedChopConfig: card.own && inhouse ? card.chopping : null,
-      ownedSupportConfig: card.own && inhouse ? card.support : null,
-      rateCard,
+      chopperSource: chopperSourceFor(full, field, assigned),
+      ...chopperTerms(card, inhouse, rateCard),
       truckingCompanyId: truckingCompanyFor(line, full, field, assigned),
       pgcil: costs,
     }
   })
+  const planned = dry || ctx.oldChopperMath ? [] : Split.planFields(lines, { splits: harvest.chopperSplit, keyOf: sharedFieldKey, choppers: ctx.choppers })
+  for (const plan of planned) {
+    plan.acres = acreTargetFor(plan.lines, fields)
+    plan.label = fieldLabel(plan.lines[0], ctx.contracts)
+    if (plan.status === 'hold') holdChoppers(plan)
+    else if (plan.status === 'percent') splitByPercent(plan, { program, choppers: ctx.choppers, commodity })
+    else if (plan.status === 'tons') shareByTons(plan)
+  }
   spreadAcreCharges(lines, fields, program)
-  const sharedInhouse = lines.filter((line) => line.inhouse && !line.ownRates)
+  const charged = chopperLines(lines).filter((line) => !line.chopperHold)
+  const sharedInhouse = charged.filter((line) => line.inhouse && !line.ownRates)
   spreadOwnedCost(sharedInhouse, () => true, program.choppingInhouse, 'chopping')
   spreadOwnedCost(sharedInhouse, () => true, program.supportVehiclesInhouse, 'supportVehiclesInhouse', 'supportVehicles')
   const ownedByChopper = new Map()
-  for (const line of lines) {
+  for (const line of charged) {
     if (!line.ownRates || !line.inhouse) continue
     const key = line.chopperId || ''
     if (!ownedByChopper.has(key)) ownedByChopper.set(key, [])
@@ -793,7 +803,243 @@ function presentHarvestLines(ctx) {
     spreadOwnedCost(group, () => true, group[0].ownedChopConfig, 'chopping')
     spreadOwnedCost(group, () => true, group[0].ownedSupportConfig, 'supportVehiclesInhouse', 'supportVehicles')
   }
-  return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program), moisture: moisture.report }
+  lines.forEach(addUpParts)
+  const chopperFields = planned.map((plan) => describeField(plan, { program, choppers: ctx.choppers, commodity }))
+  return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program), moisture: moisture.report, chopperFields }
+}
+
+/* ---------------------- fields with more than one chopper ---------------------- */
+
+const CHOPPER_SERVICES = ['chopping', 'swathing', 'merging']
+const CHOPPER_COSTS = [...CHOPPER_SERVICES, 'supportVehicles', 'supportVehiclesInhouse']
+
+function lineRateCard(card, commodity) {
+  const alfalfa = commodity === 'alfalfa_silage'
+  return {
+    chopping: card.chopping,
+    swathing: alfalfa ? card.swathing : { basis: 'adjusted_ton', rate: 0 },
+    merging: alfalfa ? card.merging : { basis: 'adjusted_ton', rate: 0 },
+  }
+}
+
+function chopperTerms(card, inhouse, rateCard) {
+  return {
+    inhouse,
+    ownRates: card.own,
+    ownedChopConfig: card.own && inhouse ? card.chopping : null,
+    ownedSupportConfig: card.own && inhouse ? card.support : null,
+    rateCard,
+  }
+}
+
+/** Support equipment: a flat charge per load, and an in-house rate per pay ton. */
+function supportRatesFor(program, card, inhouse) {
+  const config = card.own ? card.support : program.supportVehiclesInhouse || {}
+  return {
+    perLoad: card.own ? (inhouse ? 0 : num(card.support?.rate)) : num(program.supportVehicles?.rate),
+    perPayTon: inhouse && config && config.costMode !== 'owned' ? num(config.rate) : 0,
+  }
+}
+
+/** Loads with no field cannot be shared, so they have no key. */
+function sharedFieldKey(line) {
+  if (line.acrePool === 'contract' && line.cutting) return line.contractId ? acreGroupKey(line) : ''
+  return line.fieldId ? acreGroupKey(line) : ''
+}
+
+function fieldLabel(line, contracts) {
+  const contract = line.acrePool === 'contract' ? (contracts || []).find((item) => item.id === line.contractId) : null
+  const cutting = forms.CUTTINGS.find((item) => item.id === line.cutting)
+  return [contract ? contract.name || 'Contract acres' : line.fieldName || 'Unnamed field', cutting ? cutting.label : ''].filter(Boolean).join(', ')
+}
+
+/** Takes the chopper's costs off a load. Returns whether any of them were outside of chopping. */
+function clearChopperCosts(line) {
+  const beside = num(line.pgcil.swathing) + num(line.pgcil.merging) + num(line.pgcil.supportVehicles)
+  line.pgcil.total = money(num(line.pgcil.total) - num(line.pgcil.chopping) - beside)
+  for (const key of CHOPPER_COSTS) line.pgcil[key] = 0
+  return beside > 0
+}
+
+function holdChoppers(plan) {
+  const hold = { key: plan.key, label: plan.label, message: plan.problem, other: false }
+  for (const line of plan.lines) {
+    if (clearChopperCosts(line)) hold.other = true
+    line.chopperHold = hold
+  }
+}
+
+function shareByTons(plan) {
+  const byChopper = groupBy(plan.lines, (line) => line.chopperId)
+  const tons = [...byChopper.values()].map((group) => sum(group, (line) => line.wetTons))
+  const fieldTons = tons.reduce((all, value) => all + value, 0)
+  const acres = Split.divide(plan.acres, tons)
+  plan.parts = [...byChopper].map(([chopperId, group], index) => ({
+    chopperId,
+    lines: group,
+    acres: acres[index],
+    share: tons[index] / fieldTons,
+  }))
+  for (const part of plan.parts) {
+    const share = { key: plan.key, label: plan.label, mode: 'tons', acres: part.acres, fieldAcres: plan.acres, tons: sum(part.lines, (line) => line.wetTons), fieldTons, percent: part.share * 100 }
+    for (const line of part.lines) line.chopperShare = share
+  }
+  for (const key of CHOPPER_SERVICES) {
+    const paid = plan.parts.filter((part) => part.lines[0].rateCard[key]?.basis === 'acre')
+    const targets = Split.roundTogether(paid.map((part) => part.acres * num(part.lines[0].rateCard[key].rate)), 100)
+    paid.forEach((part, index) => {
+      const rate = num(part.lines[0].rateCard[key].rate)
+      spreadTarget(part.lines, targets[index], (line, amount, info) => {
+        const before = num(line.pgcil[key])
+        note(line.ticketNumber, 'acreSpread', { key, amount, ...info, acres: part.acres, rate, before, share: line.chopperShare })
+        line.pgcil[key] = amount
+        line.pgcil.total = money(line.pgcil.total + amount - before)
+      })
+    })
+  }
+}
+
+/**
+ * Each load is carried as one part per chopper: their percent of its tons at
+ * their own rates. The load's chopper costs are the sum of its parts.
+ */
+function splitByPercent(plan, { program, choppers, commodity }) {
+  const acres = Split.divide(plan.acres, plan.shares.map((row) => row.percent))
+  plan.lines.forEach(clearChopperCosts)
+  plan.parts = plan.shares.map((row, index) => {
+    const chopper = choppers.find((item) => item.id === row.chopperId)
+    const inhouse = chopper.operatorType === 'inhouse'
+    const card = rateCardFor(program, chopper, commodity)
+    const terms = chopperTerms(card, inhouse, lineRateCard(card, commodity))
+    const share = row.percent / 100
+    const chopperShare = { key: plan.key, label: plan.label, mode: 'percent', acres: acres[index], fieldAcres: plan.acres, percent: row.percent }
+    const lines = plan.lines.map((line) => ({
+      ...line,
+      ...terms,
+      chopperId: row.chopperId,
+      chopperShare,
+      wetTons: num(line.wetTons) * share,
+      payTons: line.payTons == null ? null : line.payTons * share,
+      pgcil: Object.fromEntries([...CHOPPER_COSTS, 'packing', 'cover', 'inoculant', 'labour', 'trucking', 'fuelSurcharge', 'other', 'total'].map((key) => [key, 0])),
+    }))
+    return { chopperId: row.chopperId, name: chopper.name || 'Chopper', share, acres: acres[index], lines, support: supportRatesFor(program, card, inhouse) }
+  })
+  plan.lines.forEach((line, index) => {
+    line.chopperParts = plan.parts.map((part) => part.lines[index])
+  })
+  const fieldPayTons = sum(plan.lines, (line) => line.payTons)
+  const fieldWetTons = sum(plan.lines, (line) => line.wetTons)
+  const charge = (keys, pick) => {
+    const terms = plan.parts.map(pick)
+    const targets = Split.roundTogether(terms.map((term) => term.quantity * term.rate), 100)
+    plan.parts.forEach((part, index) => {
+      if (!targets[index]) return
+      spreadTarget(part.lines, targets[index], (line, amount, info) => {
+        note(line.ticketNumber, 'chopperPart', { key: keys[0], chopperId: part.chopperId, name: part.name, percent: part.share * 100, amount, payTons: num(line.payTons), ...info, ...terms[index] })
+        for (const key of keys) line.pgcil[key] = money(line.pgcil[key] + amount)
+        line.pgcil.total = money(line.pgcil.total + amount)
+      })
+    })
+  }
+  for (const key of CHOPPER_SERVICES) {
+    charge([key], (part) => {
+      const service = part.lines[0].rateCard[key]
+      const rate = service?.costMode === 'owned' ? 0 : num(service?.rate)
+      if (service?.basis === 'acre') return { basis: 'acre', field: plan.acres, quantity: part.acres, rate }
+      const straight = service?.basis === 'straight_ton'
+      const field = straight ? fieldWetTons : fieldPayTons
+      return { basis: straight ? 'straight_ton' : 'adjusted_ton', field, quantity: field * part.share, rate }
+    })
+  }
+  charge(['supportVehicles'], (part) => ({ basis: 'flat_load', field: plan.lines.length, quantity: plan.lines.length * part.share, rate: part.support.perLoad }))
+  charge(['supportVehicles', 'supportVehiclesInhouse'], (part) => ({ basis: 'adjusted_ton', field: fieldPayTons, quantity: fieldPayTons * part.share, rate: part.support.perPayTon }))
+}
+
+function addUpParts(line) {
+  if (!line.chopperParts) return
+  for (const key of CHOPPER_COSTS) line.pgcil[key] = money(sum(line.chopperParts, (part) => part.pgcil[key]))
+  line.pgcil.total = money(line.pgcil.total + line.pgcil.chopping + line.pgcil.swathing + line.pgcil.merging + line.pgcil.supportVehicles)
+}
+
+/** The loads as the choppers are paid for them: a load split by percentage counts once per chopper. */
+function chopperLines(lines) {
+  return (lines || []).flatMap((line) => line.chopperParts || [line])
+}
+
+/** What a chopper is paid for: custom support equipment is a cost, not part of their check. */
+function chopperPay(pgcil) {
+  return money(num(pgcil.chopping) + num(pgcil.swathing) + num(pgcil.merging) + num(pgcil.supportVehiclesInhouse))
+}
+
+/** One field for the screen, with a row per chopper. A field on hold has no pay. */
+function describeField(plan, { program, choppers, commodity }) {
+  const tons = sum(plan.lines, (line) => line.wetTons)
+  const held = plan.status === 'hold'
+  const parts = plan.parts || (plan.mode === 'percent'
+    ? plan.shares.filter((row) => row.chopperId).map((row) => ({ chopperId: row.chopperId, lines: [], share: num(row.percent) / 100 }))
+    : [...groupBy(plan.lines, (line) => (plan.unnamed.includes(line.ticketNumber) ? '' : line.chopperId))].map(([chopperId, lines]) => ({ chopperId, lines, share: tons > 0 ? sum(lines, (line) => line.wetTons) / tons : null })))
+  return {
+    key: plan.key,
+    label: plan.label,
+    status: plan.status,
+    mode: plan.mode,
+    shares: plan.shares,
+    problem: plan.problem,
+    unnamed: plan.unnamed,
+    chopperIds: plan.chopperIds.filter(Boolean),
+    acres: plan.acres,
+    loads: plan.lines.length,
+    wetTons: tons,
+    pay: held ? null : money(sum(parts.flatMap((part) => part.lines), (line) => chopperPay(line.pgcil))),
+    rows: parts.map((part) => {
+      const totals = { chopping: 0, swathing: 0, merging: 0, supportVehiclesInhouse: 0 }
+      for (const key of Object.keys(totals)) totals[key] = money(sum(part.lines, (line) => line.pgcil[key]))
+      const card = rateCardFor(program, (choppers || []).find((item) => item.id === part.chopperId), commodity)
+      return {
+        chopperId: part.chopperId,
+        loads: plan.mode === 'percent' ? null : part.lines.length,
+        wetTons: plan.mode === 'percent' ? tons * num(part.share) : sum(part.lines, (line) => line.wetTons),
+        percent: part.share == null ? null : part.share * 100,
+        acres: held ? null : part.acres ?? plan.acres,
+        rateCard: part.chopperId ? lineRateCard(card, commodity) : null,
+        ...totals,
+        pay: held ? null : chopperPay(totals),
+      }
+    }),
+  }
+}
+
+/** Fields whose choppers cannot be paid yet, each once, with what is missing. */
+function chopperHolds(lines) {
+  const holds = new Map()
+  for (const line of lines || []) {
+    if (!line.chopperHold) continue
+    const { key, label, message } = line.chopperHold
+    if (!holds.has(key)) holds.set(key, { key, label, message, loads: 0 })
+    holds.get(key).loads += 1
+  }
+  return [...holds.values()]
+}
+
+/**
+ * What each chopper on a shared field was figured at before fields were shared,
+ * and what they are figured at now, on the same loads. For settling up with a
+ * chopper who was already paid; nothing is saved.
+ */
+function chopperPayChange(ctx, present) {
+  const shared = present.chopperFields.filter((field) => field.status !== 'single')
+  if (!shared.length) return []
+  const oldLines = presentHarvest({ ...ctx, trace: null, oldChopperMath: true }).lines
+  const ids = new Set(shared.flatMap((field) => [...field.chopperIds, ...field.rows.map((row) => row.chopperId)]).filter(Boolean))
+  return [...ids].map((chopperId) => {
+    const extras = { company: (ctx.choppers || []).find((item) => item.id === chopperId), commodity: ctx.commodity }
+    const now = settlementFor('chopper', chopperId, present.lines, extras)
+    const old = settlementFor('chopper', chopperId, oldLines, extras)
+    const before = old.lines.length ? old.net : 0
+    const net = now.lines.length ? now.net : 0
+    const waiting = shared.some((field) => field.status === 'hold' && (field.chopperIds.includes(chopperId) || field.rows.some((row) => row.chopperId === chopperId)))
+    return { chopperId, before, now: net, waiting, difference: waiting ? null : money(net - before) }
+  })
 }
 
 function spreadOwnedCost(lines, predicate, config, field, also) {
@@ -807,7 +1053,7 @@ function spreadOwnedCost(lines, predicate, config, field, also) {
   group.forEach((line, index) => {
     const share = tons > 0 ? cost * (num(line.payTons) / tons) : cost / group.length
     const amount = index === group.length - 1 ? money(cost - running) : money(share)
-    note(line.ticketNumber, 'ownedSpread', { field, cost, config: F.normalizeOwnedCost(config), groupPayTons: tons, groupLoads: group.length, last: index === group.length - 1, running, amount, before: num(line.pgcil[field]) })
+    note(line.ticketNumber, 'ownedSpread', { field, cost, config: F.normalizeOwnedCost(config), groupPayTons: tons, groupLoads: group.length, last: index === group.length - 1, running, amount, payTons: num(line.payTons), before: num(line.pgcil[field]) })
     if (index !== group.length - 1) running += amount
     line.pgcil[field] = money(num(line.pgcil[field]) + amount)
     if (also) line.pgcil[also] = money(num(line.pgcil[also]) + amount)
@@ -842,19 +1088,24 @@ function spreadAcreCharge(lines, fields, rate, read, write) {
   }
   for (const group of groups.values()) {
     const acres = acreTargetFor(group, fields)
-    const target = money(acres * num(rate))
-    const tons = group.reduce((sum, line) => sum + num(line.payTons), 0)
-    let running = 0
-    group.forEach((line, index) => {
-      const share = tons > 0 ? target * (num(line.payTons) / tons) : group.length ? target / group.length : 0
+    spreadTarget(group, money(acres * num(rate)), (line, amount, info) => {
       const current = read(line)
-      const last = index === group.length - 1
-      const info = { acres, rate: num(rate), target, groupPayTons: tons, groupLoads: group.length, last, running, before: current }
-      const amount = last ? money(target - running) : money(share)
-      if (!last) running += amount
-      write(line, amount, money(amount - current), info)
+      write(line, amount, money(amount - current), { acres, rate: num(rate), ...info, before: current })
     })
   }
+}
+
+/** One amount over a group of loads by pay tons. The last load takes the cents left. */
+function spreadTarget(group, target, write) {
+  const tons = group.reduce((sum, line) => sum + num(line.payTons), 0)
+  let running = 0
+  group.forEach((line, index) => {
+    const share = tons > 0 ? target * (num(line.payTons) / tons) : target / group.length
+    const last = index === group.length - 1
+    const amount = last ? money(target - running) : money(share)
+    write(line, amount, { target, groupPayTons: tons, groupLoads: group.length, last, running })
+    if (!last) running += amount
+  })
 }
 
 function cloneService(src) {
@@ -922,6 +1173,7 @@ function spreadAcreCharges(lines, fields, program) {
   for (const key of ['chopping', 'swathing', 'merging']) {
     const buckets = new Map()
     for (const line of lines) {
+      if (line.chopperHold || line.chopperShare || line.chopperParts) continue
       const service = line.rateCard?.[key] || program[key]
       if (service?.basis !== 'acre') continue
       const id = `${key}|${num(service.rate)}|${acreGroupKey(line)}`
@@ -1003,6 +1255,7 @@ function summarize(lines) {
     inoculant: sum(list, (l) => l.pgcil.inoculant),
     labour: sum(list, (l) => l.pgcil.labour),
     pgcil: sum(list, (l) => l.pgcil.total),
+    chopperHeld: list.filter((l) => l.chopperHold).length,
     miles: sum(list, (l) => l.miles),
     correctedBushels: sum(list, (l) => l.dryCorn?.correctedBushels),
     cornValue: sum(list, (l) => l.dryCorn?.cornValue),
@@ -1075,6 +1328,7 @@ function commodityStatement(lines, options = {}) {
     annualInterestPercent,
     interestDays,
     dayCountBasis,
+    chopperHeld: totals.chopperHeld,
     grower: statementRate(money(totals.growerTotal), totals.payTons, dmPounds),
     chopping: statementRate(money(totals.chopping), totals.payTons, dmPounds),
     trucking: statementRate(trucking, totals.payTons, dmPounds),
@@ -1221,6 +1475,7 @@ function statementFromParts(parts) {
     annualInterestPercent: parts.annualInterestPercent,
     interestDays: parts.interestDays,
     dayCountBasis: parts.dayCountBasis,
+    chopperHeld: num(parts.chopperHeld),
     carryNote: parts.carryNote || '',
     grower: statementRate(grower, pay, dm),
     chopping: statementRate(chopping, pay, dm),
@@ -1394,6 +1649,7 @@ function combineCommodityStatements(statements) {
     annualInterestPercent: first.annualInterestPercent || 0,
     interestDays: hmcDaySpan(dateKeys[0] || first.asOf, first.asOf),
     dayCountBasis: first.dayCountBasis || 365,
+    chopperHeld: list.reduce((sum, statement) => sum + num(statement.chopperHeld), 0),
     carryNote: 'Each commodity keeps its own shrink and interest. The total adds those dollars.',
     grower: list.reduce((sum, statement) => sum + num(statement.grower?.total), 0),
     chopping: list.reduce((sum, statement) => sum + num(statement.chopping?.total), 0),
@@ -1602,7 +1858,7 @@ function settlementFor(kind, id, lines, extras = {}) {
   }
   const pick =
     kind === 'grower' ? (l) => l.growerId : kind === 'chopper' ? (l) => l.chopperId : (l) => l.truckingCompanyId
-  const mine = (lines || []).filter((line) => (pick(line) || '') === (id || ''))
+  const mine = (kind === 'chopper' ? chopperLines(lines) : lines || []).filter((line) => (pick(line) || '') === (id || ''))
   const totals = summarize(mine)
   if (kind === 'grower') {
     return {
@@ -1617,9 +1873,13 @@ function settlementFor(kind, id, lines, extras = {}) {
     }
   }
   if (kind === 'chopper') {
-    const gross = money(totals.chopping + totals.swathing + totals.merging + totals.supportVehiclesInhouse)
+    const gross = chopperPay(totals)
+    const heldFields = chopperHolds(mine)
+    const settlement = { kind, id, lines: mine, totals, gross, deductions: 0, held: 0, net: gross, heldFields }
+    // Nothing is payable yet, so the trip fee and fuel wait for the first field that is.
+    if (mine.length && mine.every((line) => line.chopperHold)) return { ...settlement, fuel: fuelCharges({}, 'red'), mobilization: 0 }
     return applyFuel(
-      { kind, id, lines: mine, totals, gross, deductions: 0, held: 0, net: gross },
+      settlement,
       extras.fuelUse || readFuelUse(extras.company, extras.commodity),
       'red',
     )
@@ -1631,7 +1891,7 @@ function settlementParties(kind, lines) {
   if (kind === 'truck') return truckGroups(lines).map((group) => group.key)
   const pick =
     kind === 'grower' ? (l) => l.growerId : kind === 'chopper' ? (l) => l.chopperId : (l) => l.truckingCompanyId
-  return [...groupBy(lines, pick).keys()]
+  return [...groupBy(kind === 'chopper' ? chopperLines(lines) : lines, pick).keys()]
 }
 
 function addCell(cells, key, amount) {
@@ -2693,6 +2953,10 @@ module.exports = {
   DC,
   DS,
   Held,
+  Split,
+  chopperLines,
+  chopperHolds,
+  chopperPayChange,
   Alloc,
   dryCornCalcForLine,
   defaultPricing,

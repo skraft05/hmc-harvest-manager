@@ -514,6 +514,37 @@ test('blank settings and deletes from an older version never replace real record
   }
 })
 
+test('chopper percentages entered on two computers are kept, and an older version does not drop them', async (t) => {
+  const { computer, settle, oldSend } = await company(t)
+  const a = await computer('a', { hmc: realHmc(), cass: realCass() })
+  const b = await computer('b')
+  const old = await computer('old')
+  const list = [a, b]
+  await settle(list)
+  const split = (first, second) => ({ mode: 'percent', shares: [{ chopperId: 'n', percent: first }, { chopperId: 'w', percent: second }] })
+  const enter = (c, key, value) => c.save(CASS, (d) => { d.harvests.corn_silage.chopperSplit = { ...d.harvests.corn_silage.chopperSplit, [key]: value } })
+  const both = { 'field:f1': split(60, 40), 'field:f2': split(30, 70) }
+  enter(a, 'field:f1', both['field:f1'])
+  enter(b, 'field:f2', both['field:f2'])
+  await settle(list)
+  for (const c of list) {
+    assert.deepEqual(c.cass.harvests.corn_silage.chopperSplit, both)
+    assert.deepEqual(c.conflicts(), [])
+  }
+  const { loads, samples, held, readings, paths, chopperSplit, ...meta } = a.cass.harvests.corn_silage
+  await oldSend(old, [{ collection: 'company_settings', entityId: 'cass:harvest_meta:corn_silage', payload: { ...meta, commodity: 'corn_silage', fileNote: 'from an older version' } }])
+  await settle(list)
+  for (const c of list) assert.deepEqual(c.cass.harvests.corn_silage.chopperSplit, both)
+
+  enter(a, 'field:f1', split(55, 45))
+  enter(b, 'field:f1', split(50, 50))
+  await settle(list)
+  const shares = a.cass.harvests.corn_silage.chopperSplit['field:f1'].shares
+  assert.equal(shares.reduce((sum, row) => sum + row.percent, 0), 100, 'two versions are never mixed')
+  assert.deepEqual(b.cass.harvests.corn_silage.chopperSplit['field:f1'].shares, shares)
+  assert.equal(list.flatMap((c) => c.conflicts()).length, 1, 'the office is asked which one is right')
+})
+
 test('an older backup put back on one computer brings back what is missing and undoes nothing newer', async (t) => {
   const { computer, settle } = await company(t)
   const a = await computer('a', { hmc: realHmc(), cass: realCass() })

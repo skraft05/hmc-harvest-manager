@@ -204,7 +204,7 @@ function actualPerTonFromArchive(commodity, archive) {
     pileScales: cass.pileScales || [],
     homeLocation: cass.homeLocation,
   })
-  const counted = out.lines.filter((line) => num(line.payTons) > 0)
+  const counted = out.lines.filter((line) => num(line.payTons) > 0 && !line.chopperHold)
   const payTons = counted.reduce((sum, line) => sum + num(line.payTons), 0)
   if (!(payTons > 0)) return null
   const total = (keys) => counted.reduce((sum, line) => sum + keys.reduce((inner, key) => inner + num(line.pgcil && line.pgcil[key]), 0), 0)

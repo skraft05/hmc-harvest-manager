@@ -1,5 +1,6 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
+import { ChopperHoldNote, holdsOf } from './chopperShares.jsx'
 import { useCass, updateCass, programFor, M, QbIif, QbOnline } from './store.js'
 import { buildQuickBooksIifExport, buildQuickBooksResellIifExport } from './cassExport.js'
 import { fmtMoney } from './ui.jsx'
@@ -335,6 +336,8 @@ export function QuickBooksIifPanel({ commodity, style }) {
           ))}
         </div>
       ) : null}
+
+      {!isResell && include.chopper ? <ChopperHoldNote holds={holdsOf(inputs)} /> : null}
 
       <div className="dash-season" style={{ marginTop: 16, marginBottom: 0 }}>
         <div className="dash-season-stat">

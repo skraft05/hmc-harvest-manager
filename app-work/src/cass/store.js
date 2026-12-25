@@ -15,7 +15,7 @@ const KEY = 'hmc-cass-v1'
 const OLD_KEY = 'hmc-harvest-day-v2'
 
 function blankHarvest() {
-  return { loads: [], samples: [], holds: {}, excluded: {}, assign: {}, fileNote: '', paths: null, readings: [], moistureChoice: {}, readingLog: [], held: [] }
+  return { loads: [], samples: [], holds: {}, excluded: {}, assign: {}, fileNote: '', paths: null, readings: [], moistureChoice: {}, readingLog: [], chopperSplit: {}, held: [] }
 }
 
 export function blankState() {

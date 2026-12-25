@@ -7,6 +7,7 @@ import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empt
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
 import { settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
+import { ChopperFields } from './chopperShares.jsx'
 import Checkoff from './cornCheckoffStates.cjs'
 
 const KINDS = [
@@ -23,13 +24,19 @@ function localToday() {
 
 export function CommoditySettlements({ commodity }) {
   const s = useCass()
-  const { lines, pricing } = useHarvestLines(commodity)
+  const present = useHarvestLines(commodity)
+  const { lines, pricing } = present
   const growers = D.useStore((st) => st.growers)
   const truckingCompanies = D.useStore((st) => st.truckingCompanies)
   const company = D.useStore((st) => st.companyProfile)
   const dry = M.isDryCorn(commodity)
   const kinds = dry ? KINDS.filter((item) => item[0] === 'grower') : KINDS
-  const [kind, setKind] = R.useState('grower')
+  const [kind, setKind] = R.useState(() => (!dry && s.views?.settlementsKind) || 'grower')
+  R.useEffect(() => {
+    if (s.views?.settlementsKind) updateCass((d) => {
+      delete d.views.settlementsKind
+    })
+  }, [])
   const [selected, setSelected] = R.useState('')
   const [docView, openDoc] = useDocument()
   const [paidDate, setPaidDate] = R.useState(localToday)
@@ -147,6 +154,7 @@ export function CommoditySettlements({ commodity }) {
               ['Total due (assigned)', fmtMoney(totalNet), 'is-good'],
             ]}
           />
+          {kind === 'chopper' ? <ChopperFields commodity={commodity} present={present} /> : null}
           <div className="split-layout grower-workspace">
             <section className="panel">
               {parties.map((p) => (
@@ -156,6 +164,7 @@ export function CommoditySettlements({ commodity }) {
                     {p.s.totals.loads} load{p.s.totals.loads === 1 ? '' : 's'}
                     {kind === 'trucking' && p.s.trucks ? ` · ${p.s.trucks.filter((truck) => truck.key).length} trucks` : ''}
                     {kind === 'truck' && p.party?.contactName ? ` · ${p.party.contactName}` : ''} · {dry ? `${fmtTons(p.s.totals.correctedBushels, 0)} bu` : `${fmtTons(p.s.totals.payTons)} pay tons`} · {fmtMoney(p.s.net)}
+                    {p.s.heldFields?.length ? ` · ${p.s.heldFields.length} field${p.s.heldFields.length === 1 ? '' : 's'} not payable yet` : ''}
                   </div>
                 </button>
               ))}
@@ -191,6 +200,11 @@ export function CommoditySettlements({ commodity }) {
                 {current.s.totals.moistureNeeded ? (
                   <p className="banner warn" data-settlement-moisture-needed="1">
                     {current.s.totals.moistureNeeded} load{current.s.totals.moistureNeeded === 1 ? ' needs' : 's need'} moisture. {current.s.totals.moistureNeeded === 1 ? 'It is' : 'They are'} not figured into grower pay until a lab test or an in-house reading for the load's own field is entered in CASS.
+                  </p>
+                ) : null}
+                {current.s.heldFields?.length ? (
+                  <p className="banner warn" data-settlement-chopper-hold="1">
+                    Not in this payment: {current.s.heldFields.map((hold) => hold.label).join('; ')}. The choppers on {current.s.heldFields.length === 1 ? 'that field' : 'those fields'} do not have their shares yet. See above.
                   </p>
                 ) : null}
                 {!current.id ? (

@@ -97,7 +97,7 @@ function stepList() {
 /* ---------------------------------- CASS ---------------------------------- */
 
 function blankRecords() {
-  return { grower: [], pgcil: [], acreSpread: [], ownedSpread: [] }
+  return { grower: [], pgcil: [], acreSpread: [], ownedSpread: [], chopperPart: [] }
 }
 
 /** One presentHarvest run with every load's recorded steps. */
@@ -254,7 +254,7 @@ function cassInputs(ctx, present, line, raw, rec) {
     {
       title: 'CPHT (chopper and hauler)',
       rows: [
-        ['Chopper', chopper ? `${chopper.name || chopper.id}${chopper.operatorType === 'inhouse' ? ' (in-house)' : ' (custom)'}${line.ownRates ? ' · company rates' : ' · PGCIL program rates'}` : 'None'],
+        ['Chopper', line.chopperParts ? line.chopperParts.map((part) => `${nameById(ctx.choppers, part.chopperId)} ${fixed(part.chopperShare.percent, 2)}%`).join(', ') : chopper ? `${chopper.name || chopper.id}${chopper.operatorType === 'inhouse' ? ' (in-house)' : ' (custom)'}${line.ownRates ? ' · company rates' : ' · PGCIL program rates'}` : 'None'],
         ['Trucking company', text(nameById(ctx.truckingCompanies, line.truckingCompanyId))],
       ],
     },
@@ -276,7 +276,7 @@ function cassInputs(ctx, present, line, raw, rec) {
         ['Cover $ / pay ton', usd(rates.coveringPerTon, 4)],
         ['Inoculant $ / pay ton', usd(rates.inoculantPerTon, 4)],
         ['Labour $ / pay ton', usd(rates.labourPerTon, 4)],
-        ['Chopping', pg.ownedChop ? 'Owned equipment, spread over the campaign' : serviceText(pg.chopping)],
+        ['Chopping', line.chopperParts ? 'Split by percentage, each chopper at their own rate' : pg.ownedChop ? 'Owned equipment, spread over the campaign' : serviceText(pg.chopping)],
         ...(ctx.commodity === 'alfalfa_silage' ? [['Swathing', serviceText(pg.swathing)], ['Merging', serviceText(pg.merging)]] : []),
         ['Support vehicles', `${usd(pg.supportVehicles?.rate)} per load${pg.supportRate ? ` + ${usd(pg.supportRate)} / pay ton in-house` : ''}${pg.customSupport ? ` + ${usd(pg.customSupport)} company rate` : ''}`],
         ['Trucking', truckingText(pg.trucking)],
@@ -309,15 +309,31 @@ function serviceStep(add, label, key, service, metrics, base, line, spreads) {
 function addSpreadStep(add, label, key, spread, line, value) {
   const amount = value ?? spread.amount
   const share = spread.groupPayTons > 0 ? spread.target * (num(line.payTons) / spread.groupPayTons) : spread.groupLoads ? spread.target / spread.groupLoads : 0
+  const cut = spread.share
+  if (cut) {
+    add({
+      id: `${key}-chopper-acres`,
+      group: 'PGCIL and CPHT',
+      title: `${label}: this chopper's acres`,
+      formula: "Acres = Field acres × (this chopper's delivered tons ÷ field delivered tons)",
+      plugged: `${fixed(cut.fieldAcres, 2)} × (${fixed(cut.tons, 3)} ÷ ${fixed(cut.fieldTons, 3)})`,
+      result: spread.acres,
+      shown: `${fixed(spread.acres, 4)} ac`,
+      expected: cut.fieldAcres * (cut.tons / cut.fieldTons),
+      tolerance: 0.00011,
+      note: 'More than one chopper cut this field. Their acres add up to the field.',
+    })
+  }
   add({
     id: `${key}-acres`,
     group: 'PGCIL and CPHT',
-    title: `${label}: field total`,
-    formula: `${label} for the field = Acres × $ / acre (rounded to the cent)`,
-    plugged: `${fixed(spread.acres, 2)} ac × ${usd(spread.rate)}`,
+    title: cut ? `${label}: this chopper's total` : `${label}: field total`,
+    formula: `${label} for the ${cut ? 'chopper' : 'field'} = Acres × $ / acre (rounded to the cent)`,
+    plugged: `${fixed(spread.acres, cut ? 4 : 2)} ac × ${usd(spread.rate)}`,
     result: spread.target,
     shown: usd(spread.target),
     expected: money(spread.acres * spread.rate),
+    ...(cut ? { tolerance: 0.0101, note: 'A cent can move between choppers so the field total comes out even.' } : {}),
   })
   add({
     id: `${key}-share`,
@@ -351,17 +367,66 @@ function ownedSteps(add, label, rows, line) {
       shown: usd(row.cost),
       expected: money(perHour * num(c.unitCount) * num(c.hours)),
     })
-    const share = row.groupPayTons > 0 ? row.cost * (num(line.payTons) / row.groupPayTons) : row.cost / row.groupLoads
+    const tons = num(row.payTons ?? line.payTons)
+    const share = row.groupPayTons > 0 ? row.cost * (tons / row.groupPayTons) : row.cost / row.groupLoads
     add({
       id: `${row.field}-owned-share`,
       group: 'PGCIL and CPHT',
       title: `${label}: this load's share`,
       formula: row.last ? `Last load = Campaign cost − what the other ${row.groupLoads - 1} load(s) already carry` : "Share = Campaign cost × (this load's pay tons ÷ in-house pay tons)",
-      plugged: row.last ? `${usd(row.cost)} − ${usd(row.running)}` : `${usd(row.cost)} × (${fixed(line.payTons, 3)} ÷ ${fixed(row.groupPayTons, 3)})`,
+      plugged: row.last ? `${usd(row.cost)} − ${usd(row.running)}` : `${usd(row.cost)} × (${fixed(tons, 3)} ÷ ${fixed(row.groupPayTons, 3)})`,
       result: row.amount,
       shown: usd(row.amount),
       expected: row.last ? money(row.cost - row.running) : money(share),
     })
+  }
+}
+
+const PART_LABEL = { chopping: 'Chopping', swathing: 'Swathing', merging: 'Merging', supportVehicles: 'Support vehicles' }
+const PART_UNIT = { acre: 'ac', straight_ton: 'wet tons', adjusted_ton: 'pay tons', flat_load: 'loads' }
+
+/** A load on a field split by percentage: each chopper's percent of the field at their rate, then this load's share of it. */
+function chopperPartSteps(add, line, rec) {
+  const group = 'PGCIL and CPHT'
+  const amounts = {}
+  const carry = (key, name, amount) => {
+    if (!amounts[key]) amounts[key] = []
+    amounts[key].push([name, amount])
+  }
+  rec.chopperPart.forEach((row, index) => {
+    const label = `${PART_LABEL[row.key]}, ${row.name}`
+    add({
+      id: `${row.key}-part-${index}`,
+      group,
+      title: `${label}: ${fixed(row.percent, 2)}% of the field`,
+      formula: `Field ${PART_UNIT[row.basis]} × percent × rate`,
+      plugged: `${fixed(row.field, 3)} × ${fixed(row.percent, 4)} ÷ 100 × ${usd(row.rate)}`,
+      result: row.target,
+      shown: usd(row.target),
+      expected: money((row.field * row.percent * row.rate) / 100),
+      tolerance: 0.0101,
+      note: 'A cent can move between choppers so the field total comes out even.',
+    })
+    const share = row.groupPayTons > 0 ? row.target * (row.payTons / row.groupPayTons) : row.target / row.groupLoads
+    add({
+      id: `${row.key}-part-share-${index}`,
+      group,
+      title: `${label}: this load's share`,
+      formula: row.last ? 'Last load on the field = Field amount − what the other loads already carry' : "Share = Field amount × (this load's pay tons ÷ field pay tons)",
+      plugged: row.last ? `${usd(row.target)} − ${usd(row.running)}` : `${usd(row.target)} × (${fixed(row.payTons, 3)} ÷ ${fixed(row.groupPayTons, 3)})`,
+      result: row.amount,
+      shown: usd(row.amount),
+      expected: row.last ? money(row.target - row.running) : money(share),
+    })
+    carry(row.key, row.name, row.amount)
+  })
+  for (const row of rec.ownedSpread) {
+    const key = row.field === 'chopping' ? 'chopping' : 'supportVehicles'
+    ownedSteps(add, PART_LABEL[key], [row], line)
+    carry(key, 'Owned equipment', row.amount)
+  }
+  for (const [key, rows] of Object.entries(amounts)) {
+    add({ id: key, group, title: PART_LABEL[key], formula: `${PART_LABEL[key]} = ${rows.map(([name]) => name).join(' + ')}`, plugged: rows.map(([, amount]) => usd(amount)).join(' + '), result: line.pgcil[key], shown: usd(line.pgcil[key]), expected: money(rows.reduce((sum, [, amount]) => sum + amount, 0)) })
   }
 }
 
@@ -499,18 +564,23 @@ function cassSteps(ctx, present, line, rec) {
       if (!(num(rate) > 0) && !(num(line.pgcil[key]) > 0)) continue
       add({ id: key, group: 'PGCIL and CPHT', title: label, formula: `${label} = Pay tons × ${label} $ / ton (rounded to the cent)`, plugged: `${fixed(m.adjustedTons, 3)} × ${usd(rate, 4)}`, result: line.pgcil[key], shown: usd(line.pgcil[key]), expected: money(m.adjustedTons * num(rate)) })
     }
-    if (pg.ownedChop) {
+    if (line.chopperHold) {
+      add({ id: 'chopping', group: 'PGCIL and CPHT', title: 'Chopping', formula: 'Not figured until the choppers on this field have their shares', plugged: line.chopperHold.label, result: null, shown: 'Not payable yet', note: line.chopperHold.message })
+    } else if (line.chopperParts) {
+      chopperPartSteps(add, line, rec)
+    } else if (pg.ownedChop) {
       ownedSteps(add, 'Chopping', rec.ownedSpread.filter((row) => row.field === 'chopping'), line)
     } else {
       serviceStep(add, 'Chopping', 'chopping', pg.chopping, m, base.chopping, line, spreads)
     }
-    if (commodity === 'alfalfa_silage') {
+    const whole = !line.chopperHold && !line.chopperParts
+    if (whole && commodity === 'alfalfa_silage') {
       serviceStep(add, 'Swathing', 'swathing', pg.swathing, m, base.swathing, line, spreads)
       serviceStep(add, 'Merging', 'merging', pg.merging, m, base.merging, line, spreads)
     }
     const flat = money(pg.supportVehicles?.rate)
     const owned = rec.ownedSpread.filter((row) => row.field === 'supportVehiclesInhouse')
-    if (flat > 0 || pg.supportInhouse || pg.customSupport || owned.length) {
+    if (whole && (flat > 0 || pg.supportInhouse || pg.customSupport || owned.length)) {
       const parts = []
       const values = []
       if (flat > 0) {
