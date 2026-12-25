@@ -41,8 +41,8 @@ const SAMPLE_CONTRACTS = [
 ]
 
 const SAMPLE_LOADS = [
-  { id: 'l1', growerId: 'g1', contractId: 'c1', date: '2026-10-12', testedBushelWeight: 56, testedMoisture: 15.5, foreignMaterial: 0.2, deliveredTons: 28.00336 },
-  { id: 'l2', growerId: 'g2', contractId: 'c2', date: '2026-10-14', testedBushelWeight: 56, testedMoisture: 15.5, foreignMaterial: 0.2, deliveredTons: 56.00672 },
+  { id: 'l1', ticketNumber: 'T-101', growerId: 'g1', contractId: 'c1', date: '2026-10-12', testedBushelWeight: 56, testedMoisture: 15.5, foreignMaterial: 0.2, deliveredTons: 28.00336, settled: true, settledAs: 'paid', paidDate: '2026-11-15' },
+  { id: 'l2', ticketNumber: 'T-102', growerId: 'g2', contractId: 'c2', date: '2026-10-14', testedBushelWeight: 56, testedMoisture: 15.5, foreignMaterial: 0.2, deliveredTons: 56.00672, settled: true, settledAs: 'paid', paidDate: '2026-12-10' },
 ]
 
 test('catalog covers all 50 US states + DC + NONE and defaults to Colorado', () => {
@@ -367,4 +367,107 @@ test('assessment UI shows the Governing statutes heading and disclaimer from sha
   const bundle = fs.readFileSync(path.join(dist, cassBundle), 'utf8')
   assert.ok(bundle.includes('data-governing-statutes'), 'built bundle renders governing statutes')
   assert.ok(bundle.includes('Simple Harvest provides this information as a convenience'), 'built bundle includes the disclaimer')
+})
+
+test('S8/S9/S10/C3: reports paid HMC and dry corn in the month actually paid, counts each payment once, and excludes unpaid or undelivered corn', () => {
+  const HmcSettled = require('../src/cass/hmcSettled.cjs')
+  const growers = [
+    { id: 'g-river', name: 'River Test Farm', address: '100 River Rd', cityStateZip: 'Greeley, CO 80631' },
+    { id: 'g-nodeliv', name: 'No Delivery Ranch', address: '200 Empty Ln', cityStateZip: 'Greeley, CO 80631' },
+    { id: 'g-dry', name: 'Dry Corn Acres', address: '300 Dry St', cityStateZip: 'Greeley, CO 80631' },
+  ]
+  const contracts = [
+    {
+      id: 'c-dec',
+      growerId: 'g-river',
+      name: '2026 Dec HMC',
+      active: true,
+      contractedBushels: 5000,
+      correctionSlope: 0.25,
+      tranches: [{ option: 'opt1', cmePrice: 4.5, basis: 0.5, setPricePerBu: 5.0, percentOfTons: 1, payoutDueDate: '2026-12-10' }],
+    },
+    {
+      id: 'c-mar',
+      growerId: 'g-river',
+      name: '2026 Mar HMC',
+      active: true,
+      contractedBushels: 5000,
+      correctionSlope: 0.25,
+      tranches: [{ option: 'opt1', cmePrice: 4.5, basis: 0.5, setPricePerBu: 5.0, percentOfTons: 1, payoutDueDate: '2027-03-10' }],
+    },
+    {
+      id: 'c-empty',
+      growerId: 'g-nodeliv',
+      name: '2026 Undelivered',
+      active: true,
+      contractedBushels: 10000,
+      correctionSlope: 0.25,
+      tranches: [{ option: 'opt1', setPricePerBu: 5.0, percentOfTons: 1, payoutDueDate: '2026-12-10' }],
+    },
+  ]
+
+  // 1000 bu each at 15.5% moisture (28.00336 tons * 35.71 = 1000 bu)
+  let loads = [
+    // Contract Dec: delivered Oct, due Dec, actually paid via QBO in Jan 2027 (with both grower & landowner split checks)
+    { id: 'l-dec', ticketNumber: 'HMC-1', growerId: 'g-river', contractId: 'c-dec', date: '2026-10-10', testedBushelWeight: 56, testedMoisture: 15.5, foreignMaterial: 0.2, deliveredTons: 28.00336 },
+    // Contract Mar: delivered Oct, due Mar, marked paid outside QuickBooks on 2027-04-05 (first finalized, then upgraded to paid)
+    { id: 'l-mar', ticketNumber: 'HMC-2', growerId: 'g-river', contractId: 'c-mar', date: '2026-10-11', testedBushelWeight: 56, testedMoisture: 15.5, foreignMaterial: 0.2, deliveredTons: 28.00336 },
+    // Unpaid delivered load (must be excluded)
+    { id: 'l-unpaid', ticketNumber: 'HMC-3', growerId: 'g-river', contractId: 'c-dec', date: '2026-10-12', testedBushelWeight: 56, testedMoisture: 15.5, foreignMaterial: 0.2, deliveredTons: 28.00336 },
+  ]
+
+  // Finalize HMC-2 first, then mark paid outside QuickBooks with explicit paidDate 2027-04-05
+  const fin = HmcSettled.settleLoads({ growerId: 'g-river', contracts, loads, bushelsOf: () => 1000, tickets: ['HMC-2'], as: 'finalized', now: new Date('2026-12-01T12:00:00Z') })
+  assert.equal(fin.settled, 1)
+  loads = fin.loads
+  // Finalized-only load must NOT appear in assessment report yet
+  assert.deepEqual(Report.buildReports(growers, contracts, loads, { stateCode: 'CO' }), [])
+
+  const paid = HmcSettled.settleLoads({ growerId: 'g-river', contracts, loads, bushelsOf: () => 1000, tickets: ['HMC-2'], as: 'paid', paidDate: '2027-04-05', now: new Date('2027-04-06T12:00:00Z') })
+  assert.equal(paid.settled, 1)
+  loads = paid.loads
+  assert.equal(loads.find((l) => l.id === 'l-mar').paidDate, '2027-04-05')
+
+  const qbo = {
+    postedLoads: {
+      // Both grower and landowner checks posted in Jan 2027 for l-dec -> must count 1000 bu ONCE, not 2000
+      'r1:hmc:grower:l-dec': { commodity: 'hmc', role: 'grower', loadId: 'l-dec', baseLoadId: 'l-dec', ticketNumber: 'HMC-1', txnDate: '2027-01-14', partial: false },
+      'r1:hmc:landowner:l-dec': { commodity: 'hmc', role: 'landowner', loadId: 'l-dec', baseLoadId: 'l-dec', ticketNumber: 'HMC-1', txnDate: '2027-01-14', partial: false },
+      // Partial (unpaid) bill for l-unpaid -> must be excluded
+      'r1:hmc:grower:l-unpaid': { commodity: 'hmc', role: 'grower', loadId: 'l-unpaid', baseLoadId: 'l-unpaid', ticketNumber: 'HMC-3', txnDate: '2027-01-14', partial: true },
+    },
+  }
+
+  const dryCornLines = [
+    // Paid dry corn load in Jan 2027 (marked paid outside QuickBooks)
+    { ticketNumber: 'DC-1', growerId: 'g-dry', correctedBushels: 1500, grossPay: 6750, settled: true, settledAs: 'paid', paidDate: '2027-01-20', holdGrower: false },
+    // Unpaid dry corn load (must be excluded)
+    { ticketNumber: 'DC-2', growerId: 'g-dry', correctedBushels: 800, grossPay: 3600, settled: false, settledAs: '', holdGrower: false },
+  ]
+
+  const reports = Report.buildReports(growers, contracts, loads, { stateCode: 'CO', qbo, dryCornLines })
+  // Expect 2 periods: 2027-01 (River 1000 bu HMC + Dry Corn Acres 1500 bu = 2500 bu) and 2027-04 (River 1000 bu HMC)
+  // Neither 2026-10 (delivery), 2026-12 (due date), nor 2027-03 (due date) should appear; No Delivery Ranch excluded
+  assert.deepEqual(reports.map((r) => r.monthKey), ['2027-01', '2027-04'])
+
+  const jan = reports[0]
+  assert.equal(jan.rows.length, 2)
+  const janDry = jan.rows.find((r) => r.growerId === 'g-dry')
+  const janRiver = jan.rows.find((r) => r.growerId === 'g-river')
+  near(janDry.bushels, 1500, 0.01)
+  near(janDry.assessment, 15.0, 0.01)
+  assert.equal(janDry.purchaseDate, '2027-01-20')
+  near(janRiver.bushels, 1000, 0.01)
+  near(janRiver.assessment, 10.0, 0.01)
+  assert.equal(janRiver.purchaseDate, '2027-01-14')
+  near(jan.totalBushels, 2500, 0.01)
+  near(jan.totalAssessment, 25.0, 0.01)
+
+  const apr = reports[1]
+  assert.equal(apr.rows.length, 1)
+  assert.equal(apr.rows[0].growerId, 'g-river')
+  near(apr.rows[0].bushels, 1000, 0.01)
+  near(apr.rows[0].assessment, 10.0, 0.01)
+  assert.equal(apr.rows[0].purchaseDate, '2027-04-05')
+  assert.equal(reports.some((r) => r.rows.some((row) => row.growerId === 'g-nodeliv')), false, 'undelivered contract grower excluded')
 })

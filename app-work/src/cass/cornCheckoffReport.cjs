@@ -92,84 +92,207 @@ function defaultTranchePrice(tranche) {
   return cme + basis > 0 ? cme + basis : 0
 }
 
-function defaultGrowerTotals(grower, contracts, loads, calculateLoad, tranchePrice) {
-  const gLoads = (loads || []).filter((l) => l.growerId === grower.id)
-  const byId = new Map((contracts || []).map((c) => [c.id, c]))
-  const fallback = (contracts || []).find((c) => c.growerId === grower.id && c.active !== false) || (contracts || []).find((c) => c.growerId === grower.id)
-  let bushels = 0
-  let grossValue = 0
-  for (const load of gLoads) {
-    const contract = byId.get(load.contractId) || fallback
-    const firstTranche = contract?.tranches?.[0]
-    const price = tranchePrice ? tranchePrice(firstTranche) : defaultTranchePrice(firstTranche)
-    if (typeof calculateLoad === 'function') {
-      const calc = calculateLoad({
-        testedBushelWeight: load.testedBushelWeight,
-        testedMoisture: load.testedMoisture,
-        foreignMaterial: load.foreignMaterial,
-        deliveredTons: load.deliveredTons,
-        nightBefore: load.nightBefore,
-        correctionSlope: contract?.correctionSlope ?? 0.25,
-        contractPricePerBu: price || undefined,
-        tranches: contract?.tranches,
-      })
-      bushels += Number(calc?.correctedBushels) || 0
-      grossValue += Number(calc?.grossPayout) || 0
-    } else {
-      const m = Number(load.testedMoisture) > 1 ? Number(load.testedMoisture) / 100 : Number(load.testedMoisture) || 0.155
-      const factor = 1 - (m - 0.155)
-      const corrBu = (Number(load.deliveredTons) || 0) * factor * 35.71
-      bushels += corrBu
-      grossValue += corrBu * price
+function extractDateIso(value) {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(value || '').trim())
+  return m ? m[1] : ''
+}
+
+function computeHmcLoadTotals(load, contract, calculateLoad, tranchePrice) {
+  const firstTranche = contract?.tranches?.[0]
+  const price = tranchePrice ? tranchePrice(firstTranche) : defaultTranchePrice(firstTranche)
+  if (typeof calculateLoad === 'function') {
+    const calc = calculateLoad({
+      testedBushelWeight: load.testedBushelWeight,
+      testedMoisture: load.testedMoisture,
+      foreignMaterial: load.foreignMaterial,
+      deliveredTons: load.deliveredTons,
+      nightBefore: load.nightBefore,
+      correctionSlope: contract?.correctionSlope ?? 0.25,
+      contractPricePerBu: price || undefined,
+      tranches: contract?.tranches,
+    })
+    return {
+      bushels: Number(calc?.correctedBushels) || 0,
+      grossValue: Number(calc?.grossPayout) || 0,
     }
   }
-  return { bushels, grossValue }
+  const m = Number(load.testedMoisture) > 1 ? Number(load.testedMoisture) / 100 : Number(load.testedMoisture) || 0.155
+  const factor = 1 - (m - 0.155)
+  const corrBu = (Number(load.deliveredTons) || 0) * factor * 35.71
+  return {
+    bushels: corrBu,
+    grossValue: corrBu * price,
+  }
+}
+
+function indexQboPostedLoads(qbo) {
+  const byCommodity = { hmc: new Map(), dry_corn: new Map() }
+  const postedLoads = qbo && typeof qbo === 'object' ? qbo.postedLoads : null
+  if (!postedLoads || typeof postedLoads !== 'object') return byCommodity
+
+  for (const rec of Object.values(postedLoads)) {
+    if (!rec || typeof rec !== 'object' || rec.partial) continue
+    const commodity = String(rec.commodity || '').trim()
+    if (commodity !== 'hmc' && commodity !== 'dry_corn') continue
+    const role = String(rec.role || '').trim()
+    if (role !== 'grower' && role !== 'landowner') continue
+    const paidDate = extractDateIso(rec.txnDate || rec.postedAt)
+    if (!paidDate) continue
+
+    const rawLoadId = String(rec.loadId || '').trim()
+    if (!rawLoadId) continue
+    const dueMatch = /:(\d{4}-\d{2}-\d{2})$/.exec(rawLoadId)
+    const dueDate = dueMatch ? dueMatch[1] : ''
+    const baseId = String(rec.baseLoadId || (dueMatch ? rawLoadId.slice(0, -11) : rawLoadId)).trim()
+    const ticket = String(rec.ticketNumber || '').trim()
+    const sliceKey = dueDate || 'full'
+
+    const map = byCommodity[commodity]
+    const keys = [baseId, ticket].map((k) => k.toLowerCase()).filter(Boolean)
+    for (const k of keys) {
+      let slices = map.get(k)
+      if (!slices) {
+        slices = new Map()
+        map.set(k, slices)
+      }
+      const existing = slices.get(sliceKey)
+      // Prefer grower role over landowner role when both checks exist for the same load/tranche
+      if (!existing || (existing.role !== 'grower' && role === 'grower')) {
+        slices.set(sliceKey, { dueDate, paidDate, role })
+      }
+    }
+  }
+  return byCommodity
+}
+
+function resolveDryCornLines(growers, opts) {
+  if (Array.isArray(opts.dryCornLines)) return opts.dryCornLines
+  if (!opts.cass || typeof opts.cass !== 'object') return []
+  if (typeof opts.computeDryCornLines === 'function') {
+    return opts.computeDryCornLines(opts.cass, growers) || []
+  }
+  try {
+    const cassMath = require('./cassMath.cjs')
+    if (typeof cassMath.commodityLines === 'function') {
+      return cassMath.commodityLines('dry_corn', opts.cass, { growers }) || []
+    }
+  } catch {
+    // cassMath unavailable in isolated environments
+  }
+  return []
 }
 
 /**
- * Build remittance report data objects for the selected state.
+ * Build remittance report data objects for the selected state from actually
+ * paid High Moisture Corn and Dry Corn loads, grouped by the reporting period
+ * in which each payment was actually made.
  *
  * @param {Array} growers
  * @param {Array} contracts
  * @param {Array} loads
- * @param {{ stateCode?: string, calculateLoad?: Function, tranchePrice?: Function }} [opts]
+ * @param {{ stateCode?: string, calculateLoad?: Function, tranchePrice?: Function, qbo?: object, cass?: object, dryCornLines?: Array, computeDryCornLines?: Function }} [opts]
  */
 function buildReports(growers, contracts, loads, opts = {}) {
   const cfg = States.getStateConfig(opts.stateCode ?? States.getActiveState())
   if (!cfg.hasAssessment || cfg.rateType === 'none') return []
 
   const freq = cfg.reportingFrequency === 'quarterly' ? 'quarterly' : 'monthly'
-  const byPeriod = new Map()
+  const qbo = opts.qbo || opts.cass?.quickbooksOnline || null
+  const qboIndex = indexQboPostedLoads(qbo)
 
-  for (const contract of contracts || []) {
-    for (const tranche of contract.tranches || []) {
-      const pk = periodKeyFromDate(tranche.payoutDueDate || '', freq)
-      if (!pk) continue
-      let gMap = byPeriod.get(pk)
-      if (!gMap) {
-        gMap = new Map()
-        byPeriod.set(pk, gMap)
+  const byPeriod = new Map()
+  function addPaidEntry(growerId, purchaseDate, bushels, grossValue) {
+    if (!growerId || !(bushels > 0)) return
+    const pk = periodKeyFromDate(purchaseDate, freq)
+    if (!pk) return
+    let gMap = byPeriod.get(pk)
+    if (!gMap) {
+      gMap = new Map()
+      byPeriod.set(pk, gMap)
+    }
+    const prev = gMap.get(growerId) || { bushels: 0, grossValue: 0, purchaseDate }
+    const earliest = !prev.purchaseDate || purchaseDate < prev.purchaseDate ? purchaseDate : prev.purchaseDate
+    gMap.set(growerId, {
+      bushels: prev.bushels + bushels,
+      grossValue: prev.grossValue + grossValue,
+      purchaseDate: earliest,
+    })
+  }
+
+  // 1. High Moisture Corn paid loads (QuickBooks Online or marked paid outside QuickBooks)
+  const contractsById = new Map((contracts || []).map((c) => [c.id, c]))
+  const fallbackContract = (growerId) =>
+    (contracts || []).find((c) => c.growerId === growerId && c.active !== false) ||
+    (contracts || []).find((c) => c.growerId === growerId)
+
+  for (const load of loads || []) {
+    if (!load || !load.growerId || !(Number(load.deliveredTons) > 0)) continue
+    const contract = contractsById.get(load.contractId) || fallbackContract(load.growerId)
+    const { bushels, grossValue } = computeHmcLoadTotals(load, contract, opts.calculateLoad, opts.tranchePrice)
+    if (!(bushels > 0)) continue
+
+    const idKey = String(load.id || '').trim().toLowerCase()
+    const ticketKey = String(load.ticketNumber || '').trim().toLowerCase()
+    const qboSlices = (idKey && qboIndex.hmc.get(idKey)) || (ticketKey && qboIndex.hmc.get(ticketKey)) || null
+
+    if (qboSlices && qboSlices.size > 0) {
+      if (qboSlices.has('full')) {
+        const slice = qboSlices.get('full')
+        addPaidEntry(load.growerId, slice.paidDate, bushels, grossValue)
+      } else {
+        const tranches = Array.isArray(contract?.tranches) ? contract.tranches : []
+        const sliceList = [...qboSlices.values()]
+        let usedShare = 0
+        for (const slice of sliceList) {
+          const matchedShare = tranches
+            .filter((t) => extractDateIso(t.payoutDueDate) === slice.dueDate)
+            .reduce((s, t) => s + (Number(t.percentOfTons) || 0), 0)
+          const rawShare = matchedShare > 0 ? matchedShare : 1 / sliceList.length
+          const share = Math.max(0, Math.min(rawShare, 1 - usedShare))
+          if (!(share > 0)) continue
+          usedShare += share
+          addPaidEntry(load.growerId, slice.paidDate, bushels * share, grossValue * share)
+        }
       }
-      const prev = gMap.get(contract.growerId) || { percent: 0, purchaseDate: tranche.payoutDueDate }
-      const earliest = !prev.purchaseDate || tranche.payoutDueDate < prev.purchaseDate ? tranche.payoutDueDate : prev.purchaseDate
-      gMap.set(contract.growerId, {
-        percent: prev.percent + (Number(tranche.percentOfTons) || 0),
-        purchaseDate: earliest,
-      })
+    } else if (load.settledAs === 'paid') {
+      const paidDate = extractDateIso(load.paidDate || load.settledAt)
+      if (paidDate) {
+        addPaidEntry(load.growerId, paidDate, bushels, grossValue)
+      }
     }
   }
 
-  if (!byPeriod.size) {
-    for (const load of loads || []) {
-      const pk = periodKeyFromDate(load.date || '', freq)
-      if (!pk) continue
-      let gMap = byPeriod.get(pk)
-      if (!gMap) {
-        gMap = new Map()
-        byPeriod.set(pk, gMap)
+  // 2. Dry Corn paid loads (QuickBooks Online or marked paid outside QuickBooks)
+  const dryLines = resolveDryCornLines(growers, opts)
+  const seenDryTickets = new Set()
+  for (const line of dryLines) {
+    if (!line || !line.growerId || line.holdGrower) continue
+    const bushels = Number(line.correctedBushels) || 0
+    if (!(bushels > 0)) continue
+    const ticketKey = String(line.ticketNumber || line.loadId || line.id || '').trim().toLowerCase()
+    if (ticketKey && seenDryTickets.has(ticketKey)) continue
+
+    const lookupKeys = [line.loadId, line.id, line.ticketNumber].map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+    let qboSlices = null
+    for (const k of lookupKeys) {
+      if (qboIndex.dry_corn.has(k)) {
+        qboSlices = qboIndex.dry_corn.get(k)
+        break
       }
-      if (!gMap.has(load.growerId)) gMap.set(load.growerId, { percent: 1, purchaseDate: load.date })
     }
+
+    let paidDate = ''
+    if (qboSlices && qboSlices.size > 0) {
+      const first = qboSlices.get('full') || [...qboSlices.values()][0]
+      paidDate = first ? first.paidDate : ''
+    } else if (line.settledAs === 'paid') {
+      paidDate = extractDateIso(line.paidDate || line.settledAt)
+    }
+    if (!paidDate) continue
+
+    if (ticketKey) seenDryTickets.add(ticketKey)
+    const grossValue = Number(line.grossPay ?? line.cornValue ?? 0) || 0
+    addPaidEntry(line.growerId, paidDate, bushels, grossValue)
   }
 
   const reports = []
@@ -181,13 +304,8 @@ function buildReports(growers, contracts, loads, opts = {}) {
     for (const grower of sortedGrowers) {
       const entry = gMap.get(grower.id)
       if (!entry) continue
-      const totals = defaultGrowerTotals(grower, contracts, loads, opts.calculateLoad, opts.tranchePrice)
-      const pct = Math.min(Math.max(entry.percent, 0), 1.0001)
-      const contractedBu = (contracts || [])
-        .filter((c) => c.growerId === grower.id)
-        .reduce((sum, c) => sum + (Number(c.contractedBushels) || 0), 0)
-      const bushels = Math.round((totals.bushels > 0 ? totals.bushels : contractedBu) * pct * 100) / 100
-      const grossValue = roundMoney(totals.grossValue * pct)
+      const bushels = Math.round(entry.bushels * 100) / 100
+      const grossValue = roundMoney(entry.grossValue)
       const rawAssessment = -States.computeAssessment(cfg, { correctedBushels: bushels, grossValue })
       const assessment = roundMoney(rawAssessment)
       rows.push({

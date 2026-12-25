@@ -25,6 +25,20 @@ function isSettled(load) {
   return Boolean(load && (load.settled || load.settledAt))
 }
 
+function localDateIso(now = new Date()) {
+  const d = now instanceof Date ? now : new Date(now)
+  if (!Number.isFinite(d.getTime())) return ''
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function normalizePaidDate(paidDate, now = new Date()) {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(paidDate || '').trim())
+  return m ? m[1] : localDateIso(now)
+}
+
 function key(ticket) {
   return String(ticket == null ? '' : ticket).trim().toLowerCase()
 }
@@ -72,14 +86,24 @@ function pay(growerId, contracts, loads, bushelsOf) {
  * { loads, settled, skipped: [{ ticketNumber, reason }] } where `loads` is the
  * new list for the store; loads that do not qualify are left exactly as they were.
  */
-function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'finalized', now = new Date() }) {
+function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'finalized', now = new Date(), paidDate }) {
   const wanted = tickets ? new Set(tickets.map(key)) : null
   const stamp = (now instanceof Date ? now : new Date(now)).toISOString()
+  const effectivePaidDate = as === 'paid' ? normalizePaidDate(paidDate, now) : ''
   const status = pay(growerId, contracts, loads, bushelsOf)
   const out = { loads: [], settled: 0, skipped: [] }
   for (const load of loads || []) {
-    if (!status.has(load) || isSettled(load) || (wanted && !wanted.has(key(load.ticketNumber)))) {
+    if (!status.has(load) || (wanted && !wanted.has(key(load.ticketNumber)))) {
       out.loads.push(load)
+      continue
+    }
+    if (isSettled(load)) {
+      if (as === 'paid' && load.settledAs !== 'paid') {
+        out.loads.push({ ...load, settled: true, settledAs: 'paid', settledAt: stamp, paidDate: effectivePaidDate })
+        out.settled += 1
+      } else {
+        out.loads.push(load)
+      }
       continue
     }
     const reason = status.get(load)
@@ -88,7 +112,13 @@ function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'fin
       out.loads.push(load)
       continue
     }
-    out.loads.push({ ...load, settled: true, settledAs: as === 'paid' ? 'paid' : 'finalized', settledAt: stamp })
+    out.loads.push({
+      ...load,
+      settled: true,
+      settledAs: as === 'paid' ? 'paid' : 'finalized',
+      settledAt: stamp,
+      ...(as === 'paid' ? { paidDate: effectivePaidDate } : {}),
+    })
     out.settled += 1
   }
   return out
@@ -104,6 +134,7 @@ function unsettleLoads(loads, tickets) {
     delete copy.settled
     delete copy.settledAs
     delete copy.settledAt
+    delete copy.paidDate
     count += 1
     return copy
   })
