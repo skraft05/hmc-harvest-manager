@@ -427,13 +427,13 @@ function PricingSection({ commodity, contract, loads, patch }) {
             </p>
           ) : null}
           {commodity === 'small_grains_silage' ? (
-            <p className="muted">Base up to 80 miles from the buyer\'s yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+            <p className="muted">Base up to 80 miles from the buyer's yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
           ) : null}
         </Fragment>
       ) : null}
       {commodity === 'corn_silage' ? (
         <Fragment>
-          <p className="muted">Base up to 80 miles from the buyer\'s yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+          <p className="muted">Base up to 80 miles from the buyer's yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
           <label className="check-row" style={{ marginTop: 8 }}>
             <input type="checkbox" checked={Boolean(contract.infoPremiumAddon)} onChange={(event) => patch({ infoPremiumAddon: event.target.checked })} />
             Information Premium CS Form returned — add $0.50/ton standing at 30% dry matter. Return the form by April 15th, {forms.contractYear(contract)}.
