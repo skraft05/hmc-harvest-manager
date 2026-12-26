@@ -1,7 +1,8 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { updateCass, flushCass, newId, useCass, M } from './store.js'
-import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
+import { saveRecord } from './saveRecord.js'
+import { updateCass, newId, useCass, M } from './store.js'
+import { Text, Num, Empty, useDocument, fmtMoney, NoteLine } from './ui.jsx'
 import forms from './contractForms.cjs'
 import { FieldGround } from './fieldGround.jsx'
 import { parseContractText, fileToContract } from './contractImport.cjs'
@@ -171,7 +172,7 @@ function WriterSection({ commodity, grower, contract, patch, patchGrower }) {
         <button type="button" className="btn btn-secondary" onClick={() => setScreen('pricing')}>Pricing rules</button>
         <button type="button" className="btn btn-secondary" onClick={() => setScreen('archive')}>Season archive</button>
       </div>
-      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {note ? <NoteLine text={note} className="banner ok" style={{ marginTop: 12 }} /> : null}
     </section>
   )
 }
@@ -188,10 +189,10 @@ function FieldsSection({ commodity, contract, patch }) {
     return Boolean(String(field.name || '').trim() && field.name !== 'Field 1') || field.location || field.crossroads || field.latitude != null || Number(field.acres) > 0 || field.landownerName
   }
   function remember() {
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       draft.fields = M.rememberFields(draft.fields, contract.growerId, fields, contract.harvestYear, () => newId('field'))
-    })
-    setNote('Saved these fields under this grower. A later contract can add them back by the same field names.')
+    }))
+    setNote(!kept.ok ? kept.message : 'Saved these fields under this grower. A later contract can add them back by the same field names.')
   }
   function recall() {
     const saved = M.contractFieldsFromBook(book.fields, contract.growerId, () => newId('field'))
@@ -271,7 +272,7 @@ function FieldsSection({ commodity, contract, patch }) {
         <button type="button" className="btn btn-primary" onClick={remember}>Remember these fields</button>
         <button type="button" className="btn btn-secondary" onClick={recall}>Add from saved fields</button>
       </div>
-      {note ? <p className="muted">{note}</p> : null}
+      {note ? <NoteLine text={note} /> : null}
       <p className="muted cass-hint">The pin is the field entrance. The legal piece is what locks the ground. Saved fields stay with this grower and come back on a later contract under the same field name, with the entrance, the legal piece, and the landowner.</p>
     </section>
   )
@@ -544,11 +545,16 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
     if (!scan || !review || !picks) return
     const result = applyReview(review, picks, { grower, contract, commodity })
     if (!result.labels.length) return
-    if (Object.keys(result.growerPatch).length) patchGrower(result.growerPatch)
-    patch(result.contractPatch)
-    const entry = makeEntry(result, { contract, grower })
-    updateCass((draft) => { draft.importHistory = pushEntry(draft.importHistory, entry) })
-    flushCass()
+    const kept = saveRecord(() => {
+      if (Object.keys(result.growerPatch).length) patchGrower(result.growerPatch)
+      patch(result.contractPatch)
+      const entry = makeEntry(result, { contract, grower })
+      updateCass((draft) => { draft.importHistory = pushEntry(draft.importHistory, entry) })
+    })
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     setScan(null)
     setPicks(null)
     setNote(`Applied ${result.labels.length} change${result.labels.length === 1 ? '' : 's'} from the contract.`)
@@ -562,10 +568,15 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   function finishUndo(entry, plan, ticked) {
     const { restore, kept } = resolveUndo(plan, ticked)
     const rest = history.filter((item) => item.id !== entry.id)
-    if (Object.keys(restore.grower).length) patchGrower(restore.grower)
-    patch({ ...restore.contract, lastImport: lastImportOf(rest[0]) })
-    updateCass((draft) => { draft.importHistory = removeEntry(draft.importHistory, contract.id, entry.id) })
-    flushCass()
+    const saving = saveRecord(() => {
+      if (Object.keys(restore.grower).length) patchGrower(restore.grower)
+      patch({ ...restore.contract, lastImport: lastImportOf(rest[0]) })
+      updateCass((draft) => { draft.importHistory = removeEntry(draft.importHistory, contract.id, entry.id) })
+    })
+    if (!saving.ok) {
+      setNote(saving.message)
+      return
+    }
     setUndoing(null)
     setNote(kept.length ? `Undid the import. Left as they are now: ${kept.join(', ')}.` : 'Undid the import. The grower and contract are back to what they were before.')
   }
@@ -595,7 +606,7 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
       >
         Read pasted text
       </button>
-      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {note ? <NoteLine text={note} className="banner ok" style={{ marginTop: 12 }} /> : null}
       {saved ? (
         <div className="banner ok import-undo" style={{ marginTop: 12 }}>
           Imported {saved.labels.length} change{saved.labels.length === 1 ? '' : 's'} on {new Date(saved.at).toLocaleString()}: {saved.labels.join(', ')}.{' '}
@@ -673,7 +684,7 @@ function WordSection({ commodity, grower, contract }) {
         <button type="button" className="btn btn-secondary" onClick={() => wordFile(true)}>Open in Word</button>
         <button type="button" className="btn btn-secondary" onClick={() => wordFile(false)}>Download Word (.docx)</button>
       </div>
-      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {note ? <NoteLine text={note} className="banner ok" style={{ marginTop: 12 }} /> : null}
       {view}
     </section>
   )

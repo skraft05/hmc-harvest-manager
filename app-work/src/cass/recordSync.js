@@ -4,7 +4,7 @@
  * hands over what it has and takes back the records other computers changed.
  */
 import Counts from '../../electron/recordCounts.cjs'
-import { allowBlank, flushSaves } from './recordGate.js'
+import { allowBlank, flushSaves, saveNow } from './recordGate.js'
 import { applySyncedCassState, blankState, getCass } from './store.js'
 
 const { CASS_STORE_KEY, HMC_STORE_KEY } = Counts
@@ -55,6 +55,8 @@ async function refresh(desk, store) {
     if (!answer?.merged) return
     if (store.current() !== before) continue
     allowBlank(() => store.show(answer.merged))
+    // Noted as taken in only once it is on this disk, so a crash can't make it look deleted here.
+    if (!saveNow({ unshared: store.key }).ok) return
     await desk.syncShown(store.key, answer.token, store.saved())
     return
   }

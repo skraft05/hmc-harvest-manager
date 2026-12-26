@@ -11,7 +11,7 @@ const code = fs.readFileSync(path.join(__dirname, '..', 'dist', 'assets', 'cass.
 const hmc = (growers) => JSON.stringify({ version: 20, state: { growers: Array.from({ length: growers }, (_, i) => ({ id: `g${i}` })) } })
 
 /** The built bundle in a window with only what it needs to start. */
-function openWindow({ saved, answer = { ok: true } }) {
+function openWindow({ saved, answer = { ok: true }, disk = null }) {
   class Storage {
     constructor() { Object.defineProperty(this, 'map', { value: new Map() }) }
     getItem(key) { return this.map.has(String(key)) ? this.map.get(String(key)) : null }
@@ -27,10 +27,10 @@ function openWindow({ saved, answer = { ok: true } }) {
     nodes.push(item)
     return item
   }
-  const seen = { forwarded: [], reloads: 0, page: '' }
+  const seen = { on: {}, forwarded: [], reloads: 0, page: '' }
   const window = {
     localStorage,
-    addEventListener() {},
+    addEventListener(name, listener) { (seen.on[name] ||= []).push(listener) },
     location: { reload() { seen.reloads += 1 } },
     hmcDesktop: {
       recordsCheck: () => answer,
@@ -39,6 +39,11 @@ function openWindow({ saved, answer = { ok: true } }) {
     },
   }
   const document = { createElement: node, documentElement: node('html'), addEventListener() {}, querySelector: () => null, write(html) { seen.page += html } }
+  if (disk) {
+    const put = (key, text, options) => (disk.full ? { ok: false, code: 'ENOSPC' } : (disk.saved.push({ key, text, ...options }), { ok: true }))
+    window.hmcDesktop.recordsSave = put
+    window.hmcDesktop.syncLocalSnapshot = async (...args) => put(...args)
+  }
   const context = vm.createContext({ window, document, localStorage, Storage, console, setTimeout, clearTimeout, structuredClone, TextEncoder, TextDecoder, URL, navigator: {}, crypto: globalThis.crypto })
   context.globalThis = context
   let error = null
@@ -99,4 +104,72 @@ test('saves are passed on once they settle, and a blank one is asked about first
   assert.equal(season.localStorage.getItem(HMC), hmc(0))
   await wait(130)
   assert.deepEqual(season.seen.forwarded, [[HMC, 0, true]])
+})
+
+const CASS = 'hmc-cass-v1'
+const addLoad = (w, ticketNumber) => () => w.window.HmcCass.updateCass((draft) => { draft.harvests.corn_silage.loads.push({ ticketNumber }) })
+const tickets = (w) => Array.from(w.window.HmcCass.getCass().harvests.corn_silage.loads, (load) => load.ticketNumber)
+
+test('a save is confirmed only once the disk has it, without waiting for the store to settle', () => {
+  const disk = { full: false, saved: [] }
+  const w = openWindow({ saved: { [HMC]: hmc(4) }, disk })
+  assert.deepEqual({ ...w.window.HmcCass.saveRecord(addLoad(w, 'T-1')) }, { ok: true })
+  const last = disk.saved.at(-1)
+  assert.deepEqual([last.key, last.share], [CASS, true])
+  assert.equal(JSON.parse(last.text).harvests.corn_silage.loads.at(-1).ticketNumber, 'T-1')
+})
+
+test('a save the disk refuses says so and is taken back, and works once there is room', () => {
+  const disk = { full: false, saved: [] }
+  const w = openWindow({ saved: { [HMC]: hmc(4) }, disk })
+  w.window.HmcCass.saveRecord(addLoad(w, 'T-1'))
+  disk.full = true
+  const refused = w.window.HmcCass.saveRecord(addLoad(w, 'T-2'))
+  assert.equal(refused.ok, false)
+  assert.match(refused.message, /^Not saved\. The disk of this computer is full\./)
+  assert.deepEqual(tickets(w), ['T-1'])
+  const leave = { preventDefault() { leave.held = true } }
+  for (const listener of w.seen.on.beforeunload) listener(leave)
+  assert.equal(leave.held, undefined, 'nothing is unsaved, so the window can close')
+  disk.full = false
+  assert.equal(w.window.HmcCass.saveRecord(addLoad(w, 'T-2')).ok, true)
+  assert.deepEqual(tickets(w), ['T-1', 'T-2'])
+})
+
+test('a change saved by itself that the disk refuses keeps the window open and is saved later', async () => {
+  const disk = { full: true, saved: [] }
+  const w = openWindow({ saved: { [HMC]: hmc(4) }, disk })
+  w.localStorage.setItem(HMC, hmc(5))
+  await wait(130)
+  assert.equal(w.localStorage.getItem(HMC), hmc(5))
+  const leave = { preventDefault() { leave.held = true } }
+  for (const listener of w.seen.on.beforeunload) listener(leave)
+  assert.equal(leave.held, true)
+  disk.full = false
+  await wait(5200)
+  assert.equal(disk.saved.at(-1).text, hmc(5))
+})
+
+test('full window storage does not lose a save: the app reads its own copy and the disk has it', () => {
+  const disk = { full: false, saved: [] }
+  const w = openWindow({ saved: { [HMC]: hmc(4) }, disk })
+  w.localStorage.map.set = () => { throw new Error('QuotaExceededError') }
+  w.localStorage.setItem(HMC, hmc(5))
+  assert.equal(w.localStorage.getItem(HMC), hmc(5))
+  for (const listener of w.seen.on.pagehide) listener()
+  assert.equal(disk.saved.at(-1).text, hmc(5))
+})
+
+test('the newer copy on the disk opens in place of the one the window kept', () => {
+  const w = openWindow({ saved: { [HMC]: hmc(4) }, answer: { ok: true, texts: { [HMC]: hmc(6) }, seqs: { [HMC]: 9 } } })
+  assert.equal(w.localStorage.getItem(HMC), hmc(6))
+  assert.equal(w.localStorage.map.get(HMC), hmc(6))
+})
+
+test('a second copy of the app closes before it opens any records', () => {
+  const main = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8')
+  const lock = main.indexOf('requestSingleInstanceLock()')
+  assert.ok(lock > main.indexOf("app.setPath('userData'"), 'the lock is per data folder')
+  assert.ok(lock < main.indexOf('createRecordVault('))
+  assert.match(main, /app\.on\('second-instance'/)
 })

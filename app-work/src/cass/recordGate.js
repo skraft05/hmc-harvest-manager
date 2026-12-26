@@ -6,23 +6,37 @@
  *   gone or went blank, nothing else runs, nothing is written over it, and the
  *   person picks a backup (electron/recordVault.cjs).
  * - A save that would leave the company blank stops and asks first.
- * - Every accepted save goes to the main process, for the backups and for the
- *   company's other computers.
+ * - Every accepted save goes to the main process, which puts it on the disk
+ *   (electron/recordFiles.cjs) and shares it with the company's other computers.
+ *   The window's own storage is a second copy: it reaches the disk late, and it
+ *   can be full.
+ * - `saveNow` answers whether everything is on the disk. "Saved" waits for it.
  */
 import Counts from '../../electron/recordCounts.cjs'
 
 const { CASS_STORE_KEY, HMC_STORE_KEY, countCore, readStore, totalCore } = Counts
 const KEYS = [HMC_STORE_KEY, CASS_STORE_KEY]
+const MARKS_KEY = 'hmc-record-marks'
 const FORWARD_MS = 100
+const RETRY_MS = 5000
 
 const desk = typeof window !== 'undefined' ? window.hmcDesktop : null
 const canGuard = Boolean(desk && typeof desk.recordsCheck === 'function' && typeof Storage === 'function')
 const write = canGuard ? Storage.prototype.setItem : null
 const remove = canGuard ? Storage.prototype.removeItem : null
+const read = canGuard ? Storage.prototype.getItem : null
 
-/** What each store last held: how many records, and how long its text was. */
+/**
+ * What each store holds: its text, how many records are in it, and the number of its save.
+ * `sent` and `onDisk` are the last save handed to the main process and the last one it has on the disk.
+ */
 const held = new Map()
-const waiting = new Map()
+/** The number of the save in the window's own storage, per store. */
+const marks = {}
+const beforeSaving = new Set()
+const listeners = new Set()
+let problem = null
+let sending = 0
 let timer = 0
 let blankAllowed = false
 let closed = false
@@ -33,15 +47,109 @@ const coreOf = (key, text) => {
   return store ? totalCore(countCore(key, store)) : 0
 }
 
-/** Send the saves made so far to the main process. */
+/** Called right before `saveNow`, for a store that waits a moment before it writes. */
+export const onSaveNow = (write) => beforeSaving.add(write)
+
+export function subscribeSaves(listener) {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+/** Why the last changes are not on the disk and what to do, without a period at the end, or null when they are. */
+export const getSaveProblem = () => problem
+
+const FULL = 'The disk of this computer is full. Free up some space'
+const REFUSED = 'This computer does not let the app write to its records folder. Ask whoever looks after this computer'
+const OTHER = 'The disk of this computer did not take the change. Check the disk'
+const WHY = {
+  ENOSPC: FULL,
+  EDQUOT: FULL,
+  EROFS: REFUSED,
+  EACCES: REFUSED,
+  EPERM: REFUSED,
+}
+
+function settle(store, seq, result) {
+  if (result?.ok === false && seq > store.onDisk) {
+    store.failed = WHY[result.code] || OTHER
+    store.sent = Math.min(store.sent, store.onDisk)
+  } else if (seq > store.onDisk) {
+    store.onDisk = seq
+    store.failed = ''
+    if (store.seq === seq) store.allowBlank = false
+  }
+  const now = [...held.values()].find((item) => item.failed)?.failed || null
+  if (now && !timer) timer = setTimeout(flushSaves, RETRY_MS)
+  if (now === problem) return
+  problem = now
+  for (const listener of listeners) listener()
+}
+
+const optionsOf = (store, share) => ({ allowBlank: store.allowBlank, seq: store.seq, share })
+
+/** Send the saves made so far to the main process. One round at a time, so a slow disk is not given more than it can take. */
 export function flushSaves() {
   clearTimeout(timer)
   timer = 0
-  for (const [key, save] of waiting) {
-    desk.syncLocalSnapshot(key, save.text, { allowBlank: save.allowBlank })
-      .catch((error) => console.error('[records] could not pass on a save', error))
+  if (sending) return
+  for (const [key, store] of held) {
+    if (store.sent >= store.seq) continue
+    const { seq } = store
+    store.sent = store.seq
+    sending += 1
+    desk.syncLocalSnapshot(key, store.text, optionsOf(store, true))
+      .catch((error) => {
+        console.error('[records] could not pass on a save', error)
+        return { ok: false }
+      })
+      .then((result) => {
+        sending -= 1
+        settle(store, seq, result)
+        if (!sending && !timer && [...held.values()].some((item) => item.sent < item.seq)) flushSaves()
+      })
   }
-  waiting.clear()
+}
+
+/**
+ * Put everything on the disk now, and wait for it.
+ * `unshared` names a store that must not be compared with the shared records yet.
+ * @returns {{ ok: boolean, message?: string }}
+ */
+export function saveNow({ unshared } = {}) {
+  if (!canGuard || typeof desk.recordsSave !== 'function') return { ok: true }
+  for (const write of beforeSaving) write()
+  for (const [key, store] of held) {
+    if (store.onDisk >= store.seq) continue
+    const { seq } = store
+    store.sent = store.seq
+    let result
+    try {
+      result = desk.recordsSave(key, store.text, optionsOf(store, key !== unshared))
+    } catch (error) {
+      console.error('[records] could not save', error)
+      result = { ok: false }
+    }
+    settle(store, seq, result)
+  }
+  return problem ? { ok: false, message: problem } : { ok: true }
+}
+
+/**
+ * Before a change that is taken back when it can't be saved. The returned function is
+ * called after it was taken back: what the disk already had then counts as saved again,
+ * although the app may write the same records in other words than the file has.
+ */
+export function savePoint() {
+  for (const write of beforeSaving) write()
+  const kept = new Map(KEYS.filter((key) => !held.has(key) || held.get(key).onDisk >= held.get(key).seq).map((key) => [key, held.get(key)?.onDisk || 0]))
+  return () => {
+    for (const [key, onDisk] of kept) {
+      const store = held.get(key)
+      if (!store || store.onDisk !== onDisk) continue
+      store.sent = store.seq
+      settle(store, store.seq, { ok: true })
+    }
+  }
 }
 
 /** Run `change`, whose saves may leave a store blank because a person or another computer cleared it. */
@@ -56,11 +164,24 @@ export function allowBlank(change) {
 }
 
 function accept(key, text) {
-  write.call(window.localStorage, key, text)
-  const last = held.get(key)
-  held.set(key, { core: last && text.length === last.length ? last.core : coreOf(key, text), length: text.length })
-  waiting.set(key, { text, allowBlank: blankAllowed || Boolean(waiting.get(key)?.allowBlank) })
+  if (!held.has(key)) held.set(key, { text: '', core: 0, seq: 0, sent: 0, onDisk: 0, allowBlank: false, failed: '' })
+  const store = held.get(key)
+  if (text.length !== store.text.length) store.core = coreOf(key, text)
+  store.text = text
+  store.seq += 1
+  store.allowBlank ||= blankAllowed
+  keepInWindow(key, store)
   if (!timer) timer = setTimeout(flushSaves, FORWARD_MS)
+}
+
+function keepInWindow(key, store) {
+  try {
+    write.call(window.localStorage, key, store.text)
+    marks[key] = store.seq
+    write.call(window.localStorage, MARKS_KEY, JSON.stringify(marks))
+  } catch (error) {
+    console.error('[records] the window storage is full; the records are kept on the disk only', error)
+  }
 }
 
 function save(key, text) {
@@ -70,7 +191,7 @@ function save(key, text) {
     return
   }
   const last = held.get(key)
-  if (!blankAllowed && last && last.core > 1 && text.length < last.length && coreOf(key, text) === 0) {
+  if (!blankAllowed && last && last.core > 1 && text.length < last.text.length && coreOf(key, text) === 0) {
     askAboutBlank(key, text)
     return
   }
@@ -82,6 +203,10 @@ function guardStorage() {
     if (this === window.localStorage && KEYS.includes(String(key))) save(String(key), String(value))
     else write.call(this, key, value)
   }
+  Storage.prototype.getItem = function getItem(key) {
+    if (this === window.localStorage && held.has(String(key))) return held.get(String(key)).text
+    return read.call(this, key)
+  }
   // The app never removes a whole store. Nothing else may either.
   Storage.prototype.removeItem = function removeItem(key) {
     if (this === window.localStorage && KEYS.includes(String(key))) return
@@ -90,7 +215,12 @@ function guardStorage() {
   Storage.prototype.clear = function clear() {
     for (const key of Object.keys(this)) this.removeItem(key)
   }
-  window.addEventListener('pagehide', flushSaves)
+  window.addEventListener('pagehide', () => saveNow())
+  window.addEventListener('beforeunload', (event) => {
+    if (closed || saveNow().ok) return
+    event.preventDefault()
+    event.returnValue = ''
+  })
 }
 
 // --- Plain page elements: React is not there yet when these are needed ----------
@@ -244,7 +374,12 @@ function offerRecovery({ damaged, backups, shared }) {
 
 if (canGuard) {
   const raws = Object.fromEntries(KEYS.map((key) => [key, window.localStorage.getItem(key)]))
-  const found = desk.recordsCheck(raws)
+  try {
+    Object.assign(marks, JSON.parse(window.localStorage.getItem(MARKS_KEY)))
+  } catch {
+    // Without its number, a store counts as older than the file on the disk.
+  }
+  const found = desk.recordsCheck(raws, { ...marks })
   guardStorage()
   window.HmcRecords = { allowBlank }
   if (found && found.ok === false) {
@@ -255,5 +390,11 @@ if (canGuard) {
     offerRecovery(found)
     throw new Error('The saved records did not open. Waiting for a person to choose a backup.')
   }
-  for (const key of KEYS) if (raws[key]) held.set(key, { core: coreOf(key, raws[key]), length: raws[key].length })
+  for (const key of KEYS) {
+    const text = found?.texts?.[key] ?? raws[key]
+    if (!text) continue
+    const seq = Math.max(found?.seqs?.[key] || 0, marks[key] || 0)
+    held.set(key, { text, core: coreOf(key, text), seq, sent: seq, onDisk: seq, allowBlank: false, failed: '' })
+    if (text !== raws[key]) keepInWindow(key, held.get(key))
+  }
 }
