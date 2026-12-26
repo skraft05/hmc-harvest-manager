@@ -33,6 +33,8 @@ const COLUMN_PATTERNS = [
   ['tare', [/^tare$/, /^tare (?!tons?\b)/]],
   ['net', [/^net$/, /^net (?!tons?\b)/, /^netlbs?$/]],
   ['location', [/^(scale|weigh) (location|site|house|name)( name)?$/, /^(ticket )?(location|site|facility|yard|branch|plant)( name)?$/]],
+  ['status', [/^(ticket |scale |load )?status$/, /^(ticket |scale )?state$/, /^void(ed)?$/]],
+  ['notes', [/^(ticket |scale )?(notes?|memo|comments?|remarks?)$/]],
   ['quantity', [/^(quantity|qty)$/]],
   ['units', [/^(units?|uom|unit of measure)$/]],
 ]
@@ -159,8 +161,23 @@ function tonsOf({ tons, quantity, units, gross, tare, net }) {
   return { tons: read.tons, fromLb: read.fromLb, check: read.bad }
 }
 
-/** One ticket from a row, or null when the row is blank. */
+const VOID_WORD = /\bvoid(ed)?\b/i
+const VOID_STATUS = /\b(void|voided|cancel+ed|deleted)\b|^(v|true|yes|y|1|x)$/i
+
+/** Whether a scale row is marked VOID and must not be saved as a load. */
+function isVoidRow(cells, columns) {
+  const cell = (field) => (columns[field] == null ? undefined : cells[columns[field]])
+  const status = text(cell('status'))
+  if (status && VOID_STATUS.test(status)) return true
+  for (const field of ['ticket', 'customer', 'product', 'notes']) {
+    if (VOID_WORD.test(text(cell(field)))) return true
+  }
+  return Array.from(cells || []).some((value) => /^void(ed)?$/i.test(text(value)))
+}
+
+/** One ticket from a row, or null when the row is blank or VOID. */
 function readRow(cells, columns) {
+  if (isVoidRow(cells, columns)) return null
   const cell = (field) => (columns[field] == null ? undefined : cells[columns[field]])
   const ticketNumber = idText(cell('ticket'))
   const customer = text(cell('customer')) || text(cell('grower'))
@@ -170,7 +187,13 @@ function readRow(cells, columns) {
   const tare = number(cell('tare'))
   const net = number(cell('net'))
   const units = text(cell('units'))
-  const weighed = tonsOf({ tons: number(cell('tons')), quantity: number(cell('quantity')), units, gross, tare, net })
+  const tonsVal = number(cell('tons'))
+  const qtyVal = number(cell('quantity'))
+  const weighed = tonsOf({ tons: tonsVal, quantity: qtyVal, units, gross, tare, net })
+  const netLb = net ?? (gross != null && tare != null && gross > tare ? gross - tare : null)
+  const weightTons = netLb > 0 ? round3(netLb / 2000) : null
+  const hasTypedTons = tonsVal > 0 || (qtyVal > 0 && (units === '' || /\bto?ns?\b/i.test(units)))
+  const weightMismatch = Boolean(hasTypedTons && weighed.tons != null && weightTons != null && Math.abs(weighed.tons - weightTons) > 0.01)
   return {
     ticketNumber,
     arrivedAt: scaleTimeToIso(cell('arrived'), cell('date')),
@@ -183,8 +206,9 @@ function readRow(cells, columns) {
     product,
     grossLb: gross,
     tareLb: tare,
-    netLb: net ?? (gross != null && tare != null && gross > tare ? gross - tare : null),
+    netLb,
     tons: weighed.tons,
+    ...(weightMismatch ? { weightTons, weightMismatch: true } : {}),
     tonsConvertedFromLb: weighed.fromLb || undefined,
     checkTons: weighed.check,
     units: units || 'Tons',
@@ -234,10 +258,15 @@ function readSheets(sheets) {
   }
   const tickets = []
   let noTicket = 0
+  let voided = 0
   for (const sheet of use) {
     const last = sheet.rows.findLastIndex((row) => (row || []).some((value) => text(value) !== ''))
     for (const [index, row] of sheet.rows.entries()) {
       if (index <= sheet.at || (index === last && isTotalsRow(row || [], sheet.columns))) continue
+      if (isVoidRow(row || [], sheet.columns)) {
+        voided += 1
+        continue
+      }
       const ticket = readRow(row || [], sheet.columns)
       if (!ticket) continue
       if (isTicketNumber(ticket.ticketNumber)) tickets.push(ticket)
@@ -247,6 +276,7 @@ function readSheets(sheets) {
   return {
     tickets,
     noTicket,
+    voided,
     noProductColumn: use.length > 0 && use.every((sheet) => sheet.columns.product == null),
     warnings,
   }

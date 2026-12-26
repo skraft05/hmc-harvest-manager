@@ -34,11 +34,16 @@ const OWN_NAME = /\s+\((?:at [^()]+|restarted(?: \d+)?|\d{4} season(?:, [^()]+)?
 /** The number on the paper ticket: "5001 (at North)" is "5001". */
 const scaleNumber = (ticket) => text(ticket).replace(OWN_NAME, '')
 
-/** The same ticket however it was typed: "T-50001" and "50001". The main window's own rule. */
+/** Normalized ticket key, keeping letters as part of the ticket number (e.g. "A5001" vs "B5001"). */
 function hmcKey(ticket) {
-  const joined = text(ticket).replace(/\s+/g, '')
+  return text(ticket).replace(/\s+/g, '').toLowerCase()
+}
+
+/** Legacy digits-only key for loads saved before letters were kept. */
+function digitsKey(ticket) {
+  const joined = scaleNumber(ticket).replace(/\s+/g, '')
   const digits = joined.replace(/\D/g, '')
-  return digits.length >= 3 && digits.length >= joined.length - 2 ? digits : joined.toLowerCase()
+  return digits.length >= 3 && digits.length >= joined.length - 2 ? digits : ''
 }
 
 const numberKey = (ticket) => hmcKey(scaleNumber(ticket))
@@ -133,7 +138,7 @@ function savedLoads(cass, hmcLoads = [], growers = []) {
       tons: positive(load.deliveredTons),
     })
     for (const load of hmcLoads) {
-      const note = harvest.assign?.[hmcKey(load.ticketNumber)]
+      const note = harvest.assign?.[hmcKey(load.ticketNumber)] || harvest.assign?.[digitsKey(load.ticketNumber)]
       const scaleTons = positive(note?.scaleTons)
       const mine = note && (note.loadId || '') === (load.id || '') ? note : {}
       add(commodity, 'main', load.id || '', load.ticketNumber, load, {
@@ -238,7 +243,12 @@ function planTickets(cass, byCommodity, { hmcLoads = [], growers = [], place = '
       continue
     }
     const mark = rowMark(ticket)
-    const all = byNumber.get(number) || []
+    const exact = byNumber.get(number) || []
+    const legacyKey = digitsKey(ticket.ticketNumber)
+    const legacy = legacyKey && legacyKey !== number
+      ? (byNumber.get(legacyKey) || []).filter((load) => !load.inFile && (!load.matchedKey || load.matchedKey === number))
+      : []
+    const all = legacy.length ? [...exact, ...legacy] : exact
     const could = all.filter((load) => {
       const there = locationKey(cass, load.place)
       return (!here || !there || here === there) && !otherSeason(ticket, load)
@@ -256,7 +266,7 @@ function planTickets(cass, byCommodity, { hmcLoads = [], growers = [], place = '
     const save = (load, extra) => {
       const row = { ...ticket, ticketNumber: load.label, sourceKey: ticket.sourceKey, scalePlace: scalePlace || load.place || '', scaleRows: [...load.rows.filter((other) => other !== mark), mark], ...extra }
       if (load.row) rows.delete(load.row)
-      Object.assign(load, { row, place: row.scalePlace, rows: row.scaleRows, customer: ticket.customer || load.customer, at: ticket.arrivedAt || load.at, days: [localDay(ticket.arrivedAt)].filter(Boolean), tons: ticket.tons, scaleTons: null, product: ticket.product, truck: ticket.truckNumber, commodity: ticket.commodity, typed: false })
+      Object.assign(load, { row, matchedKey: number, place: row.scalePlace, rows: row.scaleRows, customer: ticket.customer || load.customer, at: ticket.arrivedAt || load.at, days: [localDay(ticket.arrivedAt)].filter(Boolean), tons: ticket.tons, scaleTons: null, product: ticket.product, truck: ticket.truckNumber, commodity: ticket.commodity, typed: false })
       rows.add(row)
     }
     const saveNew = (reason) => {
@@ -372,6 +382,7 @@ function typedTicket(cass, commodity, ticket, { hmcLoads = [], growers = [] } = 
 module.exports = {
   scaleNumber,
   hmcKey,
+  digitsKey,
   numberKey,
   locationsOf,
   locationName,

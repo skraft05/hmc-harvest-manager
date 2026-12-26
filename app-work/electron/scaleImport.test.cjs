@@ -311,3 +311,48 @@ test('the shipped window draws the all-commodity Scale Import', () => {
   const cass = fs.readFileSync(path.join(dist, 'assets/cass.js'), 'utf8')
   assert.ok(cass.includes('Products that do not name a commodity'))
 })
+
+test('when weights and typed tons disagree, save stops and shows both until chosen', () => {
+  const read = Scale.readScaleSheets([{
+    name: 'Scale',
+    rows: [
+      HEADER,
+      ['9/25/2026 9:00 AM', '7001', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 35],
+      ['9/25/2026 9:05 AM', '7002', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20],
+    ],
+  }])
+  assert.equal(read.tickets.length, 2)
+  assert.equal(read.tickets[0].weightMismatch, true)
+  assert.equal(read.tickets[0].weightTons, 20)
+  assert.equal(read.tickets[0].tons, 35)
+  assert.equal(read.tickets[1].weightMismatch, undefined)
+
+  const routed = Scale.routeTickets(read.tickets)
+  const draft = book()
+  let n = 0
+  const stopped = Scale.saveTickets(draft, routed.byCommodity, { newId: (p) => `${p}${++n}`, whenText: (iso) => iso })
+  assert.equal(stopped.weightMismatches.length, 1)
+  assert.equal(stopped.weightMismatches[0].ticketNumber, '7001')
+  assert.deepEqual(draft.harvests.hmc.held.map((e) => [e.ticketNumber, e.load.deliveredTons]), [['7002', 20]])
+
+  const key = Scale.selectionKey(routed.byCommodity.hmc[0])
+  const saved = Scale.saveTickets(draft, routed.byCommodity, { newId: (p) => `${p}${++n}`, whenText: (iso) => iso, weightChoices: { [key]: 'weights' } })
+  assert.equal(saved.weightMismatches.length, 0)
+  const held = Object.fromEntries(draft.harvests.hmc.held.map((e) => [e.ticketNumber, e.load.deliveredTons]))
+  assert.deepEqual(held, { 7001: 20, 7002: 20 })
+})
+
+test('VOID tickets are skipped and not saved as loads', () => {
+  const read = Scale.readScaleSheets([{
+    name: 'Scale',
+    rows: [
+      [...HEADER, 'Status', 'Notes'],
+      ['9/25/2026 9:00 AM', '8001', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20, 'VOID', ''],
+      ['9/25/2026 9:05 AM', '8002 VOID', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20, '', ''],
+      ['9/25/2026 9:10 AM', '8003', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20, '', 'VOIDED by scale'],
+      ['9/25/2026 9:15 AM', '8004', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20, 'Complete', ''],
+    ],
+  }])
+  assert.deepEqual(read.tickets.map((t) => t.ticketNumber), ['8004'])
+  assert.ok(read.warnings.some((w) => w.includes('3 VOID tickets were skipped')))
+})

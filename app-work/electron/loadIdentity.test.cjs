@@ -241,3 +241,20 @@ test('a number typed on a form names the loads that have it and what another can
   assert.deepEqual([loads.map((load) => load.label), fresh.map((item) => item.label)], [['5001'], ['5001 (at South)', '5001 (restarted)']])
   assert.equal(Identity.typedTicket(draft, 'corn_silage', '5001 (at South)'), null)
 })
+
+test('HMC tickets A5001 and B5001 with the same farm, time and weight save as two loads keeping their letters', () => {
+  const draft = book()
+  const rows = file({ ticket: 'A5001', product: 'HMC' }, { ticket: 'B5001', product: 'HMC' })
+  const out = save(draft, rows)
+  assert.deepEqual(out.conflicts, [])
+  assert.deepEqual(draft.harvests.hmc.held.map((entry) => entry.ticketNumber), ['A5001', 'B5001'])
+})
+
+test('a load already saved without its letter matches when re-imported with its letter, without doubling', () => {
+  const draft = book()
+  const hmcLoads = [{ id: 'l1', ticketNumber: '5001', growerId: 'g1', date: '2026-09-14', deliveredTons: 25, scaleCustomer: 'Elm Farms' }]
+  const out = save(draft, file({ ticket: 'A5001', product: 'HMC' }, { ticket: 'B5001', product: 'HMC' }), { hmcLoads })
+  assert.deepEqual(out.conflicts, [])
+  assert.equal(out.results.hmc.filled, 1)
+  assert.deepEqual(draft.harvests.hmc.held.map((entry) => entry.ticketNumber), ['B5001'])
+})
