@@ -7,7 +7,7 @@ export function SaveNotice() {
   if (!problem) return null
   return (
     <section className="banner bad save-notice" role="alert" data-not-saved="1">
-      <strong>Not saved.</strong> {problem}. Your last changes are only on this screen, so keep the app open. It keeps trying, and this bar goes away once they are saved.
+      <strong>Some changes are not saved.</strong> {problem}. They are only on this screen, so keep the app open. It keeps trying, and this bar goes away once they are saved.
     </section>
   )
 }

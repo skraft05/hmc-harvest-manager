@@ -15,14 +15,19 @@ export const NOT_SAVED = 'Not saved.'
  */
 export function saveRecord(change, { blank = false } = {}) {
   const before = { cass: getCass(), hmc: D.useStore?.getState?.() }
-  const takenBack = savePoint()
-  const run = () => ({ result: change(), saved: saveNow() })
-  const { result, saved } = blank ? allowBlank(run) : run()
-  if (saved.ok) return typeof result?.ok === 'boolean' ? result : { ok: true }
+  const point = savePoint()
+  const run = () => {
+    const result = change()
+    saveNow()
+    return result
+  }
+  const result = blank ? allowBlank(run) : run()
+  const problem = point.problem()
+  if (!problem) return typeof result?.ok === 'boolean' ? result : { ok: true }
   allowBlank(() => {
     if (before.cass !== getCass()) putBackCass(before.cass)
     if (before.hmc && before.hmc !== D.useStore.getState()) D.useStore.setState(before.hmc, true)
   })
-  takenBack()
-  return { ok: false, message: `${NOT_SAVED} ${saved.message}, then try again. Nothing you entered was cleared.` }
+  point.takenBack()
+  return { ok: false, message: `${NOT_SAVED} ${problem}, then try again. Nothing you entered was cleared.` }
 }

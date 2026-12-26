@@ -135,20 +135,29 @@ export function saveNow({ unshared } = {}) {
 }
 
 /**
- * Before a change that is taken back when it can't be saved. The returned function is
- * called after it was taken back: what the disk already had then counts as saved again,
- * although the app may write the same records in other words than the file has.
+ * Before a change that is taken back when it can't be saved.
+ * - `problem()`, after the change and `saveNow`: why the change is not on the disk, or ''.
+ *   Another store that is still waiting for the disk is not this change's problem.
+ * - `takenBack()`, after it was taken back: what the disk already had counts as saved again,
+ *   although the app may write the same records in other words than the file has.
  */
 export function savePoint() {
   for (const write of beforeSaving) write()
-  const kept = new Map(KEYS.filter((key) => !held.has(key) || held.get(key).onDisk >= held.get(key).seq).map((key) => [key, held.get(key)?.onDisk || 0]))
-  return () => {
-    for (const [key, onDisk] of kept) {
-      const store = held.get(key)
-      if (!store || store.onDisk !== onDisk) continue
-      store.sent = store.seq
-      settle(store, store.seq, { ok: true })
-    }
+  const before = new Map(KEYS.map((key) => [key, { seq: held.get(key)?.seq || 0, onDisk: held.get(key)?.onDisk || 0 }]))
+  return {
+    problem() {
+      const failed = [...held].find(([key, store]) => store.failed && store.seq > before.get(key).seq)
+      return failed ? failed[1].failed : ''
+    },
+    takenBack() {
+      for (const [key, { seq, onDisk }] of before) {
+        const store = held.get(key)
+        if (!store || onDisk < seq || store.onDisk !== onDisk) continue
+        store.sent = store.seq
+        settle(store, store.seq, { ok: true })
+      }
+      saveNow()
+    },
   }
 }
 

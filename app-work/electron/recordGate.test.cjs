@@ -40,7 +40,7 @@ function openWindow({ saved, answer = { ok: true }, disk = null }) {
   }
   const document = { createElement: node, documentElement: node('html'), addEventListener() {}, querySelector: () => null, write(html) { seen.page += html } }
   if (disk) {
-    const put = (key, text, options) => (disk.full ? { ok: false, code: 'ENOSPC' } : (disk.saved.push({ key, text, ...options }), { ok: true }))
+    const put = (key, text, options) => (disk.full || disk.refuse === key ? { ok: false, code: 'ENOSPC' } : (disk.saved.push({ key, text, ...options }), { ok: true }))
     window.hmcDesktop.recordsSave = put
     window.hmcDesktop.syncLocalSnapshot = async (...args) => put(...args)
   }
@@ -134,6 +134,17 @@ test('a save the disk refuses says so and is taken back, and works once there is
   disk.full = false
   assert.equal(w.window.HmcCass.saveRecord(addLoad(w, 'T-2')).ok, true)
   assert.deepEqual(tickets(w), ['T-1', 'T-2'])
+})
+
+test('a load the disk took is saved, although another change is still waiting for the disk', () => {
+  const disk = { full: false, refuse: HMC, saved: [] }
+  const w = openWindow({ saved: { [HMC]: hmc(4) }, disk })
+  w.localStorage.setItem(HMC, hmc(5))
+  assert.equal(w.window.HmcCass.saveRecord(addLoad(w, 'T-1')).ok, true)
+  assert.deepEqual(tickets(w), ['T-1'])
+  disk.refuse = CASS
+  assert.equal(w.window.HmcCass.saveRecord(addLoad(w, 'T-2')).ok, false)
+  assert.deepEqual(tickets(w), ['T-1'])
 })
 
 test('a change saved by itself that the disk refuses keeps the window open and is saved later', async () => {
