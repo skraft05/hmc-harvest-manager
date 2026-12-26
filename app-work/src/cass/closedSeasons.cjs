@@ -281,6 +281,7 @@ function closeSeason({ commodity, hmc, cass, connection, calculateLoad, label = 
       byDate: byDueDate(payments),
       notFigured: allTickets.filter((ticket) => !figured.has(ticket)),
       waiting: list(cass?.harvests?.[commodity]?.held).map((item) => text(item.ticketNumber) || 'no ticket number'),
+      chopperHolds: commodity === 'hmc' ? [] : M.chopperHolds(input.lines),
       paidByOlderRecord: [...new Set(olderRecords.map((record) => text(record.ticketNumber || record.loadId)))].filter((ticket) => figured.has(ticket)),
       markedPaid: { count: new Set(byHand.map((load) => load.baseLoadId)).size, total: sum(byHand, (load) => load.net) },
     },

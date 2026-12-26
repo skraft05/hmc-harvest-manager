@@ -290,7 +290,7 @@ const ROLES = { grower: 'Grower', landowner: 'Landowner', hauler: 'Hauler', chop
 
 /** What closing leaves unpaid for one commodity. */
 function owedCard(id, { season, summary }) {
-  const { count, total, byDate, notFigured, waiting, paidByOlderRecord, markedPaid } = summary
+  const { count, total, byDate, notFigured, waiting, chopperHolds = [], paidByOlderRecord, markedPaid } = summary
   const cell = (tag, value, extra) => h(tag, extra || {}, value)
   const payee = (payment) => {
     const details = [ROLES[payment.role], payment.lien ? `lien holder ${payment.lien.name}` : '', payment.role === 'landowner' && payment.growerName ? `for ${payment.growerName}` : '']
@@ -316,6 +316,7 @@ function owedCard(id, { season, summary }) {
       : null,
     notFigured.length ? h('div', { class: 'banner warn' }, `${plural(notFigured.length, 'load')} with no payment figured (no grower, contract or price, or over the contracted bushels): ticket ${notFigured.join(', ')}. Closing takes them off the live screens, so fix them first if they should be paid.`) : null,
     waiting.length ? h('div', { class: 'banner warn' }, `${plural(waiting.length, 'ticket')} still waiting and not counted: ${waiting.join(', ')}. Post them first if they should be paid.`) : null,
+    chopperHolds.length ? h('div', { class: 'banner warn', 'data-season-chopper-holds': id }, `Choppers are not payable yet on ${chopperHolds.length === 1 ? 'this field' : `these ${chopperHolds.length} fields`}: ${chopperHolds.map((hold) => `${hold.label} (${hold.message})`).join('; ')}. Closing takes them off the live screens without carrying their chopper pay, so fix them first if they should be paid.`) : null,
     paidByOlderRecord.length ? h('div', { class: 'banner warn' }, `Counted as paid from an older QuickBooks record: ticket ${paidByOlderRecord.join(', ')}. Check these if a ticket number was used again.`) : null,
     markedPaid.count ? h('p', { class: 'hmc-season-muted' }, `Counted as paid because someone marked them paid: ${plural(markedPaid.count, 'load')}, ${dollars(markedPaid.total)}.`) : null,
   )
