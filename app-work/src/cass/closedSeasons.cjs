@@ -9,7 +9,9 @@
  *
  * What was paid stays in the usual ledgers (`quickbooksOnline.posted` and
  * `postedLoads`): the closed season's own records move onto its entry here, and
- * payments made later are recorded live under the ids above.
+ * payments made later are recorded live under the ids above. A corn season also
+ * keeps each load's bushels and due dates (`corn`), because the state assessment
+ * form still counts them when they are paid.
  *
  * Pure functions: no DOM, no storage.
  */
@@ -18,6 +20,7 @@
 const M = require('./cassMath.cjs')
 const QbIif = require('./quickbooksIif.cjs')
 const QbOnline = require('./quickbooksOnline.cjs')
+const PaidCorn = require('./paidCorn.cjs')
 
 const { F } = M
 const CLOSED = 'closed:'
@@ -271,9 +274,10 @@ function closeSeason({ commodity, hmc, cass, connection, calculateLoad, label = 
   const allTickets = (commodity === 'hmc' ? input.loads : input.lines).map((load) => text(load.ticketNumber)).filter(Boolean)
   const sent = new Set(Object.values(ledger.posted).flatMap((record) => list(record?.transactions).flatMap((tx) => [tx.qboTxnId, tx.qboBillId])))
   const olderRecords = Object.values(ledger.postedLoads).filter((record) => !sent.has(record.qboTxnId) && !sent.has(record.qboBillId))
+  const corn = PaidCorn.cornLoads(input)
   const byHand = paidByLoads.flatMap((entry) => entry.loads.filter((load) => handPaid.has(load.baseLoadId) || handPaid.has(load.baseLoadId.split(':')[0])))
   return {
-    season: { id, commodity, label: text(label), closedAt, payments, posted: ledger.posted, postedLoads: ledger.postedLoads },
+    season: { id, commodity, label: text(label), closedAt, payments, posted: ledger.posted, postedLoads: ledger.postedLoads, ...(corn.length ? { corn: PaidCorn.packCorn(corn) } : {}) },
     pendingBills,
     summary: {
       count: payments.length,
@@ -287,6 +291,9 @@ function closeSeason({ commodity, hmc, cass, connection, calculateLoad, label = 
     },
   }
 }
+
+/** True when a closed season has corn marked paid by hand, which no payment record shows. */
+const hasHandPaid = (season) => PaidCorn.hasHandPaid(season.corn)
 
 function byDueDate(payments) {
   const dates = new Map()
@@ -490,9 +497,11 @@ function reopenLedger(quickbooksOnline, { commodity, seasonId, archived, closedS
 
 module.exports = {
   normalizeClosedSeasons,
+  commodityInput,
   splitLedger,
   ledgerRealm,
   closeSeason,
+  hasHandPaid,
   byDueDate,
   closedPayments,
   payableEntries,
