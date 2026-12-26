@@ -299,6 +299,11 @@ function collectCommodityEntries(input = {}) {
   })
 }
 
+/** The first day a hauler or chopper worked this season. A payment made well before it was for another season. */
+function firstDateOf(lines, field, partyId) {
+  return lines.filter((line) => line && line[field] === partyId && line.date).map((line) => line.date).sort()[0] || ''
+}
+
 /** Why each payment with no matching grower or company was stopped, naming its loads. */
 function missingPayeeErrors(entries) {
   return (entries || [])
@@ -411,6 +416,7 @@ function collectEntries(input = {}) {
         payeeName: company.name || 'Hauler',
         contact: extractPartyContact(company, 'Hauler'),
         dueDate: '',
+        firstDate: firstDateOf(lines, 'truckingCompanyId', haulerId),
         net,
         memo: `${commodityName} hauling settlement`,
         lines: splLines,
@@ -444,6 +450,7 @@ function collectEntries(input = {}) {
         payeeName: company.name || 'Chopper',
         contact: extractPartyContact(company, 'Chopper'),
         dueDate: '',
+        firstDate: firstDateOf(lines, 'chopperId', chopperId),
         net,
         memo: `${commodityName} chopping settlement`,
         lines: splLines,

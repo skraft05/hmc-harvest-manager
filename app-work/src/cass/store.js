@@ -6,6 +6,8 @@ import Track from './simpleTrack.cjs'
 import Ship from './simpleTrackShipments.cjs'
 import QbIif from './quickbooksIif.cjs'
 import QbOnline from './quickbooksOnline.cjs'
+import QbCompany from './quickbooksCompany.cjs'
+import QbRecovery from './quickbooksRecovery.cjs'
 import Closed from './closedSeasons.cjs'
 import { R } from './react.js'
 import { normalizeHistory } from './importUndo.cjs'
@@ -304,4 +306,4 @@ export function recordGacLabel(entry) {
   }
 }
 
-export { M, F, Track, Ship, QbIif, QbOnline, Closed }
+export { M, F, Track, Ship, QbIif, QbOnline, QbCompany, QbRecovery, Closed }
