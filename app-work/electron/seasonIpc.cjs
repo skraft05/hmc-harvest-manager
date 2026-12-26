@@ -6,6 +6,7 @@
 
 const fs = require('fs')
 const path = require('path')
+const { COMMODITIES } = require('../src/season/seasonCore.cjs')
 const seasonArchive = require('./seasonArchive.cjs')
 
 function safeFileName(text) {
@@ -120,10 +121,8 @@ function seasonMenu(getWindow) {
   return {
     label: 'Season',
     submenu: [
-      { label: 'Start new season: all modules…', click: open({ tab: 'new', module: 'all' }) },
-      { label: 'Start new season: CASS…', click: open({ tab: 'new', module: 'cass' }) },
-      { label: 'Start new season: HMC Harvest…', click: open({ tab: 'new', module: 'hmc' }) },
-      { label: 'Start new season: Load Audit…', click: open({ tab: 'new', module: 'audit' }) },
+      ...COMMODITIES.map(({ id, label }) => ({ label: `Start new season: ${label}…`, click: open({ tab: 'new', commodity: id }) })),
+      { label: 'Start new season: all commodities…', click: open({ tab: 'new', commodity: 'all' }) },
       { type: 'separator' },
       { label: 'Past season archives…', click: open({ tab: 'archives' }) },
     ],

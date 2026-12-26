@@ -1,172 +1,62 @@
 /**
- * Season archive / reset rules. Pure functions only (no DOM, no Electron, no
+ * Season close / restore rules. Pure functions only (no DOM, no Electron, no
  * storage), so the same code runs in the app and in the node tests.
  *
- * What counts as season data and what counts as app setup:
+ * Harvests end at different times, so each commodity closes on its own:
  *
- *   CASS          season: harvests (loads, samples, holds, assignments), CASS
- *                         contracts, resell sales, fields / scouting points
- *                 setup:  CPHT  = chopper + packer companies, scales and pits
- *                         PGCIL = programs, pricing rules, equipment parts
- *   HMC Harvest   season: growers, contracts, loads, GAC readings,
- *                         progress-email sent log (+ the grower files kept in
- *                         app data: portal feed, progress-email packages)
- *                 Grower Portal passwords are never archived: clearing the
- *                 season wipes them (SECRET_KEYS) and a restored grower needs
- *                 a new portal password.
- *                 setup:  CPHT  = trucking companies, trucks, drivers
- *                         PGCIL = dairy settings (PGCIL math, fees, moisture bands)
- *   Load Audit    season: loads and the last self-check report. Load Audit is a
- *                         view of the HMC Harvest loads, so clearing HMC Harvest
- *                         clears these too; clearing only Load Audit keeps the
- *                         growers and contracts.
+ *   Season data   archived and cleared: the commodity's loads, waiting tickets,
+ *                 samples and contracts, and its QuickBooks payment records.
+ *                 HMC adds the last self-check report, the progress-email sent
+ *                 log, moisture-meter readings its loads used, and the grower
+ *                 files kept in app data (portal feed, progress-email packages).
+ *   Kept live     everything commodities share: growers and lien holders,
+ *                 haulers, trucks, drivers, choppers, packers, scales, fields,
+ *                 pricing rules, Resell sales. An archive has a copy, so a
+ *                 restore can bring back one that was removed since.
+ *   Still unpaid  carried over as fixed payments (src/cass/closedSeasons.cjs,
+ *                 passed in as `closed`).
  *
- * Never touched: company profile, admin and sales passwords, update feed and
- * GitHub token, guided tour, label printer / portal / email settings, self-check
- * settings, help requests, Resell customers / deliveries, and the older
- * "Season Archive" workbook archives already stored inside HMC Harvest.
+ * Grower Portal passwords are never archived (SECRET_KEYS). Never touched:
+ * company profile, admin and sales passwords, update feed and GitHub token,
+ * guided tour, label printer / portal / email settings, help requests, and the
+ * older workbook archives stored inside HMC Harvest.
+ *
+ * Archives made before commodities closed on their own held whole modules
+ * (CASS, HMC Harvest, Load Audit). They restore by commodity too.
  */
 'use strict'
 
-const MODULES = [
-  { id: 'cass', label: 'CASS' },
-  { id: 'hmc', label: 'HMC Harvest' },
-  { id: 'audit', label: 'Load Audit' },
-]
+const { COMMODITIES: ALL_COMMODITIES } = require('../cass/commodities.cjs')
 
-const KEYS = {
-  hmc: {
-    season: [
-      'growers',
-      'contracts',
-      'loads',
-      'selectedGrowerId',
-      'selectedContractId',
-      'gacReadings',
-      'progressEmailLastSentByGrower',
-      'lastPortalPublishedAt',
-      'lastSelfCheckReport',
-      'resellCustomers',
-    ],
-    cpht: ['truckingCompanies', 'truckUnits', 'drivers'],
-    pgcil: ['dairySettings'],
-  },
-  audit: {
-    season: ['loads', 'lastSelfCheckReport'],
-    cpht: [],
-    pgcil: [],
-  },
-  cass: {
-    season: [
-      'harvests',
-      'contracts',
-      'sales',
-      'fields',
-      'profileDismissals',
-      'importHistory',
-      'labReview',
-      'labNames',
-      'quickbooksOnline.posted',
-      'quickbooksOnline.postedLoads',
-      'quickbooksOnline.postedInvoices',
-    ],
-    cpht: ['choppers', 'packers', 'pileScales'],
-    pgcil: ['programs', 'pricing', 'parts'],
-  },
+const COMMODITIES = ALL_COMMODITIES.map(({ id, label }) => ({ id, label }))
+const IDS = COMMODITIES.map((item) => item.id)
+
+/** Lists every commodity shares: the archive has a copy, closing leaves them alone, restoring adds what is missing. */
+const SHARED_LISTS = {
+  hmc: ['growers', 'truckingCompanies', 'truckUnits', 'drivers', 'resellCustomers'],
+  cass: ['choppers', 'packers', 'pileScales', 'fields', 'sales'],
 }
+const HMC_SEASON = ['contracts', 'loads', 'gacReadings', 'progressEmailLastSentByGrower', 'lastPortalPublishedAt', 'lastSelfCheckReport']
+const SELF_CHECK_BACKUP = 'hmc-selfcheck-backup-v1'
 
-/** Grower Portal secrets: wiped with the season, never written into an archive. */
+/** Grower Portal secrets: never written into an archive. */
 const SECRET_KEYS = ['portalPinVault', 'portalKeyVault']
 
-/** localStorage keys outside the two main stores that hold season copies. */
-const EXTRA_KEYS = {
-  hmc: ['hmc-selfcheck-backup-v1'],
-  audit: ['hmc-selfcheck-backup-v1'],
-  cass: ['hmc-harvest-day-v2'],
-}
-
-const HMC_SEASON_BLANK = {
-  growers: [],
-  contracts: [],
-  loads: [],
-  selectedGrowerId: null,
-  selectedContractId: null,
-  gacReadings: [],
-  progressEmailLastSentByGrower: {},
-  portalPinVault: {},
-  portalKeyVault: {},
-  lastPortalPublishedAt: '',
-  lastSelfCheckReport: null,
-}
-
-/**
- * QuickBooks payment records. They are all kept in the CASS store, but the ones
- * for High Moisture Corn go with the HMC loads they paid for.
- */
-const LEDGERS = ['posted', 'postedLoads']
-
-function isHmcPayment(key, record) {
-  return (record && record.commodity === 'hmc') || /(^|:)hmc:(grower|landowner|hauler|chopper):/.test(key)
-}
-
-function splitLedger(ledger) {
-  const out = { hmc: {}, cass: {} }
-  for (const [key, record] of Object.entries(ledger || {})) out[isHmcPayment(key, record) ? 'hmc' : 'cass'][key] = clone(record)
-  return out
-}
-
-/** The HMC payment records of a CASS state, or null when there are none. */
-function hmcLedger(cass) {
-  const qbo = (cass && cass.quickbooksOnline) || {}
-  const out = Object.fromEntries(LEDGERS.map((name) => [name, splitLedger(qbo[name]).hmc]))
-  return LEDGERS.some((name) => Object.keys(out[name]).length) ? out : null
-}
-
 const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
+const list = (value) => (Array.isArray(value) ? value : [])
 
-function validModules(list) {
-  const ids = new Set(MODULES.map((m) => m.id))
-  const picked = [...new Set((Array.isArray(list) ? list : []).filter((id) => ids.has(id)))]
-  if (!picked.length) throw new Error('Choose at least one module.')
+function validCommodities(value) {
+  const picked = IDS.filter((id) => list(value).includes(id))
+  if (!picked.length) throw new Error('Choose at least one commodity.')
   return picked
 }
 
-/** HMC Harvest includes Load Audit's data, so the audit part is implied. */
-function expandModules(list) {
-  const picked = new Set(validModules(list))
-  if (picked.has('hmc')) picked.add('audit')
-  return MODULES.map((m) => m.id).filter((id) => picked.has(id))
+function commodityLabel(id) {
+  return COMMODITIES.find((item) => item.id === id)?.label || id
 }
 
 function pick(source, keys) {
-  const out = {}
-  for (const key of keys) {
-    if (!source || typeof source !== 'object') continue
-    if (!key.includes('.')) {
-      if (Object.prototype.hasOwnProperty.call(source, key)) out[key] = clone(source[key])
-      continue
-    }
-    const parts = key.split('.')
-    let cur = source
-    let found = true
-    for (const part of parts) {
-      if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, part)) {
-        cur = cur[part]
-      } else {
-        found = false
-        break
-      }
-    }
-    if (!found) continue
-    let dest = out
-    for (let i = 0; i < parts.length - 1; i++) {
-      const part = parts[i]
-      if (!dest[part] || typeof dest[part] !== 'object') dest[part] = {}
-      dest = dest[part]
-    }
-    dest[parts[parts.length - 1]] = clone(cur)
-  }
-  return out
+  return Object.fromEntries(keys.filter((key) => source && source[key] !== undefined).map((key) => [key, clone(source[key])]))
 }
 
 /** Copy of archive data with every Grower Portal secret removed. */
@@ -180,257 +70,261 @@ function stripSecrets(data) {
   return out
 }
 
-function cassLoadCount(cass) {
-  return Object.values((cass && cass.harvests) || {}).reduce((n, h) => n + ((h && h.loads) || []).length + ((h && h.held) || []).length, 0)
+const contractsOf = (id, cass) => list(cass?.contracts).filter((contract) => contract?.commodity === id)
+const isLabRowOf = (id) => (row) => (row?.result?.commodity || row?.commodity) === id
+
+function countsFor(id, hmc, cass) {
+  const harvest = cass?.harvests?.[id]
+  return {
+    loads: list(id === 'hmc' ? hmc?.loads : harvest?.loads).length,
+    waiting: list(harvest?.held).length,
+    contracts: (id === 'hmc' ? list(hmc?.contracts) : contractsOf(id, cass)).length,
+  }
 }
 
 function liveCounts(hmc, cass) {
-  const h = hmc || {}
-  const c = cass || {}
-  const len = (v) => (Array.isArray(v) ? v.length : 0)
-  return {
-    cass: {
-      loads: cassLoadCount(c),
-      contracts: len(c.contracts),
-      sales: len(c.sales),
-      fields: len(c.fields),
-      cpht: len(c.choppers) + len(c.packers) + len(c.pileScales),
-    },
-    hmc: {
-      growers: len(h.growers),
-      contracts: len(h.contracts),
-      loads: len(h.loads),
-      gacReadings: len(h.gacReadings),
-      cpht: len(h.truckingCompanies) + len(h.truckUnits) + len(h.drivers),
-    },
-    audit: { loads: len(h.loads) },
-  }
+  return Object.fromEntries(IDS.map((id) => [id, countsFor(id, hmc, cass)]))
 }
 
-/**
- * Snapshot every part of the chosen modules (season data AND setup), so a
- * restore can bring back whatever was cleared.
- * `readExtra(key)` returns the raw localStorage string for an extra key.
- */
-function buildArchive({ modules, hmc, cass, readExtra, label, kind, appVersion, cleared, note }) {
-  const scope = expandModules(modules)
-  const data = {}
-  if (scope.includes('hmc')) {
-    data.hmc = pick(hmc, [...KEYS.hmc.season, ...KEYS.hmc.cpht, ...KEYS.hmc.pgcil])
-  } else if (scope.includes('audit')) {
-    data.audit = pick(hmc, KEYS.audit.season)
-  }
-  if (scope.includes('cass')) {
-    data.cass = pick(cass, [...KEYS.cass.season, ...KEYS.cass.cpht, ...KEYS.cass.pgcil])
-  }
-  if (scope.includes('audit')) {
-    const ledger = hmcLedger(cass)
-    if (ledger) data.hmcLedger = ledger
-  }
-  const extras = {}
-  for (const id of scope) {
-    for (const key of EXTRA_KEYS[id]) {
-      const raw = readExtra ? readExtra(key) : null
-      if (typeof raw === 'string' && raw) extras[key] = raw
-    }
-  }
-  if (Object.keys(extras).length) data.extras = extras
-  if (data.hmc) for (const key of SECRET_KEYS) delete data.hmc[key]
-
-  const counts = liveCounts(hmc, cass)
-  const manifest = {
-    label: String(label || '').trim() || `Season archive ${new Date().toISOString().slice(0, 10)}`,
-    kind: kind || 'season',
-    note: String(note || ''),
-    modules: scope,
-    requestedModules: validModules(modules),
-    appVersion: appVersion || '',
-    cleared: { cpht: !!(cleared && cleared.cpht), pgcil: !!(cleared && cleared.pgcil) },
-    counts: Object.fromEntries(scope.map((id) => [id, counts[id]])),
-    createdAt: new Date().toISOString(),
-  }
-  return { manifest, data }
-}
-
-/** Which modules / parts an archive can restore. */
-function archiveParts(archive) {
-  const data = (archive && archive.data) || {}
-  return {
-    cass: !!data.cass,
-    hmc: !!data.hmc,
-    audit: !!(data.audit || (data.hmc && Array.isArray(data.hmc.loads))),
-    cpht: {
-      cass: !!(data.cass && data.cass.choppers),
-      hmc: !!(data.hmc && data.hmc.truckingCompanies),
-    },
-    pgcil: {
-      cass: !!(data.cass && data.cass.programs),
-      hmc: !!(data.hmc && data.hmc.dairySettings),
-    },
-  }
-}
-
-/**
- * Work out what clearing the chosen modules does.
- * Returns { hmcPatch, hmcActions, cassPatch, removeKeys, scrubDisk } without
- * changing anything. `blankCass` is the CASS store's blank state.
- */
-function planClear({ modules, options, hmc, cass, blankCass }) {
-  const scope = expandModules(modules)
-  const opts = { cpht: !!(options && options.cpht), pgcil: !!(options && options.pgcil) }
-  const plan = { hmcPatch: {}, hmcActions: [], cassPatch: null, removeKeys: [], scrubDisk: false }
-
-  if (scope.includes('hmc')) {
-    Object.assign(plan.hmcPatch, clone(HMC_SEASON_BLANK))
-    plan.scrubDisk = true
-    if (opts.cpht) Object.assign(plan.hmcPatch, { truckingCompanies: [], truckUnits: [], drivers: [] })
-    if (opts.pgcil) plan.hmcActions.push({ name: 'resetDairySettings' })
-  } else if (scope.includes('audit')) {
-    Object.assign(plan.hmcPatch, { loads: [], lastSelfCheckReport: null })
-  }
-
-  if (scope.includes('cass')) {
-    if (!blankCass) throw new Error('CASS blank state is missing.')
-    const blank = clone(blankCass)
-    const patch = {
-      harvests: blank.harvests,
-      contracts: [],
-      sales: [],
-      fields: [],
-      profileDismissals: [],
-      profileFocus: null,
-      importHistory: {},
-      labReview: [],
-      labNames: {},
-    }
-    const liveQbo = cass && cass.quickbooksOnline && typeof cass.quickbooksOnline === 'object'
-      ? cass.quickbooksOnline
-      : blank.quickbooksOnline && typeof blank.quickbooksOnline === 'object'
-        ? blank.quickbooksOnline
-        : null
-    if (liveQbo) {
-      patch.quickbooksOnline = {
-        ...clone(liveQbo),
-        ...Object.fromEntries(LEDGERS.map((name) => [name, splitLedger(liveQbo[name]).hmc])),
-        postedInvoices: {},
-      }
-    }
-    if (opts.cpht) Object.assign(patch, { choppers: [], packers: [], pileScales: [] })
-    if (opts.pgcil) Object.assign(patch, { programs: {}, pricing: blank.pricing, parts: blank.parts })
-    else if (opts.cpht) {
-      const pricing = clone((cass && cass.pricing) || blank.pricing)
-      for (const id of Object.keys(pricing)) {
-        pricing[id].defaultChopperId = ''
-        pricing[id].defaultTruckingCompanyId = ''
-        pricing[id].privatePacker = false
-      }
-      patch.pricing = pricing
-    }
-    plan.cassPatch = patch
-  }
-
-  if (scope.includes('audit') && hmcLedger(cass)) {
-    const qbo = (plan.cassPatch && plan.cassPatch.quickbooksOnline) || clone(cass.quickbooksOnline)
-    for (const name of LEDGERS) qbo[name] = splitLedger(qbo[name]).cass
-    plan.cassPatch = { ...plan.cassPatch, quickbooksOnline: qbo }
-  }
-
-  const extras = new Set()
-  for (const id of scope) for (const key of EXTRA_KEYS[id]) extras.add(key)
-  plan.removeKeys = [...extras]
-  return plan
-}
-
-/**
- * Work out what restoring an archive does. `selection`:
- *   { modules: ['cass','hmc','audit'], season: true, cpht: bool, pgcil: bool }
- * Restoring replaces the chosen parts of the live data with the archived ones.
- */
-function planRestore({ archive, selection, blankCass, cass }) {
-  const data = (archive && archive.data) || {}
-  const parts = archiveParts(archive)
-  const scope = validModules(selection && selection.modules)
-  const wantSeason = !selection || selection.season !== false
-  const wantCpht = !!(selection && selection.cpht)
-  const wantPgcil = !!(selection && selection.pgcil)
-  const plan = { hmcPatch: {}, hmcActions: [], cassPatch: null, setExtras: {}, scrubDisk: false }
-
-  const hmcSource = data.hmc || data.audit || null
-  if (scope.includes('hmc') && parts.hmc && wantSeason) {
-    Object.assign(plan.hmcPatch, pick(data.hmc, KEYS.hmc.season))
-    plan.scrubDisk = true
-  } else if (scope.includes('audit') && parts.audit && wantSeason) {
-    Object.assign(plan.hmcPatch, pick(hmcSource, KEYS.audit.season))
-  }
-  if (scope.includes('hmc') && parts.hmc) {
-    if (wantCpht && parts.cpht.hmc) Object.assign(plan.hmcPatch, pick(data.hmc, KEYS.hmc.cpht))
-    if (wantPgcil && parts.pgcil.hmc) plan.hmcActions.push({ name: 'setDairySettings', arg: clone(data.hmc.dairySettings) })
-  }
-
-  if (scope.includes('cass') && parts.cass) {
-    if (!blankCass) throw new Error('CASS blank state is missing.')
-    const patch = {}
-    if (wantSeason) {
-      const harvests = clone(blankCass.harvests)
-      for (const id of Object.keys(harvests)) {
-        harvests[id] = { ...harvests[id], ...clone((data.cass.harvests || {})[id] || {}) }
-      }
-      Object.assign(patch, pick(data.cass, ['contracts', 'sales', 'fields', 'profileDismissals', 'importHistory', 'labReview', 'labNames']), { harvests })
-      const archivedQbo = pick(data.cass, ['quickbooksOnline.posted', 'quickbooksOnline.postedLoads', 'quickbooksOnline.postedInvoices']).quickbooksOnline
-      if (archivedQbo && Object.keys(archivedQbo).length) {
-        const baseQbo = (cass && cass.quickbooksOnline && typeof cass.quickbooksOnline === 'object')
-          ? cass.quickbooksOnline
-          : (blankCass.quickbooksOnline && typeof blankCass.quickbooksOnline === 'object')
-            ? blankCass.quickbooksOnline
-            : {}
-        // The HMC loads stay as they are, so what was paid on them stays too.
-        for (const name of LEDGERS) if (archivedQbo[name]) archivedQbo[name] = { ...archivedQbo[name], ...splitLedger(baseQbo[name]).hmc }
-        patch.quickbooksOnline = {
-          ...clone(baseQbo),
-          ...archivedQbo,
-        }
-      }
-    }
-    if (wantCpht && parts.cpht.cass) Object.assign(patch, pick(data.cass, KEYS.cass.cpht))
-    if (wantPgcil && parts.pgcil.cass) Object.assign(patch, pick(data.cass, KEYS.cass.pgcil))
-    plan.cassPatch = Object.keys(patch).length ? patch : null
-  }
-
-  const restoresHmcLoads = wantSeason && ((scope.includes('hmc') && parts.hmc) || (scope.includes('audit') && parts.audit))
-  if (restoresHmcLoads && data.hmcLedger && (cass || blankCass)) {
-    const qbo = (plan.cassPatch && plan.cassPatch.quickbooksOnline) || clone((cass || blankCass).quickbooksOnline) || {}
-    for (const name of LEDGERS) qbo[name] = { ...splitLedger(qbo[name]).cass, ...clone(data.hmcLedger[name]) }
-    plan.cassPatch = { ...plan.cassPatch, quickbooksOnline: qbo }
-  }
-
-  if (wantSeason && data.extras) {
-    for (const [key, raw] of Object.entries(data.extras)) {
-      const owner = Object.keys(EXTRA_KEYS).find((id) => EXTRA_KEYS[id].includes(key) && scope.includes(id))
-      if (owner) plan.setExtras[key] = raw
-    }
-  }
-  return plan
-}
-
-function describeCounts(moduleId, counts) {
+function describeCounts(counts) {
   const c = counts || {}
-  if (moduleId === 'cass') return `${c.loads || 0} loads, ${c.contracts || 0} contracts, ${c.fields || 0} fields, ${c.sales || 0} sales`
-  if (moduleId === 'hmc') return `${c.growers || 0} growers, ${c.contracts || 0} contracts, ${c.loads || 0} loads`
-  return `${c.loads || 0} loads`
+  const part = (n, word) => `${n || 0} ${word}${n === 1 ? '' : 's'}`
+  return `${part(c.loads, 'load')}, ${part(c.contracts, 'contract')}${c.waiting ? `, ${part(c.waiting, 'waiting ticket')}` : ''}`
+}
+
+/**
+ * Snapshot the chosen commodities, the setup they share, and each one's payments.
+ * `seasons` is the closeSeason() result for each commodity.
+ */
+function buildArchive({ commodities, hmc, cass, seasons, readExtra, label, kind, appVersion }) {
+  const ids = validCommodities(commodities)
+  const harvests = {}
+  const contracts = []
+  for (const id of ids) {
+    if (cass?.harvests?.[id]) harvests[id] = clone(cass.harvests[id])
+    if (id !== 'hmc') contracts.push(...clone(contractsOf(id, cass)))
+  }
+  const contractIds = new Set(contracts.map((contract) => contract.id))
+  const data = {
+    hmc: pick(hmc, [...SHARED_LISTS.hmc, 'dairySettings', ...(ids.includes('hmc') ? HMC_SEASON : [])]),
+    cass: {
+      ...pick(cass, [...SHARED_LISTS.cass, 'programs', 'pricing', 'parts', 'homeLocation', 'labNames']),
+      harvests,
+      contracts,
+      importHistory: Object.fromEntries(Object.entries(clone(cass?.importHistory) || {}).filter(([id]) => contractIds.has(id))),
+      labReview: clone(list(cass?.labReview).filter((row) => ids.some((id) => isLabRowOf(id)(row)))),
+      quickbooksOnline: pick(cass?.quickbooksOnline, ['postedInvoices']),
+    },
+    seasons: Object.fromEntries(ids.map((id) => [id, clone(seasons[id].season)])),
+  }
+  const backup = ids.includes('hmc') && readExtra ? readExtra(SELF_CHECK_BACKUP) : null
+  if (backup) data.extras = { [SELF_CHECK_BACKUP]: backup }
+
+  return {
+    manifest: {
+      label: String(label || '').trim() || `Season archive ${new Date().toISOString().slice(0, 10)}`,
+      kind: kind || 'season',
+      commodities: ids,
+      // What the screens that read past seasons look for.
+      modules: [...(ids.some((id) => id !== 'hmc') ? ['cass'] : []), ...(ids.includes('hmc') ? ['hmc', 'audit'] : [])],
+      appVersion: appVersion || '',
+      counts: Object.fromEntries(ids.map((id) => [id, { ...countsFor(id, hmc, cass), unpaid: seasons[id].summary.count, unpaidTotal: seasons[id].summary.total }])),
+      createdAt: new Date().toISOString(),
+    },
+    data: stripSecrets(data),
+  }
+}
+
+/**
+ * What closing the chosen commodities changes, without changing anything:
+ * { hmcPatch, cassPatch, removeKeys, scrubDisk }.
+ */
+function planClose({ commodities, hmc, cass, blankCass, seasons, closed }) {
+  const ids = validCommodities(commodities)
+  const plan = { hmcPatch: {}, hmcActions: [], cassPatch: {}, removeKeys: [], scrubDisk: false }
+  const harvests = { ...clone(cass.harvests) }
+  const seasonIds = { ...cass.seasonIds }
+  let quickbooksOnline = clone(cass.quickbooksOnline)
+  const closing = new Set()
+
+  for (const id of ids) {
+    harvests[id] = clone(blankCass.harvests[id])
+    delete seasonIds[id]
+    if (id !== 'hmc') for (const contract of contractsOf(id, cass)) closing.add(contract.id)
+    if (quickbooksOnline) {
+      const ledger = closed.splitLedger(quickbooksOnline, id)
+      quickbooksOnline = { ...quickbooksOnline, posted: ledger.otherPosted, postedLoads: ledger.otherPostedLoads }
+      Object.assign(quickbooksOnline.posted, clone(seasons[id].pendingBills.posted))
+      Object.assign(quickbooksOnline.postedLoads, clone(seasons[id].pendingBills.postedLoads))
+    }
+  }
+
+  plan.cassPatch = {
+    harvests,
+    contracts: clone(list(cass.contracts).filter((contract) => !closing.has(contract?.id))),
+    importHistory: Object.fromEntries(Object.entries(clone(cass.importHistory) || {}).filter(([id]) => !closing.has(id))),
+    labReview: clone(list(cass.labReview).filter((row) => !ids.some((id) => isLabRowOf(id)(row)))),
+    profileFocus: null,
+    seasonIds,
+    closedSeasons: [
+      ...clone(list(cass.closedSeasons)).filter((item) => !ids.some((id) => seasons[id].season.id === item.id)),
+      ...ids.map((id) => clone(seasons[id].season)).filter((season) => season.payments.length || Object.keys(season.posted).length || Object.keys(season.postedLoads).length),
+    ],
+    ...(quickbooksOnline ? { quickbooksOnline } : {}),
+  }
+
+  if (ids.includes('hmc')) {
+    const used = new Set(list(hmc.loads).map((load) => load?.gacReadingId).filter(Boolean))
+    Object.assign(plan.hmcPatch, {
+      contracts: [],
+      loads: [],
+      selectedContractId: null,
+      gacReadings: clone(list(hmc.gacReadings).filter((reading) => !used.has(reading?.id))),
+      progressEmailLastSentByGrower: {},
+      lastPortalPublishedAt: '',
+      lastSelfCheckReport: null,
+    })
+    plan.removeKeys.push(SELF_CHECK_BACKUP)
+    plan.scrubDisk = true
+  }
+  return plan
+}
+
+/** The live data as it will be once a plan is applied. */
+function afterPlan(plan, { hmc, cass }) {
+  return { hmc: { ...hmc, ...clone(plan.hmcPatch) }, cass: { ...cass, ...clone(plan.cassPatch) } }
+}
+
+/** One plan that does `first`, then `second`. */
+function joinPlans(first, second) {
+  return {
+    hmcPatch: { ...first.hmcPatch, ...second.hmcPatch },
+    hmcActions: [...first.hmcActions, ...second.hmcActions],
+    cassPatch: { ...first.cassPatch, ...second.cassPatch },
+    removeKeys: first.removeKeys,
+    setExtras: second.setExtras,
+    scrubDisk: first.scrubDisk || second.scrubDisk,
+  }
+}
+
+/** The commodities an archive can restore, with their counts. Reads archives of every version. */
+function archiveCommodities(archive) {
+  const data = archive?.data || {}
+  const hmc = data.hmc?.loads ? data.hmc : data.audit
+  return COMMODITIES.map(({ id, label }) => ({ id, label, counts: countsFor(id, hmc, data.cass) })).filter(
+    ({ id, counts }) => archive?.manifest?.commodities?.includes(id) || counts.loads || counts.waiting || counts.contracts,
+  )
+}
+
+/** The rates this archive was paid at are not the ones in use now. */
+function pricingDiffers(archive, commodities, { hmc, cass }) {
+  const same = (a, b) => a === undefined || JSON.stringify(a) === JSON.stringify(b)
+  const data = archive?.data || {}
+  return commodities.some((id) =>
+    id === 'hmc'
+      ? !same(data.hmc?.dairySettings, hmc?.dairySettings)
+      : !same(data.cass?.pricing?.[id], cass?.pricing?.[id]) || !same(data.cass?.programs?.[id], cass?.programs?.[id]),
+  )
+}
+
+function addMissing(live, archived) {
+  const have = new Set(list(live).map((item) => item?.id))
+  return [...clone(list(live)), ...clone(list(archived)).filter((item) => item && !have.has(item.id))]
+}
+
+/**
+ * What restoring the chosen commodities does. The live season of each one must
+ * be closed first (planClose), which saves it and carries over its unpaid money.
+ * Shared lists only gain what is missing, and payments made since the archive
+ * was saved are kept.
+ */
+function planRestore({ archive, commodities, pricing, hmc, cass, blankCass, closed }) {
+  const data = archive?.data || {}
+  const available = archiveCommodities(archive).map((item) => item.id)
+  const ids = validCommodities(commodities).filter((id) => available.includes(id))
+  const plan = { hmcPatch: {}, hmcActions: [], cassPatch: {}, setExtras: {}, scrubDisk: false }
+  const from = data.cass || {}
+
+  for (const key of SHARED_LISTS.hmc) if (list(data.hmc?.[key]).length) plan.hmcPatch[key] = addMissing(hmc[key], data.hmc[key])
+  for (const key of SHARED_LISTS.cass) if (list(from[key]).length) plan.cassPatch[key] = addMissing(cass[key], from[key])
+  if (list(from.profileDismissals).length) plan.cassPatch.profileDismissals = [...new Set([...list(cass.profileDismissals), ...from.profileDismissals])]
+  if (from.labNames) plan.cassPatch.labNames = { ...clone(from.labNames), ...clone(cass.labNames) }
+
+  const harvests = { ...clone(cass.harvests) }
+  const seasonIds = { ...cass.seasonIds }
+  let closedSeasons = clone(list(cass.closedSeasons))
+  let quickbooksOnline = clone(cass.quickbooksOnline || blankCass.quickbooksOnline)
+  const invoices = clone(from.quickbooksOnline?.postedInvoices)
+  if (quickbooksOnline && invoices) quickbooksOnline.postedInvoices = { ...invoices, ...quickbooksOnline.postedInvoices }
+  const contracts = []
+
+  for (const id of ids) {
+    if (!closesLiveSeason(archive, id)) continue
+    const saved = data.seasons?.[id]
+    // An older archive has no season id. Its own id gives the same one every time it is restored.
+    const seasonId = saved?.id || `season-${String(archive.manifest?.id || 'sa-older').replace(/^sa-/, '')}-${id}`
+    harvests[id] = { ...clone(blankCass.harvests[id]), ...clone(from.harvests?.[id]) }
+    seasonIds[id] = seasonId
+    if (id !== 'hmc') contracts.push(...clone(contractsOf(id, from)))
+    if (quickbooksOnline) {
+      const archived = saved || closed.olderLedger({ archived: from.quickbooksOnline, hmcLedger: data.hmcLedger, live: cass, commodity: id, hmc: data.hmc })
+      const closedSeason = closedSeasons.find((item) => item.id === seasonId)
+      quickbooksOnline = closed.reopenLedger(quickbooksOnline, { commodity: id, seasonId, archived, closedSeason })
+    }
+    closedSeasons = closedSeasons.filter((item) => item.id !== seasonId)
+  }
+  if (quickbooksOnline && !data.seasons && !ids.includes('hmc')) quickbooksOnline = closed.returnClearedRecords(quickbooksOnline, from.quickbooksOnline, hmc)
+
+  const contractIds = new Set(contracts.map((contract) => contract.id))
+  Object.assign(plan.cassPatch, {
+    harvests,
+    seasonIds,
+    closedSeasons,
+    contracts: [...clone(list(cass.contracts)).filter((contract) => !contractIds.has(contract?.id)), ...contracts],
+    importHistory: { ...clone(cass.importHistory), ...Object.fromEntries(Object.entries(clone(from.importHistory) || {}).filter(([id]) => contractIds.has(id))) },
+    labReview: [...clone(list(cass.labReview)), ...clone(list(from.labReview)).filter((row) => ids.some((id) => isLabRowOf(id)(row)))],
+    ...(quickbooksOnline ? { quickbooksOnline } : {}),
+  })
+
+  if (ids.includes('hmc')) {
+    const source = data.hmc?.loads ? data.hmc : data.audit || {}
+    // A Load Audit archive from an older version has the loads only: the contracts stay as they are.
+    if (source.contracts) Object.assign(plan.hmcPatch, pick(source, HMC_SEASON), { gacReadings: addMissing(hmc.gacReadings, source.gacReadings) })
+    else plan.hmcPatch.loads = addMissing(hmc.loads, source.loads)
+    plan.scrubDisk = Boolean(source.contracts)
+    const backup = data.extras?.[SELF_CHECK_BACKUP]
+    if (backup) plan.setExtras[SELF_CHECK_BACKUP] = backup
+  }
+
+  if (pricing) {
+    if (ids.includes('hmc') && data.hmc?.dairySettings) plan.hmcActions.push({ name: 'setDairySettings', arg: clone(data.hmc.dairySettings) })
+    for (const key of ['pricing', 'programs']) {
+      const saved = Object.fromEntries(ids.filter((id) => from[key]?.[id]).map((id) => [id, clone(from[key][id])]))
+      if (Object.keys(saved).length) plan.cassPatch[key] = { ...clone(cass[key]), ...saved }
+    }
+  }
+  return plan
+}
+
+/** An older Load Audit archive brings back loads next to the live contracts, so the live season stays open for it. */
+function closesLiveSeason(archive, commodity) {
+  return commodity !== 'hmc' || !archive?.data?.audit || Boolean(archive.data.hmc?.loads)
 }
 
 module.exports = {
-  MODULES,
-  KEYS,
+  COMMODITIES,
   SECRET_KEYS,
-  EXTRA_KEYS,
   stripSecrets,
-  validModules,
-  expandModules,
+  validCommodities,
+  commodityLabel,
   liveCounts,
-  buildArchive,
-  archiveParts,
-  planClear,
-  planRestore,
   describeCounts,
+  buildArchive,
+  planClose,
+  afterPlan,
+  joinPlans,
+  archiveCommodities,
+  pricingDiffers,
+  closesLiveSeason,
+  planRestore,
 }

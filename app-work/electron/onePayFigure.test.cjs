@@ -12,6 +12,7 @@ const M = require('../src/cass/cassMath.cjs')
 const QbIif = require('../src/cass/quickbooksIif.cjs')
 const QbOnline = require('../src/cass/quickbooksOnline.cjs')
 const core = require('../src/season/seasonCore.cjs')
+const Closed = require('../src/cass/closedSeasons.cjs')
 
 const cents = (value) => Math.round(value * 100) / 100
 const total = (list) => cents(list.reduce((sum, value) => sum + value, 0))
@@ -196,11 +197,13 @@ test('a ticket paid last season does not mark the new load paid, and restoring b
 
   const blankCass = { harvests: {}, quickbooksOnline: { posted: {}, postedLoads: {}, postedInvoices: {} } }
   const cass = { harvests: {}, contracts: [], quickbooksOnline: { bankAccountId: '35', postedInvoices: {}, ...paid } }
-  const archive = core.buildArchive({ modules: ['cass'], hmc: {}, cass })
-  const cleared = core.planClear({ modules: ['cass'], hmc: {}, cass, blankCass }).cassPatch
+  const hmc = { growers }
+  const seasons = { corn_silage: Closed.closeSeason({ commodity: 'corn_silage', hmc, cass }) }
+  const archive = core.buildArchive({ commodities: ['corn_silage'], seasons, hmc, cass })
+  const cleared = core.planClose({ commodities: ['corn_silage'], seasons, hmc, cass, blankCass, closed: Closed }).cassPatch
   assert.deepEqual(cleared.quickbooksOnline.postedLoads, {})
   assert.equal(cleared.quickbooksOnline.bankAccountId, '35')
-  const restored = core.planRestore({ archive, selection: { modules: ['cass'] }, blankCass, cass: { ...cass, ...cleared } }).cassPatch
+  const restored = core.planRestore({ archive, commodities: ['corn_silage'], hmc, cass: { ...cass, ...cleared }, blankCass, closed: Closed }).cassPatch
   assert.deepEqual(restored.quickbooksOnline.postedLoads, paid.postedLoads)
 })
 
@@ -210,11 +213,18 @@ test('HMC payment records go with the HMC season, and clearing the other commodi
   const blankCass = { harvests: {}, quickbooksOnline: { posted: {}, postedLoads: {}, postedInvoices: {} } }
   const cass = { harvests: {}, quickbooksOnline: { posted: {}, postedInvoices: {}, postedLoads } }
   const keys = (patch) => Object.keys(patch.quickbooksOnline.postedLoads)
-  assert.deepEqual(keys(core.planClear({ modules: ['cass'], hmc: {}, cass, blankCass }).cassPatch), ['R1:hmc:grower:h1'])
-  const clearHmc = core.planClear({ modules: ['hmc'], hmc: {}, cass, blankCass }).cassPatch
-  assert.deepEqual(keys(clearHmc), ['R1:corn_silage:grower:s1'])
-  const archive = core.buildArchive({ modules: ['hmc'], hmc: { loads: [] }, cass })
-  const restored = core.planRestore({ archive, selection: { modules: ['hmc'] }, blankCass, cass: { ...cass, ...clearHmc } }).cassPatch
+  const close = (commodity) => {
+    const seasons = { [commodity]: Closed.closeSeason({ commodity, hmc: {}, cass }) }
+    return { seasons, patch: core.planClose({ commodities: [commodity], seasons, hmc: {}, cass, blankCass, closed: Closed }).cassPatch }
+  }
+  assert.deepEqual(keys(close('corn_silage').patch), ['R1:hmc:grower:h1'])
+  const { seasons, patch } = close('hmc')
+  assert.deepEqual(keys(patch), ['R1:corn_silage:grower:s1'])
+  const archive = core.buildArchive({ commodities: ['hmc'], seasons, hmc: { loads: [] }, cass })
+  const restored = core.planRestore({ archive, commodities: ['hmc'], hmc: {}, cass: { ...cass, ...patch }, blankCass, closed: Closed }).cassPatch
   assert.deepEqual(keys(restored).sort(), Object.keys(postedLoads).sort())
-  assert.equal(core.planClear({ modules: ['hmc'], hmc: {}, cass: blankCass, blankCass }).cassPatch, null)
+  // An archive from the version that kept the HMC records beside the HMC data.
+  const older = { manifest: { id: 'sa-old-hmc', modules: ['hmc'] }, data: { hmc: { loads: [{ id: 'h1' }], contracts: [] }, hmcLedger: { posted: {}, postedLoads: { 'R1:hmc:grower:h1': record('hmc') } } } }
+  const back = core.planRestore({ archive: older, commodities: ['hmc'], hmc: {}, cass: { ...cass, ...patch }, blankCass, closed: Closed }).cassPatch
+  assert.deepEqual(keys(back).sort(), Object.keys(postedLoads).sort())
 })

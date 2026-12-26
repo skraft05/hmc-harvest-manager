@@ -7,6 +7,7 @@ const { execFileSync } = require('node:child_process')
 
 const security = require('./security.cjs')
 const seasonCore = require('../src/season/seasonCore.cjs')
+const Closed = require('../src/cass/closedSeasons.cjs')
 const seasonArchive = require('./seasonArchive.cjs')
 
 const APP = path.join(__dirname, '..')
@@ -34,12 +35,10 @@ test('season archives never contain portal secrets; old archives are scrubbed', 
     portalPinVault: { g1: '1234' },
     portalKeyVault: { g1: { v: 3, key: 'ab'.repeat(32) } },
   }
-  const built = seasonCore.buildArchive({ modules: ['hmc'], hmc, cass: {}, label: 't' })
+  const seasons = { hmc: Closed.closeSeason({ commodity: 'hmc', hmc, cass: {} }) }
+  const built = seasonCore.buildArchive({ commodities: ['hmc'], seasons, hmc, cass: {}, label: 't' })
   assert.ok(!('portalPinVault' in built.data.hmc))
   assert.ok(!('portalKeyVault' in built.data.hmc))
-  const plan = seasonCore.planClear({ modules: ['hmc'], options: {}, hmc, cass: {}, blankCass: { harvests: {} } })
-  assert.deepEqual(plan.hmcPatch.portalPinVault, {})
-  assert.deepEqual(plan.hmcPatch.portalKeyVault, {})
 
   const dir = tmpDir()
   const stored = seasonArchive.createArchive(dir, { manifest: built.manifest, data: { hmc: { ...built.data.hmc, portalPinVault: { g1: '9999' } } } })
