@@ -2311,6 +2311,8 @@ module.exports = {
   defaultQbOnlineState,
   normalizePostedRecord,
   normalizePostedLoadRecord,
+  isTransactionComplete,
+  isStalePayment,
   normalizeQbOnlineState,
   summarizeLinesByAccount,
   postedLedgerKey,

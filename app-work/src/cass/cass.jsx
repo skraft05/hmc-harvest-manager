@@ -425,7 +425,9 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
     }
   }
 
-  const growerOptions = contracts.map((c) => [c.id, `${growerName(c.growerId)} — ${c.name || 'Contract'}`])
+  const growerOptions = contracts.map((c) => [c.id, `${growerName(c.growerId)} — ${c.name || 'Contract'}${!dry && c.harvestYear ? ` (${c.harvestYear})` : ''}`])
+  const toChoose = lines.filter((line) => line.contractProblem === 'choose').length
+  const wrongYear = lines.filter((line) => line.contractProblem === 'year').length
   const haulerOptions = truckingCompanies.filter((t) => t.active !== false).map((t) => [t.id, t.name])
   const chopperOptions = s.choppers.filter((c) => c.active !== false).map((c) => [c.id, c.name])
 
@@ -585,6 +587,16 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           </div>
         </div>
         {fullList.map((item) => <div key={item.growerId} className="banner warn" style={{ marginTop: 8 }} data-contracts-full={item.growerId}>{item.message}</div>)}
+        {toChoose || wrongYear ? (
+          <div className="banner warn missing-strip" data-contract-strip="1">
+            <span>
+              {toChoose ? `${toChoose.toLocaleString('en-US')} load${toChoose === 1 ? ' fits' : 's fit'} more than one contract. Choose the contract on each load. ` : ''}
+              {wrongYear ? `${wrongYear.toLocaleString('en-US')} load${wrongYear === 1 ? ' has' : 's have'} no contract for the year ${wrongYear === 1 ? 'it was' : 'they were'} delivered. ` : ''}
+              These loads are not priced until they have a contract.
+            </span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setFilter('nocontract')}>Show them</button>
+          </div>
+        ) : null}
         {missing.size ? (
           <div className="banner warn missing-strip" data-missing-strip="1">
             <span>{missing.size.toLocaleString('en-US')} load{missing.size === 1 ? '' : 's'} from the scale {missing.size === 1 ? 'is' : 'are'} missing a grower, hauler, field, or truck the app knows.</span>
@@ -663,6 +675,21 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                       ))}
                     </select>
                     {!line.contractPinned && line.contractId ? <div className="muted">Matched from the scale name</div> : null}
+                    {line.contractProblem === 'choose' ? (
+                      <div className="contract-ask" data-contract-ask={line.ticketNumber}>
+                        <strong>{line.contractCandidates.length} contracts fit. Which one?</strong>
+                        {line.contractCandidates.map((id) => {
+                          const contract = contracts.find((item) => item.id === id)
+                          return (
+                            <button key={id} type="button" className="btn btn-secondary btn-sm" onClick={() => setAssign(line.ticketNumber, 'contractId', id)}>
+                              {contract?.name || 'Contract'}{contract?.pricePerPayTon > 0 ? `, ${fmtMoney(contract.pricePerPayTon)}` : ''}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    ) : line.contractProblem ? (
+                      <div><span className="flag flag-warn" data-contract-year={line.ticketNumber}>{M.contractProblemText(line)}</span></div>
+                    ) : null}
                     {dry && line.settled ? <div className="muted" data-settled-load={line.ticketNumber}><span className="flag">Settled</span> {line.settledAs === 'paid' ? 'Paid' : 'Finalized'}{line.settledAt ? ` ${String(line.settledAt).slice(0, 10)}` : ''}. It does not move. Unsettle it in Settlements to change it.</div> : null}
                     {dry && line.contractProvisional ? <div className="muted" data-provisional-load={line.ticketNumber}>Provisional: no tons yet. Placed again by contract date when tons are entered.</div> : null}
                     {dry && line.contractAuto && !line.contractProvisional && (line.portions || []).length <= 1 ? <div className="muted">By contract date</div> : null}

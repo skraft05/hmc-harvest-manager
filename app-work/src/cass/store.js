@@ -7,6 +7,7 @@ import Ship from './simpleTrackShipments.cjs'
 import QbIif from './quickbooksIif.cjs'
 import QbOnline from './quickbooksOnline.cjs'
 import Closed from './closedSeasons.cjs'
+import PaidSilage from './paidSilage.cjs'
 import { R } from './react.js'
 import { normalizeHistory } from './importUndo.cjs'
 import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
@@ -121,7 +122,7 @@ function load() {
   next.closedSeasons = Closed.normalizeClosedSeasons(saved.closedSeasons)
   next.seededDemo = !!saved.seededDemo
   next.exampleTrucksApplied = !!saved.exampleTrucksApplied
-  return next
+  return PaidSilage.stampPaidPrices(next)
 }
 
 function normalizeHome(home) {
@@ -193,7 +194,7 @@ export function applySyncedCassState(merged) {
   next.closedSeasons = Closed.normalizeClosedSeasons(merged.closedSeasons)
   next.seededDemo = !!merged.seededDemo
   next.exampleTrucksApplied = !!merged.exampleTrucksApplied
-  state = next
+  state = PaidSilage.stampPaidPrices(next)
   try {
     localStorage.setItem(KEY, JSON.stringify(state))
   } catch (error) {
@@ -210,7 +211,7 @@ export function getCass() {
 export function updateCass(mutate) {
   const draft = structuredClone(state)
   mutate(draft)
-  state = draft
+  state = PaidSilage.stampPaidPrices(draft)
   persist()
   for (const listener of listeners) listener()
 }

@@ -121,11 +121,12 @@ export function Num({ label, value, onChange, step = '0.01', min = '0', hint, re
   )
 }
 
-export function Text({ label, value, onChange, placeholder, type = 'text' }) {
+export function Text({ label, value, onChange, placeholder, type = 'text', hint }) {
   return (
     <div className="field">
       <label>{label}</label>
       <input type={type} value={value ?? ''} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} />
+      {hint ? <p className="muted cass-hint">{hint}</p> : null}
     </div>
   )
 }

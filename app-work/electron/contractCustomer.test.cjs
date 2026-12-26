@@ -27,21 +27,25 @@ const load = (ticket, customer, wetTons, dm) => ({
   moisturePct: 100 - dm,
 })
 
-test('a new contract is the starting template until the customer file is imported', () => {
-  const template = forms.blankSilageContract('g1', 'corn_silage', 0, 'c-new')
+test('a new contract is the starting template until it has a price or the customer file is imported', () => {
+  const template = forms.blankSilageContract('g1', 'corn_silage', 0, 'c-new', new Date(2026, 5, 1))
   assert.equal(template.live, false)
   const pricing = { ...M.defaultPricing('corn_silage'), growerPerPayTon: 40 }
-  const before = M.presentHarvest({
+  const figure = (contract) => M.presentHarvest({
     commodity: 'corn_silage',
     harvest: harvest([load('1', 'Bernie Hoogland', 30, 30)]),
     program: program(),
     pricing,
-    contracts: [{ ...template, pricePerPayTon: 99, payTargetDmPct: 40, maxMoisturePct: 50 }],
+    contracts: [contract],
     growers: [{ id: 'g1', name: 'Bernie Hoogland' }],
   })
+  const before = figure(template)
   assert.equal(before.lines[0].contractId, '')
   assert.equal(before.lines[0].growerAmount, 1200)
   assert.ok(Math.abs(before.lines[0].payTons - 30) < 1e-9)
+  const typed = figure({ ...template, pricePerPayTon: 99 })
+  assert.equal(typed.lines[0].contractId, 'c-new')
+  assert.equal(typed.lines[0].growerAmount, 2970)
 
   const scan = parseContractText('Between Bernie Hoogland, (“Grower”)\nPricing: $55 / ton, standing at 35% dry matter\nSilage over 60% moisture will not be accepted.\nPreferred Payment Date: March 15th, 2027 ☑\nNumber of Acres Contracted: 10')
   assert.equal(scan.payTargetDmPct, 35)
@@ -71,7 +75,7 @@ test('a new contract is the starting template until the customer file is importe
 })
 
 test('a missing imported value keeps the starting default, and the templates and HMC labels stay', () => {
-  const template = forms.blankSilageContract('g1', 'alfalfa_silage', 0, 'c-hay')
+  const template = forms.blankSilageContract('g1', 'alfalfa_silage', 0, 'c-hay', new Date(2026, 5, 1))
   const scan = parseContractText('Between Ada Farm, (“Grower”)\nAgreed dry hay base Price: $80 /dry ton\nNumber of Acres Contracted: 12')
   assert.equal(scan.payTargetDmPct, null)
   assert.equal(scan.maxMoisturePct, null)

@@ -55,8 +55,10 @@ function fillDocumentXml(xml, model) {
     const after = forms.fillBlanks(before, model)
     if (after === before) return part
     if (part.includes('w14:checkbox')) {
+      // Ticking the form's own boxes is enough only when no other words changed.
+      const words = (text) => text.replace(/[☐☑]/g, '')
       const checked = applyChecks(part, before, after)
-      if (checked !== part) return checked
+      if (checked !== part && words(before) === words(after)) return checked
     }
     return rewriteParagraph(part, after)
   })
@@ -95,7 +97,7 @@ async function fillSilageContractDocx(model) {
   const who = String(model.grower?.name || 'Grower').replace(/[^\w\-]+/g, '_')
   return {
     ok: true,
-    fileName: `${forms.TEMPLATE_FILES[commodity].replace(/\.docx$/, '')}_${who}.docx`,
+    fileName: `${forms.TEMPLATE_FILES[commodity].replace(/\.docx$/, '').replace(/^\d{4}/, forms.contractYear(model.contract))}_${who}.docx`,
     base64: buffer.toString('base64'),
     buffer,
   }

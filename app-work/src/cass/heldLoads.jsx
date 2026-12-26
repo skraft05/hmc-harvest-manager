@@ -55,13 +55,15 @@ export function HeldLoads({ commodity }) {
   }, [])
   if (!rows.length && !note) return null
 
-  const contractsOf = (growerId) =>
-    (hmc ? hmcContracts : cass.contracts || []).filter((contract) => contract.growerId === growerId && contract.active !== false && (hmc || contract.commodity === commodity))
+  const contractsOf = (growerId, year) => {
+    const mine = (hmc ? hmcContracts : cass.contracts || []).filter((contract) => contract.growerId === growerId && contract.active !== false && (hmc || contract.commodity === commodity))
+    return hmc ? mine : M.contractsForYear(mine, commodity, year)
+  }
   const choiceFor = (entry) => {
     const mine = pick[entry.id] || {}
     const known = entry.growerId || (entry.fromScale ? M.bestGrower(entry.load?.scaleCustomer, growers)?.id : '')
     const growerId = mine.growerId ?? known ?? ''
-    const options = growerId ? contractsOf(growerId) : []
+    const options = growerId ? contractsOf(growerId, M.yearOf(entry.row || {})) : []
     const contract = options.find((item) => item.id === mine.contractId) || (options.length === 1 ? options[0] : null)
     const fields = hmc ? (contract?.fields || []).filter((item) => item.active !== false).map((item) => ({ id: item.id, name: item.name, field: item })) : fieldChoices(contract, cass.fields, growerId)
     const wanted = entry.load?.scaleFieldName || entry.load?.fieldName || ''
@@ -115,7 +117,7 @@ export function HeldLoads({ commodity }) {
   }
 
   function assign(entry) {
-    const { growerId, contract, field } = choiceFor(entry)
+    const { growerId, options, contract, field } = choiceFor(entry)
     const grower = growers.find((item) => item.id === growerId)
     if (!grower) {
       setNote(`Choose a grower for ticket ${entry.ticketNumber}.`)
@@ -138,6 +140,10 @@ export function HeldLoads({ commodity }) {
       }
       updateCass((draft) => Held.removeHeld(draft.harvests.hmc, entry.id))
       setNote(`Ticket ${entry.ticketNumber} assigned to ${grower.name} and added to the loads.`)
+      return
+    }
+    if (options.length > 1 && !contract && !M.isDryCorn(commodity)) {
+      setNote(`Choose which contract ticket ${entry.ticketNumber} belongs to.`)
       return
     }
     let result = { ok: false, message: '' }

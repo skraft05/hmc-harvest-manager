@@ -41,14 +41,16 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
   const harvest = cass.harvests[commodity]
   const contracts = (cass.contracts || []).filter((contract) => contract.commodity === commodity && contract.active !== false)
   const [growerId, setGrowerId] = R.useState('')
-  const growerContracts = contracts.filter((contract) => contract.growerId === growerId)
+  const [date, setDate] = R.useState(today)
+  const year = String(date).slice(0, 4)
+  const allOfGrower = contracts.filter((contract) => contract.growerId === growerId)
+  const growerContracts = M.contractsForYear(allOfGrower, commodity, year)
   const [contractId, setContractId] = R.useState('')
   const contract = growerContracts.find((item) => item.id === contractId) || (growerContracts.length === 1 ? growerContracts[0] : null)
   const fields = fieldChoices(contract, cass.fields, growerId)
   const [fieldId, setFieldId] = R.useState('')
   const field = fields.find((item) => item.id === fieldId) || null
   const [ticket, setTicket] = R.useState('')
-  const [date, setDate] = R.useState(today)
   const [time, setTime] = R.useState(nowClock)
   const [gross, setGross] = R.useState('')
   const [tare, setTare] = R.useState('')
@@ -75,7 +77,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
   function chooseGrower(id) {
     setGrowerId(id)
     const next = contracts.filter((item) => item.growerId === id)
-    setContractId(next[0]?.id || '')
+    setContractId(M.isDryCorn(commodity) ? next[0]?.id || '' : '')
     setFieldId('')
   }
 
@@ -216,7 +218,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
     setNet('')
     setMoisture('')
     setNote(
-      `${replaced ? 'Updated' : 'Saved'} ticket ${number}: ${weights.wetTons} tons from ${Number(weights.netLb).toLocaleString()} lb net.${weights.netMismatch ? ' The typed net did not match gross minus tare, so the calculated net was used.' : ''}${contract ? '' : ' No contract is on this commodity for that grower yet.'}${moved && moved.note ? ` ${moved.note}` : ''}`,
+      `${replaced ? 'Updated' : 'Saved'} ticket ${number}: ${weights.wetTons} tons from ${Number(weights.netLb).toLocaleString()} lb net.${weights.netMismatch ? ' The typed net did not match gross minus tare, so the calculated net was used.' : ''}${contract ? '' : allOfGrower.length ? ` No ${year} contract is on this commodity for that grower yet.` : ' No contract is on this commodity for that grower yet.'}${moved && moved.note ? ` ${moved.note}` : ''}`,
     )
   }
 

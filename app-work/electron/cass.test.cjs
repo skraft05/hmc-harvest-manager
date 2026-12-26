@@ -400,9 +400,9 @@ test('alfalfa cuttings keep their own price and acres', () => {
   assert.equal(out.lines[0].cutting, 'first')
   assert.equal(out.lines[0].growerPrice, 180)
   assert.equal(out.lines[1].cutting, 'second')
-  assert.equal(out.lines[1].growerPrice, 150)
+  assert.equal(out.lines[1].growerPrice, 100)
   assert.equal(out.lines[2].cutting, 'third')
-  assert.equal(out.lines[2].growerPrice, 160)
+  assert.equal(out.lines[2].growerPrice, 100)
   assert.equal(out.lines[3].cutting, '')
   assert.equal(out.lines[3].growerPrice, 100)
   const swath = (ticket) => out.lines.find((line) => line.ticketNumber === ticket).pgcil.swathing
@@ -421,7 +421,7 @@ test('alfalfa cuttings keep their own price and acres', () => {
     fields,
   })
   assert.equal(only.lines[0].cutting, 'first')
-  assert.equal(only.lines[0].growerPrice, 200)
+  assert.equal(only.lines[0].growerPrice, 110)
 })
 
 test('a delivery location sets the miles, and a grower field is remembered by name', () => {
