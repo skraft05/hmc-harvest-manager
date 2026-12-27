@@ -1,7 +1,8 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
+import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, newId, M } from './store.js'
-import { fmtWhen } from './ui.jsx'
+import { fmtWhen, NoteLine } from './ui.jsx'
 import Entry from './harvestDayEntry.cjs'
 import Commodities from './commodities.cjs'
 import Info from './missingInfo.cjs'
@@ -144,8 +145,8 @@ function Row({ kind, step, item, draft, change, info, cass, hmcContracts, onSpli
       onSubmit={(event) => {
         event.preventDefault()
         if (!ready) return
-        ANSWER[kind](item, { ...draft, name: String(draft.name).trim(), option })
-        onDone(`${heading}: ${option ? `matched to ${option.name}` : `${String(draft.name).trim()} added`}, on ${plural(item.count, 'load')} (${onLoads(item)}).`)
+        const kept = saveRecord(() => ANSWER[kind](item, { ...draft, name: String(draft.name).trim(), option }))
+        onDone(!kept.ok ? kept.message : `${heading}: ${option ? `matched to ${option.name}` : `${String(draft.name).trim()} added`}, on ${plural(item.count, 'load')} (${onLoads(item)}).`)
       }}
     >
       <div className="missing-what">
@@ -196,8 +197,10 @@ function NameStep({ step, info, onSplit, onDone }) {
   const news = items.filter((item) => !item.unnamed && !draftOf(item).id && canAdd(kind, item, draftOf(item)))
 
   function addAll() {
-    for (const item of news) ANSWER[kind](item, { ...draftOf(item), name: String(draftOf(item).name).trim() })
-    onDone(`${plural(news.length, step.one).replace(/ys$/, 'ies')} added.`)
+    const kept = saveRecord(() => {
+      for (const item of news) ANSWER[kind](item, { ...draftOf(item), name: String(draftOf(item).name).trim() })
+    })
+    onDone(!kept.ok ? kept.message : `${plural(news.length, step.one).replace(/ys$/, 'ies')} added.`)
   }
 
   return (
@@ -238,10 +241,11 @@ function ValueStep({ info }) {
     const why = Info.valueProblem(ask, input.value)
     setProblem(why && `Ticket ${ticket}: ${why}`)
     if (why || input.value === input.defaultValue) return
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       Info.setValue(draft, commodity, ticket, ask, input.value)
       settleDryCorn(draft)
-    })
+    }))
+    if (!kept.ok) setProblem(kept.message)
   }
 
   function next(event) {
@@ -332,7 +336,7 @@ export function MissingInfo({ startOpen, scrollTo }) {
               </button>
             ))}
           </div>
-          {note ? <div className="banner ok" role="status" data-missing-note="1">{note}</div> : null}
+          {note ? <NoteLine text={note} className="banner ok" data-missing-note="1" /> : null}
           {current ? (
             <div data-missing-open={current.id}>
               <p>{current.lead}</p>

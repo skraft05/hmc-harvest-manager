@@ -150,7 +150,11 @@ function banner() {
 function applyPlan(plan) {
   // Closing a season can leave a store with no records, which any other save has to ask about.
   const { allowBlank = (change) => change() } = window.HmcRecords || {}
-  allowBlank(() => savePlan(plan))
+  const change = () => allowBlank(() => savePlan(plan))
+  const kept = (cassApi()?.saveRecord || ((run) => { run(); return { ok: true } }))(change)
+  if (!kept.ok) throw new Error(kept.message)
+  for (const key of plan.removeKeys || []) localStorage.removeItem(key)
+  for (const [key, raw] of Object.entries(plan.setExtras || {})) localStorage.setItem(key, raw)
 }
 
 function savePlan(plan) {
@@ -166,8 +170,6 @@ function savePlan(plan) {
     api.updateCass((draft) => Object.assign(draft, JSON.parse(JSON.stringify(patch))))
     api.flushCass()
   }
-  for (const key of plan.removeKeys || []) localStorage.removeItem(key)
-  for (const [key, raw] of Object.entries(plan.setExtras || {})) localStorage.setItem(key, raw)
 }
 
 function finishAndReload(text) {

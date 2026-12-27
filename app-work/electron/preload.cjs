@@ -19,7 +19,9 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   syncShown: (storeKey, token, snapshot) => ipcRenderer.invoke('hmc:sync-shown', storeKey, token, snapshot),
   syncResolve: (id, choice) => ipcRenderer.invoke('hmc:sync-resolve', id, choice),
   /** Blocks until the saved records are judged, so nothing can open or save before that. */
-  recordsCheck: (raws) => ipcRenderer.sendSync('hmc:records-check', raws),
+  recordsCheck: (raws, marks) => ipcRenderer.sendSync('hmc:records-check', raws, marks),
+  /** Blocks until the records are on the disk, or are known not to be. */
+  recordsSave: (storeKey, text, options) => ipcRenderer.sendSync('hmc:records-save', storeKey, text, options),
   recordsRestore: (keys, id) => ipcRenderer.invoke('hmc:records-restore', keys, id),
   recordsRestoreFile: (keys) => ipcRenderer.invoke('hmc:records-restore-file', keys),
   recordsStartEmpty: (keys) => ipcRenderer.invoke('hmc:records-start-empty', keys),

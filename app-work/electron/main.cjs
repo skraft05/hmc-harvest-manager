@@ -60,6 +60,18 @@ app.setAboutPanelOptions({
 })
 const IS_EMAIL_WORKER = process.argv.includes('--progress-email-worker')
 
+// Two open copies would each save over the other's records. The scheduled email run opens no window.
+if (!IS_EMAIL_WORKER && !app.requestSingleInstanceLock()) app.exit(0)
+app.on('second-instance', () => {
+  if (!mainWindow) {
+    if (app.isReady()) createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+})
+
 /** @type {BrowserWindow | null} */
 let mainWindow = null
 
@@ -458,15 +470,17 @@ function createWindow() {
     mainWindow.setTitle(APP_DISPLAY_NAME)
   })
 
-  // Scale Import holds the window open while a file's loads are not saved. Without this the close button would do nothing.
+  // Scale Import holds the window open while a file's loads are not saved, and so do records that did not reach the disk.
+  // Without this the close button would do nothing.
   mainWindow.webContents.on('will-prevent-unload', (event) => {
+    const behind = vault.isBehind()
     const leave = dialog.showMessageBoxSync(mainWindow, {
       type: 'warning',
       buttons: ['Go back', 'Close without saving'],
       defaultId: 0,
       cancelId: 0,
-      message: 'The loads on Scale Import are not saved yet.',
-      detail: 'Go back and click Save to keep them.',
+      message: behind ? 'Some loads or changes are not saved.' : 'The loads on Scale Import are not saved yet.',
+      detail: behind ? 'This computer’s disk did not take them. Go back and free up some space to keep them.' : 'Go back and click Save to keep them.',
     })
     if (leave === 1) event.preventDefault()
   })
