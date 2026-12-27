@@ -25,7 +25,7 @@
  *                   perTon.cjs (tons per acre, miles per load, tons per load), so the saved-rates
  *                   figure is comparable to the archived-season actuals.
  *
- * Still skipped, and listed: hourly packer pay and owned-equipment (depreciation per hour) costs,
+ * Still skipped, and listed: hourly packer pay, whole-harvest other charges and owned-equipment (depreciation per hour) costs,
  * which need campaign hours and tons, and any charge whose conversion input is missing.
  */
 'use strict'
@@ -61,6 +61,7 @@ function workRate(rate, workTons) {
 function perTonService(label, service, inputs, skipped, parts, workTons) {
   const row = service || {}
   if (row.costMode === 'owned') {
+    if (!(num(row.purchasePrice) > 0)) return
     skipped.push(`${label} (owned equipment cost, per hour)`)
     return
   }
@@ -109,6 +110,10 @@ function truckingRates(program, inputs, skipped, parts, workTons) {
   for (const extra of program.extras || []) {
     const name = extra.name || 'Other charge'
     const method = extra.method
+    if (F.extraCampaignCost(extra) != null) {
+      if (F.extraCampaignCost(extra) > 0) skipped.push(`${name} (one cost for the whole harvest)`)
+      continue
+    }
     if (method === 'adjusted_ton' || method === 'straight_ton') addCharge(name, 'ton', extra.rate, inputs, skipped, parts)
     else if (method === 'adjusted_ton_miles' || method === 'straight_ton_miles') {
       addCharge(name, 'ton', extra.rate, inputs, skipped, parts)
