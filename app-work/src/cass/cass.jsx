@@ -65,7 +65,8 @@ function ruleNote(commodity, pricing) {
   }
   const basis = pricing.payTargetDmPct === 88 ? 'hay at 12% moisture (88% DM)' : `${pricing.payTargetDmPct}% dry matter`
   const price = pricing.growerPerPayTon > 0 ? `${fmtMoney(pricing.growerPerPayTon)} / pay ton unless the contract says otherwise` : 'grower price comes from each contract'
-  return `${M.commodityLabel(commodity)} pays on ${basis}. Harvest stop over ${pricing.maxMoisturePct}% moisture; the load is still paid. ${price}.`
+  const hauling = M.F.contractRule(commodity)?.haulTargetDmPct ? ' Truckers and choppers are paid at 30% moisture.' : ''
+  return `${M.commodityLabel(commodity)} pays on ${basis}.${hauling} Harvest stop over ${pricing.maxMoisturePct}% moisture; the load is still paid. ${price}.`
 }
 
 /**

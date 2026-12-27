@@ -123,10 +123,11 @@ test('saved rates convert acre, mile and flat-load charges for chopper, trucking
   const rates = rfvCpht.perTonRatesFor('alfalfa_silage', cass)
   const byLabel = Object.fromEntries(rates.cphtParts.map((part) => [part.label, part.perTon]))
   near(byLabel['Rocky chopping'], 15) // $30/acre ÷ 2
-  near(byLabel['Rocky swathing'], 2) // already per ton
+  const work = 88 / 70 // choppers and truckers are paid at 30% moisture, the estimate is per ton at 12%
+  near(byLabel['Rocky swathing'], 2 * work)
   near(byLabel['Rocky merging'], 3) // $6/acre ÷ 2
   near(byLabel['Rocky support vehicles'], 2.5) // $50/load ÷ 20
-  near(byLabel.Trucking, 2)
+  near(byLabel.Trucking, 2 * work)
   near(byLabel['Trucking miles'], 0.25) // $0.50/mile × 10 ÷ 20
   near(byLabel['Fuel surcharge'], 0.1) // $0.20/mile × 10 ÷ 20
   near(byLabel.Raking, 7.5) // $15/acre ÷ 2
@@ -135,7 +136,7 @@ test('saved rates convert acre, mile and flat-load charges for chopper, trucking
   near(byLabel.Wait, 0.1)
   near(byLabel['Wait miles'], 0.15) // $0.30/mile × 10 ÷ 20
   assert.deepEqual(rates.skipped, [])
-  near(rates.cpht, 15 + 2 + 3 + 2.5 + 2 + 0.25 + 0.1 + 7.5 + 1.25 + 0.5 + 0.1 + 0.15)
+  near(rates.cpht, 15 + 2 * work + 3 + 2.5 + 2 * work + 0.25 + 0.1 + 7.5 + 1.25 + 0.5 + 0.1 + 0.15)
 
   const row = rfvCpht.loadedPriceForRow(rowFor('alfalfa_1'), cass, {})
   assert.equal(row.source, 'saved')

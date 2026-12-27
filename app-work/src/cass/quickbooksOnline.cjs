@@ -335,6 +335,8 @@ function normalizePostedTransaction(raw, fallbackSeq = 1) {
     ...(Array.isArray(raw.loadIds) && raw.loadIds.length > 0
       ? { loadIds: raw.loadIds.map((id) => cleanText(id)).filter(Boolean) }
       : {}),
+    // Set on hauler and chopper payments figured on their own tons. Without it the payment was made on the grower's tons.
+    ...(num(raw.payMoisturePct) > 0 ? { payMoisturePct: num(raw.payMoisturePct) } : {}),
   }
 }
 
@@ -710,11 +712,14 @@ function recordPostedSettlement(postedMap, record) {
   if (nextTx.qboBillId) {
     const partialIdx = transactions.findIndex((t) => t.partial && t.qboBillId === nextTx.qboBillId)
     if (partialIdx >= 0) {
+      const partial = transactions[partialIdx]
       transactions[partialIdx] = {
-        ...transactions[partialIdx],
+        ...partial,
         ...nextTx,
-        sequence: transactions[partialIdx].sequence || nextTx.sequence,
+        sequence: partial.sequence || nextTx.sequence,
       }
+      // The bill was figured when it was made. Paying it later does not change the tons it was figured on.
+      if (!partial.payMoisturePct) delete transactions[partialIdx].payMoisturePct
       replaced = true
     }
   }
@@ -2309,6 +2314,7 @@ module.exports = {
   allocateResellInvoiceNumber,
   formatQboDate,
   defaultQbOnlineState,
+  isTransactionComplete,
   normalizePostedRecord,
   normalizePostedLoadRecord,
   normalizeQbOnlineState,

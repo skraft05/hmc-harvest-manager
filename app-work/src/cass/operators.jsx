@@ -194,7 +194,7 @@ export function ChopperCompanies() {
     <section className="panel panel-pad cass-section" data-chopper-companies="1">
       <h2 className="section-title">Chopper companies</h2>
       <p className="muted">
-        Each chopper has a profile like a grower. Enter chopping, swathing, merging, and support equipment here. Pricing Rules only chooses which company is used. Swathing and merging are on alfalfa haylage. An in-house company prices chopping and support equipment by the adjusted ton or by owned depreciation. A custom company prices support equipment as a flat rate per load. Red diesel and DEF are charged back on that chopper’s settlement, and the mobilization fee is added for the trip to and from the job.
+        Each chopper has a profile like a grower. Enter chopping, swathing, merging, and support equipment here. Pricing Rules only chooses which company is used. Swathing and merging are on alfalfa haylage. On alfalfa haylage and small grains the adjusted ton is at 30% moisture. An in-house company prices chopping and support equipment by the adjusted ton or by owned depreciation. A custom company prices support equipment as a flat rate per load. Red diesel and DEF are charged back on that chopper’s settlement, and the mobilization fee is added for the trip to and from the job.
       </p>
       <Select label="Rates, fuel, and mobilization for" value={commodity} onChange={setCommodity} options={M.COMMODITIES.map((item) => [item.id, item.label])} />
       {choppers.map((chopper) => {

@@ -204,7 +204,7 @@ function SilagePgcil({ commodity }) {
     truck.mode === 'flat_load'
       ? `${fmtMoney(truck.flatPerLoad)} per load`
       : truck.mode === 'adjusted_ton_miles'
-        ? `pay tons × ${fmtMoney(truck.adjustedTonRate)} + loaded miles × ${fmtMoney(truck.perMile)}`
+        ? `${F.contractRule(commodity)?.haulTargetDmPct ? 'tons at 30% moisture' : 'pay tons'} × ${fmtMoney(truck.adjustedTonRate)} + loaded miles × ${fmtMoney(truck.perMile)}`
         : `wet tons × ${fmtMoney(truck.straightTonRate)} + loaded miles × ${fmtMoney(truck.perMile)}`
   return (
     <Fragment>
@@ -236,6 +236,7 @@ function SilagePgcil({ commodity }) {
           Set on Pricing Rules for {M.commodityLabel(commodity)}. Chopping is {fmtMoney(activeChopping.rate)} per{' '}
           {activeChopping.basis === 'acre' ? 'acre' : activeChopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'}
           {defaultChopper ? ` (${defaultChopper.name || 'default chopper'})` : ''}.
+          {F.contractRule(commodity)?.haulTargetDmPct ? ' Truckers and choppers are paid per adjusted ton at 30% moisture.' : ''}
           {commodity === 'alfalfa_silage'
             ? ` Swathing is ${fmtMoney(program.swathing.rate)} and merging is ${fmtMoney(program.merging.rate)}, on the same kind of basis.`
             : ''}{' '}
@@ -425,7 +426,7 @@ function SilagePricing({ commodity }) {
         <h2 className="section-title">Grower pay</h2>
         <p className="muted">
           {dryHay
-            ? 'Priced per ton of hay at 12% moisture. Pay tons = wet tons × lab dry matter ÷ 88.'
+            ? 'Priced per ton of hay at 12% moisture. Pay tons = wet tons × lab dry matter ÷ 88. Truckers and choppers are paid at 30% moisture: wet tons × lab dry matter ÷ 70.'
             : 'Priced per ton standing at 30% dry matter. Pay tons = wet tons × lab dry matter ÷ 30.'}{' '}
           A contract price on Growers overrides the default price here. A load over the moisture cap is a harvest stop; it is still paid.
           {commodity === 'alfalfa_silage' ? ' Each cutting can have its own price. A contract uses that price when the cutting is selected and its own price is 0.' : ''}
@@ -502,7 +503,7 @@ function SilagePricing({ commodity }) {
       <PerTonInputs commodity={commodity} />
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Trucking</h2>
-        <p className="muted">Adjusted ton + miles is the price for the adjusted load plus the mileage: pay tons × $ / adjusted ton + loaded miles × $ / mile, per load.</p>
+        <p className="muted">Adjusted ton + miles is the price for the adjusted load plus the mileage: {dryHay ? 'tons at 30% moisture' : 'pay tons'} × $ / adjusted ton + loaded miles × $ / mile, per load.</p>
         <div className="field-grid cols-4">
           <Select
             label="Method"
@@ -535,7 +536,7 @@ function SilagePricing({ commodity }) {
           />
         </div>
         <p className="muted cass-hint">
-          Example: a {example.payTons} pay-ton load hauled {example.miles} miles pays {fmtMoney(exampleTruck.trucking)} trucking
+          Example: a load of {example.payTons} {dryHay ? 'tons at 30% moisture' : 'pay tons'} hauled {example.miles} miles pays {fmtMoney(exampleTruck.trucking)} trucking
           {exampleTruck.fuelSurcharge ? ` + ${fmtMoney(exampleTruck.fuelSurcharge)} fuel` : ''}.
         </p>
       </section>

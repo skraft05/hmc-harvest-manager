@@ -154,6 +154,7 @@ function settleLoad(load, sample, gapMinutes) {
     overCap: Boolean(stop.overCap),
     maxMoisturePct: stop.maxMoisturePct,
     payTons: matched ? F.payTonsFor(load.wetTons, dryMatterPct, profileId()) : null,
+    haulTons: matched ? F.haulTonsFor(load.wetTons, dryMatterPct, profileId()) : null,
   }
 }
 
@@ -188,6 +189,7 @@ function presentedLines() {
     const costs = F.calculateSilagePgcil(
       {
         adjustedTons: line.payTons || 0,
+        ...(line.haulTons == null ? {} : { haulTons: line.haulTons, chopTons: line.haulTons }),
         straightTons: line.wetTons || 0,
         acres: shares.get(line.ticketNumber) || 0,
         miles: mileage.miles || 0,
@@ -201,8 +203,8 @@ function presentedLines() {
       growerAmount,
       growerOnCheck: includeGrower ? growerAmount : null,
       growerHeld: holdGrower ? growerAmount : null,
-      truckAmount: money(line.payTons, state.rates.truck),
-      choppingAmount: money(line.payTons, state.rates.chopping),
+      truckAmount: money(line.haulTons ?? line.payTons, state.rates.truck),
+      choppingAmount: money(line.haulTons ?? line.payTons, state.rates.chopping),
       miles: mileage.miles,
       mileSource: mileage.source,
       pgcil: costs,

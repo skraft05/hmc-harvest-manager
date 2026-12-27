@@ -32,6 +32,7 @@
 
 const M = require('./cassMath.cjs')
 const PerTon = require('./perTon.cjs')
+const PaidHauling = require('./paidHauling.cjs')
 
 const F = M.F
 const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0)
@@ -52,47 +53,53 @@ function addCharge(label, kind, rate, inputs, skipped, parts) {
   return out.perTon
 }
 
-function perTonService(label, service, inputs, skipped, parts) {
+/** A trucker's or chopper's rate per ton at their moisture, as money per grower pay ton. */
+function workRate(rate, workTons) {
+  return num(rate) * workTons
+}
+
+function perTonService(label, service, inputs, skipped, parts, workTons) {
   const row = service || {}
   if (row.costMode === 'owned') {
     skipped.push(`${label} (owned equipment cost, per hour)`)
     return
   }
-  addCharge(label, (row.basis || 'adjusted_ton') === 'acre' ? 'acre' : 'ton', row.rate, inputs, skipped, parts)
+  const basis = row.basis || 'adjusted_ton'
+  addCharge(label, basis === 'acre' ? 'acre' : 'ton', basis === 'adjusted_ton' ? workRate(row.rate, workTons) : row.rate, inputs, skipped, parts)
 }
 
-function chopperRates(program, chopper, commodity, inputs, skipped, parts) {
+function chopperRates(program, chopper, commodity, inputs, skipped, parts, workTons) {
   const card = M.rateCardFor(program, chopper, commodity)
   const inhouse = chopper?.operatorType === 'inhouse'
   const who = chopper?.name ? `${chopper.name} ` : ''
-  perTonService(`${who}chopping`, card.chopping, inputs, skipped, parts)
+  perTonService(`${who}chopping`, card.chopping, inputs, skipped, parts, workTons)
   if (commodity === 'alfalfa_silage') {
-    perTonService(`${who}swathing`, card.swathing, inputs, skipped, parts)
-    perTonService(`${who}merging`, card.merging, inputs, skipped, parts)
+    perTonService(`${who}swathing`, card.swathing, inputs, skipped, parts, workTons)
+    perTonService(`${who}merging`, card.merging, inputs, skipped, parts, workTons)
   }
   const support = card.own ? card.support : inhouse ? program.supportVehiclesInhouse : null
   if (inhouse && support) {
-    perTonService(`${who}support vehicles`, support, inputs, skipped, parts)
+    perTonService(`${who}support vehicles`, support, inputs, skipped, parts, workTons)
   } else {
     const flat = card.own ? card.support?.rate : program.supportVehicles?.rate
     addCharge(`${who}support vehicles`, 'load', flat, inputs, skipped, parts)
   }
 }
 
-function truckingRates(program, inputs, skipped, parts) {
+function truckingRates(program, inputs, skipped, parts, workTons) {
   const trucking = program.trucking || {}
   let truckingPerTon = 0
   if (trucking.mode === 'flat_load') {
     truckingPerTon += addCharge('Trucking', 'load', trucking.flatPerLoad, inputs, skipped, parts)
   } else {
-    const perTon = trucking.mode === 'straight_ton_miles' ? trucking.straightTonRate : trucking.adjustedTonRate
+    const perTon = trucking.mode === 'straight_ton_miles' ? trucking.straightTonRate : workRate(trucking.adjustedTonRate, workTons)
     truckingPerTon += addCharge('Trucking', 'ton', perTon, inputs, skipped, parts)
     truckingPerTon += addCharge('Trucking miles', 'mile', trucking.perMile, inputs, skipped, parts)
   }
   const fuel = program.fuelSurcharge || {}
   const rate = num(fuel.rate)
   if (rate > 0) {
-    if (fuel.basis === 'adjusted_ton' || fuel.basis === 'straight_ton') addCharge('Fuel surcharge', 'ton', rate, inputs, skipped, parts)
+    if (fuel.basis === 'adjusted_ton' || fuel.basis === 'straight_ton') addCharge('Fuel surcharge', 'ton', fuel.basis === 'adjusted_ton' ? workRate(rate, workTons) : rate, inputs, skipped, parts)
     else if (fuel.basis === 'mile') addCharge('Fuel surcharge', 'mile', rate, inputs, skipped, parts)
     else if (fuel.basis === 'flat') addCharge('Fuel surcharge', 'load', rate, inputs, skipped, parts)
     else if (fuel.basis === 'percent_trucking' && truckingPerTon > 0) {
@@ -151,8 +158,9 @@ function perTonRatesFor(commodity, cass) {
   const cphtParts = []
   const chopper = (state.choppers || []).find((item) => item.id === pricing.defaultChopperId) || null
   const inputs = PerTon.resolveInputs(commodity, state)
-  chopperRates(program, chopper, commodity, inputs, skipped, cphtParts)
-  truckingRates(program, inputs, skipped, cphtParts)
+  const workTons = F.haulTonsPerPayTon(commodity, pricing.payTargetDmPct)
+  chopperRates(program, chopper, commodity, inputs, skipped, cphtParts, workTons)
+  truckingRates(program, inputs, skipped, cphtParts, workTons)
   if (pricing.privatePacker) packerRates(state.packers, commodity, skipped, cphtParts)
   const cpht = cphtParts.reduce((sum, part) => sum + part.perTon, 0)
 
@@ -186,7 +194,7 @@ function actualPerTonFromArchive(commodity, archive) {
   const manifest = archive && archive.manifest
   const cass = archive && archive.data && archive.data.cass
   if (!isSeasonArchive(manifest) || !cass || !M.isCass(commodity)) return null
-  const harvest = (cass.harvests || {})[commodity]
+  const harvest = PaidHauling.withPaidHauling((cass.harvests || {})[commodity], cass.quickbooksOnline, commodity)
   if (!harvest || !Array.isArray(harvest.loads) || !harvest.loads.length) return null
   const hmc = (archive.data && archive.data.hmc) || {}
   const program = F.normalizeProgram((cass.programs || {})[commodity] || F.defaultSilageProgram())

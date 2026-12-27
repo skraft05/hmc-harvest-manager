@@ -12,11 +12,13 @@ const HmcFiguring = (function () {
   const GRIND_TONS_PER_MINUTE = 1.12
   const SINGLE_DOSE_GALLONS_PER_MINUTE = 0.25
 
+  // Growers of haylage and small grains are paid at 12% moisture (88% DM). Their
+  // truckers and choppers are paid at 30% moisture (70% DM).
   const CONTRACTS = {
     corn_silage: { pricing: 'standing_dm', payTargetDmPct: 30, maxMoisturePct: 68 },
     sorghum_silage: { pricing: 'standing_dm', payTargetDmPct: 30, maxMoisturePct: 68 },
-    alfalfa_silage: { pricing: 'dry_hay', payTargetDmPct: 88, maxMoisturePct: 66.9 },
-    small_grains_silage: { pricing: 'dry_hay', payTargetDmPct: 88, maxMoisturePct: 66.9 },
+    alfalfa_silage: { pricing: 'dry_hay', payTargetDmPct: 88, haulTargetDmPct: 70, maxMoisturePct: 66.9 },
+    small_grains_silage: { pricing: 'dry_hay', payTargetDmPct: 88, haulTargetDmPct: 70, maxMoisturePct: 66.9 },
   }
 
   function num(value) {
@@ -614,13 +616,13 @@ const HmcFiguring = (function () {
   function choppingCost(config, metrics) {
     if (config.basis === 'straight_ton') return money(num(metrics.straightTons) * num(config.rate))
     if (config.basis === 'acre') return money(num(metrics.acres) * num(config.rate))
-    return money(num(metrics.adjustedTons) * num(config.rate))
+    return money(num(metrics.chopTons ?? metrics.adjustedTons) * num(config.rate))
   }
 
   function truckingCost(config, metrics) {
     const miles = num(metrics.miles)
     if (config.mode === 'adjusted_ton_miles') {
-      return money(num(metrics.adjustedTons) * num(config.adjustedTonRate) + miles * num(config.perMile))
+      return money(num(metrics.haulTons ?? metrics.adjustedTons) * num(config.adjustedTonRate) + miles * num(config.perMile))
     }
     if (config.mode === 'straight_ton_miles') {
       return money(num(metrics.straightTons) * num(config.straightTonRate) + miles * num(config.perMile))
@@ -642,13 +644,17 @@ const HmcFiguring = (function () {
 
   function fuelCost(config, metrics, trucking) {
     if (config.basis === 'percent_trucking') return money((num(trucking) * num(config.rate)) / 100)
-    if (config.basis === 'adjusted_ton') return money(num(metrics.adjustedTons) * num(config.rate))
+    if (config.basis === 'adjusted_ton') return money(num(metrics.haulTons ?? metrics.adjustedTons) * num(config.rate))
     if (config.basis === 'straight_ton') return money(num(metrics.straightTons) * num(config.rate))
     if (config.basis === 'mile') return money(num(metrics.miles) * num(config.rate))
     if (config.basis === 'flat') return money(config.rate)
     return 0
   }
 
+  /**
+   * `metrics.haulTons` and `metrics.chopTons` are the tons the trucker and the
+   * chopper are paid on. Without them both are paid on the grower's tons.
+   */
   function calculateSilagePgcil(metrics, program) {
     const config = normalizeProgram(program)
     config.electricity = { dollarsPerHour: 0, hours: 0, tons: 0, dollarsPerTon: 0 }
@@ -721,6 +727,19 @@ const HmcFiguring = (function () {
     if (!(wet > 0) || !(dm > 0) || !rule) return null
     const target = num(targetDmPct) > 0 ? num(targetDmPct) : rule.payTargetDmPct
     return wet * (dm / target)
+  }
+
+  /** Tons at the truckers' and choppers' own moisture, or null when they are paid on the grower's tons. */
+  function haulTonsFor(wetTons, dryMatterPct, profileId) {
+    const target = contractRule(profileId)?.haulTargetDmPct
+    return target ? payTonsFor(wetTons, dryMatterPct, profileId, target) : null
+  }
+
+  /** How many haul tons one grower pay ton is: 88 / 70 on haylage and small grains, else 1. */
+  function haulTonsPerPayTon(profileId, payTargetDmPct) {
+    const rule = contractRule(profileId)
+    if (!rule || !rule.haulTargetDmPct) return 1
+    return (num(payTargetDmPct) > 0 ? num(payTargetDmPct) : rule.payTargetDmPct) / rule.haulTargetDmPct
   }
 
   function moistureStop(profileId, moisturePct) {
@@ -1078,6 +1097,8 @@ const HmcFiguring = (function () {
     extraCost,
     contractRule,
     payTonsFor,
+    haulTonsFor,
+    haulTonsPerPayTon,
     moistureStop,
     namesMatch,
     matchField,

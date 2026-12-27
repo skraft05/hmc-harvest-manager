@@ -230,7 +230,7 @@ test('syncSettlements is idempotent on re-run and skips already-posted settlemen
 
   // First sync posts the check
   const first = await qboMain.syncSettlements({
-    entries: [growerEntry],
+    entries: [{ ...growerEntry, payMoisturePct: 30 }],
     entryType: 'check',
     txnDate: '2026-11-15',
     qboConfig,
@@ -248,6 +248,7 @@ test('syncSettlements is idempotent on re-run and skips already-posted settlemen
   assert.equal(first.skipped.length, 0)
   assert.equal(apiCalls.length, 1)
   assert.equal(apiCalls[0].body.PaymentType, 'Check')
+  assert.equal(first.posted[0].payMoisturePct, 30, 'the payment says which tons it was figured on')
 
   // Record in ledger, then re-run
   let ledger = {}

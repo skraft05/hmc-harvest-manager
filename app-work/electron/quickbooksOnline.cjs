@@ -876,6 +876,7 @@ async function syncSettlements({
           payeeName: entry.payeeName,
           commodity: entry.commodity,
           role: entry.role,
+          ...(entry.payMoisturePct ? { payMoisturePct: entry.payMoisturePct } : {}),
         })
       } else {
         let billId = existingBillId || ''
@@ -938,6 +939,7 @@ async function syncSettlements({
             payeeName: entry.payeeName,
             commodity: entry.commodity,
             role: entry.role,
+            ...(entry.payMoisturePct ? { payMoisturePct: entry.payMoisturePct } : {}),
           })
         } catch (payErr) {
           // Record the partial Bill ID so a retry creates only the BillPayment and never duplicates the Bill
@@ -962,6 +964,7 @@ async function syncSettlements({
             payeeName: entry.payeeName,
             commodity: entry.commodity,
             role: entry.role,
+            ...(entry.payMoisturePct ? { payMoisturePct: entry.payMoisturePct } : {}),
           })
           throw payErr
         }

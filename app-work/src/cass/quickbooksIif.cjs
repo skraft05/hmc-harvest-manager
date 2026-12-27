@@ -384,6 +384,8 @@ function collectEntries(input = {}) {
   }
 
   const dry = M.isDryCorn(commodity)
+  const haulDm = M.F.contractRule(commodity)?.haulTargetDmPct
+  const workMoisture = haulDm ? { payMoisturePct: 100 - haulDm } : {}
 
   if (include.hauler && !dry) {
     const haulerIds = M.settlementParties('trucking', lines).filter(Boolean)
@@ -412,6 +414,7 @@ function collectEntries(input = {}) {
         contact: extractPartyContact(company, 'Hauler'),
         dueDate: '',
         net,
+        ...workMoisture,
         memo: `${commodityName} hauling settlement`,
         lines: splLines,
       })
@@ -445,6 +448,7 @@ function collectEntries(input = {}) {
         contact: extractPartyContact(company, 'Chopper'),
         dueDate: '',
         net,
+        ...workMoisture,
         memo: `${commodityName} chopping settlement`,
         lines: splLines,
       })

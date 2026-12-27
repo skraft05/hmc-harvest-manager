@@ -101,7 +101,9 @@ test('chopper company rates, packers and trucking only count when they are price
   // Defaults: 1.5 pay tons per acre (alfalfa, per cutting) and 25 tons per load.
   // chopping 7 + merging 1.5 + swathing $20/acre ÷ 1.5 + support $30/load ÷ 25 + trucking 5
   // + fuel 10% of trucking + tarp 0.25 + gate fee $40/load ÷ 25 + packer 2
-  const expected = 7 + 1.5 + 20 / 1.5 + 30 / 25 + 5 + 0.5 + 0.25 + 40 / 25 + 2
+  // Chopping and trucking per adjusted ton are at 30% moisture, so a 12% ton costs 88/70 of the rate.
+  const work = 88 / 70
+  const expected = 7 * work + 1.5 + 20 / 1.5 + 30 / 25 + 5 * work + 0.5 * work + 0.25 + 40 / 25 + 2
   near(result.cpht, expected)
   assert.deepEqual(result.skipped, ['Hourly Pack packer (per hour)'], 'only hourly pay is still left out')
   near(result.value, rows.alfalfa_1.medianPrice + 1 + expected)
