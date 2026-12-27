@@ -311,3 +311,67 @@ test('the shipped window draws the all-commodity Scale Import', () => {
   const cass = fs.readFileSync(path.join(dist, 'assets/cass.js'), 'utf8')
   assert.ok(cass.includes('Products that do not name a commodity'))
 })
+
+test('when weights and typed tons disagree, save stops and shows both until chosen', () => {
+  const read = Scale.readScaleSheets([{
+    name: 'Scale',
+    rows: [
+      HEADER,
+      ['9/25/2026 9:00 AM', '7001', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 35],
+      ['9/25/2026 9:05 AM', '7002', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20],
+    ],
+  }])
+  assert.equal(read.tickets.length, 2)
+  assert.equal(read.tickets[0].weightMismatch, true)
+  assert.equal(read.tickets[0].weightTons, 20)
+  assert.equal(read.tickets[0].tons, 35)
+  assert.equal(read.tickets[1].weightMismatch, undefined)
+
+  const routed = Scale.routeTickets(read.tickets)
+  const draft = book()
+  let n = 0
+  const stopped = Scale.saveTickets(draft, routed.byCommodity, { newId: (p) => `${p}${++n}`, whenText: (iso) => iso })
+  assert.equal(stopped.weightMismatches.length, 1)
+  assert.equal(stopped.weightMismatches[0].ticketNumber, '7001')
+  assert.deepEqual(draft.harvests.hmc.held.map((e) => [e.ticketNumber, e.load.deliveredTons]), [['7002', 20]])
+
+  const key = Scale.selectionKey(routed.byCommodity.hmc[0])
+  const saved = Scale.saveTickets(draft, routed.byCommodity, { newId: (p) => `${p}${++n}`, whenText: (iso) => iso, weightChoices: { [key]: 'weights' } })
+  assert.equal(saved.weightMismatches.length, 0)
+  const held = Object.fromEntries(draft.harvests.hmc.held.map((e) => [e.ticketNumber, e.load.deliveredTons]))
+  assert.deepEqual(held, { 7001: 20, 7002: 20 })
+})
+
+test('VOID tickets are skipped and not saved as loads', () => {
+  const read = Scale.readScaleSheets([{
+    name: 'Scale',
+    rows: [
+      [...HEADER, 'Status', 'Notes'],
+      ['9/25/2026 9:00 AM', '8001', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20, 'VOID', ''],
+      ['9/25/2026 9:05 AM', '8002 VOID', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20, '', ''],
+      ['9/25/2026 9:10 AM', '8003', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20, '', 'VOIDED by scale'],
+      ['9/25/2026 9:15 AM', '8004', '57', 'Oak Hauling', 'Rill Home', 'High Moisture Corn', 65000, 25000, 40000, 20, 'Complete', ''],
+    ],
+  }])
+  assert.deepEqual(read.tickets.map((t) => t.ticketNumber), ['8004'])
+  assert.ok(read.warnings.some((w) => w.includes('3 VOID tickets were skipped')))
+})
+
+test('a load whose note names another void ticket is kept', () => {
+  const at = (ticket, status, notes, isVoid) => [...row(ticket, 'High Moisture Corn'), status, notes, isVoid]
+  const { tickets } = read([[...HEADER, 'Status', 'Notes', 'Void'], at('8101', 'Y', 'Replaces void ticket 8100', 'N'), at('8102', '', '', 'Y'), at('8103', 'Voided', '', '')])
+  assert.deepEqual(tickets.map((ticket) => ticket.ticketNumber), ['8101'])
+})
+
+test('the Harvest Day file import does not save tons that disagree with the weights, and names the ticket', () => {
+  const wrong = (ticket, product) => [...row(ticket, product, 40000).slice(0, 9), 35]
+  withFile([HEADER, wrong('7101', 'Corn Silage'), row('7102', 'Corn Silage'), wrong('7103', 'High Moisture Corn')], (scalePath) => {
+    const built = buildMixedHarvestDays({ scalePath })
+    const lists = { hmc: built.hmcTickets, corn_silage: built.commodities.corn_silage.loads }
+    const byCommodity = Object.fromEntries(Object.entries(lists).map(([id, loads]) => [id, loads.map((load, rowNo) => ({ ...load, tons: load.tons ?? load.wetTons, commodity: id, rowNo }))]))
+    const draft = book()
+    const { results } = Scale.saveTickets(draft, byCommodity, saveWith())
+    assert.deepEqual([draft.harvests.corn_silage.loads.map((load) => load.ticketNumber), draft.harvests.hmc.held], [['7102'], []])
+    assert.match(Scale.mismatchText(results), /ticket 7103, 7101\./)
+  })
+})
