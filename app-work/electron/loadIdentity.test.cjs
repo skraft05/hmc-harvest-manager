@@ -241,3 +241,58 @@ test('a number typed on a form names the loads that have it and what another can
   assert.deepEqual([loads.map((load) => load.label), fresh.map((item) => item.label)], [['5001'], ['5001 (at South)', '5001 (restarted)']])
   assert.equal(Identity.typedTicket(draft, 'corn_silage', '5001 (at South)'), null)
 })
+
+test('HMC tickets A5001 and B5001 with the same farm, time and weight save as two loads keeping their letters', () => {
+  const draft = book()
+  const rows = file({ ticket: 'A5001', product: 'HMC' }, { ticket: 'B5001', product: 'HMC' })
+  const out = save(draft, rows)
+  assert.deepEqual(out.conflicts, [])
+  assert.deepEqual(draft.harvests.hmc.held.map((entry) => entry.ticketNumber), ['A5001', 'B5001'])
+})
+
+test('a load already saved without its letter matches when re-imported with its letter, without doubling', () => {
+  const draft = book()
+  const hmcLoads = [{ id: 'l1', ticketNumber: '5001', growerId: 'g1', date: '2026-09-14', deliveredTons: 25, scaleCustomer: 'Elm Farms' }]
+  const out = save(draft, file({ ticket: 'A5001', product: 'HMC' }, { ticket: 'B5001', product: 'HMC' }), { hmcLoads })
+  assert.deepEqual(out.conflicts, [])
+  assert.equal(out.results.hmc.filled, 1)
+  assert.deepEqual(draft.harvests.hmc.held.map((entry) => entry.ticketNumber), ['B5001'])
+})
+
+test('an HMC load saved without a long prefix matches the same ticket again, and silage never dropped letters', () => {
+  const draft = book()
+  save(draft, file({ ticket: '5001', product: 'HMC' }))
+  const again = save(draft, file({ ticket: 'HMC5001', product: 'HMC' }))
+  assert.deepEqual([again.conflicts, draft.harvests.hmc.held.map((entry) => entry.ticketNumber)], [[], ['5001']])
+  save(draft, file({ ticket: '6001' }, { ticket: 'SIL6001' }))
+  assert.deepEqual(saved(draft).map(([ticket]) => ticket), ['6001', 'SIL6001'])
+})
+
+test('a lettered ticket typed on the form finds the load saved without letters, but not another letter', () => {
+  const draft = book()
+  save(draft, file({ ticket: '5001', product: 'HMC' }))
+  assert.deepEqual(Identity.typedTicket(draft, 'hmc', 'A5001').loads.map((load) => load.label), ['5001'])
+  const other = book()
+  save(other, file({ ticket: 'A5001', product: 'HMC' }))
+  assert.equal(Identity.typedTicket(other, 'hmc', 'B5001'), null)
+})
+
+test('a note under the old digits belongs only to its own load', () => {
+  const draft = book()
+  draft.harvests.hmc.assign = { 5001: { loadId: 'a', scaleTons: 25 } }
+  const loads = Identity.savedLoads(draft, [{ id: 'a', ticketNumber: 'A5001', deliveredTons: 25 }, { id: 'b', ticketNumber: 'B5001', deliveredTons: 30 }])
+  assert.deepEqual(loads.map((load) => load.scaleTons), [25, null])
+})
+
+test('the main window keeps ticket letters when it looks for a repeated number', () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const dist = path.join(__dirname, '../dist')
+  const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
+  const main = fs.readFileSync(path.join(dist, 'assets', html.match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
+  const rule = main.match(/function Ct\(e\)\{.*?\}function wt\(e,t,n\)\{.*?\)\}/)[0]
+  const find = new Function(`${rule};return wt`)()
+  const loads = [{ id: 'a', ticketNumber: 'A5001' }]
+  assert.equal(find(loads, 'B5001'), undefined)
+  assert.equal(find(loads, 'a 5001').id, 'a')
+})

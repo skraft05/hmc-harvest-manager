@@ -145,6 +145,12 @@ test('an HMC ticket counts once while it waits, after it moves, and if both copi
   assert.deepEqual(read([finished()]), [2, 1, 50])
 })
 
+test('a waiting HMC ticket with another letter still counts beside a load saved without one', () => {
+  const cass = book()
+  cass.harvests.hmc.held = [{ id: 'h1', ticketNumber: 'B70001', load: { deliveredTons: 20 } }]
+  assert.equal(A.loadsOf('hmc', inputFor(cass, { hmcLoads: [finished({ ticketNumber: '70001' })] })).length, 2)
+})
+
 test('a parked silage load counts once and has no dollars yet', () => {
   const cass = book()
   cass.pricing.corn_silage.growerPerPayTon = 50

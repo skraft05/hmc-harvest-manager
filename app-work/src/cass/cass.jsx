@@ -393,8 +393,8 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       const store = D.useStore.getState()
       const lists = mixed ? Object.entries(built.commodities || {}).map(([id, result]) => [id, result.loads]) : [[commodity, built.loads]]
       const byCommodity = Object.fromEntries([['hmc', hmc], ...lists].filter(([, loads]) => loads?.length).map(([id, loads]) => [id, loads.map((load, rowNo) => ({ ...load, tons: load.tons ?? load.wetTons, commodity: id, rowNo }))]))
+      let out = null
       const kept = saveRecord(() => {
-        let out = null
         updateCass((d) => {
           const known = { hmcLoads: store.loads, growers: store.growers }
           const place = Identity.locationOfFile(d, Object.values(byCommodity).flat(), known)
@@ -423,7 +423,8 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
         setPlaceNote(kept.message)
         return
       }
-      setPlaceNote(warnings.length ? warnings.join(' ') : '')
+      const voided = built.voided ? `${built.voided} VOID ticket${built.voided === 1 ? '' : 's'} skipped.` : ''
+      setPlaceNote([Scale.mismatchText(out.results), voided, ...warnings].filter(Boolean).join(' '))
     } catch (error) {
       updateCass((d) => {
         d.harvests[commodity].fileNote = error.message
