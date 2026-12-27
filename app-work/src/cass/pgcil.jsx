@@ -359,7 +359,7 @@ function SilagePgcil({ commodity }) {
 function HmcPackers() {
   const cass = useCass()
   const loads = D.useStore((st) => st.loads) || []
-  const tons = loads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0)
+  const tons = M.hmcPackerTons(loads)
   const enabled = programFor(cass, 'hmc').privatePacker === true
   return (
     <HiredPackers

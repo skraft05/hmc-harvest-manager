@@ -504,7 +504,7 @@ function PackerSettlements({ commodity }) {
   const hmcLoads = D.useStore((st) => st.loads) || []
   const { lines } = useHarvestLines(commodity === 'hmc' ? 'corn_silage' : commodity)
   const tonLabel = commodity === 'hmc' ? 'delivered ton' : 'pay ton'
-  const tons = commodity === 'hmc' ? hmcLoads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0) : M.summarize(lines).payTons
+  const tons = commodity === 'hmc' ? M.hmcPackerTons(hmcLoads) : M.summarize(lines).payTons
   const enabled = commodity === 'hmc' ? programFor(cass, 'hmc').privatePacker === true : M.normalizePricing(commodity, cass.pricing?.[commodity]).privatePacker
   const [selected, setSelected] = R.useState('')
   const [docView, openDoc] = useDocument()
@@ -517,7 +517,7 @@ function PackerSettlements({ commodity }) {
     <section className="panel panel-pad" data-packer-settlements="1">
       <h2 className="section-title">Packer companies — {M.commodityLabel(commodity)}</h2>
       <p className="muted">
-        A settlement sheet is included when Private packer is yes for this commodity. The rate, hours or tons, fuel, and mobilization come from the company on CPHT. Come full, leave full leaves fuel and DEF off the sheet.
+        A settlement sheet is included when Private packer is yes for this commodity. The rate, hours or tons, fuel, and mobilization come from the company on CPHT. Come full, leave full leaves fuel and DEF off the sheet.{commodity === 'hmc' ? ' Loads rejected for heat are left out of the tons.' : ''}
       </p>
       {!packers.length ? (
         <Empty>

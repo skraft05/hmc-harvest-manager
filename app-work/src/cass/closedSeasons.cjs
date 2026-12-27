@@ -185,7 +185,7 @@ function restOf(entry, { settled, realmId, handPaid = new Set() }) {
 function packerEntries(commodity, input, cass) {
   const hmc = commodity === 'hmc'
   const enabled = hmc ? cass?.programs?.hmc?.privatePacker === true : M.normalizePricing(commodity, cass?.pricing?.[commodity]).privatePacker
-  const tons = hmc ? input.loads.reduce((total, load) => total + num(load.deliveredTons), 0) : M.summarize(input.lines).payTons
+  const tons = hmc ? M.hmcPackerTons(input.loads) : M.summarize(input.lines).payTons
   const commodityName = M.commodityLabel(commodity)
   return M.campaignPackerBills(cass?.packers, commodity, tons, enabled)
     .filter((bill) => money(bill.net) > 0)

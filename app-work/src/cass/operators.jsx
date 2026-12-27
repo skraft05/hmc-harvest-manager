@@ -403,7 +403,7 @@ export function HiredPackers({ commodity, tons, tonLabel, enabled, onEnabled }) 
     <section className="panel panel-pad cass-section" data-hired-packers="1">
       <h2 className="section-title">Hired packer tractors</h2>
       <p className="muted">
-        Private packer yes adds each custom packer company’s rates for this campaign. A price per ton uses every {tonLabel} unless a ton amount is entered. A rate per hour uses the hours entered on the company. No leaves those rates off. Rates, fuel, and mobilization are entered on the company under CPHT.
+        Private packer yes adds each custom packer company’s rates for this campaign. A price per ton uses every {tonLabel}{commodity === 'hmc' ? ', except loads rejected for heat,' : ''} unless a ton amount is entered. A rate per hour uses the hours entered on the company. No leaves those rates off. Rates, fuel, and mobilization are entered on the company under CPHT.
       </p>
       <div data-private-packer="1">
         <Select
