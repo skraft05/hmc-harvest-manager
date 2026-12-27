@@ -857,10 +857,25 @@ function register({ ipcMain, userDataDir, getWindows, fetchImpl, apiBaseUrl, pub
   ipcMain.handle('hmc:sync-status', () => engine.getStatus())
   ipcMain.handle('hmc:sync-remote-status', () => engine.fetchRemoteStatus())
   ipcMain.handle('hmc:sync-now', () => engine.syncNow())
-  ipcMain.handle('hmc:sync-local-snapshot', (_event, storeKey, text, options) => {
+  /** Put a save on this computer's disk, answer the window, then share it. Sharing can fail without the save being lost. */
+  const saveAndShare = (storeKey, text, options, answer) => {
     const allowBlank = Boolean(options?.allowBlank)
-    const saved = vault.save(storeKey, text, { allowBlank })
-    return saved.ok ? engine.ingestLocalSnapshot(storeKey, saved.store, { allowBlank }) : saved
+    const { store, ...saved } = vault.save(storeKey, text, { allowBlank, seq: Number(options?.seq) || 0 })
+    answer(saved)
+    if (!saved.ok || options?.share === false) return
+    try {
+      engine.ingestLocalSnapshot(storeKey, store, { allowBlank })
+    } catch (error) {
+      console.error('[sync] could not take in a save', error)
+    }
+  }
+  ipcMain.handle('hmc:sync-local-snapshot', (_event, storeKey, text, options) => {
+    let result
+    saveAndShare(storeKey, text, options, (saved) => { result = saved })
+    return result
+  })
+  ipcMain.on('hmc:records-save', (event, storeKey, text, options) => {
+    saveAndShare(storeKey, text, options, (saved) => { event.returnValue = saved })
   })
   ipcMain.handle('hmc:sync-pull-snapshot', (_event, storeKey, snapshot, blankDefaults) =>
     engine.pullLocalSnapshot(storeKey, snapshot, blankDefaults))

@@ -1,7 +1,8 @@
 import { h, R } from './react.js'
+import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, newId, M } from './store.js'
 import { D } from './deps.js'
-import { fmtPct, fmtWhen, Text, Select, Empty } from './ui.jsx'
+import { fmtPct, fmtWhen, Text, Select, Empty, NoteLine } from './ui.jsx'
 
 const Moist = M.Moist
 
@@ -77,13 +78,13 @@ export function InhouseMoisture({ commodity, lines, moisture }) {
       note: form.note,
     }
     let result = { ok: false, message: '' }
-    updateCass((d) => {
+    const kept = saveRecord(() => updateCass((d) => {
       const hv = d.harvests[commodity]
       const ctx = { loads: loadInfo, newId }
       result = editing ? Moist.updateReading(hv, editing, input, ctx) : Moist.addReading(hv, input, ctx)
-    })
-    setNote(result.message)
-    if (result.ok) reset()
+    }))
+    setNote(kept.ok ? result.message : kept.message)
+    if (kept.ok && result.ok) reset()
   }
 
   function edit(reading) {
@@ -106,11 +107,11 @@ export function InhouseMoisture({ commodity, lines, moisture }) {
     const ok = window.confirm(`Delete the ${fmtPct(reading.moisturePct)} reading for ${reading.fieldLabel}? ${loads} load${loads === 1 ? '' : 's'} will be recalculated and may show Moisture needed.`)
     if (!ok) return
     let result = { message: '' }
-    updateCass((d) => {
+    const kept = saveRecord(() => updateCass((d) => {
       result = Moist.deleteReading(d.harvests[commodity], reading.id, { newId })
-    })
-    if (editing === reading.id) reset()
-    setNote(result.message)
+    }))
+    if (kept.ok && editing === reading.id) reset()
+    setNote(kept.ok ? result.message : kept.message)
   }
 
   return (
@@ -179,7 +180,7 @@ export function InhouseMoisture({ commodity, lines, moisture }) {
           <button type="button" className="btn btn-secondary" onClick={reset}>Cancel</button>
         ) : null}
       </div>
-      {note ? <p className="muted" data-reading-note="1">{note}</p> : null}
+      {note ? <NoteLine text={note} data-reading-note="1" /> : null}
 
       <h3 className="cass-subhead">Readings</h3>
       {readings.length ? (

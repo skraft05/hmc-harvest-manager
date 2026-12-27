@@ -1,5 +1,6 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
+import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, Track, Ship } from './store.js'
 import { Header, Empty, Text, Select, useDocument } from './ui.jsx'
 import { printSampleLabel, exportCsv } from './trackDevice.js'
@@ -98,9 +99,14 @@ function SamplesPanel({ cass }) {
       setNote(built.message)
       return
     }
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       draft.track = Track.addSample(draft.track, built)
-    })
+    }))
+    if (!kept.ok) {
+      setProblem(true)
+      setNote(kept.message)
+      return
+    }
     setMoisture('')
     setWeight('')
     setTemp('')
@@ -247,11 +253,11 @@ function CatalogPanel({ cass }) {
       return
     }
     if (typeof window.confirm === 'function' && !window.confirm(`Remove sample ${sample.sampleId} from the catalog? Its label will still scan, but the app will no longer list it.`)) return
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       draft.track = Track.removeSample(draft.track, sample.id)
-    })
-    setProblem(false)
-    setNote(`Removed sample ${sample.sampleId} from the catalog.`)
+    }))
+    setProblem(!kept.ok)
+    setNote(!kept.ok ? kept.message : `Removed sample ${sample.sampleId} from the catalog.`)
   }
 
   return (

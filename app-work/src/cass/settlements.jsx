@@ -1,9 +1,11 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
+import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, programFor, M, F, Closed } from './store.js'
+import CheckoffReport from './cornCheckoffReport.cjs'
 import Entry from './harvestDayEntry.cjs'
 import HmcSettled from './hmcSettled.cjs'
-import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument } from './ui.jsx'
+import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument, NoteLine } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
 import { settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
@@ -75,9 +77,13 @@ export function CommoditySettlements({ commodity }) {
   function settleSelected(as) {
     const mine = lines.filter((line) => (line.growerId || '') === (current?.id || ''))
     let result = { settled: 0, skipped: [] }
-    updateCass((d) => {
+    const kept = saveRecord(() => updateCass((d) => {
       result = Entry.settleLoads(d, mine.map((line) => line.ticketNumber), { as, now: new Date(), paidDate, growers })
-    })
+    }))
+    if (!kept.ok) {
+      setSettleNote(kept.message)
+      return
+    }
     const skipped = result.skipped.length ? ` ${result.skipped.length} not settled: ${result.skipped.slice(0, 6).map((row) => `${row.ticketNumber} (${row.reason})`).join(', ')}${result.skipped.length > 6 ? ', …' : ''}.` : ''
     setSettleNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? `paid (${paidDate || localToday()})` : 'finalized'}. Settled loads do not move.${skipped}`)
   }
@@ -87,10 +93,10 @@ export function CommoditySettlements({ commodity }) {
     const text = tickets.length === 1 ? `ticket ${tickets[0]}` : `${tickets.length} loads`
     if (typeof window.confirm === 'function' && !window.confirm(`Unsettle ${text}? After this the load can move: it can be placed on another contract when tons are entered or contract amounts and dates change, and its pay can change. Settle it again when the settlement is final.`)) return
     let count = 0
-    updateCass((d) => {
+    const kept = saveRecord(() => updateCass((d) => {
       count = Entry.unsettleLoads(d, tickets)
-    })
-    setSettleNote(`${count} load${count === 1 ? '' : 's'} unsettled. ${count === 1 ? 'It' : 'They'} can move again.`)
+    }))
+    setSettleNote(!kept.ok ? kept.message : `${count} load${count === 1 ? '' : 's'} unsettled. ${count === 1 ? 'It' : 'They'} can move again.`)
   }
 
   function partyName(p) {
@@ -268,7 +274,7 @@ export function CommoditySettlements({ commodity }) {
                         <button type="button" className="btn btn-secondary" data-mark-paid="1" onClick={() => settleSelected('paid')}>Mark paid</button>
                         {done.length ? <button type="button" className="btn btn-secondary" data-unsettle-all="1" onClick={() => unsettle(done.map((line) => line.ticketNumber))}>Unsettle all</button> : null}
                       </div>
-                      {settleNote ? <p className="banner ok" data-settle-note="1">{settleNote}</p> : null}
+                      {settleNote ? <NoteLine text={settleNote} className="banner ok" data-settle-note="1" /> : null}
                       {done.length ? (
                         <table className="data-table">
                           <thead><tr><th>Ticket</th><th>Contract</th><th>Settled</th><th></th></tr></thead>
@@ -597,7 +603,11 @@ function HmcSettledPanel() {
   function settle(as) {
     const state = D.useStore.getState()
     const result = HmcSettled.settleLoads({ growerId, contracts: state.contracts, loads: state.loads, bushelsOf, as, now: new Date(), paidDate })
-    if (result.settled) D.useStore.setState({ loads: result.loads })
+    const kept = result.settled ? saveRecord(() => D.useStore.setState({ loads: result.loads })) : { ok: true }
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     const skipped = result.skipped.length ? ` ${result.skipped.length} not settled: ${result.skipped.slice(0, 6).map((row) => `${row.ticketNumber} (${row.reason})`).join(', ')}${result.skipped.length > 6 ? ', …' : ''}.` : ''
     setNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? `paid (${paidDate || localToday()})` : 'finalized'}. Settled loads do not move.${skipped}`)
   }
@@ -608,8 +618,8 @@ function HmcSettledPanel() {
     if (typeof window.confirm === 'function' && !window.confirm(`Unsettle ${text}? After this the load can move: its contract, grower, weights and moisture can be changed, it can be removed, and its pay can change. Settle it again when the settlement is final.`)) return
     const state = D.useStore.getState()
     const result = HmcSettled.unsettleLoads(state.loads, tickets)
-    if (result.count) D.useStore.setState({ loads: result.loads })
-    setNote(`${result.count} load${result.count === 1 ? '' : 's'} unsettled. ${result.count === 1 ? 'It' : 'They'} can move again.`)
+    const kept = result.count ? saveRecord(() => D.useStore.setState({ loads: result.loads })) : { ok: true }
+    setNote(!kept.ok ? kept.message : `${result.count} load${result.count === 1 ? '' : 's'} unsettled. ${result.count === 1 ? 'It' : 'They'} can move again.`)
   }
 
   return (
@@ -626,7 +636,7 @@ function HmcSettledPanel() {
         <button type="button" className="btn btn-secondary" data-mark-paid="1" onClick={() => settle('paid')}>Mark paid</button>
         {done.length ? <button type="button" className="btn btn-secondary" data-unsettle-all="1" onClick={() => unsettle(done.map((load) => load.ticketNumber))}>Unsettle all</button> : null}
       </div>
-      {note ? <p className="banner ok" data-settle-note="1">{note}</p> : null}
+      {note ? <NoteLine text={note} className="banner ok" data-settle-note="1" /> : null}
       {done.length ? (
         <table className="data-table">
           <thead><tr><th>Ticket</th><th>Contract</th><th>Settled</th><th></th></tr></thead>
@@ -648,6 +658,9 @@ function HmcSettledPanel() {
 
 export function SettlementsScreen({ Hmc }) {
   const [commodity, setCommodity] = useView('settlements', 'hmc')
+  const cass = useCass()
+  // The HMC screen only refigures its assessment form when HMC loads change. This opens it fresh when a dry corn or closed-season payment changes the form.
+  const otherCorn = R.useMemo(() => (commodity === 'hmc' ? JSON.stringify(CheckoffReport.buildReports([], [], [], { cass })) : ''), [commodity, cass])
   return (
     <div className="page cass-page">
       <CommodityBar note="The payout calendar lists every grower, the contract payout dates, a landowner split when the contract asks for separate checks, and the lien holder on the grower’s check.">
@@ -655,7 +668,7 @@ export function SettlementsScreen({ Hmc }) {
       </CommodityBar>
       {commodity === 'hmc' ? (
         <Fragment>
-          {Hmc ? <Hmc /> : null}
+          {Hmc ? <Hmc key={otherCorn} /> : null}
           <HmcSettledPanel />
           <PayoutCalendar commodity={commodity} />
           <PackerSettlements commodity={commodity} />

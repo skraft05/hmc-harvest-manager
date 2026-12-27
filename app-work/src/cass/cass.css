@@ -819,3 +819,12 @@
   text-align: left;
   white-space: normal;
 }
+
+.save-notice {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  flex: none;
+  margin-bottom: 16px;
+  border-width: 2px;
+}
