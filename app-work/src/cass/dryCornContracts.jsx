@@ -4,6 +4,20 @@ import { useCass, updateCass, newId, M } from './store.js'
 import { Header, Empty, Text, Num } from './ui.jsx'
 import Entry from './harvestDayEntry.cjs'
 
+const priceText = (contract) => (Number(contract.pricePerBu) > 0 ? `$${Number(contract.pricePerBu).toFixed(2)} / bu` : 'the Pricing rules default price')
+
+/** Turn a Dry Corn contract off or on, here and on the Growers screen. Returns what to tell the person. */
+export function toggleDryContract(contract, growers) {
+  const active = contract.active === false
+  let kept = 0
+  updateCass((draft) => {
+    kept = Entry.setContractActive(draft, growers, contract.id, active)
+  })
+  if (active) return `${contract.name} is on again. New loads can go to it.`
+  const loads = kept ? ` The ${kept} load${kept === 1 ? '' : 's'} already on it stay${kept === 1 ? 's' : ''} at ${priceText(contract)}.` : ''
+  return `${contract.name} is off, so new loads do not go to it.${loads}`
+}
+
 /**
  * Dry Corn contracts: the price per bushel, contracted bushels, scale names,
  * payout date or payout months, and where it sits in the grower's priority
@@ -48,21 +62,11 @@ export function DryCornContracts({ lines }) {
     addContract(created)
     setNewName('')
   }
-  const priceText = () => (Number(contract.pricePerBu) > 0 ? `$${Number(contract.pricePerBu).toFixed(2)} / bu` : 'the Pricing rules default price')
-  function toggleActive() {
-    const active = contract.active === false
-    let kept = 0
-    updateCass((draft) => {
-      kept = Entry.setContractActive(draft, growers, contractId, active)
-    })
-    const loads = `${kept} load${kept === 1 ? '' : 's'}`
-    setNote({ id: contractId, text: active ? `${contract.name} is on again. New loads can go to it.` : `${contract.name} is off, so new loads do not go to it.${kept ? ` The ${loads} already on it stay${kept === 1 ? 's' : ''} at ${priceText()}.` : ''}` })
-  }
   function removeContract() {
     const tickets = Entry.loadsOnContract(book, growers, contractId)
     if (tickets.length) {
       const names = `${tickets.slice(0, 8).join(', ')}${tickets.length > 8 ? ` and ${tickets.length - 8} more` : ''}`
-      setNote({ id: contractId, warn: true, text: `${contract.name} was not deleted: ${tickets.length} load${tickets.length === 1 ? ' is' : 's are'} on it (ticket${tickets.length === 1 ? '' : 's'} ${names}) and would lose ${priceText()}. Use Deactivate contract to stop new loads and keep the price, or move the loads to another contract first.` })
+      setNote({ id: contractId, warn: true, text: `${contract.name} was not deleted: ${tickets.length} load${tickets.length === 1 ? ' is' : 's are'} on it (ticket${tickets.length === 1 ? '' : 's'} ${names}) and would lose ${priceText(contract)}. Use Deactivate contract to stop new loads and keep the price, or move the loads to another contract first.` })
       return
     }
     if (!window.confirm(`Delete ${contract.name} for ${grower.name}? No loads are on it. This cannot be undone.`)) return
@@ -122,7 +126,7 @@ export function DryCornContracts({ lines }) {
                     </button>
                   ))}
                   <button type="button" className="btn btn-secondary" onClick={() => addContract(grower)}>+ Add contract</button>
-                  <button type="button" className="btn btn-secondary" onClick={toggleActive}>
+                  <button type="button" className="btn btn-secondary" onClick={() => setNote({ id: contractId, text: toggleDryContract(contract, growers) })}>
                     {contract.active === false ? 'Activate contract' : 'Deactivate contract'}
                   </button>
                   <button type="button" className="btn btn-secondary" onClick={removeContract}>Delete contract</button>

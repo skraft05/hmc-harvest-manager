@@ -120,6 +120,12 @@ test('a dry corn contract knows every load on it, and a grower’s settled dry c
   assert.deepEqual(E.settledForGrower(cass, 'g2'), [])
 })
 
+test('both screens that turn a dry corn contract off keep its loads on it', () => {
+  const source = (name) => fs.readFileSync(path.join(__dirname, '../src/cass', name), 'utf8')
+  assert.match(source('dryCornContracts.jsx'), /onClick=\{\(\) => setNote\(\{ id: contractId, text: toggleDryContract\(/)
+  assert.match(source('contractPage.jsx'), /if \(M\.isDryCorn\(commodity\)\) setSwitched\(\{ id: contract\.id, text: toggleDryContract\(/)
+})
+
 /* ------------------------------- import ------------------------------- */
 
 const PAPER = [

@@ -5,6 +5,7 @@ import { updateCass, newId, useCass, M } from './store.js'
 import { Text, Num, Empty, useDocument, fmtMoney, NoteLine } from './ui.jsx'
 import forms from './contractForms.cjs'
 import { FieldGround } from './fieldGround.jsx'
+import { toggleDryContract } from './dryCornContracts.jsx'
 import { parseContractText, fileToContract } from './contractImport.cjs'
 import { buildReview, applyReview, defaultPicks } from './importReview.cjs'
 import { makeEntry, lastImportOf, pushEntry, removeEntry, planUndo, resolveUndo } from './importUndo.cjs'
@@ -692,6 +693,7 @@ export function ContractPage({ commodity, lines }) {
   const [selectedContract, setSelectedContract] = R.useState('')
   const [newName, setNewName] = R.useState('')
   const [showInactive, setShowInactive] = R.useState(false)
+  const [switched, setSwitched] = R.useState(null)
   const list = (growers || []).filter((grower) => showInactive || grower.active !== false)
   const growerId = selectedGrower && list.some((grower) => grower.id === selectedGrower) ? selectedGrower : list[0]?.id || ''
   const grower = (growers || []).find((item) => item.id === growerId)
@@ -710,6 +712,10 @@ export function ContractPage({ commodity, lines }) {
     setSelectedGrower(created.id)
     setSelectedContract(row.id)
     setNewName('')
+  }
+  function toggleActive() {
+    if (M.isDryCorn(commodity)) setSwitched({ id: contract.id, text: toggleDryContract(contract, growers) })
+    else patch({ active: contract.active === false })
   }
   function addContract() {
     if (!grower) return
@@ -774,10 +780,11 @@ export function ContractPage({ commodity, lines }) {
                   </button>
                 ))}
                 <button type="button" className="btn btn-secondary" onClick={addContract}>+ Add contract</button>
-                <button type="button" className="btn btn-secondary" onClick={() => patch({ active: contract.active === false })}>
+                <button type="button" className="btn btn-secondary" onClick={toggleActive}>
                   {contract.active === false ? 'Activate contract' : 'Deactivate contract'}
                 </button>
               </div>
+              {switched && switched.id === contract.id ? <p className="banner ok" role="status">{switched.text}</p> : null}
             </section>
             <ImportSection key={contract.id} commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <PartySection grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
