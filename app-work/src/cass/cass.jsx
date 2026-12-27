@@ -1,7 +1,9 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
+import { saveStep, UndoButton } from './undo.jsx'
+import { moistureProblem } from './moistureLimits.cjs'
 import { useCass, updateCass, programFor, newId, M, F } from './store.js'
-import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
+import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty, NoteLine } from './ui.jsx'
 import { ProfileFlags } from './haulers.jsx'
 import { HandLoad } from './handLoad.jsx'
 import Entry from './harvestDayEntry.cjs'
@@ -65,7 +67,8 @@ function ruleNote(commodity, pricing) {
   }
   const basis = pricing.payTargetDmPct === 88 ? 'hay at 12% moisture (88% DM)' : `${pricing.payTargetDmPct}% dry matter`
   const price = pricing.growerPerPayTon > 0 ? `${fmtMoney(pricing.growerPerPayTon)} / pay ton unless the contract says otherwise` : 'grower price comes from each contract'
-  return `${M.commodityLabel(commodity)} pays on ${basis}. Harvest stop over ${pricing.maxMoisturePct}% moisture; the load is still paid. ${price}.`
+  const hauling = M.F.contractRule(commodity)?.haulTargetDmPct ? ' Truckers and choppers are paid at 30% moisture.' : ''
+  return `${M.commodityLabel(commodity)} pays on ${basis}.${hauling} Harvest stop over ${pricing.maxMoisturePct}% moisture; the load is still paid. ${price}.`
 }
 
 /**
@@ -98,6 +101,8 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
   const [contractPick, setContractPick] = R.useState('')
   const [placeNote, setPlaceNote] = R.useState('')
   const [sampleNote, setSampleNote] = R.useState('')
+  const [editLoad, setEditLoad] = R.useState(null)
+  const [importUndo, setImportUndo] = R.useState(null)
   const totals = M.summarize(lines)
   const heldCount = useHeldCount(commodity)
   const alfalfa = commodity === 'alfalfa_silage'
@@ -307,6 +312,10 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
   function setLoadMoisture(ticket, text) {
     const value = String(text).trim()
     const parsed = Number(value)
+    const line = lines.find((item) => String(item.ticketNumber).trim() === String(ticket).trim())
+    const problem = parsed === Number(line?.moisturePct) ? '' : moistureProblem(value, commodity)
+    setPlaceNote(problem && `Ticket ${ticket}: ${problem} The moisture was not saved.`)
+    if (problem) return false
     updateCass((d) => {
       const hv = d.harvests[commodity]
       hv.loads = (hv.loads || []).map((load) => {
@@ -316,6 +325,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
         return M.DS.typeMoisture(load, value)
       })
     })
+    return true
   }
 
   function setHold(ticket, on) {
@@ -386,36 +396,44 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
         : await desk.buildHarvestDay({ scalePath: scale.path, labPath, scaleOnly: !withLab, profileId: commodity })
       if (!built || !built.ok) throw new Error(built?.message || 'Could not read those files.')
       const paths = { scalePath: scale.path, labPath }
-      const warnings = built.warnings || []
+      const warnings = [...(built.warnings || []), ...(mixed ? Object.entries(built.commodities || {}) : [[commodity, built]]).flatMap(([id, result]) => dropImpossible(result, id))]
       const hmc = (mixed && built.hmcTickets) || []
       const store = D.useStore.getState()
       const lists = mixed ? Object.entries(built.commodities || {}).map(([id, result]) => [id, result.loads]) : [[commodity, built.loads]]
       const byCommodity = Object.fromEntries([['hmc', hmc], ...lists].filter(([, loads]) => loads?.length).map(([id, loads]) => [id, loads.map((load, rowNo) => ({ ...load, tons: load.tons ?? load.wetTons, commodity: id, rowNo }))]))
       let out = null
-      updateCass((d) => {
-        const known = { hmcLoads: store.loads, growers: store.growers }
-        const place = Identity.locationOfFile(d, Object.values(byCommodity).flat(), known)
-        out = Scale.saveTickets(d, byCommodity, { ...known, newId, place, whenText: fmtWhen })
-        const hmcNote = out.results.hmc ? ` ${Scale.hmcText(out.results.hmc)}` : ''
-        const merged = (id) => out.results[id] || { added: 0, updated: 0 }
-        if (mixed) {
-          for (const [id, result] of Object.entries(built.commodities || {})) {
-            applyImportedHarvest(d, id, result, merged(id), paths)
+      const kept = saveStep(() => {
+        updateCass((d) => {
+          const known = { hmcLoads: store.loads, growers: store.growers }
+          const place = Identity.locationOfFile(d, Object.values(byCommodity).flat(), known)
+          out = Scale.saveTickets(d, byCommodity, { ...known, newId, place, whenText: fmtWhen })
+          const hmcNote = out.results.hmc ? ` ${Scale.hmcText(out.results.hmc)}` : ''
+          const merged = (id) => out.results[id] || { added: 0, updated: 0 }
+          if (mixed) {
+            for (const [id, result] of Object.entries(built.commodities || {})) {
+              applyImportedHarvest(d, id, result, merged(id), paths)
+            }
+            const loaded = Object.keys(built.commodities || {})
+            const review = warnings.length ? ` ${warnings.length} row${warnings.length === 1 ? '' : 's'} left out for review.` : ''
+            d.harvests[commodity].fileNote = loaded.length
+              ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${loaded.some((id) => merged(id).stopped) ? ' Some loads were not saved, because another load has the ticket number. Open this file in Scale Import to compare them.' : ''}${hmcNote}${review}`
+              : `No CASS commodity loads were found.${hmcNote}${review}`
+          } else {
+            applyImportedHarvest(d, commodity, built, merged(commodity), paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out. Use Scale import to bring in every commodity.` : '')
           }
-          const loaded = Object.keys(built.commodities || {})
-          const review = warnings.length ? ` ${warnings.length} row${warnings.length === 1 ? '' : 's'} left out for review.` : ''
-          d.harvests[commodity].fileNote = loaded.length
-            ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${loaded.some((id) => merged(id).stopped) ? ' Some loads were not saved, because another load has the ticket number. Open this file in Scale Import to compare them.' : ''}${hmcNote}${review}`
-            : `No CASS commodity loads were found.${hmcNote}${review}`
-        } else {
-          applyImportedHarvest(d, commodity, built, merged(commodity), paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out. Use Scale import to bring in every commodity.` : '')
-        }
-        if (d.harvests.dry_corn) Entry.settleProvisional(d, { growers })
+          if (d.harvests.dry_corn) Entry.settleProvisional(d, { growers })
+        })
+        if (out.fill.length) store.applyScaleTons(out.fill)
+        const profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
+        if (profiles) updateCass((d) => { d.harvests[commodity].fileNote += ` ${profiles}` })
       })
-      if (out.fill.length) store.applyScaleTons(out.fill)
-      const profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
-      if (profiles) updateCass((d) => { d.harvests[commodity].fileNote += ` ${profiles}` })
-      setPlaceNote(warnings.length ? warnings.join(' ') : '')
+      if (!kept.ok) {
+        setPlaceNote(kept.message)
+        return
+      }
+      setImportUndo(() => kept.undo)
+      const voided = built.voided ? `${built.voided} VOID ticket${built.voided === 1 ? '' : 's'} skipped.` : ''
+      setPlaceNote([Scale.mismatchText(out.results), voided, ...warnings].filter(Boolean).join(' '))
     } catch (error) {
       updateCass((d) => {
         d.harvests[commodity].fileNote = error.message
@@ -443,7 +461,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
         {fixedCommodity ? null : <CommodityPicker value={commodity} onChange={setCommodity} include={M.CASS_SCREEN_IDS} label="Working commodity" />}
       </CommodityBar>
       <ProfileFlags />
-      {harvestDay ? null : <HandLoad commodity={commodity} />}
+      {harvestDay ? null : <HandLoad key={commodity} commodity={commodity} lines={lines} edit={editLoad?.commodity === commodity ? editLoad : null} />}
       {harvestDay ? null : <HeldLoads commodity={commodity} />}
 
       <section className="panel panel-pad">
@@ -489,6 +507,15 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           </button>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>{busy || harvest.fileNote || 'No scale file loaded for this commodity yet.'}</p>
+        <UndoButton
+          undo={importUndo}
+          label="Undo this import"
+          doneText="Import undone. The loads are as they were before it."
+          onDone={(text) => {
+            setImportUndo(null)
+            setPlaceNote(text)
+          }}
+        />
         {dry ? (
           <p className="muted" style={{ marginBottom: 0 }}>
             A scale file brings in the tickets and weights. Moisture comes from a GAC reading with the same Sample ID as the ticket, or type it on the load in the table (or when you add a load by hand). Scale rows whose product reads “Dry Corn” are sorted here.
@@ -605,7 +632,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
             <button type="button" className="btn btn-secondary btn-sm" onClick={openMissingInfo}>Fill in missing information</button>
           </div>
         ) : null}
-        {placeNote ? <p className="muted" style={{ margin: '8px 0 0' }}>{placeNote}</p> : null}
+        {placeNote ? <NoteLine text={placeNote} style={{ margin: '8px 0 0' }} /> : null}
         {sampleNote ? <div className="banner ok" style={{ marginTop: 8 }} data-label-note="1">{sampleNote}</div> : null}
         <div className="dairy-table-scroll cass-scroll">
           <table className="data-table cass-loads">
@@ -655,6 +682,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                   </td>
                   <td>
                     {line.ticketNumber}
+                    <div><button type="button" className="btn btn-secondary btn-sm" data-edit-load={line.ticketNumber} aria-label={`Edit ticket ${line.ticketNumber}`} onClick={() => setEditLoad({ ticket: line.ticketNumber, commodity })}>Edit</button></div>
                     {missing.has(String(line.ticketNumber)) ? <div><span className="flag flag-warn" data-missing-flag={line.ticketNumber}>Needs {missing.get(String(line.ticketNumber)).join(', ')}</span></div> : null}
                   </td>
                   <td>{fmtWhen(line.arrivedAt, line.arrivedWall)}</td>
@@ -754,7 +782,9 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                         data-dry-moisture={line.ticketNumber}
                         defaultValue={line.moisturePct ?? ''}
                         key={`${line.ticketNumber}-${line.moisturePct ?? ''}`}
-                        onBlur={(e) => setLoadMoisture(line.ticketNumber, e.target.value)}
+                        onBlur={(e) => {
+                          if (!setLoadMoisture(line.ticketNumber, e.target.value)) e.target.value = line.moisturePct ?? ''
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') e.currentTarget.blur()
                         }}
@@ -840,14 +870,34 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       {harvestDay ? (
         <HandLoad
           commodity={commodity}
+          lines={lines}
+          edit={editLoad?.commodity === commodity ? editLoad : null}
           title="Change or remove a load by weight"
-          intro="For a ticket already on this list: type its ticket and grower to replace the gross, tare, net, date and time, or to remove the ticket. Enter new loads with the New load form at the top of Harvest Day."
+          intro="For a ticket already on this list: press Edit on its row, or type its ticket here, to change the gross, tare, net, date and time, or to remove the ticket. Enter new loads with the New load form at the top of Harvest Day."
         />
       ) : null}
 
       <FieldsPanel />
     </div>
   )
+}
+
+/** How many saved loads, in every commodity, have this field or location assigned. */
+function loadsUsing(cass, key, id) {
+  return Object.values(cass.harvests).reduce((sum, harvest) => sum + Object.values(harvest.assign || {}).filter((item) => item?.[key] === id).length, 0)
+}
+
+function confirmRemoval(name, used) {
+  return window.confirm(`Remove ${name}? ${used ? `${used} saved load${used === 1 ? ' is' : 's are'} assigned to it and will lose it. ` : 'No saved loads are assigned to it. '}This cannot be undone.`)
+}
+
+/** Take lab samples whose moisture cannot be right out of a file that was read; returns what to say about them. */
+function dropImpossible(built, commodity) {
+  const wrong = (built.samples || []).map((sample) => [sample, moistureProblem(sample.moisturePct, commodity)]).filter(([, problem]) => problem)
+  if (!wrong.length) return []
+  const out = new Set(wrong.map(([sample]) => sample))
+  built.samples = built.samples.filter((sample) => !out.has(sample))
+  return wrong.map(([sample, problem]) => `Lab sample ${sample.sampleId || sample.labNumber || ''} was left out. ${problem}`)
 }
 
 function sampleKey(sample) {
@@ -1102,7 +1152,7 @@ function FieldsPanel() {
                 <td style={{ whiteSpace: 'nowrap' }}>
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeOne(field)}>Route</button>{' '}
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => void routeHome(field)}>Home route</button>{' '}
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => updateCass((d) => { d.fields = d.fields.filter((f) => f.id !== field.id) })}>Remove</button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (confirmRemoval(field.name || 'this field', loadsUsing(s, 'fieldId', field.id))) updateCass((d) => { d.fields = d.fields.filter((f) => f.id !== field.id) }) }}>Remove</button>
                 </td>
               </tr>
             ))}
@@ -1236,7 +1286,7 @@ export function Facilities() {
               <Num label="Longitude" step="0.000001" min="-180" value={place.lng ?? ''} onChange={(value) => update(place.id, { lng: value === '' || value == null ? null : Number(value) })} />
             </div>
           )}
-          <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={() => updateCass((d) => { d.pileScales = d.pileScales.filter((item) => item.id !== place.id) })}>
+          <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={() => { if (confirmRemoval(place.name || 'this location', loadsUsing(s, 'destinationId', place.id))) updateCass((d) => { d.pileScales = d.pileScales.filter((item) => item.id !== place.id) }) }}>
             Remove location
           </button>
         </div>

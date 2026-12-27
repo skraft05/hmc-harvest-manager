@@ -136,7 +136,7 @@ export function settlementSheet(opts) {
       .reduce((sum, f) => sum + M.num(f?.acres), 0) + shares.reduce((sum, share) => sum + share.acres, 0)
     body = `
       ${pair('Loads chopped', String(t.loads), 'Harvest days', String(t.days), 'top')}
-      ${pair('Wet tons', tons(t.wetTons), 'Adjusted (pay) tons', tons(t.payTons))}
+      ${pair('Wet tons', tons(t.wetTons), payTonsLabel(kind, s.lines, 'Adjusted (pay) tons'), tons(t.payTons))}
       ${pair(shares.length ? 'Acres chopped' : 'Acres on these fields', shares.length ? acreText(acres) : tons(acres, 1), owned ? 'Rate' : `Rate $ / ${basisText}`, owned ? 'Owned equipment' : usd(service.rate), 'bot')}
       ${chopperNotes(shares, s.heldFields)}
       ${gap}
@@ -156,7 +156,7 @@ export function settlementSheet(opts) {
           : `${usd(tr.straightTonRate)} / ton + ${usd(tr.perMile)} / mile`
     body = `
       ${pair('Loads hauled', String(t.loads), 'Harvest days', String(t.days), 'top')}
-      ${pair('Wet tons', tons(t.wetTons), 'Adjusted (pay) tons', tons(t.payTons))}
+      ${pair('Wet tons', tons(t.wetTons), payTonsLabel(kind, s.lines, 'Adjusted (pay) tons'), tons(t.payTons))}
       ${pair('Loaded miles', tons(t.miles, 1), 'Rate', esc(rateText), 'bot')}
       ${gap}
       ${pair('Trucking', usd(t.trucking), 'Fuel surcharge', usd(t.fuelSurcharge), 'top')}
@@ -227,7 +227,7 @@ function truckSummary(kind, settlement) {
     <table class="load-grid" style="margin-top:14px">
       <thead>
         <tr class="title-row"><th colspan="6">Trucks</th></tr>
-        <tr><th>Truck</th><th>Loads</th><th>Wet tons</th><th>Pay tons</th><th>Miles</th><th>Hauling</th></tr>
+        <tr><th>Truck</th><th>Loads</th><th>Wet tons</th><th>${esc(payTonsLabel(kind, settlement.lines, 'Pay tons'))}</th><th>Miles</th><th>Hauling</th></tr>
       </thead>
       <tbody>${rows}</tbody>
     </table>`
@@ -242,6 +242,7 @@ function amountOf(kind, line) {
 function statusOf(kind, line) {
   if (kind === 'chopper' && line.chopperHold) return 'Not payable yet'
   const base = line.overCap ? 'Over cap' : line.matched ? 'Paid' : 'Moisture needed'
+  if ((kind === 'chopper' && line.chopOnGrowerTons) || (HAULING.includes(kind) && line.haulOnGrowerTons)) return `${base} · 12% tons`
   return line.holdGrower && kind === 'grower' ? `${base} · held` : base
 }
 
@@ -261,8 +262,17 @@ function loadLineRow(kind, line) {
       </tr>`
 }
 
-function headFor(lines) {
-  return (lines || []).some((line) => line.dryCorn) ? DRY_LOAD_HEAD : LOAD_HEAD
+function headFor(kind, lines) {
+  if ((lines || []).some((line) => line.dryCorn)) return DRY_LOAD_HEAD
+  return LOAD_HEAD.replace('Pay tons', esc(payTonsLabel(kind, lines, 'Pay tons')))
+}
+
+const HAULING = ['trucking', 'truck']
+
+/** "Pay tons (30% moisture)" on a trucker's or chopper's sheet when they have their own tons. */
+export function payTonsLabel(kind, lines, label) {
+  const note = M.workTonsNote(kind, lines)
+  return note ? `${label} (${note})` : label
 }
 
 function byArrival(lines) {
@@ -478,7 +488,7 @@ export function loadSheet(opts) {
         .map((group) => {
           const title = group.key ? `Truck ${group.label}` : group.label
           return `<tr><th colspan="10" style="background:#1a3d2b;color:#fff;text-align:left;padding:6px 8px">${esc(title)}</th></tr>
-        ${headFor(group.lines)}
+        ${headFor(kind, group.lines)}
         ${byArrival(group.lines).map((line) => loadLineRow(kind, line)).join('') || '<tr><td colspan="10">No loads.</td></tr>'}
         ${totalsRow(title, group.lines, kind)}`
         })
@@ -489,7 +499,7 @@ export function loadSheet(opts) {
     <table class="load-grid">
       <thead>
         <tr class="title-row"><th colspan="10">${esc(M.commodityLabel(commodity))} loads — ${esc(party?.name || 'Unassigned')}</th></tr>
-        ${groups ? '' : headFor(s.lines)}
+        ${groups ? '' : headFor(kind, s.lines)}
       </thead>
       <tbody>${body || '<tr><td colspan="10">No loads.</td></tr>'}</tbody>
       <tfoot>${totalsRow(groups ? 'All trucks' : 'Totals', s.lines, kind)}</tfoot>

@@ -1,9 +1,11 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { updateCass, flushCass, newId, useCass, M } from './store.js'
-import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
+import { saveRecord } from './saveRecord.js'
+import { updateCass, newId, useCass, M } from './store.js'
+import { Text, Num, Empty, useDocument, fmtMoney, NoteLine } from './ui.jsx'
 import forms from './contractForms.cjs'
 import { FieldGround } from './fieldGround.jsx'
+import { toggleDryContract } from './dryCornContracts.jsx'
 import { parseContractText, fileToContract } from './contractImport.cjs'
 import { buildReview, applyReview, defaultPicks } from './importReview.cjs'
 import { makeEntry, lastImportOf, pushEntry, removeEntry, planUndo, resolveUndo } from './importUndo.cjs'
@@ -145,19 +147,12 @@ function ExhibitSection({ commodity, contract, patch }) {
   )
 }
 
-function WriterSection({ commodity, grower, contract, patch, patchGrower }) {
+function WriterSection({ commodity, contract, patch }) {
   const [note, setNote] = R.useState('')
   const setScreen = D.useStore((state) => state.setScreen)
   function sync() {
-    const company = D.useStore.getState().companyProfile || {}
-    patchGrower({
-      address: grower.address || company.mailingAddress || '',
-      cityStateZip: grower.cityStateZip || company.cityStateZip || '',
-      phone: grower.phone || company.phone || '',
-      email: grower.email || company.email || '',
-    })
     if (!contract.contractAdditions) patch({ contractAdditions: (OPS[commodity] || '').replace('{year}', forms.contractYear(contract)) })
-    setNote('Synced blank grower fields from the company profile. The contract’s own wording is unchanged.')
+    setNote('Filled in the operations notes where they were blank. The grower’s address, phone and email and the contract’s own wording are unchanged.')
   }
   return (
     <section className="panel panel-pad">
@@ -172,7 +167,7 @@ function WriterSection({ commodity, grower, contract, patch, patchGrower }) {
         <button type="button" className="btn btn-secondary" onClick={() => setScreen('pricing')}>Pricing rules</button>
         <button type="button" className="btn btn-secondary" onClick={() => setScreen('archive')}>Season archive</button>
       </div>
-      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {note ? <NoteLine text={note} className="banner ok" style={{ marginTop: 12 }} /> : null}
     </section>
   )
 }
@@ -189,10 +184,10 @@ function FieldsSection({ commodity, contract, patch }) {
     return Boolean(String(field.name || '').trim() && field.name !== 'Field 1') || field.location || field.crossroads || field.latitude != null || Number(field.acres) > 0 || field.landownerName
   }
   function remember() {
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       draft.fields = M.rememberFields(draft.fields, contract.growerId, fields, contract.harvestYear, () => newId('field'))
-    })
-    setNote('Saved these fields under this grower. A later contract can add them back by the same field names.')
+    }))
+    setNote(!kept.ok ? kept.message : 'Saved these fields under this grower. A later contract can add them back by the same field names.')
   }
   function recall() {
     const saved = M.contractFieldsFromBook(book.fields, contract.growerId, () => newId('field'))
@@ -273,7 +268,7 @@ function FieldsSection({ commodity, contract, patch }) {
         <button type="button" className="btn btn-primary" onClick={remember}>Remember these fields</button>
         <button type="button" className="btn btn-secondary" onClick={recall}>Add from saved fields</button>
       </div>
-      {note ? <p className="muted">{note}</p> : null}
+      {note ? <NoteLine text={note} /> : null}
       <p className="muted cass-hint">The pin is the field entrance. The legal piece is what locks the ground. Saved fields stay with this grower and come back on a later contract under the same field name, with the entrance, the legal piece, and the landowner.</p>
     </section>
   )
@@ -445,7 +440,7 @@ function PricingSection({ commodity, contract, loads, patch }) {
   )
 }
 
-function ReviewTable({ title, hint, rows, picks, setChecked }) {
+export function ReviewTable({ title, hint, rows, picks, setChecked }) {
   if (!rows.length) return null
   return (
     <div className="import-review-group">
@@ -595,11 +590,16 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
     if (!scan || !review || !picks) return
     const result = applyReview(review, picks, { grower, contract, commodity })
     if (!result.labels.length) return
-    if (Object.keys(result.growerPatch).length) patchGrower(result.growerPatch)
-    patch(result.contractPatch)
-    const entry = makeEntry(result, { contract, grower })
-    updateCass((draft) => { draft.importHistory = pushEntry(draft.importHistory, entry) })
-    flushCass()
+    const kept = saveRecord(() => {
+      if (Object.keys(result.growerPatch).length) patchGrower(result.growerPatch)
+      patch(result.contractPatch)
+      const entry = makeEntry(result, { contract, grower })
+      updateCass((draft) => { draft.importHistory = pushEntry(draft.importHistory, entry) })
+    })
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     setScan(null)
     setPicks(null)
     setNote(`Applied ${result.labels.length} change${result.labels.length === 1 ? '' : 's'} from the contract.`)
@@ -613,10 +613,15 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   function finishUndo(entry, plan, ticked) {
     const { restore, kept } = resolveUndo(plan, ticked)
     const rest = history.filter((item) => item.id !== entry.id)
-    if (Object.keys(restore.grower).length) patchGrower(restore.grower)
-    patch({ ...restore.contract, lastImport: lastImportOf(rest[0]) })
-    updateCass((draft) => { draft.importHistory = removeEntry(draft.importHistory, contract.id, entry.id) })
-    flushCass()
+    const saving = saveRecord(() => {
+      if (Object.keys(restore.grower).length) patchGrower(restore.grower)
+      patch({ ...restore.contract, lastImport: lastImportOf(rest[0]) })
+      updateCass((draft) => { draft.importHistory = removeEntry(draft.importHistory, contract.id, entry.id) })
+    })
+    if (!saving.ok) {
+      setNote(saving.message)
+      return
+    }
     setUndoing(null)
     setNote(kept.length ? `Undid the import. Left as they are now: ${kept.join(', ')}.` : 'Undid the import. The grower and contract are back to what they were before.')
   }
@@ -646,7 +651,7 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
       >
         Read pasted text
       </button>
-      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {note ? <NoteLine text={note} className="banner ok" style={{ marginTop: 12 }} /> : null}
       {saved ? (
         <div className="banner ok import-undo" style={{ marginTop: 12 }}>
           Imported {saved.labels.length} change{saved.labels.length === 1 ? '' : 's'} on {new Date(saved.at).toLocaleString()}: {saved.labels.join(', ')}.{' '}
@@ -724,7 +729,7 @@ function WordSection({ commodity, grower, contract }) {
         <button type="button" className="btn btn-secondary" onClick={() => wordFile(true)}>Open in Word</button>
         <button type="button" className="btn btn-secondary" onClick={() => wordFile(false)}>Download Word (.docx)</button>
       </div>
-      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {note ? <NoteLine text={note} className="banner ok" style={{ marginTop: 12 }} /> : null}
       {view}
     </section>
   )
@@ -739,6 +744,7 @@ export function ContractPage({ commodity, lines }) {
   const [selectedContract, setSelectedContract] = R.useState('')
   const [newName, setNewName] = R.useState('')
   const [showInactive, setShowInactive] = R.useState(false)
+  const [switched, setSwitched] = R.useState(null)
   const list = (growers || []).filter((grower) => showInactive || grower.active !== false)
   const growerId = selectedGrower && list.some((grower) => grower.id === selectedGrower) ? selectedGrower : list[0]?.id || ''
   const grower = (growers || []).find((item) => item.id === growerId)
@@ -757,6 +763,10 @@ export function ContractPage({ commodity, lines }) {
     setSelectedGrower(created.id)
     setSelectedContract(row.id)
     setNewName('')
+  }
+  function toggleActive() {
+    if (M.isDryCorn(commodity)) setSwitched({ id: contract.id, text: toggleDryContract(contract, growers) })
+    else patch({ active: contract.active === false })
   }
   function addContract() {
     if (!grower) return
@@ -823,15 +833,16 @@ export function ContractPage({ commodity, lines }) {
                   </button>
                 ))}
                 <button type="button" className="btn btn-secondary" onClick={addContract}>+ Add contract</button>
-                <button type="button" className="btn btn-secondary" onClick={() => patch({ active: contract.active === false })}>
+                <button type="button" className="btn btn-secondary" onClick={toggleActive}>
                   {contract.active === false ? 'Activate contract' : 'Deactivate contract'}
                 </button>
               </div>
+              {switched && switched.id === contract.id ? <p className="banner ok" role="status">{switched.text}</p> : null}
             </section>
             <ImportSection key={contract.id} commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <PartySection grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <ExhibitSection commodity={commodity} contract={contract} patch={patch} />
-            <WriterSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
+            <WriterSection commodity={commodity} contract={contract} patch={patch} />
             <FieldsSection commodity={commodity} contract={contract} patch={patch} />
             <PricingSection commodity={commodity} contract={contract} loads={(lines || []).filter((line) => line.contractId === contract.id)} patch={patch} />
             <WordSection commodity={commodity} grower={grower} contract={contract} />

@@ -93,7 +93,7 @@ function formatPriceSummary(contract, commodity) {
     const tranches = Array.isArray(contract.tranches) ? contract.tranches : []
     const prices = tranches
       .map((t) => {
-        const p = num(t.fixedPricePerBu) || (num(t.cmePrice) > 0 ? num(t.cmePrice) + num(t.basis) : 0)
+        const p = num(t.fixedPricePerBu) || (num(t.cmePrice) > 0 ? num(t.cmePrice) + num(t.basis) + num(t.infoPremium) : 0)
         return p > 0 ? `$${p.toFixed(2)}/bu` : ''
       })
       .filter(Boolean)

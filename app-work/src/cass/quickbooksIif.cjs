@@ -299,6 +299,11 @@ function collectCommodityEntries(input = {}) {
   })
 }
 
+/** The first day a hauler or chopper worked this season. A payment made well before it was for another season. */
+function firstDateOf(lines, field, partyId) {
+  return lines.filter((line) => line && line[field] === partyId && line.date).map((line) => line.date).sort()[0] || ''
+}
+
 /** Why each payment with no matching grower or company was stopped, naming its loads. */
 function missingPayeeErrors(entries) {
   return (entries || [])
@@ -384,6 +389,10 @@ function collectEntries(input = {}) {
   }
 
   const dry = M.isDryCorn(commodity)
+  const haulDm = M.F.contractRule(commodity)?.haulTargetDmPct
+  // The memo says it too, so a payment read back from QuickBooks is known to be on these tons (quickbooksRecovery.cjs).
+  const workMoisture = haulDm ? { payMoisturePct: 100 - haulDm } : {}
+  const atMoisture = haulDm ? ` at ${100 - haulDm}% moisture` : ''
 
   if (include.hauler && !dry) {
     const haulerIds = M.settlementParties('trucking', lines).filter(Boolean)
@@ -411,8 +420,10 @@ function collectEntries(input = {}) {
         payeeName: company.name || 'Hauler',
         contact: extractPartyContact(company, 'Hauler'),
         dueDate: '',
+        firstDate: firstDateOf(lines, 'truckingCompanyId', haulerId),
         net,
-        memo: `${commodityName} hauling settlement`,
+        ...workMoisture,
+        memo: `${commodityName} hauling settlement${atMoisture}`,
         lines: splLines,
       })
     }
@@ -444,8 +455,10 @@ function collectEntries(input = {}) {
         payeeName: company.name || 'Chopper',
         contact: extractPartyContact(company, 'Chopper'),
         dueDate: '',
+        firstDate: firstDateOf(lines, 'chopperId', chopperId),
         net,
-        memo: `${commodityName} chopping settlement`,
+        ...workMoisture,
+        memo: `${commodityName} chopping settlement${atMoisture}`,
         lines: splLines,
       })
     }

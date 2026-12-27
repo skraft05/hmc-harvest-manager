@@ -266,7 +266,7 @@ test('the shipped Harvest Day screen asks for the Dry Corn adapter and falls bac
     'return e?(__dc?__dc.findLoad(e):wt(n,e))??null:null',
     'if(!ne)return null;let L=__L,e=Number(y.testedBushelWeight)',
     '__dc&&(__tk={...__tk,source:__dc.labelSource,...__dc.labelExtra(y.fieldId,B)});',
-    'i=(__dc?__dc.save:z&&B?a:window.HmcCass.holdHmcLoad)(',
+    'i=window.HmcCass.saveRecord(()=>{let __r=(__dc?__dc.save:z&&B?a:window.HmcCass.holdHmcLoad)(',
     'window.HmcCass?.dropHeldTicket?.(__dc?__dc.commodity:`hmc`,',
     'i.saved&&S(i.saved),',
     'when it matches the ticket.`,...__dc?.header})',

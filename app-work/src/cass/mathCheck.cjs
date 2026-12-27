@@ -35,6 +35,8 @@ const WHY = {
   cover: 'Covering the pile is charged per pay ton at the PGCIL rate.',
   inoculant: 'Inoculant is charged per pay ton at the PGCIL rate.',
   labour: 'Labour is charged per pay ton at the PGCIL rate.',
+  haulTons: 'Growers of haylage and small grains are paid at 12% moisture. Truckers are paid at 30% moisture, so the same wet tons are restated to 70% dry matter.',
+  chopTons: 'Growers of haylage and small grains are paid at 12% moisture. Choppers are paid at 30% moisture, so the same wet tons are restated to 70% dry matter.',
   chopping: 'Chopping is charged the way the chopper rate card says: per ton, per acre, or per load. When more than one chopper worked a field, each is charged their share of it at their own rate.',
   swathing: 'Swathing is charged the way the rate card says.',
   merging: 'Merging is charged the way the rate card says.',
@@ -90,7 +92,7 @@ function whyFor(step, commodity) {
   if (commodity === 'dry_corn' && DRY_CORN_WHY[id]) return DRY_CORN_WHY[id]
   if (commodity === 'hmc' && HMC_WHY[id]) return HMC_WHY[id]
   if (WHY[id]) return WHY[id]
-  if (id.startsWith('extra-')) return 'Other charges follow the method set on that line of the program: per ton, per acre, per mile, per load, or a percent of trucking.'
+  if (id.startsWith('extra-')) return 'Other charges follow the method set on that line of the program: an actual cost or hours for the whole harvest shared by pay tons, per ton, per acre, per mile, per load, or a percent of trucking.'
   if (id.endsWith('-acres')) return 'Acre charges are figured for the whole field first, then shared between its loads.'
   if (id.endsWith('-share')) return 'Each load carries its share of the field charge by pay tons, and the last load takes what is left so the field adds up to the cent.'
   if (id.endsWith('-owned-cost')) return 'Owned equipment is charged at its cost per hour of life times the hours used in the campaign.'

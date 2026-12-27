@@ -3,7 +3,7 @@ import { D } from './deps.js'
 import { useCass, updateCass, ensureProgram, programFor, newId, M, F } from './store.js'
 import { CommodityPicker, CommodityBar, Header, fmtMoney, fmtTons, Num, Text, Select, Results } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
-import { HiredPackers } from './operators.jsx'
+import { HiredPackers, TonRateNotice } from './operators.jsx'
 import { PerTonField, PerTonInputs } from './perTonUi.jsx'
 import forms from './contractForms.cjs'
 
@@ -179,7 +179,8 @@ function SilagePgcil({ commodity }) {
   const pricing = M.normalizePricing(commodity, cass.pricing[commodity])
   const privatePacker = pricing.privatePacker
   const defaultChopper = pricing.defaultChopperId ? (cass.choppers || []).find((c) => c.id === pricing.defaultChopperId) : null
-  const activeChopping = (defaultChopper ? M.describeChopperRates(program, defaultChopper, commodity).chopping : null) || program.chopping
+  const activeRates = M.describeChopperRates(program, defaultChopper, commodity)
+  const activeChopping = activeRates.chopping
   const setScreen = D.useStore((st) => st.setScreen)
   const live = F.normalizeProgram(program)
   if (live.labourDetail.useActualCampaign) live.campaign = { ...live.campaign, ...F.campaignFromLines(lines) }
@@ -204,7 +205,7 @@ function SilagePgcil({ commodity }) {
     truck.mode === 'flat_load'
       ? `${fmtMoney(truck.flatPerLoad)} per load`
       : truck.mode === 'adjusted_ton_miles'
-        ? `pay tons × ${fmtMoney(truck.adjustedTonRate)} + loaded miles × ${fmtMoney(truck.perMile)}`
+        ? `${F.contractRule(commodity)?.haulTargetDmPct ? 'tons at 30% moisture' : 'pay tons'} × ${fmtMoney(truck.adjustedTonRate)} + loaded miles × ${fmtMoney(truck.perMile)}`
         : `wet tons × ${fmtMoney(truck.straightTonRate)} + loaded miles × ${fmtMoney(truck.perMile)}`
   return (
     <Fragment>
@@ -236,8 +237,9 @@ function SilagePgcil({ commodity }) {
           Set on Pricing Rules for {M.commodityLabel(commodity)}. Chopping is {fmtMoney(activeChopping.rate)} per{' '}
           {activeChopping.basis === 'acre' ? 'acre' : activeChopping.basis === 'straight_ton' ? 'straight ton' : 'adjusted ton'}
           {defaultChopper ? ` (${defaultChopper.name || 'default chopper'})` : ''}.
+          {F.contractRule(commodity)?.haulTargetDmPct ? ' Truckers and choppers are paid per adjusted ton at 30% moisture.' : ''}
           {commodity === 'alfalfa_silage'
-            ? ` Swathing is ${fmtMoney(program.swathing.rate)} and merging is ${fmtMoney(program.merging.rate)}, on the same kind of basis.`
+            ? ` Swathing is ${rateText(activeRates.swathing, 'field')} and merging is ${rateText(activeRates.merging, 'field')}.`
             : ''}{' '}
           Trucking is {truckText}.
           {(program.extras || []).some((row) => row.name || row.rate || row.perMile)
@@ -425,7 +427,7 @@ function SilagePricing({ commodity }) {
         <h2 className="section-title">Grower pay</h2>
         <p className="muted">
           {dryHay
-            ? 'Priced per ton of hay at 12% moisture. Pay tons = wet tons × lab dry matter ÷ 88.'
+            ? 'Priced per ton of hay at 12% moisture. Pay tons = wet tons × lab dry matter ÷ 88. Truckers and choppers are paid at 30% moisture: wet tons × lab dry matter ÷ 70.'
             : 'Priced per ton standing at 30% dry matter. Pay tons = wet tons × lab dry matter ÷ 30.'}{' '}
           A contract price on Growers overrides the default price here. A load over the moisture cap is a harvest stop; it is still paid.
           {commodity === 'alfalfa_silage' ? ' Each cutting can have its own price. A contract uses that price when the cutting is selected and its own price is 0.' : ''}
@@ -502,7 +504,7 @@ function SilagePricing({ commodity }) {
       <PerTonInputs commodity={commodity} />
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Trucking</h2>
-        <p className="muted">Adjusted ton + miles is the price for the adjusted load plus the mileage: pay tons × $ / adjusted ton + loaded miles × $ / mile, per load.</p>
+        <p className="muted">Adjusted ton + miles is the price for the adjusted load plus the mileage: {dryHay ? 'tons at 30% moisture' : 'pay tons'} × $ / adjusted ton + loaded miles × $ / mile, per load.</p>
         <div className="field-grid cols-4">
           <Select
             label="Method"
@@ -535,7 +537,7 @@ function SilagePricing({ commodity }) {
           />
         </div>
         <p className="muted cass-hint">
-          Example: a {example.payTons} pay-ton load hauled {example.miles} miles pays {fmtMoney(exampleTruck.trucking)} trucking
+          Example: a load of {example.payTons} {dryHay ? 'tons at 30% moisture' : 'pay tons'} hauled {example.miles} miles pays {fmtMoney(exampleTruck.trucking)} trucking
           {exampleTruck.fuelSurcharge ? ` + ${fmtMoney(exampleTruck.fuelSurcharge)} fuel` : ''}.
         </p>
       </section>
@@ -560,6 +562,8 @@ function SilagePricing({ commodity }) {
 }
 
 const EXTRA_METHODS = [
+  ['campaign_total', 'Actual cost for the harvest'],
+  ['campaign_hours', 'Hours × $ / hour'],
   ['adjusted_ton', 'Adjusted (pay) ton'],
   ['straight_ton', 'Straight (wet) ton'],
   ['acre', 'Acre'],
@@ -571,6 +575,8 @@ const EXTRA_METHODS = [
 ]
 
 function extraRateLabel(method) {
+  if (method === 'campaign_total') return 'Actual cost this harvest $'
+  if (method === 'campaign_hours') return '$ / hour'
   if (method === 'percent_trucking') return '%'
   if (method === 'flat_load') return 'Flat $ / load'
   if (method === 'mile') return '$ / mile'
@@ -589,7 +595,9 @@ function rateText(service, kind) {
 
 function ChopperChoice({ commodity, program, choppers, chopperId, onChange }) {
   const selected = (choppers || []).find((item) => item.id === chopperId) || null
-  const described = selected ? M.describeChopperRates(program, selected, commodity) : null
+  const rates = M.describeChopperRates(program, selected, commodity)
+  const described = selected ? rates : null
+  const fix = selected ? `Enter the $ / acre rate on ${selected.name || 'this company'} under CPHT.` : 'Choose a chopper company here and enter its $ / acre rate under CPHT.'
   return (
     <section className="panel panel-pad cass-section" data-chopper-choice="1">
       <h2 className="section-title">Chopper company</h2>
@@ -620,6 +628,8 @@ function ChopperChoice({ commodity, program, choppers, chopperId, onChange }) {
       ) : (
         <p className="muted">No company selected. Loads without their own chopper keep the rates still saved on this commodity.</p>
       )}
+      <TonRateNotice title="Swathing" service={rates.swathing} fix={fix} />
+      <TonRateNotice title="Merging" service={rates.merging} fix={fix} />
     </section>
   )
 }
@@ -668,7 +678,7 @@ function OtherCharges({ commodity }) {
     updateCass((d) => {
       const p = ensureProgram(d, commodity)
       if (!Array.isArray(p.extras)) p.extras = []
-      p.extras.push({ id: newId('other'), name: '', method: 'adjusted_ton', rate: 0, perMile: 0 })
+      p.extras.push({ id: newId('other'), name: '', method: 'campaign_total', rate: 0, perMile: 0, hours: 0 })
     })
   const remove = (id) =>
     updateCass((d) => {
@@ -679,10 +689,10 @@ function OtherCharges({ commodity }) {
     <section className="panel panel-pad cass-section">
       <h2 className="section-title">Other</h2>
       <p className="muted">
-        Add a named piece and price it the same ways as chopping, trucking, and fuel: adjusted ton, straight ton, acre, ton plus miles, a flat amount per load, dollars per mile, or a percent of trucking.
+        Add a named piece and enter what it actually cost this harvest, or its hours and $ / hour. It can also be priced the same ways as chopping, trucking, and fuel: adjusted ton, straight ton, acre, ton plus miles, a flat amount per load, dollars per mile, or a percent of trucking.
         {commodity === 'hmc'
           ? ' The piece is saved with these HMC rules. High moisture corn ticket dollars stay on the figuring above. Open a silage commodity to price that same kind of piece on every silage load.'
-          : ' Each load of this commodity is priced from the method you pick. An acre piece uses the field size and is split across that field’s loads.'}
+          : ' An actual or hourly cost is shared across this harvest’s loads by pay tons. The other methods price each load. An acre piece uses the field size and is split across that field’s loads.'}
       </p>
       {rows.map((row, index) => {
         const method = row.method || 'adjusted_ton'
@@ -691,7 +701,9 @@ function OtherCharges({ commodity }) {
           <div key={row.id || index} className="field-grid cols-4" style={{ marginTop: index ? 12 : 0 }}>
             <Text label="Name" value={row.name || ''} placeholder="Raking, bagging, wait time…" onChange={(v) => edit(`extras.${index}.name`, v)} />
             <Select label="Method" value={method} onChange={(v) => edit(`extras.${index}.method`, v)} options={EXTRA_METHODS} />
+            {method === 'campaign_hours' ? <Num label="Hours this harvest" step="0.1" value={row.hours || 0} onChange={(v) => edit(`extras.${index}.hours`, v)} /> : null}
             <Num label={extraRateLabel(method)} value={row.rate || 0} onChange={(v) => edit(`extras.${index}.rate`, v)} />
+            {method === 'campaign_hours' ? <Num label="Cost this harvest" readOnly value={F.extraCampaignCost(row).toFixed(2)} /> : null}
             {method === 'acre' || method === 'flat_load' || method === 'mile' ? (
               <PerTonField commodity={commodity} kind={method === 'acre' ? 'acre' : method === 'mile' ? 'mile' : 'load'} rate={row.rate} />
             ) : null}

@@ -93,8 +93,8 @@ main = once(
 main = once(
   'allow PDF selection in HMC Growers contract upload input',
   main,
-  'accept:`.docx,.png,.jpg,.jpeg,.webp,.txt,image/*`,hidden:!0,disabled:C,onChange:e=>ge(e.target.files?.[0])',
-  'accept:`.docx,.pdf,.png,.jpg,.jpeg,.webp,.txt,application/pdf,image/*`,hidden:!0,disabled:C,onChange:e=>ge(e.target.files?.[0])',
+  'accept:`.docx,.png,.jpg,.jpeg,.webp,.txt,image/*`,hidden:!0,disabled:C,',
+  'accept:`.docx,.pdf,.png,.jpg,.jpeg,.webp,.txt,application/pdf,image/*`,hidden:!0,disabled:C,',
   mainName,
 )
 

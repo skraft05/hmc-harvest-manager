@@ -1,6 +1,6 @@
 import { h, Fragment, R } from './react.js'
 import { updateCass, useCass, newId, M, F, programFor } from './store.js'
-import { Text, Num, Select } from './ui.jsx'
+import { Text, Num, Select, fmtMoney } from './ui.jsx'
 import { PerTonField } from './perTonUi.jsx'
 
 const FUEL_KEYS = ['redGallons', 'redPricePerGallon', 'clearGallons', 'clearPricePerGallon', 'defGallons', 'defPricePerGallon', 'mobilizationFee']
@@ -111,8 +111,8 @@ function blankCompanyRates(program, chopper, commodity) {
   const inhouse = chopper.operatorType === 'inhouse'
   return {
     chopping: inhouse ? F.normalizeOwnedCost(described.chopping) : { basis: described.chopping?.basis || 'adjusted_ton', rate: described.chopping?.rate || 0 },
-    swathing: { basis: described.swathing?.basis || 'adjusted_ton', rate: described.swathing?.rate || 0 },
-    merging: { basis: described.merging?.basis || 'adjusted_ton', rate: described.merging?.rate || 0 },
+    swathing: F.acreService(described.swathing),
+    merging: F.acreService(described.merging),
     support: inhouse ? F.normalizeOwnedCost(described.support) : { rate: Number(described.support?.rate) || 0 },
   }
 }
@@ -142,6 +142,30 @@ function BasisRate({ title, service, onChange, commodity }) {
   )
 }
 
+/** Flags a swathing or merging rate still saved per ton. Nothing shows once it is per acre. */
+export function TonRateNotice({ title, service, fix }) {
+  if (!F.needsAcreRate(service)) return null
+  return (
+    <p className="banner warn" style={{ marginTop: 8 }} data-ton-rate={title}>
+      {title} is still saved at {fmtMoney(service.rate)} per {service.basis === 'straight_ton' ? 'straight' : 'adjusted'} ton, and loads are still figured that way. It is paid by the acre. {fix}
+    </p>
+  )
+}
+
+function AcreRate({ title, service, onChange, commodity }) {
+  const perTon = F.needsAcreRate(service)
+  return (
+    <div className="cass-role" style={{ marginTop: 12 }} data-acre-rate={title}>
+      <h3 className="cass-subhead">{title}</h3>
+      <div className="field-grid cols-4">
+        <Num label="$ / acre" value={perTon ? '' : service?.rate || 0} onChange={(value) => onChange({ basis: 'acre', rate: value })} />
+        {perTon ? null : <PerTonField commodity={commodity} kind="acre" rate={service?.rate} />}
+      </div>
+      <TonRateNotice title={title} service={service} fix="Type the $ / acre rate above to replace it." />
+    </div>
+  )
+}
+
 function OwnedRate({ title, service, onChange }) {
   const row = F.normalizeOwnedCost(service)
   const owned = row.costMode === 'owned'
@@ -162,8 +186,8 @@ function OwnedRate({ title, service, onChange }) {
           value={owned ? 'owned' : 'adjusted_ton'}
           onChange={(value) => set({ costMode: value })}
           options={[
-            ['adjusted_ton', 'Adjusted ton'],
             ['owned', 'Owned depreciation'],
+            ['adjusted_ton', 'Adjusted ton'],
           ]}
         />
         {owned ? (
@@ -194,7 +218,7 @@ export function ChopperCompanies() {
     <section className="panel panel-pad cass-section" data-chopper-companies="1">
       <h2 className="section-title">Chopper companies</h2>
       <p className="muted">
-        Each chopper has a profile like a grower. Enter chopping, swathing, merging, and support equipment here. Pricing Rules only chooses which company is used. Swathing and merging are on alfalfa haylage. An in-house company prices chopping and support equipment by the adjusted ton or by owned depreciation. A custom company prices support equipment as a flat rate per load. Red diesel and DEF are charged back on that chopper’s settlement, and the mobilization fee is added for the trip to and from the job.
+        Each chopper has a profile like a grower. Enter chopping, swathing, merging, and support equipment here. Pricing Rules only chooses which company is used. Swathing and merging are on alfalfa haylage and are paid by the acre. On alfalfa haylage and small grains the adjusted ton is at 30% moisture. An in-house company prices chopping and support equipment by owned depreciation or by the adjusted ton. A custom company prices support equipment as a flat rate per load. Red diesel and DEF are charged back on that chopper’s settlement, and the mobilization fee is added for the trip to and from the job.
       </p>
       <Select label="Rates, fuel, and mobilization for" value={commodity} onChange={setCommodity} options={M.COMMODITIES.map((item) => [item.id, item.label])} />
       {choppers.map((chopper) => {
@@ -230,8 +254,8 @@ export function ChopperCompanies() {
               )}
               {alfalfa ? (
                 <div data-alfalfa-rates="1">
-                  <BasisRate commodity={commodity} title="Swathing" service={rates.swathing} onChange={(next) => patchRates((current) => { current.swathing = next })} />
-                  <BasisRate commodity={commodity} title="Merging" service={rates.merging} onChange={(next) => patchRates((current) => { current.merging = next })} />
+                  <AcreRate commodity={commodity} title="Swathing" service={rates.swathing} onChange={(next) => patchRates((current) => { current.swathing = next })} />
+                  <AcreRate commodity={commodity} title="Merging" service={rates.merging} onChange={(next) => patchRates((current) => { current.merging = next })} />
                 </div>
               ) : null}
               {inhouse ? (

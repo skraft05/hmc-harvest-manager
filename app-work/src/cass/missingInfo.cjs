@@ -14,6 +14,7 @@
 
 const M = require('./cassMath.cjs')
 const { COMMODITIES, commodityById, customerWithoutCommodity, plainWords } = require('./commodities.cjs')
+const { moistureProblem } = require('./moistureLimits.cjs')
 
 const KINDS = ['haulers', 'growers', 'fields', 'trucks']
 
@@ -294,6 +295,7 @@ function missingValues(cass) {
 function valueProblem(ask, value) {
   const typed = text(value)
   if (typed === '') return ''
+  if (ask.moistureOf) return moistureProblem(typed, ask.moistureOf)
   const number = Number(typed)
   return Number.isFinite(number) && number > 0 && number <= ask.max ? '' : `${ask.label} must be more than 0 and no more than ${ask.max}${ask.unit === '%' ? '%' : ` ${ask.unit}`}.`
 }

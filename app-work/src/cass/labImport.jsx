@@ -1,7 +1,9 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
+import { saveRecord } from './saveRecord.js'
+import { saveStep, UndoButton } from './undo.jsx'
 import { useCass, getCass, updateCass, M } from './store.js'
-import { Header, fmtDate } from './ui.jsx'
+import { Header, fmtDate, NoteLine } from './ui.jsx'
 import SheetFile from '../../electron/sheetFile.cjs'
 import Lab from './labImport.cjs'
 
@@ -39,10 +41,10 @@ function ReviewRow({ item, row, reason, loads, onDone, chosen, onChoose }) {
 
   function match(action, done, target = load) {
     let outcome = { ok: false, message: '' }
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       outcome = action(draft, result, target, { updateLoad: D.useStore.getState().updateLoad, replace: true })
-    })
-    onDone(outcome.ok ? done : outcome.message)
+    }))
+    onDone(!kept.ok ? kept.message : outcome.ok ? done : outcome.message)
   }
 
   return (
@@ -158,6 +160,7 @@ export function LabImport({ xlsx }) {
   const [done, setDone] = R.useState([])
   const [note, setNote] = R.useState('')
   const [chosen, setChosen] = R.useState([])
+  const [undo, setUndo] = R.useState(null)
 
   const review = cass.labReview || []
   const plan = R.useMemo(() => Lab.planImport({ results: files?.results, review, names: cass.labNames, cass, hmcLoads, growers }), [files, cass, hmcLoads, growers])
@@ -183,6 +186,7 @@ export function LabImport({ xlsx }) {
     setBusy(true)
     setError('')
     setDone([])
+    setUndo(null)
     setNote('')
     setFiles(null)
     const lists = []
@@ -207,15 +211,18 @@ export function LabImport({ xlsx }) {
 
   function save() {
     let out = null
-    updateCass((draft) => {
+    const kept = saveStep(() => updateCass((draft) => {
       const store = D.useStore.getState()
       out = Lab.saveImport(draft, Lab.planImport({ results: files?.results, review: getCass().labReview, names: getCass().labNames, cass: getCass(), hmcLoads: store.loads, growers: store.growers }), { updateLoad: store.updateLoad })
-    })
+    }))
+    setError(kept.ok ? '' : kept.message)
+    if (!kept.ok) return
     const notes = Object.entries(out.saved).map(([id, n]) => `${M.commodityLabel(id)}: ${plural(n, 'result')} saved.`)
     if (out.already) notes.push(`${plural(out.already, 'result')} already saved, not added again.`)
     if (out.aside) notes.push(`${plural(out.aside, 'result')} set aside earlier.`)
     if (out.review) notes.push(`${plural(out.review, 'result')} kept below to match to a load.`)
     setDone(notes)
+    setUndo(() => (Object.keys(out.saved).length || out.review ? kept.undo : null))
     setFiles(null)
   }
 
@@ -259,6 +266,16 @@ export function LabImport({ xlsx }) {
         </div>
         {error ? <div className="banner bad" style={{ marginTop: 16 }}>{error}</div> : null}
         {done.length ? <div className="banner ok" style={{ marginTop: 16 }} data-lab-result="1">{done.map((line) => <div key={line}>{line}</div>)}</div> : null}
+        <UndoButton
+          undo={undo}
+          label="Undo this import"
+          doneText="Import undone. The loads are as they were before it."
+          onDone={(text, ok) => {
+            setUndo(null)
+            setDone(ok ? [text] : [])
+            setError(ok ? '' : text)
+          }}
+        />
         {(files?.warnings || []).map((line) => <div key={line} className="banner warn" style={{ marginTop: 8 }}>{line}</div>)}
       </section>
 
@@ -297,7 +314,7 @@ export function LabImport({ xlsx }) {
       {(files ? aside.length : listed.length || aside.length || note) ? (
         <section className="panel panel-pad" data-lab-review-list="1">
           <h2 className="section-title">{files || !listed.length ? 'Lab results set aside' : `Results to match to a load (${listed.length})`}</h2>
-          {note ? <p className="muted" data-lab-note="1">{note}</p> : null}
+          {note ? <NoteLine text={note} data-lab-note="1" /> : null}
           {!files && listed.length ? (
             <div className="btn-row" style={{ marginBottom: 12 }}>
               <button type="button" className="btn btn-secondary btn-sm" disabled={!marked.length} data-lab-aside-chosen="1" onClick={() => putAside(stored(marked))}>Set aside selected{marked.length ? ` (${marked.length})` : ''}</button>

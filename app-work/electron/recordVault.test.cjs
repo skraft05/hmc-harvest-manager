@@ -24,13 +24,13 @@ function setup(t) {
 
 test('a first run with nothing saved opens, and makes no backup of nothing', (t) => {
   const { open, files } = setup(t)
-  assert.deepEqual(open().check({ [HMC]: null, [CASS]: null }), { ok: true })
+  assert.equal(open().check({ [HMC]: null, [CASS]: null }).ok, true)
   assert.deepEqual(files('record-backups'), [])
 })
 
 test('one dated copy a day is kept as that day started, and the newest save is kept beside it', (t) => {
   const { open, files, clock, dir } = setup(t)
-  assert.deepEqual(open().check({ [HMC]: hmc(3), [CASS]: cass() }), { ok: true })
+  assert.equal(open().check({ [HMC]: hmc(3), [CASS]: cass() }).ok, true)
   const vault = open()
   vault.save(HMC, hmc(5))
   vault.flush()
@@ -65,7 +65,7 @@ for (const [reason, raw] of [['unreadable', hmc(3).slice(0, 60)], ['unreadable',
 
     const stores = vault.open(found.backups[0].id)
     vault.settle([HMC], stores)
-    assert.deepEqual(open().check({ [HMC]: JSON.stringify(stores[HMC]), [CASS]: cass() }), { ok: true })
+    assert.equal(open().check({ [HMC]: JSON.stringify(stores[HMC]), [CASS]: cass() }).ok, true)
     assert.ok(fs.existsSync(path.join(dir, 'record-backups', 'latest.json')))
   })
 }
@@ -75,7 +75,7 @@ test('opening without the records is remembered, and the backups stay', (t) => {
   open().check({ [HMC]: hmc(3), [CASS]: cass() })
   open().settle([HMC])
   const vault = open()
-  assert.deepEqual(vault.check({ [HMC]: null, [CASS]: cass() }), { ok: true })
+  assert.equal(vault.check({ [HMC]: null, [CASS]: cass() }).ok, true)
   assert.ok(vault.list([HMC]).length >= 2)
 })
 
@@ -96,4 +96,64 @@ test('a chosen company export opens, and only a listed name is ever read from th
   assert.equal(open().open(file, { chosen: true })[HMC].state.growers.length, 4)
   assert.equal(open().open('../export.json'), null)
   assert.equal(open().open(file), null)
+})
+
+const readBack = (vault, raws = { [HMC]: null, [CASS]: null }, marks = {}) => vault.check(raws, marks)
+
+test('a save that is ok is on the disk: another start finds it although the window kept nothing', (t) => {
+  const { open } = setup(t)
+  open().check({ [HMC]: hmc(3), [CASS]: cass() })
+  const vault = open()
+  assert.equal(vault.save(HMC, hmc(4), { seq: 1 }).ok, true)
+  const lagging = readBack(open(), { [HMC]: hmc(3), [CASS]: cass() })
+  assert.equal(lagging.texts[HMC], hmc(4))
+  assert.equal(lagging.seqs[HMC], 1)
+  assert.deepEqual(readBack(open()).damaged.map((item) => [item.key, item.reason]), [[CASS, 'missing']], 'the store with no file is still reported missing')
+})
+
+test('the window copy opens when it is as new as the file, and the file when the window copy is older or damaged', (t) => {
+  const { open } = setup(t)
+  open().save(HMC, hmc(4), { seq: 7 })
+  assert.equal(readBack(open(), { [HMC]: hmc(5) }, { [HMC]: 8 }).texts[HMC], undefined)
+  assert.equal(readBack(open(), { [HMC]: hmc(5) }, { [HMC]: 6 }).texts[HMC], hmc(4))
+  assert.equal(readBack(open(), { [HMC]: hmc(5).slice(0, 40) }, { [HMC]: 9 }).texts[HMC], hmc(4))
+})
+
+test('a save the disk refuses is not ok, says why, and leaves the one before it', (t) => {
+  const { open } = setup(t)
+  const vault = open()
+  vault.save(HMC, hmc(4), { seq: 1 })
+  t.mock.method(fs, 'fsyncSync', () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }) })
+  t.mock.method(console, 'error', () => {})
+  assert.deepEqual(vault.save(HMC, hmc(5), { seq: 2 }), { ok: false, reason: 'disk', code: 'ENOSPC' })
+  assert.equal(vault.isBehind(), true)
+  assert.equal(vault.stores()[HMC].state.growers.length, 4, 'what was not saved is not shared or backed up')
+  t.mock.restoreAll()
+  assert.equal(readBack(open()).texts[HMC], hmc(4))
+  assert.equal(vault.save(HMC, hmc(5), { seq: 3 }).ok, true)
+  assert.equal(vault.isBehind(), false)
+  assert.equal(readBack(open()).texts[HMC], hmc(5))
+})
+
+test('two damaged record files are kept, offer the backups, and a restored backup opens over an older window copy', (t) => {
+  const { open, files, dir } = setup(t)
+  const vault = open()
+  vault.check({ [HMC]: hmc(3), [CASS]: cass() })
+  vault.save(HMC, hmc(4), { seq: 1 })
+  vault.save(HMC, hmc(4), { seq: 2 })
+  vault.flush()
+  for (const name of files('records')) fs.writeFileSync(path.join(dir, 'records', name), `broken ${name}`)
+  const found = readBack(open(), { [HMC]: null, [CASS]: cass() })
+  assert.deepEqual(found.damaged.map((item) => [item.key, item.reason]), [[HMC, 'unreadable']])
+  assert.match(fs.readFileSync(found.damaged[0].savedCopy, 'utf8'), /^broken/)
+  assert.equal(files('damaged-records').length, 2)
+
+  const chosen = open()
+  readBack(chosen, { [HMC]: null, [CASS]: cass() })
+  const stores = chosen.open('latest.json')
+  stores[HMC].state.portalPinVault = { g0: 'test' }
+  chosen.settle([HMC], stores)
+  const after = JSON.parse(readBack(open(), { [HMC]: hmc(3), [CASS]: cass() }, { [HMC]: 0 }).texts[HMC])
+  assert.equal(after.state.growers.length, 4)
+  assert.deepEqual(after.state.portalPinVault, {}, 'an old backup brings no portal PINs back')
 })

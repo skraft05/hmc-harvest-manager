@@ -20,7 +20,9 @@
 
 'use strict'
 
-const MOISTURE = { label: 'Moisture', unit: '%', max: 60 }
+const { limitsFor } = require('./moistureLimits.cjs')
+
+const moistureOf = (commodity, key) => ({ key, label: 'Moisture', unit: '%', max: limitsFor(commodity).max, moistureOf: commodity })
 
 const COMMODITIES = [
   {
@@ -29,7 +31,7 @@ const COMMODITIES = [
     short: 'HMC',
     cass: false,
     scaleNames: ['HMC', 'HIGH MOISTURE CORN', 'HIGH-MOISTURE CORN', 'HM CORN', 'HIGH MOISTURE', 'HI MOISTURE', 'MOISTURE CORN'],
-    asks: [{ ...MOISTURE, key: 'testedMoisture' }, { key: 'testedBushelWeight', label: 'Bushel weight', unit: 'lb', max: 80 }],
+    asks: [moistureOf('hmc', 'testedMoisture'), { key: 'testedBushelWeight', label: 'Bushel weight', unit: 'lb', max: 80 }],
     opens: { screen: 'harvest', views: { harvestDay: 'hmc' } },
     savedIn: { screen: 'audit', label: 'Load audit' },
   },
@@ -39,7 +41,7 @@ const COMMODITIES = [
     short: 'Dry corn',
     cass: true,
     scaleNames: ['DRY CORN', 'DRY GRAIN CORN', 'SHELLED CORN'],
-    asks: [{ ...MOISTURE, key: 'moisturePct' }],
+    asks: [moistureOf('dry_corn', 'moisturePct')],
     opens: { screen: 'harvest', views: { harvestDay: 'dry_corn', dryCornMore: 'loads' } },
   },
   {

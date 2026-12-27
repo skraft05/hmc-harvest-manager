@@ -2,6 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { ScaleImport } from './scaleImport.jsx'
 import { PossibleDuplicates } from './scaleHaulers.jsx'
 import { D } from './deps.js'
+import { NOT_SAVED, saveRecord } from './saveRecord.js'
 import { useCass, updateCass, M } from './store.js'
 import { Header, Text, Select, Empty } from './ui.jsx'
 import { ChopperCompanies, PackerCompanies, FuelBlock, blankFuelUse } from './operators.jsx'
@@ -256,7 +257,7 @@ function GrowerFlagForm({ flag, onSaved }) {
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        onSaved(saveGrower(draft))
+        onSaved(saveRecord(() => saveGrower(draft)))
       }}
     >
       <div className="field-grid cols-2">
@@ -285,7 +286,7 @@ function HaulerFlagForm({ flag, companies, onSaved }) {
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        const result = saveCompany(draft)
+        const result = saveRecord(() => saveCompany(draft))
         if (result.ok) onSaved(result)
         else onSaved(result)
       }}
@@ -324,7 +325,7 @@ function TruckFlagForm({ flag, companies, units, onSaved }) {
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        onSaved(saveTruck(draft))
+        onSaved(saveRecord(() => saveTruck(draft)))
       }}
     >
       <div className="field-grid cols-2">
@@ -387,7 +388,7 @@ function DriverFlagForm({ flag, companies, units, drivers, onSaved }) {
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        onSaved(saveDriver(draft))
+        onSaved(saveRecord(() => saveDriver(draft)))
       }}
     >
       <div className="field-grid cols-2">
@@ -460,7 +461,7 @@ export function ProfileFlags({ kinds }) {
         These growers, hauler companies, trucks, and drivers do not have a profile built. Please complete all of the information needed.
         The name or truck number from the scale is filled in. Address, phone, and contact are left blank.
       </p>
-      {notice ? <div className={`banner ${notice.ok ? 'ok' : 'warn'}`}>{notice.message}</div> : null}
+      {notice ? <div className={`banner ${notice.ok ? 'ok' : notice.message.startsWith(NOT_SAVED) ? 'bad' : 'warn'}`}>{notice.message}</div> : null}
       <div className="profile-flag-list">
         {all.map((flag) => (
           <article key={flag.key} className="profile-flag">
@@ -532,7 +533,7 @@ function CompanyEditor({ company, initialName = '', units, drivers, onNotice, on
           type="button"
           className="btn btn-primary"
           onClick={() => {
-            const result = saveCompany(draft)
+            const result = saveRecord(() => saveCompany(draft))
             onNotice(result)
             if (result.ok && result.id) {
               setDraft((row) => ({ ...row, id: result.id }))
@@ -588,7 +589,7 @@ function CompanyEditor({ company, initialName = '', units, drivers, onNotice, on
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  onClick={() => onNotice(saveTruck({ ...truckDraft, companyId: company.id }))}
+                  onClick={() => onNotice(saveRecord(() => saveTruck({ ...truckDraft, companyId: company.id })))}
                 >
                   Save truck
                 </button>
@@ -654,7 +655,7 @@ function CompanyEditor({ company, initialName = '', units, drivers, onNotice, on
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  onClick={() => onNotice(saveDriver({ ...driverDraft, companyId: company.id }))}
+                  onClick={() => onNotice(saveRecord(() => saveDriver({ ...driverDraft, companyId: company.id })))}
                 >
                   Save driver
                 </button>
@@ -720,7 +721,7 @@ export function HaulersScreen() {
         title="Choppers, packers, haulers, and trucks"
         lead="Chopper and packer rates live on each company. Hauler companies, trucks, and drivers are entered here too. A scale import that names someone without a finished profile is flagged until the rest of the information is filled in."
       />
-      {notice ? <div className={`banner ${notice.ok ? 'ok' : 'warn'}`}>{notice.message}</div> : null}
+      {notice ? <div className={`banner ${notice.ok ? 'ok' : notice.message.startsWith(NOT_SAVED) ? 'bad' : 'warn'}`}>{notice.message}</div> : null}
       <PossibleDuplicates />
       <div className="hauler-layout">
         <section className="panel panel-pad">

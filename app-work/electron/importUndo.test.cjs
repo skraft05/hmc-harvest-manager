@@ -207,5 +207,5 @@ test('the contract page keeps undo in the saved CASS data and asks before overwr
   assert.match(source, /Current value/)
   assert.match(source, /Before the import/)
   assert.match(source, /The import wrote/)
-  assert.match(source, /flushCass\(\)/)
+  assert.equal(source.match(/= saveRecord\(\(\) => \{/g).length, 2, 'the import and its undo are on the disk before they are said to be done')
 })

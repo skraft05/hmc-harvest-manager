@@ -1,6 +1,7 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { M } from './store.js'
+import { NOT_SAVED } from './saveRecord.js'
 
 export function fmtMoney(value) {
   if (value == null || !Number.isFinite(Number(value))) return '—'
@@ -37,6 +38,12 @@ export function today() {
   const now = new Date()
   const pad = (n) => String(n).padStart(2, '0')
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+/** The line under a form that says what happened. A save that did not reach the disk is red. */
+export function NoteLine({ text, className = 'muted', ...rest }) {
+  const failed = text.startsWith(NOT_SAVED)
+  return <p {...rest} className={failed ? 'banner bad' : className} role={failed ? 'alert' : undefined}>{text}</p>
 }
 
 export function Header({ kicker, title, lead }) {
