@@ -188,7 +188,7 @@ test('the shipped HMC screens carry the guards and the Settled label, and the pa
 
 test('the HMC settlement panel is only added to the HMC Settlements screen', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/cass/settlements.jsx'), 'utf8')
-  assert.match(source, /\{Hmc \? <Hmc \/> : null\}\s*<HmcSettledPanel \/>/)
+  assert.match(source, /\{Hmc \? <Hmc key=\{otherCorn\} \/> : null\}\s*<HmcSettledPanel \/>/)
   assert.equal(source.split('<HmcSettledPanel />').length - 1, 1)
   assert.ok(M.hmcLoadBushels)
 })
