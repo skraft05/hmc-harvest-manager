@@ -1,11 +1,13 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
 import { saveRecord } from './saveRecord.js'
+import { saveStep, UndoButton } from './undo.jsx'
 import { useCass, updateCass, newId, M } from './store.js'
 import { fieldChoices } from './handLoad.jsx'
 import { fmtTons, fmtWhen, NoteLine } from './ui.jsx'
 import Info from './missingInfo.cjs'
 import Commodities from './commodities.cjs'
+import { moistureProblem } from './moistureLimits.cjs'
 import { openLoads, scrollToList, takeLoadsFocus } from './openLoads.js'
 
 const Held = M.Held
@@ -47,7 +49,12 @@ export function HeldLoads({ commodity }) {
   const growers = (D.useStore((st) => st.growers) || []).filter((grower) => grower.active !== false)
   const hmcContracts = D.useStore((st) => st.contracts) || []
   const [pick, setPick] = R.useState({})
-  const [note, setNote] = R.useState('')
+  const [note, showNote] = R.useState('')
+  const [undo, setUndo] = R.useState(null)
+  const setNote = (text, step = null) => {
+    showNote(text)
+    setUndo(() => step)
+  }
   const [search, setSearch] = R.useState('')
   const [shown, setShown] = R.useState(SHOWN)
   const box = R.useRef(null)
@@ -84,6 +91,8 @@ export function HeldLoads({ commodity }) {
   }
 
   const moveHmc = (entry, { growerId, contract, field }) => {
+    const impossible = moistureProblem(entry.load?.testedMoisture, 'hmc')
+    if (impossible) return `Ticket ${entry.ticketNumber}: ${impossible}`
     const store = D.useStore.getState()
     const result = store.addLoad(Held.hmcLoadFrom(entry, { growerId, contractId: contract.id, fieldId: field ? field.id : '' }))
     return result.ok ? '' : result.message
@@ -165,8 +174,11 @@ export function HeldLoads({ commodity }) {
   }
 
   function remove(entry) {
-    const kept = saveRecord(() => updateCass((draft) => Held.removeHeld(draft.harvests[commodity], entry.id)))
-    setNote(!kept.ok ? kept.message : `Removed ticket ${entry.ticketNumber}.`)
+    const source = entry.load || entry.row || {}
+    const tons = source.deliveredTons || source.wetTons
+    if (!window.confirm(`Remove ticket ${entry.ticketNumber}${tons ? ` (${fmtTons(tons)} tons)` : ''} from the waiting list? You can undo it right after.`)) return
+    const kept = saveStep(() => updateCass((draft) => Held.removeHeld(draft.harvests[commodity], entry.id)), { blank: true })
+    setNote(!kept.ok ? kept.message : `Removed ticket ${entry.ticketNumber}.`, kept.undo)
   }
 
   const words = search.trim().toLowerCase()
@@ -299,6 +311,7 @@ export function HeldLoads({ commodity }) {
         </div>
       ) : null}
       {note ? <NoteLine text={note} data-held-note="1" style={{ marginBottom: 0 }} /> : null}
+      <UndoButton undo={undo} doneText="Undone. The ticket is back on the waiting list." onDone={(text) => setNote(text)} />
     </section>
   )
 }
