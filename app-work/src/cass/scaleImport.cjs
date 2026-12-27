@@ -385,6 +385,8 @@ function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, n
     if (more.older) results[id].older = more.older
     if (more.renamed.length) results[id].renamed = more.renamed
     if (more.stopped) results[id].stopped = more.stopped
+    const unweighed = mismatched.filter((ticket) => ticket.commodity === id).map((ticket) => ticketKey(ticket.ticketNumber))
+    if (unweighed.length) results[id].mismatched = unweighed
   }
   const saved = new Set([...plan.rows.map((row) => savedKey(row.commodity, row.ticketNumber)), ...plan.elsewhere.map((item) => savedKey(item.commodity, item.label))])
   return { results, fill, saved, patches: main.patches, remove: main.remove, hmcTickets: own.hmc || [], conflicts: plan.conflicts, weightMismatches: mismatched }
@@ -394,6 +396,14 @@ function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, n
 function correctedLoads(loads, { patches = {}, remove = [] }) {
   if (!remove.length && !Object.keys(patches).length) return loads
   return loads.filter((load) => !remove.includes(load.id)).map((load) => (patches[load.id] ? { ...load, ...patches[load.id] } : load))
+}
+
+/** The tickets a save left out because their typed tons and weights disagree, or ''. */
+function mismatchText(results) {
+  const tickets = Object.values(results || {}).flatMap((result) => result.mismatched || [])
+  if (!tickets.length) return ''
+  const more = tickets.length > 6 ? ` and ${tickets.length - 6} more` : ''
+  return `Not saved, because the typed tons do not match the weights: ticket ${tickets.slice(0, 6).join(', ')}${more}. Open this file in Scale Import to see both and choose.`
 }
 
 function resultText(id, result) {
@@ -540,6 +550,7 @@ module.exports = {
   importCass,
   linkFields,
   resultText,
+  mismatchText,
   hmcKey,
   digitsKey,
   importHmc,

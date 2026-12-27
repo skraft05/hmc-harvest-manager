@@ -153,8 +153,8 @@ function mainLoads(id, { cass, hmcLoads, hmcContracts, growers, truckingCompanie
   const waiting = []
   for (const entry of cass.harvests?.[id]?.held || []) {
     const key = hmcKey(entry.ticketNumber)
-    const dKey = digitsKey(entry.ticketNumber)
-    if (seen.has(key) || (dKey && (seen.has(dKey) || (key === dKey && seenDigits.has(dKey))))) continue
+    // Only a ticket waiting without its letters can be a lettered load already saved.
+    if (seen.has(key) || (key === digitsKey(entry.ticketNumber) && seenDigits.has(key))) continue
     seen.add(key)
     waiting.push({ ...entry.load, ticketNumber: entry.ticketNumber, growerId: entry.growerId || entry.load?.growerId || '', contractId: entry.contractId || '', fieldId: entry.fieldId || entry.load?.scaleFieldId || '' })
   }

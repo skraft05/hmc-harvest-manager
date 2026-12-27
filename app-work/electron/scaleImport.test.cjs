@@ -356,3 +356,22 @@ test('VOID tickets are skipped and not saved as loads', () => {
   assert.deepEqual(read.tickets.map((t) => t.ticketNumber), ['8004'])
   assert.ok(read.warnings.some((w) => w.includes('3 VOID tickets were skipped')))
 })
+
+test('a load whose note names another void ticket is kept', () => {
+  const at = (ticket, status, notes, isVoid) => [...row(ticket, 'High Moisture Corn'), status, notes, isVoid]
+  const { tickets } = read([[...HEADER, 'Status', 'Notes', 'Void'], at('8101', 'Y', 'Replaces void ticket 8100', 'N'), at('8102', '', '', 'Y'), at('8103', 'Voided', '', '')])
+  assert.deepEqual(tickets.map((ticket) => ticket.ticketNumber), ['8101'])
+})
+
+test('the Harvest Day file import does not save tons that disagree with the weights, and names the ticket', () => {
+  const wrong = (ticket, product) => [...row(ticket, product, 40000).slice(0, 9), 35]
+  withFile([HEADER, wrong('7101', 'Corn Silage'), row('7102', 'Corn Silage'), wrong('7103', 'High Moisture Corn')], (scalePath) => {
+    const built = buildMixedHarvestDays({ scalePath })
+    const lists = { hmc: built.hmcTickets, corn_silage: built.commodities.corn_silage.loads }
+    const byCommodity = Object.fromEntries(Object.entries(lists).map(([id, loads]) => [id, loads.map((load, rowNo) => ({ ...load, tons: load.tons ?? load.wetTons, commodity: id, rowNo }))]))
+    const draft = book()
+    const { results } = Scale.saveTickets(draft, byCommodity, saveWith())
+    assert.deepEqual([draft.harvests.corn_silage.loads.map((load) => load.ticketNumber), draft.harvests.hmc.held], [['7102'], []])
+    assert.match(Scale.mismatchText(results), /ticket 7103, 7101\./)
+  })
+})

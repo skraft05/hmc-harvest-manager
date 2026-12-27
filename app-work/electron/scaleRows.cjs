@@ -33,7 +33,8 @@ const COLUMN_PATTERNS = [
   ['tare', [/^tare$/, /^tare (?!tons?\b)/]],
   ['net', [/^net$/, /^net (?!tons?\b)/, /^netlbs?$/]],
   ['location', [/^(scale|weigh) (location|site|house|name)( name)?$/, /^(ticket )?(location|site|facility|yard|branch|plant)( name)?$/]],
-  ['status', [/^(ticket |scale |load )?status$/, /^(ticket |scale )?state$/, /^void(ed)?$/]],
+  ['status', [/^(ticket |scale |load )?status$/, /^(ticket |scale )?state$/]],
+  ['void', [/^(is )?void(ed)?$/]],
   ['notes', [/^(ticket |scale )?(notes?|memo|comments?|remarks?)$/]],
   ['quantity', [/^(quantity|qty)$/]],
   ['units', [/^(units?|uom|unit of measure)$/]],
@@ -162,14 +163,16 @@ function tonsOf({ tons, quantity, units, gross, tare, net }) {
 }
 
 const VOID_WORD = /\bvoid(ed)?\b/i
-const VOID_STATUS = /\b(void|voided|cancel+ed|deleted)\b|^(v|true|yes|y|1|x)$/i
+const VOID_STATUS = /^\W*(void(ed)?|cancel+ed|deleted)\b|^v$/i
+const VOID_TICKED = /^(v|void(ed)?|true|yes|y|1|x)$/i
+/** A note about another ticket, "replaces void ticket 4999", does not void this one. */
+const VOID_NOTE = /^\W*void(ed)?\b/i
 
 /** Whether a scale row is marked VOID and must not be saved as a load. */
 function isVoidRow(cells, columns) {
   const cell = (field) => (columns[field] == null ? undefined : cells[columns[field]])
-  const status = text(cell('status'))
-  if (status && VOID_STATUS.test(status)) return true
-  for (const field of ['ticket', 'customer', 'product', 'notes']) {
+  if (VOID_STATUS.test(text(cell('status'))) || VOID_TICKED.test(text(cell('void'))) || VOID_NOTE.test(text(cell('notes')))) return true
+  for (const field of ['ticket', 'customer', 'product']) {
     if (VOID_WORD.test(text(cell(field)))) return true
   }
   return Array.from(cells || []).some((value) => /^void(ed)?$/i.test(text(value)))

@@ -48,6 +48,17 @@ function digitsKey(ticket) {
 
 const numberKey = (ticket) => hmcKey(scaleNumber(ticket))
 
+/**
+ * Whether a load was saved as the bare digits of this ticket. HMC scale imports
+ * used to drop every letter, whatever the prefix; the other commodities never did.
+ */
+function savedWithoutLetters(load, ticket) {
+  const digits = scaleNumber(ticket).replace(/\D/g, '')
+  const number = numberKey(ticket)
+  if (!digits || digits === number || numberKey(load.label) !== digits) return false
+  return load.commodity === 'hmc' || digitsKey(ticket) === digits
+}
+
 /* Locations */
 
 const yardOf = (place) => text(place.yard) || text(place.name)
@@ -99,6 +110,13 @@ function rowMark(ticket) {
 
 const settledMark = (item) => Boolean(item && (item.settled || item.settledAt))
 
+/** What imports noted about an HMC load. Older notes are under the ticket's digits, which two lettered tickets can share. */
+function noteOf(harvest, load) {
+  const own = harvest.assign?.[hmcKey(load.ticketNumber)]
+  const older = harvest.assign?.[digitsKey(load.ticketNumber)]
+  return own || (older && (!older.loadId || older.loadId === load.id) ? older : undefined)
+}
+
 /** Every saved and waiting load, as it is compared with a ticket. */
 function savedLoads(cass, hmcLoads = [], growers = []) {
   const growerName = new Map(growers.map((grower) => [grower.id, grower.name]))
@@ -138,7 +156,7 @@ function savedLoads(cass, hmcLoads = [], growers = []) {
       tons: positive(load.deliveredTons),
     })
     for (const load of hmcLoads) {
-      const note = harvest.assign?.[hmcKey(load.ticketNumber)] || harvest.assign?.[digitsKey(load.ticketNumber)]
+      const note = noteOf(harvest, load)
       const scaleTons = positive(note?.scaleTons)
       const mine = note && (note.loadId || '') === (load.id || '') ? note : {}
       add(commodity, 'main', load.id || '', load.ticketNumber, load, {
@@ -244,10 +262,8 @@ function planTickets(cass, byCommodity, { hmcLoads = [], growers = [], place = '
     }
     const mark = rowMark(ticket)
     const exact = byNumber.get(number) || []
-    const legacyKey = digitsKey(ticket.ticketNumber)
-    const legacy = legacyKey && legacyKey !== number
-      ? (byNumber.get(legacyKey) || []).filter((load) => !load.inFile && (!load.matchedKey || load.matchedKey === number))
-      : []
+    const legacy = (byNumber.get(scaleNumber(ticket.ticketNumber).replace(/\D/g, '')) || [])
+      .filter((load) => !load.inFile && (!load.matchedKey || load.matchedKey === number) && savedWithoutLetters(load, ticket.ticketNumber))
     const all = legacy.length ? [...exact, ...legacy] : exact
     const could = all.filter((load) => {
       const there = locationKey(cass, load.place)
@@ -368,7 +384,9 @@ function typedTicket(cass, commodity, ticket, { hmcLoads = [], growers = [] } = 
   const typed = text(ticket)
   if (!typed || scaleNumber(typed) !== typed) return null
   const all = savedLoads(cass, hmcLoads, growers)
-  const loads = all.filter((load) => load.commodity === commodity && numberKey(load.label) === numberKey(typed))
+  const mine = all.filter((load) => load.commodity === commodity)
+  const exact = mine.filter((load) => numberKey(load.label) === numberKey(typed))
+  const loads = exact.length ? exact : mine.filter((load) => savedWithoutLetters(load, typed))
   if (!loads.length) return null
   const taken = new Set(all.map((load) => hmcKey(load.label)))
   const used = new Set(loads.map((load) => locationKey(cass, load.place)).filter(Boolean))
