@@ -50,11 +50,8 @@ const checkoffApi = {
   ...CheckoffReport,
   buildReports(growers, contracts, loads, opts = {}) {
     const cass = opts.cass !== undefined ? opts.cass : getCass()
-    const computeDryCornLines =
-      typeof opts.computeDryCornLines === 'function'
-        ? opts.computeDryCornLines
-        : (c, g) => (c && M && typeof M.commodityLines === 'function' ? M.commodityLines('dry_corn', c, { growers: g }) : [])
-    return CheckoffReport.buildReports(growers, contracts, loads, { ...opts, cass, computeDryCornLines })
+    const { dairySettings: settings, truckUnits, truckingCompanies } = D.useStore.getState()
+    return CheckoffReport.buildReports(growers, contracts, loads, { settings, truckUnits, truckingCompanies, ...opts, cass })
   },
 }
 

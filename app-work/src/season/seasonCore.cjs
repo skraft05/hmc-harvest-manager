@@ -168,7 +168,7 @@ function planClose({ commodities, hmc, cass, blankCass, seasons, closed }) {
     seasonIds,
     closedSeasons: [
       ...clone(list(cass.closedSeasons)).filter((item) => !ids.some((id) => seasons[id].season.id === item.id)),
-      ...ids.map((id) => clone(seasons[id].season)).filter((season) => season.payments.length || Object.keys(season.posted).length || Object.keys(season.postedLoads).length),
+      ...ids.map((id) => clone(seasons[id].season)).filter((season) => season.payments.length || Object.keys(season.posted).length || Object.keys(season.postedLoads).length || closed.hasHandPaid(season)),
     ],
     ...(quickbooksOnline ? { quickbooksOnline } : {}),
   }

@@ -2,6 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, programFor, M, F, Closed } from './store.js'
+import CheckoffReport from './cornCheckoffReport.cjs'
 import Entry from './harvestDayEntry.cjs'
 import HmcSettled from './hmcSettled.cjs'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument, NoteLine } from './ui.jsx'
@@ -657,6 +658,9 @@ function HmcSettledPanel() {
 
 export function SettlementsScreen({ Hmc }) {
   const [commodity, setCommodity] = useView('settlements', 'hmc')
+  const cass = useCass()
+  // The HMC screen only refigures its assessment form when HMC loads change. This opens it fresh when a dry corn or closed-season payment changes the form.
+  const otherCorn = R.useMemo(() => (commodity === 'hmc' ? JSON.stringify(CheckoffReport.buildReports([], [], [], { cass })) : ''), [commodity, cass])
   return (
     <div className="page cass-page">
       <CommodityBar note="The payout calendar lists every grower, the contract payout dates, a landowner split when the contract asks for separate checks, and the lien holder on the grower’s check.">
@@ -664,7 +668,7 @@ export function SettlementsScreen({ Hmc }) {
       </CommodityBar>
       {commodity === 'hmc' ? (
         <Fragment>
-          {Hmc ? <Hmc /> : null}
+          {Hmc ? <Hmc key={otherCorn} /> : null}
           <HmcSettledPanel />
           <PayoutCalendar commodity={commodity} />
           <PackerSettlements commodity={commodity} />
