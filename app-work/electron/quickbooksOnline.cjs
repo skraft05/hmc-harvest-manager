@@ -952,6 +952,7 @@ async function sendSettlements({ entries = [], entryType = 'check', txnDate = ''
         payeeName: entry.payeeName,
         commodity: entry.commodity,
         role: entry.role,
+        ...(entry.payMoisturePct ? { payMoisturePct: entry.payMoisturePct } : {}),
       })
       state = Recovery.applyResult(state, { realmId, posted: result.posted.slice(-1) })
       for (const id of [ids.qboTxnId, ids.qboBillId]) if (id) known.add(id)

@@ -40,6 +40,9 @@ function readMemo(note) {
   }
 }
 
+/** The moisture of the tons a hauler or chopper payment was figured on, when its memo says so (quickbooksIif.cjs). */
+const memoMoisture = (note) => Number((/ (?:hauling|chopping) settlement at (\d+)% moisture/.exec(text(note)) || [])[1]) || 0
+
 /** Every QuickBooks transaction id this app has on record for one company. */
 function recordedIds({ posted = {}, postedLoads = {} } = {}, realmId) {
   const ids = new Set()
@@ -194,6 +197,7 @@ function findSettlements({ entries = [], sent = {}, state, realmId, environment,
 
   const put = (entry, row, kind, { id, sequence, loads, paymentId = '' }) => {
     const party = row.EntityRef || row.VendorRef || {}
+    const payMoisturePct = memoMoisture(row.PrivateNote)
     const record = {
       settlementId: id,
       realmId,
@@ -215,6 +219,7 @@ function findSettlements({ entries = [], sent = {}, state, realmId, environment,
       payeeName: entry.payeeName,
       commodity: entry.commodity,
       role: entry.role,
+      ...(payMoisturePct ? { payMoisturePct } : {}),
       recovered: true,
     }
     result.posted.push(record)

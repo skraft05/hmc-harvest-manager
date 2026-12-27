@@ -35,6 +35,8 @@ const WHY = {
   cover: 'Covering the pile is charged per pay ton at the PGCIL rate.',
   inoculant: 'Inoculant is charged per pay ton at the PGCIL rate.',
   labour: 'Labour is charged per pay ton at the PGCIL rate.',
+  haulTons: 'Growers of haylage and small grains are paid at 12% moisture. Truckers are paid at 30% moisture, so the same wet tons are restated to 70% dry matter.',
+  chopTons: 'Growers of haylage and small grains are paid at 12% moisture. Choppers are paid at 30% moisture, so the same wet tons are restated to 70% dry matter.',
   chopping: 'Chopping is charged the way the chopper rate card says: per ton, per acre, or per load. When more than one chopper worked a field, each is charged their share of it at their own rate.',
   swathing: 'Swathing is charged the way the rate card says.',
   merging: 'Merging is charged the way the rate card says.',

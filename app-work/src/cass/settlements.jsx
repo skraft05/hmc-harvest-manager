@@ -8,7 +8,7 @@ import HmcSettled from './hmcSettled.cjs'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument, NoteLine } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
-import { settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
+import { payTonsLabel, settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
 import { ChopperFields } from './chopperShares.jsx'
 import Checkoff from './cornCheckoffStates.cjs'
 
@@ -156,7 +156,7 @@ export function CommoditySettlements({ commodity }) {
             cells={[
               [kind === 'grower' ? 'Growers' : kind === 'chopper' ? 'Choppers' : kind === 'truck' ? 'Trucks' : 'Haulers', String(parties.filter((p) => p.id).length)],
               ['Loads', String(lines.length)],
-              dry ? ['Corrected bushels', fmtTons(M.summarize(lines).correctedBushels, 0)] : ['Pay tons', fmtTons(M.summarize(lines).payTons)],
+              dry ? ['Corrected bushels', fmtTons(M.summarize(lines).correctedBushels, 0)] : ['Pay tons', fmtTons(kind === 'grower' ? M.summarize(lines).payTons : parties.reduce((sum, p) => sum + p.s.totals.payTons, 0))],
               ['Total due (assigned)', fmtMoney(totalNet), 'is-good'],
             ]}
           />
@@ -169,7 +169,7 @@ export function CommoditySettlements({ commodity }) {
                   <div className="list-meta">
                     {p.s.totals.loads} load{p.s.totals.loads === 1 ? '' : 's'}
                     {kind === 'trucking' && p.s.trucks ? ` · ${p.s.trucks.filter((truck) => truck.key).length} trucks` : ''}
-                    {kind === 'truck' && p.party?.contactName ? ` · ${p.party.contactName}` : ''} · {dry ? `${fmtTons(p.s.totals.correctedBushels, 0)} bu` : `${fmtTons(p.s.totals.payTons)} pay tons`} · {fmtMoney(p.s.net)}
+                    {kind === 'truck' && p.party?.contactName ? ` · ${p.party.contactName}` : ''} · {dry ? `${fmtTons(p.s.totals.correctedBushels, 0)} bu` : `${fmtTons(p.s.totals.payTons)} ${payTonsLabel(kind, p.s.lines, 'pay tons')}`} · {fmtMoney(p.s.net)}
                     {p.s.heldFields?.length ? ` · ${p.s.heldFields.length} field${p.s.heldFields.length === 1 ? '' : 's'} not payable yet` : ''}
                   </div>
                 </button>
@@ -235,7 +235,7 @@ export function CommoditySettlements({ commodity }) {
                         <tr><td>{Checkoff.getActiveConfig().hasAssessment ? Checkoff.getActiveConfig().assessmentName : 'State Corn Assessment (None)'}</td><td>{fmtMoney(current.s.totals.assessment)}</td></tr>
                       </Fragment>
                     ) : (
-                      <tr><td>Pay (adjusted) tons</td><td>{fmtTons(current.s.totals.payTons)}</td></tr>
+                      <tr><td>{payTonsLabel(kind, current.s.lines, 'Pay (adjusted) tons')}</td><td>{fmtTons(current.s.totals.payTons)}</td></tr>
                     )}
                     {kind === 'trucking' || kind === 'truck' ? <tr><td>Loaded miles</td><td>{fmtTons(current.s.totals.miles, 1)}</td></tr> : null}
                     {kind === 'trucking' || kind === 'truck' ? <tr><td>Trucking</td><td>{fmtMoney(current.s.totals.trucking)}</td></tr> : null}
@@ -303,7 +303,7 @@ export function CommoditySettlements({ commodity }) {
                           <th>Truck</th>
                           <th>Loads</th>
                           <th>Wet tons</th>
-                          <th>Pay tons</th>
+                          <th>{payTonsLabel(kind, current.s.lines, 'Pay tons')}</th>
                           <th>Hauling</th>
                           <th></th>
                         </tr>
@@ -675,7 +675,7 @@ export function SettlementsScreen({ Hmc }) {
         </Fragment>
       ) : (
         <Fragment>
-          <Header kicker="Settlements" title={`Settlements — ${M.commodityLabel(commodity)}`} lead="Every matched load is paid from its lab-adjusted tons. Hauler sheets list each truck in its own section. Truck sheets do the same for one truck number. Held loads stay off the grower check only." />
+          <Header kicker="Settlements" title={`Settlements — ${M.commodityLabel(commodity)}`} lead={`Every matched load is paid from its lab-adjusted tons.${F.contractRule(commodity)?.haulTargetDmPct ? ' Growers are paid at 12% moisture, truckers and choppers at 30%.' : ''} Hauler sheets list each truck in its own section. Truck sheets do the same for one truck number. Held loads stay off the grower check only.`} />
           <CommoditySettlements commodity={commodity} />
           <PayoutCalendar commodity={commodity} />
           <PackerSettlements commodity={commodity} />
