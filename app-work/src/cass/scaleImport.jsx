@@ -2,7 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, newId, M } from './store.js'
 import { Header, fmtTons, fmtWhen } from './ui.jsx'
-import { saveRecord } from './saveRecord.js'
+import { saveStep, UndoButton } from './undo.jsx'
 import Entry from './harvestDayEntry.cjs'
 import Scale from './scaleImport.cjs'
 import Commodities from './commodities.cjs'
@@ -63,7 +63,7 @@ function resultLines(id, result) {
   ]
 }
 
-function Saved({ saved }) {
+function Saved({ saved, onUndone }) {
   const box = R.useRef(null)
   R.useEffect(() => scrollToList(box.current), [])
   const rows = Object.entries(saved.results)
@@ -94,6 +94,8 @@ function Saved({ saved }) {
           })}
         </tbody>
       </table>
+      <UndoButton undo={saved.undo} label="Undo this import" doneText={`Import of ${saved.name} undone. The loads are as they were before it.`} onDone={onUndone} />
+      {saved.undoProblem ? <div className="banner bad" role="alert">{saved.undoProblem}</div> : null}
       {saved.leftOut ? <p className="muted">{plural(saved.leftOut, 'ticket')} left out: not selected, or no commodity chosen for the product.</p> : null}
       {saved.repeats ? <p className="muted">{plural(saved.repeats, 'row')} repeated another row exactly and counted once.</p> : null}
     </section>
@@ -259,7 +261,7 @@ export function ScaleImport({ xlsx }) {
     const store = D.useStore.getState()
     let out = { results: {}, fill: [], saved: new Set() }
     let profiles = ''
-    const kept = saveRecord(() => {
+    const kept = saveStep(() => {
       updateCass((draft) => {
         out = Scale.saveTickets(draft, chosen, { hmcLoads: store.loads, growers: store.growers, newId, whenText: fmtWhen, fileName: file.name, place, answers, weightChoices })
         Entry.settleProvisional(draft, { growers: store.growers })
@@ -271,7 +273,7 @@ export function ScaleImport({ xlsx }) {
     })
     setError(kept.ok ? '' : kept.message)
     if (!kept.ok) return
-    change({ ...EMPTY, saved: { name: file.name, results: out.results, profiles, leftOut: file.tickets.length - routed.repeats - picked, repeats: routed.repeats } })
+    change({ ...EMPTY, saved: { undo: kept.undo, name: file.name, results: out.results, profiles, leftOut: file.tickets.length - routed.repeats - picked, repeats: routed.repeats } })
   }
 
   const drop = {
@@ -334,7 +336,8 @@ export function ScaleImport({ xlsx }) {
           </div>
         </section>
       ) : null}
-      {saved ? <Saved saved={saved} /> : null}
+      {saved ? <Saved saved={saved} onUndone={(text, ok) => change(ok ? { ...EMPTY, undone: text } : { saved: { ...saved, undo: null, undoProblem: text } })} /> : null}
+      {state.undone ? <section className="panel panel-pad"><div className="banner ok" role="status" data-import-undone="1">{state.undone}</div></section> : null}
       {file ? null : <PossibleDuplicates />}
       {file ? null : <MissingInfo key={saved ? 'saved' : 'later'} startOpen={Boolean(saved) || resume} scrollTo={resume && !saved} />}
 

@@ -1,6 +1,7 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { saveRecord } from './saveRecord.js'
+import { saveStep, UndoButton } from './undo.jsx'
 import { useCass, getCass, updateCass, M } from './store.js'
 import { Header, fmtDate, NoteLine } from './ui.jsx'
 import SheetFile from '../../electron/sheetFile.cjs'
@@ -159,6 +160,7 @@ export function LabImport({ xlsx }) {
   const [done, setDone] = R.useState([])
   const [note, setNote] = R.useState('')
   const [chosen, setChosen] = R.useState([])
+  const [undo, setUndo] = R.useState(null)
 
   const review = cass.labReview || []
   const plan = R.useMemo(() => Lab.planImport({ results: files?.results, review, names: cass.labNames, cass, hmcLoads, growers }), [files, cass, hmcLoads, growers])
@@ -184,6 +186,7 @@ export function LabImport({ xlsx }) {
     setBusy(true)
     setError('')
     setDone([])
+    setUndo(null)
     setNote('')
     setFiles(null)
     const lists = []
@@ -208,7 +211,7 @@ export function LabImport({ xlsx }) {
 
   function save() {
     let out = null
-    const kept = saveRecord(() => updateCass((draft) => {
+    const kept = saveStep(() => updateCass((draft) => {
       const store = D.useStore.getState()
       out = Lab.saveImport(draft, Lab.planImport({ results: files?.results, review: getCass().labReview, names: getCass().labNames, cass: getCass(), hmcLoads: store.loads, growers: store.growers }), { updateLoad: store.updateLoad })
     }))
@@ -219,6 +222,7 @@ export function LabImport({ xlsx }) {
     if (out.aside) notes.push(`${plural(out.aside, 'result')} set aside earlier.`)
     if (out.review) notes.push(`${plural(out.review, 'result')} kept below to match to a load.`)
     setDone(notes)
+    setUndo(() => (Object.keys(out.saved).length || out.review ? kept.undo : null))
     setFiles(null)
   }
 
@@ -262,6 +266,16 @@ export function LabImport({ xlsx }) {
         </div>
         {error ? <div className="banner bad" style={{ marginTop: 16 }}>{error}</div> : null}
         {done.length ? <div className="banner ok" style={{ marginTop: 16 }} data-lab-result="1">{done.map((line) => <div key={line}>{line}</div>)}</div> : null}
+        <UndoButton
+          undo={undo}
+          label="Undo this import"
+          doneText="Import undone. The loads are as they were before it."
+          onDone={(text, ok) => {
+            setUndo(null)
+            setDone(ok ? [text] : [])
+            setError(ok ? '' : text)
+          }}
+        />
         {(files?.warnings || []).map((line) => <div key={line} className="banner warn" style={{ marginTop: 8 }}>{line}</div>)}
       </section>
 

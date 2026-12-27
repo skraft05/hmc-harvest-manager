@@ -17,6 +17,7 @@
 const M = require('./cassMath.cjs')
 const { scaleNumber } = require('./loadIdentity.cjs')
 const Checkoff = require('./cornCheckoffStates.cjs')
+const { moistureProblem } = require('./moistureLimits.cjs')
 
 const { DC, DS, Held, Alloc } = M
 const DRY = 'dry_corn'
@@ -280,8 +281,9 @@ function saveLoad(draft, load, ctx = {}) {
   const number = String(load?.ticketNumber || '').trim()
   if (!number) return { ok: false, message: 'Ticket number is required.' }
   const moisture = positive(load.testedMoisture)
-  const limit = DC.LIMITS.maxMoisturePct.max
-  if (moisture == null || moisture > limit) return { ok: false, message: `Moisture must be a percent between 0 and ${limit}.` }
+  if (moisture == null) return { ok: false, message: 'Enter the moisture as a percent.' }
+  const impossible = moistureProblem(moisture, DRY)
+  if (impossible) return { ok: false, message: impossible }
   const testWeight = positive(load.testedBushelWeight)
   const existing = findRaw(hv, number)
   if (existing && positive(existing.moisturePct) != null) {

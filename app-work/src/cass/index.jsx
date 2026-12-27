@@ -31,7 +31,9 @@ import { HarvestDayScreen } from './dryCornDay.jsx'
 import { HmcWaiting } from './heldLoads.jsx'
 import { HmcImportReview } from './hmcImportReview.jsx'
 import Entry from './harvestDayEntry.cjs'
-import { useHarvestDayEntry } from './harvestDayEntry.jsx'
+import { useHarvestDayEntry, useHarvestGrower } from './harvestDayEntry.jsx'
+import { moistureProblem } from './moistureLimits.cjs'
+import Arrival from './arrival.cjs'
 import { RfvPricingScreen } from './rfvPricing.jsx'
 import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
 import { installPriceLocks } from './priceLockStore.js'
@@ -183,10 +185,17 @@ window.HmcCass = {
   recordGacLabel,
   /** The Harvest Day load form (the HMC screen) reads Dry Corn through this hook; null for HMC. */
   useHarvestDayEntry,
+  useHarvestGrower,
+  /** Why a typed moisture cannot be right, or ''. The Harvest Day form and the Load audit editor ask before they save. */
+  moistureProblem,
+  /** The form's date and time boxes: empty means now. */
+  arrival: Arrival,
   /** The Harvest Day form and the Load audit editor save through this, so "Saved" means on the disk. */
   saveRecord,
   /** The HMC entry form parks a load that has no grower or contract yet. */
   holdHmcLoad(load) {
+    const impossible = moistureProblem(load.testedMoisture, 'hmc')
+    if (impossible) return { ok: false, message: impossible }
     let result = { ok: false, message: 'Could not save the load.' }
     updateCass((draft) => {
       result = M.Held.holdTyped(draft.harvests.hmc, load, newId)

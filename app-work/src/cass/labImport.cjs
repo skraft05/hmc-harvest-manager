@@ -22,6 +22,7 @@
 
 const M = require('./cassMath.cjs')
 const { scaleNumber } = require('./loadIdentity.cjs')
+const { moistureProblem } = require('./moistureLimits.cjs')
 const { parseSampleId, combineSampledAt, customerMatchesSample } = require('../../electron/labNames.cjs')
 const { scaleTimeToIso } = require('../../electron/scaleRows.cjs')
 const { resolveHarvestProfile } = require('../../electron/harvestProfiles.cjs')
@@ -159,6 +160,7 @@ function readLabSheets(sheets, fileName = '', commodities = M.COMMODITIES) {
     const columns = top[at]
     const empty = []
     const readNumbers = new Set()
+    const impossible = []
     sheet.rows.slice(at + 1).forEach((cells) => {
       const cell = (field) => (columns[field] == null ? '' : (cells || [])[columns[field]])
       const ticket = idText(cell('ticket'))
@@ -175,22 +177,30 @@ function readLabSheets(sheets, fileName = '', commodities = M.COMMODITIES) {
       readNumbers.add(labNumber)
       const feed = text(cell('commodity'))
       const sampledAt = sampledAtOf(cell('sampled'), sampleId)
+      const commodity = commodityOf(feed, commodities)
+      const moisturePct = moisture ?? (dryMatter == null ? null : round4(100 - dryMatter))
+      const problem = moistureProblem(moisturePct, commodity)
+      if (problem) {
+        impossible.push(`${ticket || sampleId || labNumber || 'a row with no name'}: ${problem}`)
+        return
+      }
       results.push({
         ticket,
         labNumber,
         sampleId,
         feed,
-        commodity: commodityOf(feed, commodities),
+        commodity,
         client: text(cell('client')),
         sampledAt,
         timed: hasClock(cell('sampled'), sampleId),
         reportedAt: scaleTimeToIso(cell('received')) || scaleTimeToIso(cell('reported')) || '',
-        moisturePct: moisture ?? (dryMatter == null ? null : round4(100 - dryMatter)),
+        moisturePct,
         dryMatterPct: dryMatter ?? (moisture == null ? null : round4(100 - moisture)),
         testWeight,
         fileName,
       })
     })
+    if (impossible.length) warnings.push(`${where}${impossible.length} result${impossible.length === 1 ? ' has a moisture that can’t be right, so it was' : 's have a moisture that can’t be right, so they were'} left out. ${impossible.slice(0, 8).join(' ')}${impossible.length > 8 ? ` And ${impossible.length - 8} more.` : ''} Correct the file or ask the lab, then import it again.`)
     // A lab can list a sample twice, as fed and dry. The dry row has no moisture, and nothing is lost.
     const lost = empty.filter((row) => !row.labNumber || !readNumbers.has(row.labNumber)).map((row) => row.name)
     if (lost.length) warnings.push(`${where}${lost.length} row${lost.length === 1 ? ' has' : 's have'} no moisture or bushel weight that can be read, so ${lost.length === 1 ? 'it was' : 'they were'} left out: ${lost.slice(0, 8).join(', ')}${lost.length > 8 ? ` and ${lost.length - 8} more` : ''}.`)
@@ -447,6 +457,8 @@ const differs = (a, b) => a != null && b != null && Math.abs(a - b) > SAME
 /** What saving a result on a load would do: save, already, conflict, settled, or none (nothing usable for it). */
 function check(result, load) {
   if (result.moisturePct == null && load.kind !== 'main') return { status: 'review', reason: 'The result has no moisture.' }
+  const impossible = moistureProblem(result.moisturePct, load.commodity)
+  if (impossible) return { status: 'review', reason: impossible }
   const needsWeight = load.kind !== 'samples'
   const differences = []
   if (differs(load.moisturePct, result.moisturePct)) differences.push(`moisture ${load.moisturePct}% on the load, ${result.moisturePct}% from the lab`)
@@ -520,6 +532,8 @@ const sameLabRow = (sample, result) => Boolean(result.labNumber) && plain(sample
 function checkField(result, loads, names, cass) {
   if (!result.timed || !result.sampledAt) return { status: 'review', reason: 'The result has a field name but no date and time to find its loads.' }
   if (result.moisturePct == null) return { status: 'review', reason: 'The result has no moisture.' }
+  const impossible = moistureProblem(result.moisturePct, result.commodity)
+  if (impossible) return { status: 'review', reason: impossible }
   const found = findField(result, loads, names)
   if (!found.customer) return { status: 'review', reason: found.reason, field: found.field }
   const samples = (cass.harvests[result.commodity] || {}).samples || []
@@ -616,6 +630,8 @@ function patchFor(result, load, names, replace) {
 function saveResult(draft, result, load, { updateLoad, replace = false }) {
   const harvest = draft.harvests[load.commodity]
   if (load.settled) return { ok: false, message: `Ticket ${load.ticketNumber} is settled, so it was not changed.` }
+  const impossible = moistureProblem(result.moisturePct, load.commodity)
+  if (impossible) return { ok: false, message: impossible }
   if (load.kind === 'main') {
     const patch = patchFor(result, load, { moisture: 'testedMoisture', weight: 'testedBushelWeight' }, replace)
     if (!patch) return { ok: true }
