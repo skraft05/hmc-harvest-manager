@@ -456,7 +456,7 @@ test('packing, cover, inoculant, and labour use the HMC formulas', () => {
   assert.equal(kept.extras.length, 1)
   assert.equal(kept.extras[0].method, 'mile')
   assert.equal(kept.swathing.rate, 0)
-  assert.equal(kept.merging.basis, 'adjusted_ton')
+  assert.equal(kept.merging.basis, 'acre')
 
   const owned = figuring.equipmentPerHour({
     costMode: 'owned',

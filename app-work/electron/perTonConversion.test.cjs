@@ -234,7 +234,7 @@ test('every per-acre, per-mile and flat-load rate on the setup screens shows its
   const operators = read('operators.jsx')
   assert.ok(operators.includes('<PerTonField commodity={commodity} kind="acre" rate={service?.rate} />'))
   assert.ok(operators.includes('<PerTonField commodity={commodity} kind="load" rate={rates.support?.rate} />'))
-  assert.equal((operators.match(/<BasisRate commodity=\{commodity\}/g) || []).length, 3)
+  assert.equal((operators.match(/<(BasisRate|AcreRate) commodity=\{commodity\}/g) || []).length, 3)
   const ui = read('perTonUi.jsx')
   assert.ok(ui.includes('= {fmtMoney(out.perTon)} / ton'))
   assert.ok(ui.includes('= — {out.reason}'), 'a dash with the reason when an input is missing')

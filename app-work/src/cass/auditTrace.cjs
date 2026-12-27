@@ -65,6 +65,8 @@ const BASIS_LABEL = {
   straight_ton_miles: 'per wet ton + per mile',
   none: 'none',
   flat: 'flat per load',
+  campaign_total: 'for the whole harvest',
+  campaign_hours: 'per hour',
 }
 
 /** Collects numbered steps. `expected` is recomputed from the plugged-in numbers. */
@@ -97,7 +99,7 @@ function stepList() {
 /* ---------------------------------- CASS ---------------------------------- */
 
 function blankRecords() {
-  return { grower: [], pgcil: [], acreSpread: [], ownedSpread: [], chopperPart: [] }
+  return { grower: [], pgcil: [], acreSpread: [], campaignSpread: [], ownedSpread: [], chopperPart: [] }
 }
 
 /** One presentHarvest run with every load's recorded steps. */
@@ -281,7 +283,7 @@ function cassInputs(ctx, present, line, raw, rec) {
         ['Support vehicles', `${usd(pg.supportVehicles?.rate)} per load${pg.supportRate ? ` + ${usd(pg.supportRate)} / pay ton in-house` : ''}${pg.customSupport ? ` + ${usd(pg.customSupport)} company rate` : ''}`],
         ['Trucking', truckingText(pg.trucking)],
         ['Fuel surcharge', pg.fuelSurcharge?.basis && pg.fuelSurcharge.basis !== 'none' ? `${pg.fuelSurcharge.basis === 'percent_trucking' ? pct(pg.fuelSurcharge.rate) : usd(pg.fuelSurcharge.rate)} ${BASIS_LABEL[pg.fuelSurcharge.basis] || ''}` : 'None'],
-        ...extras.map((row) => [`Other: ${row.name || 'Other'}`, `${row.method === 'percent_trucking' ? pct(row.rate) : usd(row.rate)} ${BASIS_LABEL[row.method] || ''}${row.perMile ? ` + ${usd(row.perMile)} / mile` : ''}`]),
+        ...extras.map((row) => [`Other: ${row.name || 'Other'}`, `${row.method === 'percent_trucking' ? pct(row.rate) : usd(row.rate)} ${BASIS_LABEL[row.method] || ''}${row.method === 'campaign_hours' ? ` × ${fixed(row.hours, 1)} hours` : row.perMile ? ` + ${usd(row.perMile)} / mile` : ''}`]),
       ],
     },
   ]
@@ -380,6 +382,33 @@ function addSpreadStep(add, label, key, spread, line, value) {
     shown: usd(amount),
     expected: spread.last ? money(spread.target - spread.running) : money(share),
     note: spread.last ? 'The last load takes the remainder so the field adds up to the cent.' : '',
+  })
+}
+
+/** An "Other" piece with one cost for the harvest: the cost, then this load's share of it. */
+function campaignExtraSteps(add, id, spread, line) {
+  const hourly = spread.method === 'campaign_hours'
+  const share = spread.groupPayTons > 0 ? spread.target * (num(line.payTons) / spread.groupPayTons) : spread.target / spread.groupLoads
+  add({
+    id: `${id}-campaign-cost`,
+    group: 'PGCIL and CPHT',
+    title: `${spread.name}: harvest total`,
+    formula: hourly ? `${spread.name} for the harvest = Hours × $ / hour` : `${spread.name} for the harvest = Actual cost entered`,
+    plugged: hourly ? `${fixed(spread.hours, 2)} × ${usd(spread.rate)}` : usd(spread.rate),
+    result: spread.target,
+    shown: usd(spread.target),
+    expected: money(hourly ? num(spread.hours) * num(spread.rate) : num(spread.rate)),
+  })
+  add({
+    id: `${id}-campaign-share`,
+    group: 'PGCIL and CPHT',
+    title: `${spread.name}: this load's share`,
+    formula: spread.last ? `Last load = Harvest total − what the other ${spread.groupLoads - 1} load(s) already carry` : "Share = Harvest total × (this load's pay tons ÷ harvest pay tons)",
+    plugged: spread.last ? `${usd(spread.target)} − ${usd(spread.running)}` : `${usd(spread.target)} × (${fixed(num(line.payTons), 3)} ÷ ${fixed(spread.groupPayTons, 3)})`,
+    result: spread.amount,
+    shown: usd(spread.amount),
+    expected: spread.last ? money(spread.target - spread.running) : money(share),
+    note: spread.last ? 'The last load takes the remainder so the harvest adds up to the cent.' : '',
   })
 }
 
@@ -666,6 +695,12 @@ function cassSteps(ctx, present, line, rec) {
         addSpreadStep(add, row.name || 'Other', `extra-${row.id}`, spread, line, row.amount)
         continue
       }
+      const campaign = rec.campaignSpread.find((item) => item.extraId === row.id)
+      if (campaign) {
+        campaignExtraSteps(add, `extra-${row.id}`, campaign, line)
+        continue
+      }
+      if (M.F.extraCampaignCost(cfg) != null) continue
       if (!num(cfg.rate) && !num(cfg.perMile) && !num(row.amount)) continue
       const rate = num(cfg.rate)
       const spec = {

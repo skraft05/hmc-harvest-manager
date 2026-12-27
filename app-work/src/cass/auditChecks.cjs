@@ -193,6 +193,12 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
       groups.get(key).amounts.push(row.amount)
       groups.get(key).tickets.push(ticket)
     }
+    for (const row of rec.campaignSpread) {
+      const key = ['campaign', row.extraId, row.target].join('|')
+      if (!groups.has(key)) groups.set(key, { row, amounts: [], tickets: [] })
+      groups.get(key).amounts.push(row.amount)
+      groups.get(key).tickets.push(ticket)
+    }
     for (const row of rec.ownedSpread) {
       const key = ['owned', row.field, row.cost, row.groupLoads, row.groupPayTons].join('|')
       if (!groups.has(key)) groups.set(key, { row: { ...row, target: row.cost }, amounts: [], tickets: [] })
@@ -244,6 +250,19 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
     }
     for (const hold of M.chopperHolds(lines)) {
       add('cpht', 'error', 'Choppers not payable', `${label}, ${hold.label}: ${hold.message}`, { link: { kind: 'screen', screen: 'settlements', commodity } })
+    }
+    if (commodity === 'alfalfa_silage') {
+      for (const [key, service] of [['swathing', 'Swathing'], ['merging', 'Merging']]) {
+        const byTon = new Map()
+        for (const line of lines.flatMap((item) => item.chopperParts || [item])) {
+          const rate = line.rateCard?.[key]
+          if (M.F.needsAcreRate(rate)) byTon.set(line.chopperId || '', rate)
+        }
+        for (const [chopperId, rate] of byTon) {
+          const who = byId(ctx.choppers, chopperId)?.name || 'Loads with no chopper'
+          add('cpht', 'warn', `${service} is still per ton`, `${label}, ${who}: ${service.toLowerCase()} is saved at ${usd(rate.rate)} per ${rate.basis === 'straight_ton' ? 'straight' : 'adjusted'} ton, and loads are still figured that way. It is paid by the acre, so enter the $ / acre rate on CPHT.`, { link: { kind: 'screen', screen: 'haulers' } })
+        }
+      }
     }
     const unpaidChop = lines.filter((line) => line.chopperId && !line.chopperHold && !(num(line.pgcil.chopping) > 0) && line.payTons != null)
     if (unpaidChop.length) {

@@ -839,6 +839,7 @@ function presentHarvestLines(ctx, paid = NONE_PAID) {
     else if (plan.status === 'tons') shareByTons(plan)
   }
   spreadAcreCharges(lines, fields, program)
+  spreadCampaignExtras(lines, program)
   const charged = chopperLines(lines).filter((line) => !line.chopperHold)
   const sharedInhouse = charged.filter((line) => line.inhouse && !line.ownRates)
   spreadOwnedCost(sharedInhouse, () => true, program.choppingInhouse, 'chopping')
@@ -884,8 +885,8 @@ function lineRateCard(card, commodity) {
   const alfalfa = commodity === 'alfalfa_silage'
   return {
     chopping: card.chopping,
-    swathing: alfalfa ? card.swathing : { basis: 'adjusted_ton', rate: 0 },
-    merging: alfalfa ? card.merging : { basis: 'adjusted_ton', rate: 0 },
+    swathing: alfalfa ? card.swathing : F.acreService(),
+    merging: alfalfa ? card.merging : F.acreService(),
   }
 }
 
@@ -952,7 +953,7 @@ function shareByTons(plan) {
     for (const line of part.lines) line.chopperShare = share
   }
   for (const key of CHOPPER_SERVICES) {
-    const paid = plan.parts.filter((part) => part.lines[0].rateCard[key]?.basis === 'acre')
+    const paid = plan.parts.filter((part) => part.lines[0].rateCard[key]?.basis === 'acre' && num(part.lines[0].rateCard[key].rate) > 0)
     const targets = Split.roundTogether(paid.map((part) => part.acres * num(part.lines[0].rateCard[key].rate)), 100)
     paid.forEach((part, index) => {
       const rate = num(part.lines[0].rateCard[key].rate)
@@ -1237,8 +1238,8 @@ function rateCardFor(program, chopper, commodity) {
     return {
       own: true,
       chopping: inhouse ? F.normalizeOwnedCost(own.chopping) : fieldServiceCopy(own.chopping),
-      swathing: fieldServiceCopy(own.swathing),
-      merging: fieldServiceCopy(own.merging),
+      swathing: F.acreService(own.swathing),
+      merging: F.acreService(own.merging),
       support: inhouse ? F.normalizeOwnedCost(own.support) : { rate: Math.max(0, num(own.support?.rate)) },
     }
   }
@@ -1246,16 +1247,16 @@ function rateCardFor(program, chopper, commodity) {
     return {
       own: false,
       chopping: cloneService(program.choppingInhouse || program.chopping),
-      swathing: cloneService(program.swathingInhouse || program.swathing),
-      merging: cloneService(program.mergingInhouse || program.merging),
+      swathing: F.acreService(program.swathingInhouse || program.swathing),
+      merging: F.acreService(program.mergingInhouse || program.merging),
       support: null,
     }
   }
   return {
     own: false,
     chopping: cloneService(program.chopping),
-    swathing: cloneService(program.swathing),
-    merging: cloneService(program.merging),
+    swathing: F.acreService(program.swathing),
+    merging: F.acreService(program.merging),
     support: null,
   }
 }
@@ -1280,7 +1281,7 @@ function spreadAcreCharges(lines, fields, program) {
     for (const line of lines) {
       if (line.chopperHold || line.chopperShare || line.chopperParts) continue
       const service = line.rateCard?.[key] || program[key]
-      if (service?.basis !== 'acre') continue
+      if (service?.basis !== 'acre' || !(num(service.rate) > 0)) continue
       const id = `${key}|${num(service.rate)}|${acreGroupKey(line)}`
       if (!buckets.has(id)) buckets.set(id, { rate: service.rate, lines: [] })
       buckets.get(id).lines.push(line)
@@ -1314,6 +1315,20 @@ function spreadAcreCharges(lines, fields, program) {
         line.pgcil.total = money(line.pgcil.total + delta)
       },
     )
+  }
+}
+
+/** An "Other" piece with one cost for the whole harvest, shared by every load by pay tons. */
+function spreadCampaignExtras(lines, program) {
+  for (const extra of program.extras || []) {
+    const cost = F.extraCampaignCost(extra)
+    if (!cost) continue
+    spreadTarget(lines, cost, (line, amount, info) => {
+      note(line.ticketNumber, 'campaignSpread', { extraId: extra.id, name: extra.name || 'Other', method: extra.method, rate: extra.rate, hours: extra.hours, amount, ...info })
+      line.pgcil.extras.find((row) => row.id === extra.id).amount = amount
+      line.pgcil.other = money(line.pgcil.other + amount)
+      line.pgcil.total = money(line.pgcil.total + amount)
+    })
   }
 }
 
