@@ -176,6 +176,11 @@ const edits = [
     'Repairs may restore missing field/pricing rows or relink loads — they never delete tickets.',
     'Repairs may restore missing field/pricing rows or a load’s grower — they never pick a contract for a load and never delete tickets.',
   ],
+  [
+    'info premium: record the return/sign-off date beside the tick',
+    '(0,X.jsx)(`input`,{type:`checkbox`,checked:W.infoPremiumAddon,onChange:e=>ce({infoPremiumAddon:e.target.checked})}),`Info premium +$0.066/bu (form returned)`',
+    '(0,X.jsx)(`input`,{type:`checkbox`,checked:W.infoPremiumAddon,onChange:e=>ce({infoPremiumAddon:e.target.checked})}),`Info premium +$0.066/bu (form returned and signed off by Apr 15): `,(0,X.jsx)(`input`,{type:`date`,"data-info-premium-date":!0,title:`Date the Information Premium HMC Form was returned and signed off. The $0.066/bu premium is paid only when this date is April 15 or earlier in the contract year.`,value:W.infoPremiumReturnedOn||``,onChange:e=>ce({infoPremiumReturnedOn:e.target.value})})',
+  ],
 ]
 for (const [label, from, to] of edits) main = once(label, main, from, to, mainName)
 
