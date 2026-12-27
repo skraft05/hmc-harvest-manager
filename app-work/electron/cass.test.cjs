@@ -819,7 +819,7 @@ test('dashboard progress keeps every commodity and uses corrected bushels for hi
 })
 
 test('in-house choppers, packers, and haulers keep their own rates, fuel, and mobilization', () => {
-  const pay = 10 * (40 / 88)
+  const pay = 10 * (40 / 70) // choppers are paid at 30% moisture
   const out = M.presentHarvest({
     commodity: 'alfalfa_silage',
     harvest: harvest([

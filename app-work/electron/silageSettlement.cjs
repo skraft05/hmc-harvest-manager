@@ -9,6 +9,7 @@
 'use strict'
 
 const { getSilageContract, judgeMoisture, tonsAtTargetDm, roundCents } = require('./silageContract.cjs')
+const { haulTonsFor } = require('../src/harvest-day/figuring.cjs')
 
 /**
  * @param {number | null} tons
@@ -63,8 +64,10 @@ function settleHarvestLoad(input) {
   const holdGrower = Boolean(input?.holdGrower)
   const payTons = matched ? payTonsFor(input?.wetTons, dryMatterPct, profileId) : null
   const growerAmount = dollars(payTons, input?.growerPerTon)
-  const truckAmount = dollars(payTons, input?.truckPerTon)
-  const choppingAmount = dollars(payTons, input?.choppingPerTon)
+  // Truckers and choppers of haylage and small grains are paid at 30% moisture, not on the grower's tons.
+  const haulTons = payTons == null ? null : haulTonsFor(input?.wetTons, dryMatterPct, profileId) ?? payTons
+  const truckAmount = dollars(haulTons, input?.truckPerTon)
+  const choppingAmount = dollars(haulTons, input?.choppingPerTon)
   const includeGrower = matched && !holdGrower && growerAmount != null
   const rule = getSilageContract(profileId)
 
@@ -90,6 +93,7 @@ function settleHarvestLoad(input) {
     holdGrower,
     includeGrower,
     payTons,
+    haulTons,
     growerAmount,
     growerOnCheck: includeGrower ? growerAmount : null,
     growerHeld: holdGrower ? growerAmount : null,

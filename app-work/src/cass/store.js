@@ -9,6 +9,7 @@ import QbOnline from './quickbooksOnline.cjs'
 import QbCompany from './quickbooksCompany.cjs'
 import QbRecovery from './quickbooksRecovery.cjs'
 import Closed from './closedSeasons.cjs'
+import PaidHauling from './paidHauling.cjs'
 import { R } from './react.js'
 import { onSaveNow } from './recordGate.js'
 import { normalizeHistory } from './importUndo.cjs'
@@ -124,7 +125,7 @@ function load() {
   next.closedSeasons = Closed.normalizeClosedSeasons(saved.closedSeasons)
   next.seededDemo = !!saved.seededDemo
   next.exampleTrucksApplied = !!saved.exampleTrucksApplied
-  return next
+  return PaidHauling.stampPaidHauling(next)
 }
 
 function normalizeHome(home) {
@@ -203,7 +204,7 @@ export function applySyncedCassState(merged) {
   next.closedSeasons = Closed.normalizeClosedSeasons(merged.closedSeasons)
   next.seededDemo = !!merged.seededDemo
   next.exampleTrucksApplied = !!merged.exampleTrucksApplied
-  state = next
+  state = PaidHauling.stampPaidHauling(next)
   writeState()
   for (const listener of listeners) listener()
 }
@@ -216,7 +217,7 @@ export function getCass() {
 export function updateCass(mutate) {
   const draft = structuredClone(state)
   mutate(draft)
-  state = draft
+  state = PaidHauling.stampPaidHauling(draft)
   persist()
   for (const listener of listeners) listener()
 }

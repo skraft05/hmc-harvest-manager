@@ -487,15 +487,56 @@ function customerMatchedLoads(harvest) {
  * @param {object[]} [ctx.truckUnits]
  * @param {object[]} [ctx.truckingCompanies]
  * @param {boolean} [ctx.oldChopperMath]  figure choppers the way the app did before fields were shared
+ * @param {boolean} [ctx.haulOnGrowerTons]  figure truckers and choppers on the grower's tons, the way the app did before they had their own
  */
 function presentHarvest(ctx) {
-  if (typeof ctx?.trace !== 'function') return presentHarvestLines(ctx)
+  const paid = paidOnGrowerTons(ctx)
+  if (typeof ctx?.trace !== 'function') return presentHarvestLines(ctx, paid)
   const previous = tracer
   tracer = ctx.trace
   try {
-    return presentHarvestLines(ctx)
+    return presentHarvestLines(ctx, paid)
   } finally {
     tracer = previous
+  }
+}
+
+const NONE_PAID = { hauler: new Map(), chopper: new Map() }
+const isPaidOnGrowerTons = (paid, role, partyId, ticket) => Boolean(paid[role].get(partyId || '')?.has(String(ticket || '')))
+
+/**
+ * Haylage and small grains loads whose trucker or chopper was already paid on
+ * the grower's 12% tons. They keep those tons, so what was paid does not move.
+ *
+ * A payment is one total for all of a company's loads (harvest.paidHauling, see
+ * paidHauling.cjs). It covers their loads in the order they arrived, up to the
+ * day it was made, for as long as it reaches the whole load.
+ */
+function paidOnGrowerTons(ctx) {
+  const payments = ctx?.harvest?.paidHauling
+  if (!payments || ctx.haulOnGrowerTons || !F.contractRule(ctx.commodity)?.haulTargetDmPct) return NONE_PAID
+  const { lines } = presentHarvest({ ...ctx, trace: null, haulOnGrowerTons: true })
+  const covered = (kind, companies, byParty, amountOf) =>
+    new Map(
+      Object.entries(byParty || {}).map(([id, payment]) => {
+        const settlement = settlementFor(kind, id, lines, { company: (companies || []).find((item) => item.id === id), commodity: ctx.commodity })
+        const reach = num(payment.amount) - num(settlement.mobilization) + num(settlement.deductions) + 0.05
+        const loads = settlement.lines
+          .filter((line) => !line.chopperHold && String(line.arrivedAt).slice(0, 10) <= payment.through)
+          .sort((a, b) => String(a.arrivedAt).localeCompare(String(b.arrivedAt)))
+        const tickets = new Set()
+        let used = 0
+        for (const line of loads) {
+          used += amountOf(line.pgcil)
+          if (used > reach) break
+          tickets.add(line.ticketNumber)
+        }
+        return [id, tickets]
+      }),
+    )
+  return {
+    hauler: covered('trucking', ctx.truckingCompanies, payments.hauler, (pgcil) => num(pgcil.trucking) + num(pgcil.fuelSurcharge)),
+    chopper: covered('chopper', ctx.choppers, payments.chopper, chopperPay),
   }
 }
 
@@ -588,7 +629,7 @@ function dryCornSchedule(portion, contracts) {
   return rows.map((row, index) => ({ contractId: portion.contractId, date: row.date, percent: row.percent, amount: amounts[index] }))
 }
 
-function presentHarvestLines(ctx) {
+function presentHarvestLines(ctx, paid = NONE_PAID) {
   const commodity = ctx.commodity
   const pricing = normalizePricing(commodity, ctx.pricing)
   const harvest = ctx.harvest || {}
@@ -705,8 +746,14 @@ function presentHarvestLines(ctx) {
     const card = rateCardFor(program, chopper, commodity)
     const rateCard = lineRateCard(card, commodity)
     const ownedChop = inhouse && rateCard.chopping?.costMode === 'owned'
+    const truckingCompanyId = truckingCompanyFor(line, full, field, assigned)
+    const work = workTons(line, commodity, {
+      hauler: ctx.haulOnGrowerTons || isPaidOnGrowerTons(paid, 'hauler', truckingCompanyId, line.ticketNumber),
+      chopper: ctx.haulOnGrowerTons || isPaidOnGrowerTons(paid, 'chopper', chopperId, line.ticketNumber),
+    })
     const metrics = {
       adjustedTons: line.payTons || 0,
+      ...(work ? { haulTons: work.haulTons || 0, chopTons: work.chopTons || 0 } : {}),
       straightTons: line.wetTons || 0,
       acres: shares.get(line.ticketNumber) || 0,
       miles: mileage.miles || 0,
@@ -720,7 +767,7 @@ function presentHarvestLines(ctx) {
     }
     const costs = F.calculateSilagePgcil(metrics, used)
     const support = supportRatesFor(program, card, inhouse)
-    const supportInhouse = money((line.payTons || 0) * support.perPayTon)
+    const supportInhouse = money((metrics.chopTons ?? metrics.adjustedTons) * support.perPayTon)
     const customSupport = card.own ? money(support.perLoad) : 0
     if (tracer) {
       note(line.ticketNumber, 'pgcil', {
@@ -752,6 +799,7 @@ function presentHarvestLines(ctx) {
     }
     return {
       ...line,
+      ...work,
       fieldId: field ? field.id : '',
       fieldName: field ? field.name : '',
       miles: mileage.miles,
@@ -778,7 +826,7 @@ function presentHarvestLines(ctx) {
       chopperId,
       chopperSource: chopperSourceFor(full, field, assigned),
       ...chopperTerms(card, inhouse, rateCard),
-      truckingCompanyId: truckingCompanyFor(line, full, field, assigned),
+      truckingCompanyId,
       pgcil: costs,
     }
   })
@@ -787,7 +835,7 @@ function presentHarvestLines(ctx) {
     plan.acres = acreTargetFor(plan.lines, fields)
     plan.label = fieldLabel(plan.lines[0], ctx.contracts)
     if (plan.status === 'hold') holdChoppers(plan)
-    else if (plan.status === 'percent') splitByPercent(plan, { program, choppers: ctx.choppers, commodity })
+    else if (plan.status === 'percent') splitByPercent(plan, { program, choppers: ctx.choppers, commodity, haulOnGrowerTons: ctx.haulOnGrowerTons, paid })
     else if (plan.status === 'tons') shareByTons(plan)
   }
   spreadAcreCharges(lines, fields, program)
@@ -809,6 +857,22 @@ function presentHarvestLines(ctx) {
   lines.forEach(addUpParts)
   const chopperFields = planned.map((plan) => describeField(plan, { program, choppers: ctx.choppers, commodity }))
   return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program), moisture: moisture.report, chopperFields }
+}
+
+/**
+ * The tons a load's trucker and chopper are paid on, or null when the commodity
+ * pays them on the grower's tons. `onGrowerTons` says which of them was already
+ * paid that way for this load.
+ */
+function workTons(line, commodity, onGrowerTons) {
+  if (!F.contractRule(commodity)?.haulTargetDmPct) return null
+  const tons = line.payTons == null ? null : F.haulTonsFor(line.wetTons, line.dryMatterPct, commodity)
+  return {
+    haulTons: onGrowerTons.hauler ? line.payTons : tons,
+    chopTons: onGrowerTons.chopper ? line.payTons : tons,
+    haulOnGrowerTons: Boolean(onGrowerTons.hauler),
+    chopOnGrowerTons: Boolean(onGrowerTons.chopper),
+  }
 }
 
 /* ---------------------- fields with more than one chopper ---------------------- */
@@ -835,7 +899,7 @@ function chopperTerms(card, inhouse, rateCard) {
   }
 }
 
-/** Support equipment: a flat charge per load, and an in-house rate per pay ton. */
+/** Support equipment: a flat charge per load, and an in-house rate per ton the chopper is paid on. */
 function supportRatesFor(program, card, inhouse) {
   const config = card.own ? card.support : program.supportVehiclesInhouse || {}
   return {
@@ -906,7 +970,7 @@ function shareByTons(plan) {
  * Each load is carried as one part per chopper: their percent of its tons at
  * their own rates. The load's chopper costs are the sum of its parts.
  */
-function splitByPercent(plan, { program, choppers, commodity }) {
+function splitByPercent(plan, { program, choppers, commodity, haulOnGrowerTons, paid }) {
   const acres = Split.divide(plan.acres, plan.shares.map((row) => row.percent))
   plan.lines.forEach(clearChopperCosts)
   plan.parts = plan.shares.map((row, index) => {
@@ -918,11 +982,15 @@ function splitByPercent(plan, { program, choppers, commodity }) {
     const chopperShare = { key: plan.key, label: plan.label, mode: 'percent', acres: acres[index], fieldAcres: plan.acres, percent: row.percent }
     const lines = plan.lines.map((line) => ({
       ...line,
+      ...workTons(line, commodity, { hauler: line.haulOnGrowerTons, chopper: haulOnGrowerTons || isPaidOnGrowerTons(paid, 'chopper', row.chopperId, line.ticketNumber) }),
       ...terms,
       chopperId: row.chopperId,
       chopperShare,
       wetTons: num(line.wetTons) * share,
       payTons: line.payTons == null ? null : line.payTons * share,
+    })).map((line) => ({
+      ...line,
+      ...(line.chopTons == null ? {} : { chopTons: line.chopTons * share }),
       pgcil: Object.fromEntries([...CHOPPER_COSTS, 'packing', 'cover', 'inoculant', 'labour', 'trucking', 'fuelSurcharge', 'other', 'total'].map((key) => [key, 0])),
     }))
     return { chopperId: row.chopperId, name: chopper.name || 'Chopper', share, acres: acres[index], lines, support: supportRatesFor(program, card, inhouse) }
@@ -930,32 +998,41 @@ function splitByPercent(plan, { program, choppers, commodity }) {
   plan.lines.forEach((line, index) => {
     line.chopperParts = plan.parts.map((part) => part.lines[index])
   })
-  const fieldPayTons = sum(plan.lines, (line) => line.payTons)
   const fieldWetTons = sum(plan.lines, (line) => line.wetTons)
+  // A chopper already paid on the grower's tons for some of these loads keeps them there. Each
+  // way of counting tons is spread over the whole field, and a load takes the one it is paid on.
+  const paidWays = [...new Set(plan.parts.flatMap((part) => part.lines.map((line) => Boolean(line.chopOnGrowerTons))))]
   const charge = (keys, pick) => {
-    const terms = plan.parts.map(pick)
-    const targets = Split.roundTogether(terms.map((term) => term.quantity * term.rate), 100)
-    plan.parts.forEach((part, index) => {
-      if (!targets[index]) return
-      spreadTarget(part.lines, targets[index], (line, amount, info) => {
-        note(line.ticketNumber, 'chopperPart', { key: keys[0], chopperId: part.chopperId, name: part.name, percent: part.share * 100, amount, payTons: num(line.payTons), ...info, ...terms[index] })
-        for (const key of keys) line.pgcil[key] = money(line.pgcil[key] + amount)
-        line.pgcil.total = money(line.pgcil.total + amount)
+    for (const onGrowerTons of paidWays) {
+      const tonsOf = (line) => (onGrowerTons ? null : F.haulTonsFor(line.wetTons, line.payTons == null ? 0 : line.dryMatterPct, commodity)) ?? num(line.payTons)
+      const fieldTons = sum(plan.lines, tonsOf)
+      const terms = plan.parts.map((part) => pick(part, fieldTons))
+      const targets = Split.roundTogether(terms.map((term) => term.quantity * term.rate), 100)
+      plan.parts.forEach((part, index) => {
+        if (!targets[index]) return
+        const perTon = terms[index].basis === 'adjusted_ton'
+        const spread = (line, amount, info) => {
+          if (Boolean(line.chopOnGrowerTons) !== onGrowerTons) return
+          note(line.ticketNumber, 'chopperPart', { key: keys[0], chopperId: part.chopperId, name: part.name, percent: part.share * 100, amount, payTons: perTon ? tonsOf(line) : num(line.payTons), tonsUnit: tonsUnit(line.chopTons, onGrowerTons), ...info, ...terms[index] })
+          for (const key of keys) line.pgcil[key] = money(line.pgcil[key] + amount)
+          line.pgcil.total = money(line.pgcil.total + amount)
+        }
+        spreadTarget(part.lines, targets[index], spread, perTon ? tonsOf : undefined)
       })
-    })
+    }
   }
   for (const key of CHOPPER_SERVICES) {
-    charge([key], (part) => {
+    charge([key], (part, fieldTons) => {
       const service = part.lines[0].rateCard[key]
       const rate = service?.costMode === 'owned' ? 0 : num(service?.rate)
       if (service?.basis === 'acre') return { basis: 'acre', field: plan.acres, quantity: part.acres, rate }
       const straight = service?.basis === 'straight_ton'
-      const field = straight ? fieldWetTons : fieldPayTons
+      const field = straight ? fieldWetTons : fieldTons
       return { basis: straight ? 'straight_ton' : 'adjusted_ton', field, quantity: field * part.share, rate }
     })
   }
   charge(['supportVehicles'], (part) => ({ basis: 'flat_load', field: plan.lines.length, quantity: plan.lines.length * part.share, rate: part.support.perLoad }))
-  charge(['supportVehicles', 'supportVehiclesInhouse'], (part) => ({ basis: 'adjusted_ton', field: fieldPayTons, quantity: fieldPayTons * part.share, rate: part.support.perPayTon }))
+  charge(['supportVehicles', 'supportVehiclesInhouse'], (part, fieldTons) => ({ basis: 'adjusted_ton', field: fieldTons, quantity: fieldTons * part.share, rate: part.support.perPayTon }))
 }
 
 function addUpParts(line) {
@@ -967,6 +1044,31 @@ function addUpParts(line) {
 /** The loads as the choppers are paid for them: a load split by percentage counts once per chopper. */
 function chopperLines(lines) {
   return (lines || []).flatMap((line) => line.chopperParts || [line])
+}
+
+/** What to call the tons a trucker or chopper is paid on. Without tons of their own they are pay tons. */
+function tonsUnit(tons, onGrowerTons) {
+  if (tons === undefined) return 'pay tons'
+  return onGrowerTons ? 'tons at 12% moisture' : 'tons at 30% moisture'
+}
+
+/** The loads as a trucker or chopper settles them: their pay tons are the tons they are paid on. */
+function onWorkTons(lines, key) {
+  return lines.map((line) => (line[key] === undefined ? line : { ...line, payTons: line[key] }))
+}
+
+/**
+ * The moisture a trucker's or chopper's tons are figured at on a settlement, in
+ * words, or '' when they are paid on the grower's tons.
+ */
+function workTonsNote(kind, lines) {
+  const flag = kind === 'chopper' ? 'chopOnGrowerTons' : kind === 'trucking' || kind === 'truck' ? 'haulOnGrowerTons' : ''
+  const list = flag ? (lines || []).filter((line) => line[flag] !== undefined) : []
+  if (!list.length) return ''
+  const paid = list.filter((line) => line[flag]).length
+  if (!paid) return '30% moisture'
+  if (paid === list.length) return '12% moisture, as already paid'
+  return `30% moisture, ${paid} already paid at 12%`
 }
 
 /** What a chopper is paid for: custom support equipment is a cost, not part of their check. */
@@ -1098,12 +1200,12 @@ function spreadAcreCharge(lines, fields, rate, read, write) {
   }
 }
 
-/** One amount over a group of loads by pay tons. The last load takes the cents left. */
-function spreadTarget(group, target, write) {
-  const tons = group.reduce((sum, line) => sum + num(line.payTons), 0)
+/** One amount over a group of loads by pay tons, or by `tonsOf`. The last load takes the cents left. */
+function spreadTarget(group, target, write, tonsOf = (line) => num(line.payTons)) {
+  const tons = group.reduce((sum, line) => sum + tonsOf(line), 0)
   let running = 0
   group.forEach((line, index) => {
-    const share = tons > 0 ? target * (num(line.payTons) / tons) : target / group.length
+    const share = tons > 0 ? target * (tonsOf(line) / tons) : target / group.length
     const last = index === group.length - 1
     const amount = last ? money(target - running) : money(share)
     write(line, amount, { target, groupPayTons: tons, groupLoads: group.length, last, running })
@@ -1856,12 +1958,13 @@ function applyFuel(settlement, usage, fuelKind) {
 function settlementFor(kind, id, lines, extras = {}) {
   if (kind === 'truck') {
     const key = truckKey(id)
-    const mine = (lines || []).filter((line) => truckKey(line.truckNumber) === key)
+    const mine = onWorkTons((lines || []).filter((line) => truckKey(line.truckNumber) === key), 'haulTons')
     return haulSettlement(kind, key, mine, { truckLabel: displayTruck(mine) })
   }
   const pick =
     kind === 'grower' ? (l) => l.growerId : kind === 'chopper' ? (l) => l.chopperId : (l) => l.truckingCompanyId
-  const mine = (kind === 'chopper' ? chopperLines(lines) : lines || []).filter((line) => (pick(line) || '') === (id || ''))
+  const theirs = (kind === 'chopper' ? chopperLines(lines) : lines || []).filter((line) => (pick(line) || '') === (id || ''))
+  const mine = kind === 'grower' ? theirs : onWorkTons(theirs, kind === 'chopper' ? 'chopTons' : 'haulTons')
   const totals = summarize(mine)
   if (kind === 'grower') {
     return {
@@ -2963,6 +3066,8 @@ module.exports = {
   chopperLines,
   chopperHolds,
   chopperPayChange,
+  tonsUnit,
+  workTonsNote,
   Alloc,
   dryCornCalcForLine,
   defaultPricing,

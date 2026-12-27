@@ -389,6 +389,10 @@ function collectEntries(input = {}) {
   }
 
   const dry = M.isDryCorn(commodity)
+  const haulDm = M.F.contractRule(commodity)?.haulTargetDmPct
+  // The memo says it too, so a payment read back from QuickBooks is known to be on these tons (quickbooksRecovery.cjs).
+  const workMoisture = haulDm ? { payMoisturePct: 100 - haulDm } : {}
+  const atMoisture = haulDm ? ` at ${100 - haulDm}% moisture` : ''
 
   if (include.hauler && !dry) {
     const haulerIds = M.settlementParties('trucking', lines).filter(Boolean)
@@ -418,7 +422,8 @@ function collectEntries(input = {}) {
         dueDate: '',
         firstDate: firstDateOf(lines, 'truckingCompanyId', haulerId),
         net,
-        memo: `${commodityName} hauling settlement`,
+        ...workMoisture,
+        memo: `${commodityName} hauling settlement${atMoisture}`,
         lines: splLines,
       })
     }
@@ -452,7 +457,8 @@ function collectEntries(input = {}) {
         dueDate: '',
         firstDate: firstDateOf(lines, 'chopperId', chopperId),
         net,
-        memo: `${commodityName} chopping settlement`,
+        ...workMoisture,
+        memo: `${commodityName} chopping settlement${atMoisture}`,
         lines: splLines,
       })
     }
