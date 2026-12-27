@@ -37,10 +37,11 @@
  *     has no paid bushels and pays $0. Loads settled before these docks keep
  *     the pay they were settled at.
  * 10. The information premium is $0.066/bu on the corrected bushels of every
- *     option when the grower's Information Premium HMC Form was returned
- *     (Exhibit A: "Gain another $0.066/bu"). priceLock.reconcile puts it on each
- *     pricing option as infoPremium from the contract's tick, so a load already
- *     paid keeps the pay it had.
+ *     option only when the grower's Information Premium HMC Form was returned
+ *     and signed off on or before April 15 of the contract's season year, with
+ *     that date recorded on the contract (infoPremiumReturnedOn). The tick
+ *     alone never pays it. priceLock.reconcile puts it on each pricing option
+ *     as infoPremium, so a load already paid keeps the pay it had.
  */
 
 'use strict'
@@ -54,6 +55,21 @@ function hmcRuleEntryFraction(value) {
 /** Exhibit A's information premium, in dollars per corrected bushel. */
 function hmcRuleInfoPremiumRate() {
   return 0.066
+}
+
+/** True when the recorded return/sign-off date is on or before April 15 of the contract's season year. A missing or malformed date never qualifies. */
+function hmcRuleInfoPremiumDue(returnedOn, harvestYear) {
+  const text = String(returnedOn || '').slice(0, 10)
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  if (month < 1 || month > 12 || day < 1 || day > days[month - 1]) return false
+  const season = /^\d{4}/.test(String(harvestYear || '')) ? Number(String(harvestYear).slice(0, 4)) : year
+  return text <= `${season}-04-15`
 }
 
 /** What one pricing option pays per corrected bushel. The information premium is added only to an option that has a price. */
@@ -536,10 +552,11 @@ function hmcRuleOptionPlan(rows, option, name, rowId) {
   }
 }
 
-const SHARED_FUNCTIONS = [hmcRuleInfoPremiumRate, hmcRuleDeleteBlock, hmcRuleOptionPlan, hmcRuleOver, hmcRuleLightLimit, hmcRuleNoDocks, hmcRuleRejected, hmcRuleQuality, hmcRuleDocks, hmcRuleLoadDock, hmcRuleDockText, hmcRulePaidContract, hmcRulePaidView, hmcRuleOverContract, hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
+const SHARED_FUNCTIONS = [hmcRuleInfoPremiumRate, hmcRuleInfoPremiumDue, hmcRuleDeleteBlock, hmcRuleOptionPlan, hmcRuleOver, hmcRuleLightLimit, hmcRuleNoDocks, hmcRuleRejected, hmcRuleQuality, hmcRuleDocks, hmcRuleLoadDock, hmcRuleDockText, hmcRulePaidContract, hmcRulePaidView, hmcRuleOverContract, hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
 
 module.exports = {
   hmcRuleInfoPremiumRate,
+  hmcRuleInfoPremiumDue,
   hmcRuleDeleteBlock,
   hmcRuleOptionPlan,
   hmcRuleOver,

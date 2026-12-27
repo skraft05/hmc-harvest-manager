@@ -65,6 +65,13 @@ function saysYes(text) {
   return /^\s*YES\b/i.test(text) && !/\bNO\b/i.test(text)
 }
 
+function readDate(text) {
+  const iso = /(\d{4})-(\d{2})-(\d{2})/.exec(text)
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`
+  const us = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(text)
+  return us ? `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}` : ''
+}
+
 /** What the reader found, with the form's own words taken out and the lines it misreads read again. */
 function readScan(scan) {
   const text = String((scan && scan.rawText) || '').replace(/\r/g, '')
@@ -86,6 +93,8 @@ function readScan(scan) {
   out.landownerSplit = split == null ? false : saysYes(split)
   const returned = /Filled out and returned\?\s*([\s\S]{0,40})/i.exec(text)
   out.infoPremium = Boolean(returned && saysYes(returned[1]))
+  const office = /Filled out and returned\?([\s\S]{0,240})/i.exec(text)
+  out.infoPremiumReturnedOn = office ? readDate(office[1]) : ''
   const acres = /Number of Acres Contracted:?[\s_]*([0-9][0-9,]*(?:\.[0-9]+)?)/i.exec(text)
   out.acres = acres ? Number(acres[1].replace(/,/g, '')) || 0 : Number(scan && scan.acres) || 0
   out.varieties = readable(line(text, 'Varieties Planted') ?? (scan && scan.varieties))
@@ -141,7 +150,18 @@ function buildReview({ scan, grower, contract, tonsPerAcre = 6.8, bushelsPerTon 
     fields: [{ ...fields[0], name: fields[0].name || 'Field 1', location: found.fieldLocation }, ...fields.slice(1)],
   })
   offer(review.contractRows, 'contract', 'specialRecitals', 'Special recitals', found.specialRecitals, c.specialRecitals, { specialRecitals: found.specialRecitals })
-  turnOn(review.contractRows, 'contract', 'infoPremiumAddon', `Information premium form returned (pays $${R.hmcRuleInfoPremiumRate()}/bu more)`, c.infoPremiumAddon, found.infoPremium)
+  if (found.infoPremium) {
+    const datePatch = found.infoPremiumReturnedOn ? { infoPremiumReturnedOn: found.infoPremiumReturnedOn } : {}
+    if (!c.infoPremiumAddon) {
+      review.contractRows.push({
+        id: 'contract:infoPremiumAddon', scope: 'contract',
+        label: `Information premium form returned${found.infoPremiumReturnedOn ? ` on ${found.infoPremiumReturnedOn}` : ''} (pays $${R.hmcRuleInfoPremiumRate()}/bu only when signed off on or before April 15)`,
+        current: 'No', paper: 'Yes', differs: true, checked: false, patch: { infoPremiumAddon: true, ...datePatch },
+      })
+    } else if (found.infoPremiumReturnedOn && c.infoPremiumReturnedOn !== found.infoPremiumReturnedOn) {
+      offer(review.contractRows, 'contract', 'infoPremiumReturnedOn', 'Information premium return/sign-off date', found.infoPremiumReturnedOn, c.infoPremiumReturnedOn, datePatch)
+    } else review.same += 1
+  }
   return review
 }
 

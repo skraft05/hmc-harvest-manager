@@ -359,9 +359,9 @@ function paidPricing(contract) {
   }))
 }
 
-/** Every pricing option carries the information premium while the contract's form is ticked as returned. */
+/** Every pricing option carries the information premium only while the form is ticked as returned and its recorded return/sign-off date is on or before April 15 of the contract's season year. */
 function applyInfoPremium(contract) {
-  const rate = contract.infoPremiumAddon === true ? R.hmcRuleInfoPremiumRate() : 0
+  const rate = contract.infoPremiumAddon === true && R.hmcRuleInfoPremiumDue(contract.infoPremiumReturnedOn, contract.harvestYear) ? R.hmcRuleInfoPremiumRate() : 0
   if (!Array.isArray(contract.tranches) || contract.tranches.every((tranche) => !tranche || num(tranche.infoPremium) === rate)) return contract
   return {
     ...contract,

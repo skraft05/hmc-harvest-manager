@@ -139,7 +139,7 @@ const PAPER = [
   'If separate checks for landowner are needed, name the lien holder.',
   'Landowner Contact: Sam Sample Telephone number: 970-555-0122',
   'Landowner Address 5 Owner Lane',
-  'Filled out and returned? ☑ YES ☐ NO',
+  'Filled out and returned? ☑ YES ☐ NO 04/10/2026',
 ].join('\n')
 
 test('an imported HMC contract replaces nothing until it is ticked, and money terms always start unticked', () => {
@@ -162,6 +162,7 @@ test('an imported HMC contract replaces nothing until it is ticked, and money te
   assert.equal(all.contractPatch.acres, 1120, 'the comma in the acres is read')
   assert.equal(Math.round(all.contractPatch.contractedTons), 7616)
   assert.equal(all.contractPatch.infoPremiumAddon, true)
+  assert.equal(all.contractPatch.infoPremiumReturnedOn, '2026-04-10')
 })
 
 test('a blank HMC form offers nothing: labels, unticked boxes and printed terms are not values', () => {
@@ -176,6 +177,8 @@ test('the main window writes only what the review hands it, and sync from compan
   assert.equal(main.includes('Apply extracted values'), false)
   assert.match(main, /onApply:_e/)
   assert.equal(main.includes('address:H.address||_.mailingAddress'), false)
+  assert.match(main, /data-info-premium-date/)
+  assert.match(main, /form returned and signed off by Apr 15/)
   assert.equal(fs.readFileSync(path.join(__dirname, '../src/cass/contractPage.jsx'), 'utf8').includes('company.mailingAddress'), false)
 })
 
@@ -185,7 +188,7 @@ const option = (id, name, extra = {}) => ({ id, option: name, label: id, cmePric
 const reconcile = (contract, loads = []) => L.reconcile({ contracts: [contract], loads, growers, now: new Date(2026, 11, 20) })
 
 test('a returned information premium form pays $0.066 a bushel on every priced option', async () => {
-  const contract = { id: 'c1', growerId: 'g1', harvestYear: '2026', infoPremiumAddon: true, correctionSlope: 0.25, tranches: [option('t1', 'opt2_dec_2026', { percentOfTons: 0.5 }), option('t2', 'opt3_mar_2027', { percentOfTons: 0.5 })] }
+  const contract = { id: 'c1', growerId: 'g1', harvestYear: '2026', infoPremiumAddon: true, infoPremiumReturnedOn: '2026-04-15', correctionSlope: 0.25, tranches: [option('t1', 'opt2_dec_2026', { percentOfTons: 0.5 }), option('t2', 'opt3_mar_2027', { percentOfTons: 0.5 })] }
   const on = reconcile(contract).contracts[0]
   assert.deepEqual(on.tranches.map(R.hmcRuleTranchePrice), [4.316, 4.316])
   assert.equal(R.hmcRuleTranchePrice(option('s', 'opt7_set_offer', { setPricePerBu: 4.4, infoPremium: 0.066 })), 4.4 + 0.066)
@@ -203,8 +206,24 @@ test('a returned information premium form pays $0.066 a bushel on every priced o
   assert.ok(Math.abs(withForm.grossPayout - without.grossPayout - withForm.correctedBushels * 0.066) < 0.02, `${withForm.grossPayout} ${without.grossPayout}`)
 })
 
+test('the premium pays only when returned and signed off on or before April 15 of the season year', () => {
+  const base = { id: 'c1', growerId: 'g1', harvestYear: '2026', infoPremiumAddon: true, tranches: [option('t1', 'opt2_dec_2026')] }
+  const priceOf = (contract, loads = []) => R.hmcRuleTranchePrice(reconcile(contract, loads).contracts[0].tranches[0])
+  for (const [returnedOn, expected] of [[undefined, 4.25], ['', 4.25], ['not-a-date', 4.25], ['2026-02-30', 4.25], ['2026-04-14', 4.316], ['2026-04-15', 4.316], ['2026-04-16', 4.25], ['2026-05-01', 4.25]]) {
+    assert.equal(priceOf({ ...base, infoPremiumReturnedOn: returnedOn }), expected, String(returnedOn))
+  }
+  assert.equal(priceOf({ ...base, harvestYear: '2027', infoPremiumReturnedOn: '2027-04-15' }), 4.316)
+  assert.equal(priceOf({ ...base, harvestYear: '2027', infoPremiumReturnedOn: '2027-04-16' }), 4.25)
+  assert.equal(priceOf({ ...base, infoPremiumAddon: false, infoPremiumReturnedOn: '2026-04-15' }), 4.25, 'the tick is still required')
+
+  const onTime = reconcile({ ...base, infoPremiumReturnedOn: '2026-04-15' }).contracts[0]
+  const late = reconcile({ ...onTime, infoPremiumReturnedOn: '2026-04-16' }, [hmcLoad('9001', PAID)])
+  assert.equal(R.hmcRuleTranchePrice(late.contracts[0].tranches[0]), 4.25, 'a late date takes the premium off unpaid loads')
+  assert.equal(R.hmcRuleTranchePrice(late.loads[0].paidPricing[0]), 4.316, 'the load already paid keeps its paid amount')
+})
+
 test('a load already paid keeps its pay when the premium starts', () => {
-  const contract = { id: 'c1', growerId: 'g1', harvestYear: '2026', infoPremiumAddon: true, tranches: [option('t1', 'opt2_dec_2026')] }
+  const contract = { id: 'c1', growerId: 'g1', harvestYear: '2026', infoPremiumAddon: true, infoPremiumReturnedOn: '2026-04-15', tranches: [option('t1', 'opt2_dec_2026')] }
   const next = reconcile(contract, [hmcLoad('9001', PAID)])
   assert.equal(R.hmcRuleTranchePrice(next.contracts[0].tranches[0]), 4.316)
   assert.equal(R.hmcRuleTranchePrice(next.loads[0].paidPricing[0]), 4.25)
