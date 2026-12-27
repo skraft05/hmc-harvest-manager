@@ -126,9 +126,12 @@ function typedMoisture(load, sample) {
   return null
 }
 
-/** Dry corn price: a live contract's $ / bu, else the Pricing Rules default. */
+/**
+ * Dry corn price: the contract's $ / bu, else the Pricing Rules default. Turning a
+ * contract off only stops new loads going to it; the loads on it keep its price.
+ */
 function dryCornRate(contract, pricing) {
-  if (contractIsLive(contract) && num(contract.pricePerBu) > 0) return { rate: num(contract.pricePerBu), source: 'contract' }
+  if (contract && contract.live !== false && num(contract.pricePerBu) > 0) return { rate: num(contract.pricePerBu), source: 'contract' }
   return { rate: num(pricing.dryCorn?.defaultPricePerBu), source: 'pricing' }
 }
 
@@ -2200,7 +2203,9 @@ function payoutCalendar(input = {}) {
   if (commodity === 'hmc') {
     const [allContracts, saved] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
     const loads = saved.filter((load) => !R.hmcRuleRejected(load))
-    const contracts = allContracts.filter((contract) => contract && contract.active !== false)
+    // A contract turned off still owes what was delivered on it.
+    const inUse = new Set(loads.map((load) => load.contractId))
+    const contracts = allContracts.filter((contract) => contract && (contract.active !== false || inUse.has(contract.id)))
     const settings = input.settings || {}
     const { calculateLoad } = input
     const byGrower = new Map()
@@ -2211,7 +2216,7 @@ function payoutCalendar(input = {}) {
     }
     const growerIds = [...byGrower.keys()].filter(Boolean)
     for (const contract of contracts) {
-      if (contract.active !== false && contract.growerId && !growerIds.includes(contract.growerId)) growerIds.push(contract.growerId)
+      if (contract.growerId && !growerIds.includes(contract.growerId)) growerIds.push(contract.growerId)
     }
     for (const growerId of growerIds) {
       const grower = growers.find((item) => item.id === growerId) || { id: growerId, name: 'Grower' }
@@ -2259,7 +2264,8 @@ function payoutCalendar(input = {}) {
     }
   } else {
     const lines = input.lines || []
-    const contracts = (input.contracts || []).filter((contract) => contract && contract.commodity === commodity && contract.active !== false)
+    const inUse = new Set(isDryCorn(commodity) ? lines.flatMap((line) => [line.contractId, ...(line.portions || []).map((part) => part.contractId)]) : [])
+    const contracts = (input.contracts || []).filter((contract) => contract && contract.commodity === commodity && (contract.active !== false || inUse.has(contract.id)))
     const byGrower = new Map()
     for (const line of lines) {
       const id = line.growerId || ''

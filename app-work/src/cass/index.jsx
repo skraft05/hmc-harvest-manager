@@ -29,6 +29,8 @@ import { MathCheckScreen } from './mathCheck.jsx'
 import { SimpleTrackScreen } from './simpleTrack.jsx'
 import { HarvestDayScreen } from './dryCornDay.jsx'
 import { HmcWaiting } from './heldLoads.jsx'
+import { HmcImportReview } from './hmcImportReview.jsx'
+import Entry from './harvestDayEntry.cjs'
 import { useHarvestDayEntry } from './harvestDayEntry.jsx'
 import { RfvPricingScreen } from './rfvPricing.jsx'
 import { CmeSettingsPanel, bootstrapCmeMarket, cmeApi } from './cmeClient.jsx'
@@ -153,6 +155,10 @@ window.HmcCass = {
   /** The High Moisture Corn contract takes the buyer's details from Company & Access through this. */
   fillBuyerMarkup,
   FieldGround,
+  /** The HMC contract import shows this before anything is saved. */
+  HmcImportReview,
+  /** Deleting a grower asks this for Dry Corn loads already finalized or paid. */
+  settledForGrower: (growerId) => Entry.settledForGrower(getCass(), growerId),
   /** Label settings: the label setup per commodity (fields, order, margins, shift). */
   LabelCommoditySetup,
   labelCommodity: LabelCommodity,
