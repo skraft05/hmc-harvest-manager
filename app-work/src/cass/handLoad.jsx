@@ -8,6 +8,17 @@ import { typedTicket, loadLine, freshLine } from './ticketChoice.js'
 
 export const fieldChoices = Entry.fieldChoices
 
+/** Every field a grower's silage contracts list, then the grower's saved fields. */
+export function fieldsOfContracts(contracts, book, growerId) {
+  return fieldChoices({ fields: contracts.flatMap((contract) => contract.fields || []) }, book, growerId)
+}
+
+/** The one contract that lists a chosen field, or null. */
+export function contractOfField(contracts, choice) {
+  const listed = M.contractsWithField(contracts, choice?.field)
+  return listed.length === 1 ? listed[0] : null
+}
+
 function today() {
   const now = new Date()
   const pad = (n) => String(n).padStart(2, '0')
@@ -46,10 +57,12 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
   const allOfGrower = contracts.filter((contract) => contract.growerId === growerId)
   const growerContracts = M.contractsForYear(allOfGrower, commodity, year)
   const [contractId, setContractId] = R.useState('')
-  const contract = growerContracts.find((item) => item.id === contractId) || (growerContracts.length === 1 ? growerContracts[0] : null)
-  const fields = fieldChoices(contract, cass.fields, growerId)
   const [fieldId, setFieldId] = R.useState('')
+  const dry = M.isDryCorn(commodity)
+  const chosenContract = growerContracts.find((item) => item.id === contractId) || (growerContracts.length === 1 ? growerContracts[0] : null)
+  const fields = dry ? fieldChoices(chosenContract, cass.fields, growerId) : fieldsOfContracts(growerContracts, cass.fields, growerId)
   const field = fields.find((item) => item.id === fieldId) || null
+  const contract = chosenContract || (dry ? null : contractOfField(growerContracts, field))
   const [ticket, setTicket] = R.useState('')
   const [time, setTime] = R.useState(nowClock)
   const [gross, setGross] = R.useState('')
@@ -61,7 +74,6 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
   const [chopperId, setChopperId] = R.useState('')
   const [moisture, setMoisture] = R.useState('')
   const [note, setNote] = R.useState('')
-  const dry = M.isDryCorn(commodity)
   const weights = M.scaleTicket({ grossLb: gross, tareLb: tare, netLb: net })
   // A number two loads can have is asked about; the choice is the full number the load is saved under.
   const [choice, setChoice] = R.useState('')
@@ -101,7 +113,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
       return
     }
     if (grower && growerContracts.length > 1 && !contract) {
-      setNote('Choose which contract this load belongs to.')
+      setNote(field ? `${field.name} does not settle which contract this load belongs to. Choose the contract.` : 'Choose the field, or which contract this load belongs to.')
       return
     }
     if (!(weights.wetTons > 0)) {

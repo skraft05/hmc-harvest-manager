@@ -210,6 +210,7 @@ function FieldsSection({ commodity, contract, patch }) {
     <section className="panel panel-pad">
       <h2 className="section-title">Field location(s)</h2>
       <p className="muted">Pin each field on the satellite map, or enter the crossroads, GPS lat/long, or physical address. The field identifier below is what stops the same ground from being contracted twice. Acres on each field print on Exhibit A.</p>
+      <p className="muted">When this grower has more than one contract for the year, each load is paid on the contract that lists its field. Use the same field name as the scale ticket or the saved fields.</p>
       {fields.map((field, index) => (
         <div key={field.id} style={{ marginBottom: 20, paddingBottom: 16, borderBottom: index < fields.length - 1 ? '1px solid var(--line, #d4cdc0)' : undefined }}>
           {MapView ? (
@@ -342,7 +343,7 @@ function PricingSection({ commodity, contract, loads, patch }) {
     })
   }
   const template = forms.templateDefaults(commodity)
-  const dryMatter = Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : template.payTargetDmPct
+  const dryMatter = !forms.isHay(commodity) && Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : template.payTargetDmPct
   const moistureCap = Number(contract.maxMoisturePct) > 0 ? Number(contract.maxMoisturePct) : template.maxMoisturePct
   const priceLabel = forms.isStanding(commodity) ? `$ / ton, standing at ${dryMatter}% dry matter` : commodity === 'alfalfa_silage' ? 'Agreed dry hay base price $ / dry ton' : 'Agreed dry cereal hay base price $ / dry ton'
   const worked = forms.isHay(commodity) && Number(contract.pricePerPayTon) > 0 ? forms.wetTonFromDryHay(contract.pricePerPayTon, 36) : null
@@ -360,7 +361,7 @@ function PricingSection({ commodity, contract, loads, patch }) {
         {tranches.some((row) => row.option === 'days_30') ? (
           <HarvestEnds commodity={commodity} contract={contract} loads={loads} patch={patch} />
         ) : null}
-        <Num label="Dry matter basis, % (from the contract)" step="0.1" value={contract.payTargetDmPct || ''} onChange={(value) => patch({ payTargetDmPct: value })} hint={`Blank uses ${template.payTargetDmPct}%.`} />
+        {forms.isHay(commodity) ? null : <Num label="Dry matter basis, % (from the contract)" step="0.1" value={contract.payTargetDmPct || ''} onChange={(value) => patch({ payTargetDmPct: value })} hint={`Blank uses ${template.payTargetDmPct}%.`} />}
         <Num label="Moisture cap, % (from the contract)" step="0.1" value={contract.maxMoisturePct || ''} onChange={(value) => patch({ maxMoisturePct: value })} hint={`Blank uses ${template.maxMoisturePct}%.`} />
       </div>
       <div className="grower-picker" style={{ margin: '12px 0' }}>

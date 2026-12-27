@@ -241,7 +241,7 @@ function cassInputs(ctx, present, line, raw, rec) {
       title: 'Grower, contract, and field',
       rows: [
         ['Grower', text(growerNameFor(ctx, line))],
-        ['Contract', contract ? `${text(growerNameFor(ctx, line))} · ${M.commodityLabel(contract.commodity)}${contract.harvestYear ? ` ${contract.harvestYear}` : ''}${line.contractPinned ? ' (picked on the load)' : ' (matched by scale name)'}` : 'No contract'],
+        ['Contract', contract ? `${text(growerNameFor(ctx, line))} · ${M.commodityLabel(contract.commodity)}${contract.harvestYear ? ` ${contract.harvestYear}` : ''}${line.contractPinned ? ' (picked on the load)' : line.contractField ? ` (matched by field ${line.contractField})` : ' (matched by scale name)'}` : 'No contract'],
         ['Contract $ / pay ton', contract ? usd(contract.pricePerPayTon) : '—'],
         ['Information premium add-on', contract?.infoPremiumAddon ? `Yes (+${usd(pricing.infoPremiumPerPayTon)} / pay ton on corn silage)` : 'No'],
         ...(ctx.commodity === 'alfalfa_silage' ? [['Cutting', text(grower.cutting || line.cutting)]] : []),

@@ -1,7 +1,7 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, newId, M } from './store.js'
-import { fieldChoices } from './handLoad.jsx'
+import { fieldChoices, fieldsOfContracts, contractOfField } from './handLoad.jsx'
 import { fmtTons, fmtWhen } from './ui.jsx'
 import Info from './missingInfo.cjs'
 import Commodities from './commodities.cjs'
@@ -64,11 +64,13 @@ export function HeldLoads({ commodity }) {
     const known = entry.growerId || (entry.fromScale ? M.bestGrower(entry.load?.scaleCustomer, growers)?.id : '')
     const growerId = mine.growerId ?? known ?? ''
     const options = growerId ? contractsOf(growerId, M.yearOf(entry.row || {})) : []
-    const contract = options.find((item) => item.id === mine.contractId) || (options.length === 1 ? options[0] : null)
-    const fields = hmc ? (contract?.fields || []).filter((item) => item.active !== false).map((item) => ({ id: item.id, name: item.name, field: item })) : fieldChoices(contract, cass.fields, growerId)
+    const chosen = options.find((item) => item.id === mine.contractId) || (options.length === 1 ? options[0] : null)
+    const byField = !hmc && !M.isDryCorn(commodity)
+    const fields = hmc ? (chosen?.fields || []).filter((item) => item.active !== false).map((item) => ({ id: item.id, name: item.name, field: item })) : byField ? fieldsOfContracts(options, cass.fields, growerId) : fieldChoices(chosen, cass.fields, growerId)
     const wanted = entry.load?.scaleFieldName || entry.load?.fieldName || ''
     const named = mine.fieldId == null && wanted ? fields.find((item) => M.fieldNameKey(item.name) === M.fieldNameKey(wanted)) : null
     const field = fields.find((item) => item.id === (mine.fieldId ?? entry.fieldId)) || named || null
+    const contract = chosen || (byField ? contractOfField(options, field) : null)
     return { growerId, options, contract, fields, field }
   }
   const change = (entry, patch) => {
@@ -143,7 +145,7 @@ export function HeldLoads({ commodity }) {
       return
     }
     if (options.length > 1 && !contract && !M.isDryCorn(commodity)) {
-      setNote(`Choose which contract ticket ${entry.ticketNumber} belongs to.`)
+      setNote(`Choose the field or the contract for ticket ${entry.ticketNumber}. ${field ? `${field.name} does not settle which contract it belongs to.` : 'It has no field yet.'}`)
       return
     }
     let result = { ok: false, message: '' }

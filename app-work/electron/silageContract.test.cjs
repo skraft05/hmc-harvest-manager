@@ -15,7 +15,7 @@ const { formatPayoutDates } = require('../src/cass/growerSummary.cjs')
 const GROWERS = [{ id: 'g1', name: 'Test Farm A' }]
 const load = (ticketNumber, over = {}) => ({ ticketNumber, customer: 'Test Farm A', arrivedAt: '2027-09-05T15:00:00.000Z', wetTons: 30, moisturePct: 70, dryMatterPct: 30, ...over })
 const contract = (id, over = {}) => ({ ...forms.blankSilageContract('g1', 'corn_silage', 0, id), harvestYear: '2027', name: id, pricePerPayTon: 42, ...over })
-const figure = (loads, contracts, { commodity = 'corn_silage', price = 38, assign = {}, paid, pricing = {} } = {}) =>
+const figure = (loads, contracts, { commodity = 'corn_silage', price = 38, assign = {}, paid, pricing = {}, fields = [] } = {}) =>
   M.presentHarvest({
     commodity,
     harvest: { loads, samples: [], holds: {}, excluded: {}, assign, paid },
@@ -23,6 +23,7 @@ const figure = (loads, contracts, { commodity = 'corn_silage', price = 38, assig
     pricing: { ...M.defaultPricing(commodity), growerPerPayTon: price, ...pricing },
     contracts,
     growers: GROWERS,
+    fields,
   }).lines
 const calendar = (lines, contracts, commodity = 'corn_silage') => M.payoutCalendar({ commodity, growers: GROWERS, contracts, lines })
 const hay = (over) => contract('hay', { commodity: 'alfalfa_silage', pricePerPayTon: 180, cuttings: { first: { on: true }, second: { on: true } }, ...over })
@@ -57,6 +58,75 @@ test('two contracts that fit leave the load unpriced until one is chosen', () =>
   assert.equal(figure([load('1')], both, { assign: { 1: { contractId: '' } } })[0].contractProblem, 'choose')
   assert.equal(figure([load('1')], both, { assign: { 1: { contractId: 'b' } } })[0].growerGross, 1350)
   assert.equal(figure([load('1')], both, { assign: { 1: { contractId: 'none' } } })[0].growerPrice, 38)
+})
+
+const northSouth = (over = {}) => [
+  contract('a', { fields: [{ id: 'f1', name: 'North' }], ...over }),
+  contract('b', { pricePerPayTon: 45, fields: [{ id: 'f2', name: 'South' }], ...over }),
+]
+const BOOK = [
+  { id: 'n', name: 'North', growerId: 'g1' },
+  { id: 's', name: 'South', growerId: 'g1', scaleAliases: ['Pivot 9'] },
+  { id: 'e', name: 'East', growerId: 'g1' },
+]
+
+test('with two contracts each load is paid on the one that lists its field', () => {
+  for (const commodity of ['corn_silage', 'alfalfa_silage']) {
+    const both = northSouth({ commodity })
+    const rates = (loads, assign) => figure(loads, both, { commodity, assign, fields: BOOK }).map((line) => [line.contractId, line.growerPrice])
+    assert.deepEqual(rates([load('1'), load('2')], { 1: { fieldId: 'n' }, 2: { fieldId: 's' } }), [['a', 42], ['b', 45]])
+    assert.deepEqual(rates([load('1', { fieldName: 'north' }), load('2', { fieldName: 'PIVOT 9' })]), [['a', 42], ['b', 45]])
+    assert.deepEqual(rates([load('1', { customer: 'Test Farm A North' }), load('2', { customer: 'Test Farm A South' })]), [['a', 42], ['b', 45]])
+  }
+  const [line] = figure([load('1', { customer: 'Test Farm A North' })], northSouth())
+  assert.equal(line.growerPrice, 42)
+  assert.equal(line.contractField, 'North')
+})
+
+test('a load is asked about when its field is on no contract, on both, or not known', () => {
+  const ask = (loads, contracts, assign) => {
+    const [line] = figure([loads], contracts, { assign, fields: BOOK })
+    assert.equal(line.growerGross, null)
+    return [line.contractProblem, line.contractWhy]
+  }
+  assert.deepEqual(ask(load('1'), northSouth(), { 1: { fieldId: 'e' } }), ['choose', 'East is on no contract'])
+  assert.deepEqual(ask(load('1'), northSouth({ fields: [{ id: 'f', name: 'North' }] }), { 1: { fieldId: 'n' } }), ['choose', 'North is on more than one contract'])
+  assert.deepEqual(ask(load('1'), northSouth()), ['choose', 'No field on this load'])
+  assert.deepEqual(ask(load('1'), northSouth({ fields: [{ id: 'f', name: 'Field 1' }] }), { 1: { fieldId: 'n' } }), ['choose', 'North is on no contract'])
+  assert.deepEqual(ask(load('1', { customer: 'Test Farm A Section 7' }), northSouth({ fields: [{ id: 'f', name: 'Section 5' }] })), ['choose', 'No field on this load'])
+})
+
+test('a scale name or a missing price on one contract does not hide the other', () => {
+  const [a, b] = northSouth()
+  const south = { assign: { 1: { fieldId: 's' } }, fields: BOOK }
+  assert.equal(figure([load('1')], [{ ...a, scaleNames: 'Test Farm A' }, b], south)[0].contractId, 'b')
+  const [line] = figure([load('1')], [a, { ...b, pricePerPayTon: 0 }], south)
+  assert.equal(line.growerGross, null)
+  assert.equal(M.contractProblemText(line), 'The contract for South has no price')
+  const named = [contract('a', { scaleNames: 'Test Farm A Pit 1' }), contract('b', { scaleNames: 'Test Farm A Pit 2' })]
+  assert.equal(figure([load('1', { customer: 'Test Farm A Pit 2' })], named)[0].contractId, 'b')
+})
+
+test('fields match by ground when their names do not', () => {
+  const ground = { township: '5N', range: '60W', section: '12', piece: 'NE' }
+  const [a, b] = northSouth()
+  const line = figure([load('1')], [a, { ...b, fields: [{ id: 'f2', name: 'Field 1', ...ground }] }], { assign: { 1: { fieldId: 'x' } }, fields: [{ id: 'x', name: 'Creek', growerId: 'g1', ...ground }] })[0]
+  assert.equal(line.contractId, 'b')
+})
+
+test('haylage and small grains growers stay on 12% moisture', () => {
+  for (const commodity of ['alfalfa_silage', 'small_grains_silage']) {
+    const [line] = figure([load('1', { wetTons: 25, moisturePct: 50, dryMatterPct: 50 })], [contract('k', { commodity, pricePerPayTon: 180, payTargetDmPct: 36 })], { commodity })
+    assert.equal(line.payTons, 25 * (50 / 88))
+    assert.equal(line.growerGross, 2556.82)
+  }
+  assert.equal(figure([load('1')], [contract('c', { payTargetDmPct: 35 })])[0].payTons, 30 * (30 / 35))
+})
+
+test('silage over the moisture limit is still paid in full', () => {
+  const [line] = figure([load('1', { moisturePct: 75, dryMatterPct: 25 })], [contract('c')])
+  assert.equal(line.overCap, true)
+  assert.equal(line.growerOnCheck, 1050)
 })
 
 test('a load never uses a contract from another year by itself', () => {

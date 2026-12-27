@@ -242,7 +242,7 @@ function buildReview({ scan, grower, contract, commodity }) {
   }
 
   const template = forms.templateDefaults(commodity || c.commodity)
-  offerMeasured(review, {
+  if (!forms.isHay(commodity || c.commodity)) offerMeasured(review, {
     id: 'contract:payTargetDmPct',
     key: 'payTargetDmPct',
     label: 'Dry matter basis (%)',

@@ -427,6 +427,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
 
   const growerOptions = contracts.map((c) => [c.id, `${growerName(c.growerId)} — ${c.name || 'Contract'}${!dry && c.harvestYear ? ` (${c.harvestYear})` : ''}`])
   const toChoose = lines.filter((line) => line.contractProblem === 'choose').length
+  const noPrice = lines.filter((line) => line.contractProblem === 'price').length
   const wrongYear = lines.filter((line) => line.contractProblem === 'year').length
   const haulerOptions = truckingCompanies.filter((t) => t.active !== false).map((t) => [t.id, t.name])
   const chopperOptions = s.choppers.filter((c) => c.active !== false).map((c) => [c.id, c.name])
@@ -587,10 +588,11 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
           </div>
         </div>
         {fullList.map((item) => <div key={item.growerId} className="banner warn" style={{ marginTop: 8 }} data-contracts-full={item.growerId}>{item.message}</div>)}
-        {toChoose || wrongYear ? (
+        {toChoose || wrongYear || noPrice ? (
           <div className="banner warn missing-strip" data-contract-strip="1">
             <span>
-              {toChoose ? `${toChoose.toLocaleString('en-US')} load${toChoose === 1 ? ' fits' : 's fit'} more than one contract. Choose the contract on each load. ` : ''}
+              {toChoose ? `${toChoose.toLocaleString('en-US')} load${toChoose === 1 ? ' fits' : 's fit'} more than one contract, and the field does not settle it. Choose the contract on each load, or list the field on its contract. ` : ''}
+              {noPrice ? `${noPrice.toLocaleString('en-US')} load${noPrice === 1 ? ' is' : 's are'} from a field whose contract has no price. Type the price on the contract. ` : ''}
               {wrongYear ? `${wrongYear.toLocaleString('en-US')} load${wrongYear === 1 ? ' has' : 's have'} no contract for the year ${wrongYear === 1 ? 'it was' : 'they were'} delivered. ` : ''}
               These loads are not priced until they have a contract.
             </span>
@@ -674,10 +676,11 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                         </option>
                       ))}
                     </select>
-                    {!line.contractPinned && line.contractId ? <div className="muted">Matched from the scale name</div> : null}
+                    {!line.contractPinned && line.contractId ? <div className="muted">{line.contractField ? `Matched by field: ${line.contractField}` : 'Matched from the scale name'}</div> : null}
                     {line.contractProblem === 'choose' ? (
                       <div className="contract-ask" data-contract-ask={line.ticketNumber}>
                         <strong>{line.contractCandidates.length} contracts fit. Which one?</strong>
+                        <span className="muted">{line.contractWhy}</span>
                         {line.contractCandidates.map((id) => {
                           const contract = contracts.find((item) => item.id === id)
                           return (
