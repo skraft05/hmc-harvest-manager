@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('hmcDesktop', {
   qboFetchLists: () => ipcRenderer.invoke('hmc:qbo-fetch-lists'),
   qboNextInvoiceNumber: (payload) => ipcRenderer.invoke('hmc:qbo-next-invoice-number', payload),
   qboSyncSettlements: (payload) => ipcRenderer.invoke('hmc:qbo-sync-settlements', payload),
+  qboFindSent: (payload) => ipcRenderer.invoke('hmc:qbo-find-sent', payload),
   qboSyncResellInvoices: (payload) => ipcRenderer.invoke('hmc:qbo-sync-resell-invoices', payload),
   onSeasonOpen: (cb) => {
     const handler = (_e, data) => cb(data)

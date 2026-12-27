@@ -246,9 +246,9 @@ function formatQboDate(value) {
   return formatQboDate(parsed)
 }
 
-function defaultQbOnlineState() {
+/** The account, item and customer choices for one QuickBooks company. */
+function defaultMapping() {
   return {
-    environment: DEFAULT_QBO_ENVIRONMENT,
     bankAccountId: '',
     bankAccountName: '',
     apAccountId: '',
@@ -278,10 +278,46 @@ function defaultQbOnlineState() {
     resellPaymentDepositAccountId: '',
     resellPaymentDepositAccountName: '',
     resellCustomerOverrides: {},
+  }
+}
+
+function defaultQbOnlineState() {
+  return {
+    environment: DEFAULT_QBO_ENVIRONMENT,
+    ...defaultMapping(),
+    ownerRealmId: '',
+    companies: {},
     posted: {},
     postedLoads: {},
     postedInvoices: {},
   }
+}
+
+function normalizeNames(raw) {
+  const out = {}
+  for (const [key, value] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
+    if (key && typeof value === 'string') out[key] = value.trim()
+  }
+  return out
+}
+
+function normalizeMapping(raw) {
+  const out = defaultMapping()
+  for (const [key, blank] of Object.entries(out)) {
+    if (typeof blank === 'string') out[key] = typeof raw?.[key] === 'string' ? raw[key].trim() : ''
+  }
+  for (const group of ['accounts', 'accountNames']) {
+    for (const key of Object.keys(out[group])) {
+      out[group][key] = typeof raw?.[group]?.[key] === 'string' ? raw[group][key].trim() : ''
+    }
+  }
+  out.resellCustomerOverrides = normalizeNames(raw?.resellCustomerOverrides)
+  return out
+}
+
+/** One more company's choices (quickbooksCompany.cjs), with its own vendor and customer names. */
+function normalizeCompany(raw) {
+  return { ...normalizeMapping(raw), vendors: normalizeNames(raw?.vendors), customers: normalizeNames(raw?.customers) }
 }
 
 function normalizeLinesByAccount(raw) {
@@ -486,25 +522,9 @@ function normalizePostedInvoiceRecord(raw, fallbackKey = '') {
 function normalizeQbOnlineState(raw) {
   const base = defaultQbOnlineState()
   if (!raw || typeof raw !== 'object') return base
-  const accounts = { ...base.accounts }
-  const accountNames = { ...base.accountNames }
-  if (raw.accounts && typeof raw.accounts === 'object') {
-    for (const key of Object.keys(base.accounts)) {
-      accounts[key] = typeof raw.accounts[key] === 'string' ? raw.accounts[key].trim() : ''
-    }
-  }
-  if (raw.accountNames && typeof raw.accountNames === 'object') {
-    for (const key of Object.keys(base.accountNames)) {
-      accountNames[key] = typeof raw.accountNames[key] === 'string' ? raw.accountNames[key].trim() : ''
-    }
-  }
-  const resellCustomerOverrides = {}
-  if (raw.resellCustomerOverrides && typeof raw.resellCustomerOverrides === 'object') {
-    for (const [k, v] of Object.entries(raw.resellCustomerOverrides)) {
-      if (typeof k === 'string' && k && typeof v === 'string') {
-        resellCustomerOverrides[k] = v.trim()
-      }
-    }
+  const companies = {}
+  for (const [realmId, company] of Object.entries(raw.companies && typeof raw.companies === 'object' ? raw.companies : {})) {
+    if (realmId && company && typeof company === 'object') companies[realmId] = normalizeCompany(company)
   }
   const posted = {}
   if (raw.posted && typeof raw.posted === 'object') {
@@ -529,19 +549,9 @@ function normalizeQbOnlineState(raw) {
   }
   return {
     environment: raw.environment === 'production' ? 'production' : DEFAULT_QBO_ENVIRONMENT,
-    bankAccountId: typeof raw.bankAccountId === 'string' ? raw.bankAccountId.trim() : '',
-    bankAccountName: typeof raw.bankAccountName === 'string' ? raw.bankAccountName.trim() : '',
-    apAccountId: typeof raw.apAccountId === 'string' ? raw.apAccountId.trim() : '',
-    apAccountName: typeof raw.apAccountName === 'string' ? raw.apAccountName.trim() : '',
-    accounts,
-    accountNames,
-    resellProductItemId: typeof raw.resellProductItemId === 'string' ? raw.resellProductItemId.trim() : '',
-    resellProductItemName: typeof raw.resellProductItemName === 'string' ? raw.resellProductItemName.trim() : '',
-    resellFreightItemId: typeof raw.resellFreightItemId === 'string' ? raw.resellFreightItemId.trim() : '',
-    resellFreightItemName: typeof raw.resellFreightItemName === 'string' ? raw.resellFreightItemName.trim() : '',
-    resellPaymentDepositAccountId: typeof raw.resellPaymentDepositAccountId === 'string' ? raw.resellPaymentDepositAccountId.trim() : '',
-    resellPaymentDepositAccountName: typeof raw.resellPaymentDepositAccountName === 'string' ? raw.resellPaymentDepositAccountName.trim() : '',
-    resellCustomerOverrides,
+    ...normalizeMapping(raw),
+    ownerRealmId: cleanText(raw.ownerRealmId || ''),
+    companies,
     posted,
     postedLoads,
     postedInvoices,
@@ -1256,8 +1266,11 @@ function getEntryLoadSelectionSummary(entry, selectedLoadIdsForEntry = [], poste
   if (!isPerLoadEntry(entry)) return null
   const balances = computeLoadBalances(entry, { posted, postedLoads: postedLoadsMap }, realmId)
   const rows = entry.loads.map((load) => loadRow(entry, load, balances))
+  // A bill that waits for its payment goes first and alone, so nothing else can be ticked with it.
+  const waitingBill = rows.find((row) => row.pending && row.remaining > 0)?.pending.qboBillId || ''
+  if (waitingBill) for (const row of rows) if (row.pending?.qboBillId !== waitingBill && row.remaining > 0) row.waitsForBill = waitingBill
   const selectedSet = new Set(selectedLoadIdsForEntry)
-  const open = rows.filter((row) => row.remaining > 0)
+  const open = rows.filter((row) => row.remaining > 0 && !row.waitsForBill)
   const selected = open.filter((row) => selectedSet.has(row.load.loadId))
   const sum = (list, field) => money(list.reduce((acc, row) => acc + row[field], 0))
 
@@ -1286,6 +1299,7 @@ function getEntryLoadSelectionSummary(entry, selectedLoadIdsForEntry = [], poste
     selectedCount: selected.length,
     allUnpostedSelected: open.length > 0 && selected.length === open.length,
     indeterminate: selected.length > 0 && selected.length < open.length,
+    waitingBill,
     totalNet: sum(rows, 'figured'),
     postedNet: sum(rows, 'paid'),
     selectedNet: sum(selected, 'remaining'),
@@ -1302,7 +1316,7 @@ function getEntryLoadSelectionSummary(entry, selectedLoadIdsForEntry = [], poste
  */
 function loadIdsDueBy(summary, checkDate) {
   return summary.rows
-    .filter((row) => row.remaining > 0 && !row.increase && (row.pending || row.dues.every((due) => !(due.remaining > 0) || isDueBy(due.key || row.load.dueDate, checkDate))))
+    .filter((row) => row.remaining > 0 && !row.waitsForBill && !row.increase && (row.pending || row.dues.every((due) => !(due.remaining > 0) || isDueBy(due.key || row.load.dueDate, checkDate))))
     .map((row) => row.load.loadId)
 }
 
@@ -2309,6 +2323,12 @@ module.exports = {
   allocateResellInvoiceNumber,
   formatQboDate,
   defaultQbOnlineState,
+  normalizeMapping,
+  normalizeCompany,
+  isTransactionComplete,
+  isStalePayment,
+  asPayeeLoad,
+  STALE_DAYS,
   normalizePostedRecord,
   normalizePostedLoadRecord,
   normalizeQbOnlineState,

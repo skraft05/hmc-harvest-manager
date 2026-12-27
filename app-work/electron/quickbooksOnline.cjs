@@ -18,6 +18,8 @@ const http = require('http')
 const os = require('os')
 const path = require('path')
 const QbOnline = require('../src/cass/quickbooksOnline.cjs')
+const QbCompany = require('../src/cass/quickbooksCompany.cjs')
+const Recovery = require('../src/cass/quickbooksRecovery.cjs')
 
 const TOKEN_FILE_NAME = 'qbo-tokens.enc'
 const CREDENTIALS_FILE_NAME = 'qbo-credentials.enc'
@@ -31,6 +33,7 @@ const QBO_SCOPE = 'com.intuit.quickbooks.accounting'
 const QBO_MINOR_VERSION = '75'
 const TOKEN_REFRESH_SKEW_MS = 120 * 1000
 const OAUTH_TIMEOUT_MS = 5 * 60 * 1000
+const REQUEST_TIMEOUT_MS = 90 * 1000
 
 /**
  * Reads QuickBooks Online OAuth configuration from environment variables.
@@ -570,7 +573,12 @@ function extractQboErrorMessage(data, status) {
   return `QuickBooks Online API returned HTTP ${status}`
 }
 
+/**
+ * One API call. An error has `uncertain` when a POST may have been saved without
+ * us hearing of it, and `refused` when QuickBooks said no to it.
+ */
 async function qboRequest({
+  realmId,
   userDataDir,
   safeStorage,
   env = process.env,
@@ -581,6 +589,7 @@ async function qboRequest({
   body = null,
 }) {
   const tokens = await getValidTokens({ userDataDir, safeStorage, env, fetchImpl })
+  if (realmId && realmId !== tokens.realmId) throw new Error('Another QuickBooks company was connected while sending, so the rest was not sent.')
   const url = new URL(`${qboBaseUrl(tokens.environment, tokens.realmId)}/${String(endpoint || '').replace(/^\/+/, '')}`)
   url.searchParams.set('minorversion', QBO_MINOR_VERSION)
   for (const [k, v] of Object.entries(query || {})) {
@@ -599,8 +608,14 @@ async function qboRequest({
     init.body = JSON.stringify(body)
   }
 
-  const response = await fetchImpl(url.toString(), init)
-  const text = await response.text()
+  let response
+  let text
+  try {
+    response = await fetchImpl(url.toString(), { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+    text = await response.text()
+  } catch (err) {
+    throw Object.assign(new Error(sanitizeErrorMessage(err, [tokens.accessToken, tokens.refreshToken])), { uncertain: method === 'POST' })
+  }
   let data = {}
   try {
     data = JSON.parse(text)
@@ -608,7 +623,11 @@ async function qboRequest({
     data = {}
   }
   if (!response.ok) {
-    throw new Error(sanitizeErrorMessage(extractQboErrorMessage(data, response.status), [tokens.accessToken, tokens.refreshToken]))
+    const uncertain = method === 'POST' && (response.status >= 500 || response.status === 408)
+    throw Object.assign(
+      new Error(sanitizeErrorMessage(extractQboErrorMessage(data, response.status), [tokens.accessToken, tokens.refreshToken])),
+      { uncertain, refused: !uncertain },
+    )
   }
   return { data, tokens }
 }
@@ -627,12 +646,13 @@ async function fetchCompanyInfo(ctx) {
   }
 }
 
-async function queryAllEntities(entityName, ctx) {
+/** Every row of one kind. With `complete`, too many rows is an error instead of a cut-off list. */
+async function queryAllEntities(entityName, ctx, { where = '', complete = false } = {}) {
   const results = []
   let startPosition = 1
   const pageSize = 1000
-  for (let page = 0; page < 20; page += 1) {
-    const sql = `SELECT * FROM ${entityName} STARTPOSITION ${startPosition} MAXRESULTS ${pageSize}`
+  for (let page = 0; page < (complete ? 100 : 20); page += 1) {
+    const sql = `SELECT * FROM ${entityName}${where ? ` WHERE ${where}` : ''} STARTPOSITION ${startPosition} MAXRESULTS ${pageSize}`
     const { data } = await qboRequest({
       ...ctx,
       method: 'GET',
@@ -641,9 +661,10 @@ async function queryAllEntities(entityName, ctx) {
     })
     const batch = Array.isArray(data?.QueryResponse?.[entityName]) ? data.QueryResponse[entityName] : []
     results.push(...batch)
-    if (batch.length < pageSize) break
+    if (batch.length < pageSize) return results
     startPosition += pageSize
   }
+  if (complete) throw new Error(`QuickBooks has too many ${entityName} records to check.`)
   return results
 }
 
@@ -707,322 +728,304 @@ async function fetchNextInvoiceNumber(ctx, { fallback } = {}) {
 
 async function createQboVendor(ctx, displayName, contact) {
   const payload = QbOnline.buildVendorCreatePayload(displayName, contact)
-  const { data } = await qboRequest({
-    ...ctx,
-    method: 'POST',
-    endpoint: 'vendor',
-    body: payload,
-  })
-  const created = data?.Vendor
-  const id = String(created?.Id || '')
-  const name = String(created?.DisplayName || payload.DisplayName || '').trim()
-  if (!id) {
-    throw new Error(`QuickBooks Online did not return a Vendor Id for "${payload.DisplayName}".`)
-  }
-  return { id, displayName: name }
+  const created = await createOnce(ctx, 'vendor', 'Vendor', payload)
+  return { id: created.Id, displayName: String(created.DisplayName || payload.DisplayName || '').trim() }
 }
 
 async function createQboCustomer(ctx, displayName, contact) {
   const payload = QbOnline.buildCustomerCreatePayload(displayName, contact)
-  const { data } = await qboRequest({
-    ...ctx,
-    method: 'POST',
-    endpoint: 'customer',
-    body: payload,
-  })
-  const created = data?.Customer
-  const id = String(created?.Id || '')
-  const name = String(created?.DisplayName || payload.DisplayName || '').trim()
-  if (!id) {
-    throw new Error(`QuickBooks Online did not return a Customer Id for "${payload.DisplayName}".`)
+  const created = await createOnce(ctx, 'customer', 'Customer', payload)
+  return { id: created.Id, displayName: String(created.DisplayName || payload.DisplayName || '').trim() }
+}
+
+/** A repeated request this old was answered from an earlier send, so the row behind it may be gone since. */
+const EARLIER_SEND_MS = 2 * 60 * 1000
+/** How long a request without an answer can still be saved by QuickBooks. */
+const UNANSWERED_MS = 2 * 60 * 1000
+const MAX_ATTEMPTS = 20
+
+/** Request ids QuickBooks refused, with how often: nothing was saved, so the next try is a new request. */
+const refused = new Map()
+/** The last request without an answer, by payee or invoice. */
+const unanswered = new Map()
+
+/**
+ * Creates one record in QuickBooks. The request id is worked out from what is
+ * sent, so sending the same payment again, from this or another computer, gives
+ * back the first one and makes no second one. The date is left out: a payment
+ * sent again the next day is still the same payment.
+ */
+async function createOnce(ctx, endpoint, entity, body, { about = '', detail = null, known = new Set() } = {}) {
+  const { TxnDate: _date, ...same } = body
+  // A payment on a bill or invoice is told by that bill, because its memo reads differently on a retry.
+  const paysFor = body.Line?.[0]?.LinkedTxn
+  const base = JSON.stringify(paysFor ? [ctx.realmId, endpoint, paysFor, body.TotalAmt] : [ctx.realmId, endpoint, same, detail])
+  const waiting = about ? unanswered.get(about) : null
+  if (waiting && waiting.base !== base && Date.now() - waiting.at < UNANSWERED_MS) {
+    throw new Error('QuickBooks has not answered the last send for this payee yet. Wait two minutes, then press Send again.')
   }
-  return { id, displayName: name }
+  for (let attempt = refused.get(base) || 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+    const requestid = `sh${crypto.createHash('sha256').update(`${base}|${attempt}`).digest('hex').slice(0, 40)}`
+    let created
+    try {
+      const { data } = await qboRequest({ ...ctx, method: 'POST', endpoint, query: { requestid }, body })
+      created = data?.[entity]
+      if (!created?.Id) throw Object.assign(new Error(`QuickBooks Online did not return a ${entity} Id.`), { uncertain: true })
+    } catch (err) {
+      if (err.uncertain) {
+        if (about) unanswered.set(about, { base, at: Date.now() })
+      } else if (err.refused) refused.set(base, attempt + 1)
+      throw err
+    }
+    if (about) unanswered.delete(about)
+    const id = String(created.Id)
+    const age = Date.now() - Date.parse(created.MetaData?.CreateTime || '')
+    if (!known.has(id) && (!(age > EARLIER_SEND_MS) || (await isInQuickBooks(ctx, entity, id)))) return { ...created, Id: id }
+  }
+  throw new Error('QuickBooks keeps returning an earlier record for this payment. Check it in QuickBooks.')
+}
+
+/** False for a transaction that was deleted or voided. */
+async function isInQuickBooks(ctx, entity, id) {
+  const [row] = await queryAllEntities(entity, ctx, { where: whereIds([id]) })
+  return Boolean(row) && (row.TotalAmt === undefined || Number(row.TotalAmt) > 0)
+}
+
+const whereIds = (ids) => `Id IN (${ids.map((id) => `'${String(id).replace(/[^\w-]/g, '')}'`).join(', ')})`
+
+/** The app's own kinds of transaction changed since a day, plus the ones it knows by id. */
+async function readSent(ctx, entities, since, idsByEntity = {}) {
+  const where = `MetaData.LastUpdatedTime >= '${since.toISOString().slice(0, 19)}+00:00'`
+  const sent = {}
+  await Promise.all(entities.map(async (entity) => {
+    const rows = await queryAllEntities(entity, ctx, { where, complete: true })
+    const have = new Set(rows.map((row) => String(row.Id)))
+    const missing = (idsByEntity[entity] || []).filter((id) => !have.has(id))
+    for (let at = 0; at < missing.length; at += 100) {
+      rows.push(...await queryAllEntities(entity, ctx, { where: whereIds(missing.slice(at, at + 100)) }))
+    }
+    sent[entity] = rows
+  }))
+  return sent
+}
+
+async function lookUpSettlements(ctx, { entries, state, closed, keepWaiting }) {
+  const sent = entries.length
+    ? await readSent(ctx, ['Purchase', 'Bill', 'BillPayment'], Recovery.lookBackTo(Recovery.settlementDates(entries)), { Bill: Recovery.waitingBills(entries, state, ctx.realmId) })
+    : {}
+  return Recovery.findSettlements({ entries, sent, state, realmId: ctx.realmId, environment: ctx.environment, closed, keepWaiting })
+}
+
+async function lookUpInvoices(ctx, { entries, state }) {
+  const made = entries.map((entry) => QbOnline.findPostedInvoiceRecord(state.postedInvoices, entry.id, ctx.realmId)?.qboInvoiceId).filter(Boolean)
+  const sent = entries.length ? await readSent(ctx, ['Invoice', 'Payment'], Recovery.lookBackTo(entries.map((entry) => entry.date)), { Invoice: made }) : {}
+  return Recovery.findInvoices({ entries, sent, state, realmId: ctx.realmId, environment: ctx.environment })
+}
+
+const NOT_CHECKED = 'Could not check QuickBooks for payments that were already sent, so nothing was sent. Press Send again.'
+const NO_ANSWER = 'QuickBooks did not answer, so this may or may not be saved. Press Send again: the app looks in QuickBooks first and does not pay twice.'
+
+/** One send or look-up at a time, so each one sees what the one before it did. */
+let lastJob = Promise.resolve()
+function oneAtATime(job) {
+  const run = lastJob.then(job, job)
+  lastJob = run.catch(() => {})
+  return run
 }
 
 /**
- * Syncs the selected settlements to QuickBooks Online idempotently:
+ * The connection for one job. Every request in it goes to the company it started
+ * with; `realmId` is the company the screen showed when the person pressed Send.
+ */
+async function openCompany({ userDataDir, safeStorage, env = process.env, fetchImpl = globalThis.fetch, realmId }) {
+  const ctx = { userDataDir, safeStorage, env, fetchImpl }
+  const tokens = await getValidTokens(ctx)
+  if (realmId && realmId !== tokens.realmId) {
+    throw new Error('Another QuickBooks company is connected now, so nothing was sent. Press Refresh QBO lists, check the accounts, then send again.')
+  }
+  return { ...ctx, realmId: tokens.realmId, environment: tokens.environment }
+}
+
+/** Reads what was already sent, without sending anything. */
+function findSent(options) {
+  return oneAtATime(async () => {
+    const ctx = await openCompany(options)
+    const state = QbOnline.normalizeQbOnlineState(options.qboConfig)
+    const settlements = await lookUpSettlements(ctx, { entries: options.entries || [], state, closed: options.closed })
+    const invoices = await lookUpInvoices(ctx, { entries: options.resellEntries || [], state })
+    return { ok: true, realmId: ctx.realmId, posted: [...settlements.posted, ...invoices.posted], cancelledBills: settlements.cancelledBills }
+  })
+}
+
+/**
+ * Sends the selected settlements to QuickBooks Online:
  * - Direct checks -> POST /purchase (PaymentType: "Check")
  * - Bills -> POST /bill + POST /billpayment (PayType: "Check", linked to the Bill)
  * - Auto-creates missing active Vendors (POST /vendor) from Simple Harvest contact metadata
- * - Skips any settlement ID already recorded as posted for this QBO realmId
+ *
+ * What QuickBooks already has is read first and put on record. A settlement that
+ * turns out to be sent already is not sent again, and a bill without its payment
+ * is always finished as a bill, whatever payment type is chosen.
  */
-async function syncSettlements({
-  entries = [],
-  entryType = 'check',
-  txnDate = '',
-  qboConfig = {},
-  iifConfig = {},
-  userDataDir,
-  safeStorage,
-  env = process.env,
-  fetchImpl = globalThis.fetch,
-  vendors: providedVendors,
-  accounts: providedAccounts,
-}) {
-  const ctx = { userDataDir, safeStorage, env, fetchImpl }
-  const tokens = await getValidTokens(ctx)
-  const realmId = tokens.realmId
-  const environment = tokens.environment
+function syncSettlements(options) {
+  return oneAtATime(() => sendSettlements(options))
+}
 
-  let vendors = providedVendors
-  let accounts = providedAccounts
-  if (!Array.isArray(vendors) || !Array.isArray(accounts)) {
-    const fetched = await fetchVendorsAndAccounts(ctx)
-    vendors = fetched.vendors
-    accounts = fetched.accounts
-  }
+async function sendSettlements({ entries = [], entryType = 'check', txnDate = '', qboConfig = {}, iifConfig = {}, closed = {}, vendors, accounts, ...connection }) {
+  const ctx = await openCompany(connection)
+  const { realmId, environment } = ctx
+  if (!Array.isArray(vendors) || !Array.isArray(accounts)) ({ vendors, accounts } = await fetchVendorsAndAccounts(ctx))
 
-  const plan = QbOnline.prepareQboSyncPlan({
-    entries,
-    qboVendors: vendors,
-    qboAccounts: accounts,
-    qboConfig,
-    iifConfig,
-    entryType,
-    txnDate,
-    realmId,
-    autoCreateVendors: true,
-  })
+  const company = QbCompany.forCompany(qboConfig, iifConfig, realmId, { accounts })
+  const result = { ok: false, realmId, environment, entryType: entryType === 'bill' ? 'bill' : 'check', posted: [], cancelledBills: [], createdVendors: [], skipped: [], failed: [], unmatchedVendors: [], missingAccounts: [], errors: [] }
 
-  if (!plan.ok) {
-    return {
-      ok: false,
-      realmId,
-      environment,
-      entryType: plan.entryType,
-      posted: [],
-      createdVendors: [],
-      skipped: plan.skipped.map((item) => ({
-        settlementId: item.entry.id,
-        payeeName: item.entry.payeeName,
-        qboTxnId: item.existing?.qboTxnId || '',
-        qboBillId: item.existing?.qboBillId || '',
-        qboBillPaymentId: item.existing?.qboBillPaymentId || '',
-      })),
-      failed: [],
-      unmatchedVendors: plan.unmatchedVendors,
-      missingAccounts: plan.missingAccounts,
-      errors: plan.errors,
+  // Only what the records say is still owed needs a look, so a settled list costs no extra request.
+  const planFor = (list, state) => QbOnline.prepareQboSyncPlan({ entries: list, qboVendors: vendors, qboAccounts: accounts, qboConfig: state, iifConfig: company.iifConfig, entryType, txnDate, realmId, autoCreateVendors: true })
+  let state = company.qboConfig
+  let bills = new Map()
+  let held = {}
+  const first = planFor(entries, state)
+  if (first.ready.length || first.errors.length) {
+    let found
+    try {
+      found = await lookUpSettlements(ctx, { entries, state, closed })
+    } catch (err) {
+      return { ...result, errors: [NOT_CHECKED], message: sanitizeErrorMessage(err) }
     }
+    ({ state, bills } = found)
+    held = { ...found.found, ...found.held }
+    for (const item of planFor(entries.filter((entry) => found.found[entry.id] && !found.held[entry.id]), state).skipped) delete held[item.entry.id]
+    result.posted.push(...found.posted)
+    result.cancelledBills.push(...found.cancelledBills)
   }
 
-  const posted = []
-  const failed = []
-  const createdVendors = []
+  const plan = planFor(entries.filter((entry) => !held[entry.id]), state)
+  result.skipped = plan.skipped.map((item) => ({
+    settlementId: item.entry.id,
+    payeeName: item.entry.payeeName,
+    qboTxnId: item.existing?.qboTxnId || '',
+    qboBillId: item.existing?.qboBillId || '',
+    qboBillPaymentId: item.existing?.qboBillPaymentId || '',
+  }))
+  for (const entry of entries) {
+    if (held[entry.id]) result.failed.push({ settlementId: entry.id, payeeName: entry.payeeName, message: held[entry.id] })
+  }
+  const heldErrors = () => result.failed.map((item) => `${item.payeeName}: ${item.message}`)
+  if (!plan.ok) {
+    return { ...result, unmatchedVendors: plan.unmatchedVendors, missingAccounts: plan.missingAccounts, errors: [...plan.errors, ...heldErrors()] }
+  }
+
+  const known = new Set([...Recovery.recordedIds(state, realmId), ...(closed?.ids || [])])
   const createdVendorCache = new Map()
+  let unsent = plan.ready.length
 
   for (const item of plan.ready) {
-    const { entry, expectedVendorName, existingBillId, sequence } = item
-    const linesByAccount = QbOnline.summarizeLinesByAccount(entry.lines)
-    const entryLoads = Array.isArray(entry.loads)
-      ? entry.loads.map((l) => ({
-          loadId: String(l.loadId || ''),
-          baseLoadId: String(l.baseLoadId || l.loadId || ''),
-          ticketNumber: String(l.ticketNumber || l.baseLoadId || l.loadId || ''),
-          net: Number(l.net) || 0,
-          tons: l.tons,
-          moisturePct: l.moisturePct,
-          rate: l.rate,
-        })).filter((l) => l.loadId)
-      : []
-    const loadIds = entryLoads.map((l) => l.loadId)
-    let vendor = item.vendor
+    const { entry, expectedVendorName, sequence } = item
+    const about = `${realmId}:${entry.settlementKey || entry.id}`
+    const loads = (Array.isArray(entry.loads) ? entry.loads : []).map((load) => ({
+      loadId: String(load.loadId || ''),
+      baseLoadId: String(load.baseLoadId || load.loadId || ''),
+      ticketNumber: String(load.ticketNumber || load.baseLoadId || load.loadId || ''),
+      net: Number(load.net) || 0,
+      tons: load.tons,
+      moisturePct: load.moisturePct,
+      rate: load.rate,
+    })).filter((load) => load.loadId)
+    const send = (endpoint, entity, body) => createOnce(ctx, endpoint, entity, body, { about, known, detail: loads.map((load) => [load.loadId, load.net]) })
+    const billVendor = bills.get(item.existingBillId)?.VendorRef
+    let vendor = billVendor?.value ? { id: String(billVendor.value), displayName: String(billVendor.name || item.vendor?.displayName || expectedVendorName) } : item.vendor
+    const record = (ids) => {
+      result.posted.push({
+        settlementId: entry.id,
+        realmId,
+        environment,
+        ...ids,
+        postedAt: new Date().toISOString(),
+        txnDate: plan.txnDate,
+        amount: entry.net,
+        net: entry.net,
+        linesByAccount: QbOnline.summarizeLinesByAccount(entry.lines),
+        sequence: sequence || 1,
+        ...(loads.length ? { loadIds: loads.map((load) => load.loadId), loads } : {}),
+        vendorId: vendor.id,
+        vendorName: vendor.displayName,
+        payeeName: entry.payeeName,
+        commodity: entry.commodity,
+        role: entry.role,
+      })
+      state = Recovery.applyResult(state, { realmId, posted: result.posted.slice(-1) })
+      for (const id of [ids.qboTxnId, ids.qboBillId]) if (id) known.add(id)
+    }
+
     try {
       if (!vendor) {
-        if (createdVendorCache.has(expectedVendorName)) {
-          vendor = createdVendorCache.get(expectedVendorName)
-        } else {
+        vendor = createdVendorCache.get(expectedVendorName)
+        if (!vendor) {
           vendor = await createQboVendor(ctx, expectedVendorName, entry.contact || { name: entry.payeeName })
           createdVendorCache.set(expectedVendorName, vendor)
-          createdVendors.push({ Id: vendor.id, DisplayName: vendor.displayName, Active: true })
+          result.createdVendors.push({ Id: vendor.id, DisplayName: vendor.displayName, Active: true })
         }
       }
-      if (plan.entryType === 'check') {
-        const payload = QbOnline.buildCheckPurchasePayload({
-          entry,
-          vendor,
-          bankAccount: plan.resolvedAccounts.bankAccount,
-          expenseAccounts: plan.resolvedAccounts.expenseAccounts,
-          txnDate: plan.txnDate,
-        })
-        const { data } = await qboRequest({
-          ...ctx,
-          method: 'POST',
-          endpoint: 'purchase',
-          body: payload,
-        })
-        const qboTxnId = String(data?.Purchase?.Id || '')
-        if (!qboTxnId) {
-          throw new Error('QuickBooks Online did not return a Purchase Id.')
-        }
-        posted.push({
-          settlementId: entry.id,
-          realmId,
-          environment,
-          entryType: 'check',
-          qboTxnId,
-          qboBillId: '',
-          qboBillPaymentId: '',
-          partial: false,
-          postedAt: new Date().toISOString(),
-          txnDate: plan.txnDate,
-          amount: entry.net,
-          net: entry.net,
-          linesByAccount,
-          sequence: sequence || 1,
-          ...(loadIds.length ? { loadIds, loads: entryLoads } : {}),
-          vendorId: vendor.id,
-          vendorName: vendor.displayName,
-          payeeName: entry.payeeName,
-          commodity: entry.commodity,
-          role: entry.role,
-        })
+      const { bankAccount, expenseAccounts, apAccount } = plan.resolvedAccounts
+      if (plan.entryType === 'check' && !item.existingBillId) {
+        const check = await send('purchase', 'Purchase', QbOnline.buildCheckPurchasePayload({ entry, vendor, bankAccount, expenseAccounts, txnDate: plan.txnDate }))
+        record({ entryType: 'check', qboTxnId: check.Id, qboBillId: '', qboBillPaymentId: '', partial: false })
       } else {
-        let billId = existingBillId || ''
+        let billId = item.existingBillId
         if (!billId) {
-          const billPayload = QbOnline.buildBillPayload({
-            entry,
-            vendor,
-            expenseAccounts: plan.resolvedAccounts.expenseAccounts,
-            apAccount: plan.resolvedAccounts.apAccount,
-            txnDate: plan.txnDate,
-          })
-          const { data: billData } = await qboRequest({
-            ...ctx,
-            method: 'POST',
-            endpoint: 'bill',
-            body: billPayload,
-          })
-          billId = String(billData?.Bill?.Id || '')
-          if (!billId) {
-            throw new Error('QuickBooks Online did not return a Bill Id.')
-          }
+          billId = (await send('bill', 'Bill', QbOnline.buildBillPayload({ entry, vendor, expenseAccounts, apAccount, txnDate: plan.txnDate }))).Id
+          record({ entryType: 'bill', qboTxnId: billId, qboBillId: billId, qboBillPaymentId: '', partial: true })
         }
-
-        try {
-          const paymentPayload = QbOnline.buildBillPaymentPayload({
-            entry,
-            vendor,
-            billId,
-            bankAccount: plan.resolvedAccounts.bankAccount,
-            txnDate: plan.txnDate,
-          })
-          const { data: payData } = await qboRequest({
-            ...ctx,
-            method: 'POST',
-            endpoint: 'billpayment',
-            body: paymentPayload,
-          })
-          const billPaymentId = String(payData?.BillPayment?.Id || '')
-          if (!billPaymentId) {
-            throw new Error('QuickBooks Online did not return a BillPayment Id.')
-          }
-          posted.push({
-            settlementId: entry.id,
-            realmId,
-            environment,
-            entryType: 'bill',
-            qboTxnId: billPaymentId,
-            qboBillId: billId,
-            qboBillPaymentId: billPaymentId,
-            partial: false,
-            postedAt: new Date().toISOString(),
-            txnDate: plan.txnDate,
-            amount: entry.net,
-            net: entry.net,
-            linesByAccount,
-            sequence: sequence || 1,
-            ...(loadIds.length ? { loadIds, loads: entryLoads } : {}),
-            vendorId: vendor.id,
-            vendorName: vendor.displayName,
-            payeeName: entry.payeeName,
-            commodity: entry.commodity,
-            role: entry.role,
-          })
-        } catch (payErr) {
-          // Record the partial Bill ID so a retry creates only the BillPayment and never duplicates the Bill
-          posted.push({
-            settlementId: entry.id,
-            realmId,
-            environment,
-            entryType: 'bill',
-            qboTxnId: billId,
-            qboBillId: billId,
-            qboBillPaymentId: '',
-            partial: true,
-            postedAt: new Date().toISOString(),
-            txnDate: plan.txnDate,
-            amount: entry.net,
-            net: entry.net,
-            linesByAccount,
-            sequence: sequence || 1,
-            ...(loadIds.length ? { loadIds, loads: entryLoads } : {}),
-            vendorId: vendor.id,
-            vendorName: vendor.displayName,
-            payeeName: entry.payeeName,
-            commodity: entry.commodity,
-            role: entry.role,
-          })
-          throw payErr
-        }
+        const payment = await send('billpayment', 'BillPayment', QbOnline.buildBillPaymentPayload({ entry, vendor, billId, bankAccount, txnDate: plan.txnDate }))
+        // The finished bill replaces the waiting one, so a normal send reports one payment.
+        const waitingAt = result.posted.findIndex((posted) => posted.partial && posted.qboBillId === billId)
+        if (waitingAt >= 0) result.posted.splice(waitingAt, 1)
+        record({ entryType: 'bill', qboTxnId: payment.Id, qboBillId: billId, qboBillPaymentId: payment.Id, partial: false })
       }
+      unsent -= 1
     } catch (err) {
-      failed.push({
-        settlementId: entry.id,
-        payeeName: entry.payeeName,
-        message: sanitizeErrorMessage(err),
-      })
+      const fail = (message) => result.failed.push({ settlementId: entry.id, payeeName: entry.payeeName, message })
+      if (!err.uncertain) {
+        unsent -= 1
+        fail(sanitizeErrorMessage(err))
+        continue
+      }
+      const found = await lookUpSettlements(ctx, { entries: [item.sourceEntry], state, closed, keepWaiting: true }).catch(() => null)
+      result.posted.push(...(found?.posted || []))
+      if (found) ({ state } = found)
+      for (const row of found?.posted || []) for (const id of [row.qboTxnId, row.qboBillId]) known.add(id)
+      if (found?.posted.some((row) => !row.partial)) {
+        unanswered.delete(about)
+        unsent -= 1
+        continue
+      }
+      if (found?.posted.length) unanswered.delete(about)
+      fail(found?.posted.length ? `Bill #${found.posted[0].qboBillId} was created and is not paid. Press Send again to finish it.` : NO_ANSWER)
+      unsent -= 1
+      if (unsent > 0) result.errors.push(`${unsent} more not sent`)
+      break
     }
   }
 
-  return {
-    ok: failed.length === 0,
-    realmId,
-    environment,
-    entryType: plan.entryType,
-    posted,
-    createdVendors,
-    skipped: plan.skipped.map((item) => ({
-      settlementId: item.entry.id,
-      payeeName: item.entry.payeeName,
-      qboTxnId: item.existing?.qboTxnId || '',
-      qboBillId: item.existing?.qboBillId || '',
-      qboBillPaymentId: item.existing?.qboBillPaymentId || '',
-    })),
-    failed,
-    unmatchedVendors: [],
-    missingAccounts: [],
-    errors: failed.map((f) => `${f.payeeName}: ${f.message}`),
-  }
+  return { ...result, ok: result.failed.length === 0, errors: [...heldErrors(), ...result.errors] }
 }
 
 /**
- * Syncs selected resell invoices to QuickBooks Online idempotently:
+ * Sends selected resell invoices to QuickBooks Online:
  * - Auto-creates missing active Customers (POST /customer) from Simple Harvest buyer/contact metadata
  * - Creates Invoice (POST /invoice) with per-load product + freight SalesItemLineDetail lines
  * - If `entry.paidAt` is set, also creates linked Payment (POST /payment) dated `entry.paidAt`
  * - If an invoice was previously posted unpaid and is now marked paid, posts only the Payment
+ *
+ * As with settlements, what QuickBooks already has is read first and put on record.
  */
-async function syncResellInvoices({
-  entries = [],
-  qboConfig = {},
-  iifConfig = {},
-  userDataDir,
-  safeStorage,
-  env = process.env,
-  fetchImpl = globalThis.fetch,
-  customers: providedCustomers,
-  items: providedItems,
-  accounts: providedAccounts,
-}) {
-  const ctx = { userDataDir, safeStorage, env, fetchImpl }
-  const tokens = await getValidTokens(ctx)
-  const realmId = tokens.realmId
-  const environment = tokens.environment
+function syncResellInvoices(options) {
+  return oneAtATime(() => sendResellInvoices(options))
+}
 
-  let customers = providedCustomers
-  let items = providedItems
-  let accounts = providedAccounts
+async function sendResellInvoices({ entries = [], qboConfig = {}, iifConfig = {}, customers, items, accounts, ...connection }) {
+  const ctx = await openCompany(connection)
+  const { realmId, environment } = ctx
   if (!Array.isArray(customers) || !Array.isArray(items) || !Array.isArray(accounts)) {
     const fetched = await fetchVendorsAndAccounts(ctx)
     customers = Array.isArray(customers) ? customers : fetched.customers
@@ -1030,180 +1033,110 @@ async function syncResellInvoices({
     accounts = Array.isArray(accounts) ? accounts : fetched.accounts
   }
 
-  const plan = QbOnline.prepareQboResellSyncPlan({
-    entries,
-    qboCustomers: customers,
-    qboItems: items,
-    qboAccounts: accounts,
-    qboConfig,
-    iifConfig,
-    realmId,
-    autoCreateCustomers: true,
-  })
+  const company = QbCompany.forCompany(qboConfig, iifConfig, realmId, { accounts, items })
+  const result = { ok: false, realmId, environment, posted: [], createdCustomers: [], skipped: [], failed: [], unmatchedCustomers: [], missingItems: [], errors: [] }
+  const planFor = (list, state) => QbOnline.prepareQboResellSyncPlan({ entries: list, qboCustomers: customers, qboItems: items, qboAccounts: accounts, qboConfig: state, iifConfig: company.iifConfig, realmId, autoCreateCustomers: true })
 
-  if (!plan.ok) {
-    return {
-      ok: false,
-      realmId,
-      environment,
-      posted: [],
-      createdCustomers: [],
-      skipped: plan.skipped.map((item) => ({
-        invoiceId: item.entry.id,
-        invoiceNumber: item.entry.invoiceNumber,
-        customerName: item.entry.customerName,
-        qboInvoiceId: item.existing?.qboInvoiceId || '',
-        qboPaymentId: item.existing?.qboPaymentId || '',
-      })),
-      failed: [],
-      unmatchedCustomers: plan.unmatchedCustomers,
-      missingItems: plan.missingItems,
-      errors: plan.errors,
+  let state = company.qboConfig
+  let held = {}
+  const first = planFor(entries, state)
+  if (first.ready.length || first.errors.length) {
+    try {
+      const found = await lookUpInvoices(ctx, { entries, state })
+      ;({ state, held } = found)
+      result.posted.push(...found.posted)
+    } catch (err) {
+      return { ...result, errors: [NOT_CHECKED], message: sanitizeErrorMessage(err) }
     }
   }
 
-  const posted = []
-  const failed = []
-  const createdCustomers = []
+  const fail = (entry, message) => result.failed.push({ invoiceId: entry.id, invoiceNumber: entry.invoiceNumber, customerName: entry.customerName, message })
+  const failures = () => result.failed.map((item) => `${item.invoiceNumber || item.customerName}: ${item.message}`)
+  for (const entry of entries) if (held[entry.id]) fail(entry, held[entry.id])
+  const plan = planFor(entries.filter((entry) => !held[entry.id]), state)
+  result.skipped = plan.skipped.map((item) => ({
+    invoiceId: item.entry.id,
+    invoiceNumber: item.entry.invoiceNumber,
+    customerName: item.entry.customerName,
+    qboInvoiceId: item.existing?.qboInvoiceId || '',
+    qboPaymentId: item.existing?.qboPaymentId || '',
+  }))
+  if (!plan.ok) {
+    return { ...result, unmatchedCustomers: plan.unmatchedCustomers, missingItems: plan.missingItems, errors: [...plan.errors, ...failures()] }
+  }
+
+  const known = new Set(Object.values(state.postedInvoices).filter((row) => !row.realmId || row.realmId === realmId).flatMap((row) => [row.qboInvoiceId, row.qboPaymentId]).filter(Boolean))
   const createdCustomerCache = new Map()
+  let unsent = plan.ready.length
 
   for (const item of plan.ready) {
-    const { entry, expectedCustomerName, existingInvoiceId, action } = item
+    const { entry, expectedCustomerName, action } = item
+    const about = `${realmId}:resell:${entry.id}`
     let customer = item.customer
-    try {
-      if (!customer) {
-        if (createdCustomerCache.has(expectedCustomerName)) {
-          customer = createdCustomerCache.get(expectedCustomerName)
-        } else {
-          customer = await createQboCustomer(ctx, expectedCustomerName, entry.contact || { name: entry.customerName })
-          createdCustomerCache.set(expectedCustomerName, customer)
-          createdCustomers.push({ Id: customer.id, DisplayName: customer.displayName, Active: true })
-        }
-      }
-
-      let invoiceId = existingInvoiceId || ''
-      if (!invoiceId) {
-        const invPayload = QbOnline.buildInvoicePayload({
-          entry,
-          customer,
-          productItem: plan.resolvedResell.productItem,
-          freightItem: plan.resolvedResell.freightItem,
-        })
-        const { data: invData } = await qboRequest({
-          ...ctx,
-          method: 'POST',
-          endpoint: 'invoice',
-          body: invPayload,
-        })
-        invoiceId = String(invData?.Invoice?.Id || '')
-        if (!invoiceId) {
-          throw new Error('QuickBooks Online did not return an Invoice Id.')
-        }
-      }
-
-      if (action === 'invoice-only') {
-        posted.push({
-          invoiceId: entry.id,
-          invoiceNumber: entry.invoiceNumber,
-          realmId,
-          environment,
-          qboInvoiceId: invoiceId,
-          qboPaymentId: '',
-          partial: false,
-          postedAt: new Date().toISOString(),
-          txnDate: QbOnline.formatQboDate(entry.date || new Date()),
-          paidAt: '',
-          amount: entry.amount,
-          customerId: customer.id,
-          customerName: customer.displayName,
-          buyerName: entry.customerName,
-          commodity: entry.commodity,
-        })
-      } else {
-        try {
-          const payPayload = QbOnline.buildInvoicePaymentPayload({
-            entry,
-            customer,
-            invoiceId,
-            depositAccount: plan.resolvedResell.depositAccount,
-          })
-          const { data: payData } = await qboRequest({
-            ...ctx,
-            method: 'POST',
-            endpoint: 'payment',
-            body: payPayload,
-          })
-          const paymentId = String(payData?.Payment?.Id || '')
-          if (!paymentId) {
-            throw new Error('QuickBooks Online did not return a Payment Id.')
-          }
-          posted.push({
-            invoiceId: entry.id,
-            invoiceNumber: entry.invoiceNumber,
-            realmId,
-            environment,
-            qboInvoiceId: invoiceId,
-            qboPaymentId: paymentId,
-            partial: false,
-            postedAt: new Date().toISOString(),
-            txnDate: QbOnline.formatQboDate(entry.date || new Date()),
-            paidAt: QbOnline.formatQboDate(entry.paidAt || ''),
-            amount: entry.amount,
-            customerId: customer.id,
-            customerName: customer.displayName,
-            buyerName: entry.customerName,
-            commodity: entry.commodity,
-          })
-        } catch (payErr) {
-          // Record the created Invoice ID so retry only posts the Payment without duplicating the Invoice
-          posted.push({
-            invoiceId: entry.id,
-            invoiceNumber: entry.invoiceNumber,
-            realmId,
-            environment,
-            qboInvoiceId: invoiceId,
-            qboPaymentId: '',
-            partial: true,
-            postedAt: new Date().toISOString(),
-            txnDate: QbOnline.formatQboDate(entry.date || new Date()),
-            paidAt: '',
-            amount: entry.amount,
-            customerId: customer.id,
-            customerName: customer.displayName,
-            buyerName: entry.customerName,
-            commodity: entry.commodity,
-          })
-          throw payErr
-        }
-      }
-    } catch (err) {
-      failed.push({
+    const record = (qboInvoiceId, qboPaymentId, partial = false) => {
+      result.posted.push({
         invoiceId: entry.id,
         invoiceNumber: entry.invoiceNumber,
-        customerName: entry.customerName,
-        message: sanitizeErrorMessage(err),
+        realmId,
+        environment,
+        qboInvoiceId,
+        qboPaymentId,
+        partial,
+        postedAt: new Date().toISOString(),
+        txnDate: QbOnline.formatQboDate(entry.date || new Date()),
+        paidAt: qboPaymentId ? QbOnline.formatQboDate(entry.paidAt || '') : '',
+        amount: entry.amount,
+        customerId: customer.id,
+        customerName: customer.displayName,
+        buyerName: entry.customerName,
+        commodity: entry.commodity,
       })
+      state = Recovery.applyResult(state, { realmId, posted: result.posted.slice(-1) })
+      for (const id of [qboInvoiceId, qboPaymentId]) if (id) known.add(id)
+    }
+    let invoiceId = item.existingInvoiceId || ''
+    try {
+      if (!customer) {
+        customer = createdCustomerCache.get(expectedCustomerName)
+        if (!customer) {
+          customer = await createQboCustomer(ctx, expectedCustomerName, entry.contact || { name: entry.customerName })
+          createdCustomerCache.set(expectedCustomerName, customer)
+          result.createdCustomers.push({ Id: customer.id, DisplayName: customer.displayName, Active: true })
+        }
+      }
+      const { productItem, freightItem, depositAccount } = plan.resolvedResell
+      if (!invoiceId) {
+        invoiceId = (await createOnce(ctx, 'invoice', 'Invoice', QbOnline.buildInvoicePayload({ entry, customer, productItem, freightItem }), { about, known })).Id
+      }
+      if (action === 'invoice-only') record(invoiceId, '')
+      else {
+        try {
+          const payment = await createOnce(ctx, 'payment', 'Payment', QbOnline.buildInvoicePaymentPayload({ entry, customer, invoiceId, depositAccount }), { about, known })
+          record(invoiceId, payment.Id)
+        } catch (err) {
+          record(invoiceId, '', true)
+          throw err
+        }
+      }
+      unsent -= 1
+    } catch (err) {
+      unsent -= 1
+      if (!err.uncertain) {
+        fail(entry, sanitizeErrorMessage(err))
+        continue
+      }
+      const found = await lookUpInvoices(ctx, { entries: [entry], state }).catch(() => null)
+      result.posted.push(...(found?.posted || []))
+      if (found) ({ state } = found)
+      if (found?.posted.length) unanswered.delete(about)
+      if (QbOnline.isResellInvoiceSynced(state.postedInvoices, entry.id, realmId, entry.paidAt)) continue
+      fail(entry, NO_ANSWER)
+      if (unsent > 0) result.errors.push(`${unsent} more not sent`)
+      break
     }
   }
 
-  return {
-    ok: failed.length === 0,
-    realmId,
-    environment,
-    posted,
-    createdCustomers,
-    skipped: plan.skipped.map((item) => ({
-      invoiceId: item.entry.id,
-      invoiceNumber: item.entry.invoiceNumber,
-      customerName: item.entry.customerName,
-      qboInvoiceId: item.existing?.qboInvoiceId || '',
-      qboPaymentId: item.existing?.qboPaymentId || '',
-    })),
-    failed,
-    unmatchedCustomers: [],
-    missingItems: [],
-    errors: failed.map((f) => `${f.invoiceNumber || f.customerName}: ${f.message}`),
-  }
+  return { ...result, ok: result.failed.length === 0, errors: [...failures(), ...result.errors] }
 }
 
 module.exports = {
@@ -1244,4 +1177,5 @@ module.exports = {
   createQboCustomer,
   syncSettlements,
   syncResellInvoices,
+  findSent,
 }
