@@ -66,7 +66,7 @@ export function DryCornContracts({ lines }) {
     const tickets = Entry.loadsOnContract(book, growers, contractId)
     if (tickets.length) {
       const names = `${tickets.slice(0, 8).join(', ')}${tickets.length > 8 ? ` and ${tickets.length - 8} more` : ''}`
-      setNote({ id: contractId, warn: true, text: `${contract.name} was not deleted: ${tickets.length} load${tickets.length === 1 ? ' is' : 's are'} on it (ticket${tickets.length === 1 ? '' : 's'} ${names}) and would lose ${priceText(contract)}. Use Deactivate contract to stop new loads and keep the price, or move the loads to another contract first.` })
+      setNote({ id: contractId, warn: true, text: `${contract.name} was not deleted: ${tickets.length} load${tickets.length === 1 ? ' is' : 's are'} on it (ticket${tickets.length === 1 ? '' : 's'} ${names}) and would lose ${priceText(contract)}. ${contract.active === false ? 'It is already off, so new loads do not go to it and these keep their price. To delete it, move the loads to another contract first.' : 'Use Deactivate contract to stop new loads and keep the price, or move the loads to another contract first.'}` })
       return
     }
     if (!window.confirm(`Delete ${contract.name} for ${grower.name}? No loads are on it. This cannot be undone.`)) return

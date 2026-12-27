@@ -145,6 +145,12 @@ const edits = [
   ],
 
   [
+    'import: the same file can be uploaded again',
+    'hidden:!0,disabled:C,onChange:e=>ge(e.target.files?.[0])',
+    'hidden:!0,disabled:C,onChange:e=>{let t=e.target.files?.[0];e.target.value=``,ge(t)}',
+  ],
+
+  [
     'sync from company leaves the grower alone',
     'onClick:()=>{c(H.id,{address:H.address||_.mailingAddress,cityStateZip:H.cityStateZip||_.cityStateZip,phone:H.phone||_.phone,email:H.email||_.email});let e=[W.contractAdditions',
     'onClick:()=>{let e=[W.contractAdditions',
@@ -164,6 +170,11 @@ const edits = [
     'App health says what it never does',
     'Safe repairs only fix broken links or invalid numbers — they never delete growers, contracts, or loads.',
     'Safe repairs only fix broken grower links or invalid numbers — they never pick a contract for a load, and never delete growers, contracts, or loads.',
+  ],
+  [
+    'Help says what repairs do',
+    'Repairs may restore missing field/pricing rows or relink loads — they never delete tickets.',
+    'Repairs may restore missing field/pricing rows or a load’s grower — they never pick a contract for a load and never delete tickets.',
   ],
 ]
 for (const [label, from, to] of edits) main = once(label, main, from, to, mainName)
