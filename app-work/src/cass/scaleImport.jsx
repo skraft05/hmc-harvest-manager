@@ -2,6 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, newId, M } from './store.js'
 import { Header, fmtTons, fmtWhen } from './ui.jsx'
+import { saveRecord } from './saveRecord.js'
 import Entry from './harvestDayEntry.cjs'
 import Scale from './scaleImport.cjs'
 import Commodities from './commodities.cjs'
@@ -223,14 +224,19 @@ export function ScaleImport({ xlsx }) {
   function save() {
     const store = D.useStore.getState()
     let out = { results: {}, fill: [], saved: new Set() }
-    updateCass((draft) => {
-      out = Scale.saveTickets(draft, chosen, { hmcLoads: store.loads, growers: store.growers, newId, whenText: fmtWhen, fileName: file.name, place, answers })
-      Entry.settleProvisional(draft, { growers: store.growers })
+    let profiles = ''
+    const kept = saveRecord(() => {
+      updateCass((draft) => {
+        out = Scale.saveTickets(draft, chosen, { hmcLoads: store.loads, growers: store.growers, newId, whenText: fmtWhen, fileName: file.name, place, answers })
+        Entry.settleProvisional(draft, { growers: store.growers })
+      })
+      if (out.fill.length) store.applyScaleTons(out.fill)
+      const corrected = Scale.correctedLoads(D.useStore.getState().loads, out)
+      if (corrected !== D.useStore.getState().loads) D.useStore.setState({ loads: corrected })
+      profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
     })
-    if (out.fill.length) store.applyScaleTons(out.fill)
-    const corrected = Scale.correctedLoads(D.useStore.getState().loads, out)
-    if (corrected !== D.useStore.getState().loads) D.useStore.setState({ loads: corrected })
-    const profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
+    setError(kept.ok ? '' : kept.message)
+    if (!kept.ok) return
     change({ ...EMPTY, saved: { name: file.name, results: out.results, profiles, leftOut: file.tickets.length - routed.repeats - picked, repeats: routed.repeats } })
   }
 
@@ -434,6 +440,7 @@ export function ScaleImport({ xlsx }) {
 
           <div className="scale-save" data-scale-save="1">
             <div>
+              {error ? <div className="banner bad" role="alert" data-save-error="1">{error}</div> : null}
               <strong>{picked.toLocaleString('en-US')} of {plural(rows.length, 'load')} selected</strong>
               <div>{needsPlace ? 'Choose the location of this file first.' : conflicts.length ? `${plural(conflicts.length, 'repeated ticket number')} to answer above first.` : 'Nothing is saved until you click Save.'}</div>
             </div>

@@ -1,7 +1,8 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
+import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, programFor, newId, M, F } from './store.js'
-import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty } from './ui.jsx'
+import { CommodityPicker, CommodityBar, Results, Header, fmtMoney, fmtTons, fmtPct, fmtWhen, Num, Text, Select, Empty, NoteLine } from './ui.jsx'
 import { ProfileFlags } from './haulers.jsx'
 import { HandLoad } from './handLoad.jsx'
 import Entry from './harvestDayEntry.cjs'
@@ -392,30 +393,36 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
       const store = D.useStore.getState()
       const lists = mixed ? Object.entries(built.commodities || {}).map(([id, result]) => [id, result.loads]) : [[commodity, built.loads]]
       const byCommodity = Object.fromEntries([['hmc', hmc], ...lists].filter(([, loads]) => loads?.length).map(([id, loads]) => [id, loads.map((load, rowNo) => ({ ...load, tons: load.tons ?? load.wetTons, commodity: id, rowNo }))]))
-      let out = null
-      updateCass((d) => {
-        const known = { hmcLoads: store.loads, growers: store.growers }
-        const place = Identity.locationOfFile(d, Object.values(byCommodity).flat(), known)
-        out = Scale.saveTickets(d, byCommodity, { ...known, newId, place, whenText: fmtWhen })
-        const hmcNote = out.results.hmc ? ` ${Scale.hmcText(out.results.hmc)}` : ''
-        const merged = (id) => out.results[id] || { added: 0, updated: 0 }
-        if (mixed) {
-          for (const [id, result] of Object.entries(built.commodities || {})) {
-            applyImportedHarvest(d, id, result, merged(id), paths)
+      const kept = saveRecord(() => {
+        let out = null
+        updateCass((d) => {
+          const known = { hmcLoads: store.loads, growers: store.growers }
+          const place = Identity.locationOfFile(d, Object.values(byCommodity).flat(), known)
+          out = Scale.saveTickets(d, byCommodity, { ...known, newId, place, whenText: fmtWhen })
+          const hmcNote = out.results.hmc ? ` ${Scale.hmcText(out.results.hmc)}` : ''
+          const merged = (id) => out.results[id] || { added: 0, updated: 0 }
+          if (mixed) {
+            for (const [id, result] of Object.entries(built.commodities || {})) {
+              applyImportedHarvest(d, id, result, merged(id), paths)
+            }
+            const loaded = Object.keys(built.commodities || {})
+            const review = warnings.length ? ` ${warnings.length} row${warnings.length === 1 ? '' : 's'} left out for review.` : ''
+            d.harvests[commodity].fileNote = loaded.length
+              ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${loaded.some((id) => merged(id).stopped) ? ' Some loads were not saved, because another load has the ticket number. Open this file in Scale Import to compare them.' : ''}${hmcNote}${review}`
+              : `No CASS commodity loads were found.${hmcNote}${review}`
+          } else {
+            applyImportedHarvest(d, commodity, built, merged(commodity), paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out. Use Scale import to bring in every commodity.` : '')
           }
-          const loaded = Object.keys(built.commodities || {})
-          const review = warnings.length ? ` ${warnings.length} row${warnings.length === 1 ? '' : 's'} left out for review.` : ''
-          d.harvests[commodity].fileNote = loaded.length
-            ? `Mixed import updated ${loaded.map((id) => M.commodityLabel(id)).join(', ')}. Other commodities already in progress were kept.${loaded.some((id) => merged(id).stopped) ? ' Some loads were not saved, because another load has the ticket number. Open this file in Scale Import to compare them.' : ''}${hmcNote}${review}`
-            : `No CASS commodity loads were found.${hmcNote}${review}`
-        } else {
-          applyImportedHarvest(d, commodity, built, merged(commodity), paths, warnings.length ? `${warnings.length} other-commodity row${warnings.length === 1 ? '' : 's'} were kept out. Use Scale import to bring in every commodity.` : '')
-        }
-        if (d.harvests.dry_corn) Entry.settleProvisional(d, { growers })
+          if (d.harvests.dry_corn) Entry.settleProvisional(d, { growers })
+        })
+        if (out.fill.length) store.applyScaleTons(out.fill)
+        const profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
+        if (profiles) updateCass((d) => { d.harvests[commodity].fileNote += ` ${profiles}` })
       })
-      if (out.fill.length) store.applyScaleTons(out.fill)
-      const profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
-      if (profiles) updateCass((d) => { d.harvests[commodity].fileNote += ` ${profiles}` })
+      if (!kept.ok) {
+        setPlaceNote(kept.message)
+        return
+      }
       setPlaceNote(warnings.length ? warnings.join(' ') : '')
     } catch (error) {
       updateCass((d) => {
@@ -592,7 +599,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
             <button type="button" className="btn btn-secondary btn-sm" onClick={openMissingInfo}>Fill in missing information</button>
           </div>
         ) : null}
-        {placeNote ? <p className="muted" style={{ margin: '8px 0 0' }}>{placeNote}</p> : null}
+        {placeNote ? <NoteLine text={placeNote} style={{ margin: '8px 0 0' }} /> : null}
         {sampleNote ? <div className="banner ok" style={{ marginTop: 8 }} data-label-note="1">{sampleNote}</div> : null}
         <div className="dairy-table-scroll cass-scroll">
           <table className="data-table cass-loads">

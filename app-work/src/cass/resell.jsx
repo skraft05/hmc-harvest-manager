@@ -1,7 +1,8 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
+import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, newId, M, QbOnline } from './store.js'
-import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, fmtDate, Num, Text, Select, Empty, useDocument, today } from './ui.jsx'
+import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, fmtDate, Num, Text, Select, Empty, useDocument, today, NoteLine } from './ui.jsx'
 import { useView } from './pgcil.jsx'
 import { billOfLading, invoiceDoc, quoteDoc } from './docs.js'
 import { QuickBooksOnlinePanel } from './quickbooksOnlinePanel.jsx'
@@ -48,9 +49,10 @@ function QuoteForm({ commodity, onSaved }) {
   const est = M.quoteEstimate(draft)
   const buyer = customers.find((c) => c.id === draft.customerId)
   const canSave = (draft.customerId || draft.buyerName.trim()) && M.num(draft.tons) > 0 && M.num(draft.pricePerTon) > 0
+  const [problem, setProblem] = R.useState('')
   function save() {
     let number = ''
-    updateCass((d) => {
+    const kept = saveRecord(() => updateCass((d) => {
       number = `Q-${d.nextQuoteNumber}`
       d.nextQuoteNumber += 1
       d.sales.unshift({
@@ -67,7 +69,9 @@ function QuoteForm({ commodity, onSaved }) {
         loads: [],
         invoices: [],
       })
-    })
+    }))
+    setProblem(kept.ok ? '' : kept.message)
+    if (!kept.ok) return
     onSaved(number)
     setDraft((d) => ({ ...d, customerId: '', buyerName: '', tons: 0, notes: '', deliveryAddress: '' }))
   }
@@ -107,6 +111,7 @@ function QuoteForm({ commodity, onSaved }) {
           Save quote
         </button>
       </div>
+      {problem ? <NoteLine text={problem} /> : null}
     </section>
   )
 }
@@ -142,25 +147,32 @@ function ImportTickets({ sale, onDone }) {
   function add() {
     const chosen = (tickets || []).filter((t) => picked[t.row])
     const store = D.useStore.getState()
-    const loads = chosen.map((t) => ({
-      id: newId('bol'),
-      bolNumber: store.allocateResellBolNumber(),
-      date: String(t.arrivedAt || today()).slice(0, 10),
-      ticketNumber: t.ticketNumber,
-      truckNumber: t.truckNumber || '',
-      truckingCompanyId: '',
-      driver: '',
-      grossLb: t.grossLb ?? null,
-      tareLb: t.tareLb ?? null,
-      netLb: t.netLb ?? null,
-      tons: t.tons ?? null,
-      source: 'import',
-      notes: t.product ? `${t.product}${t.customer ? ` · ${t.customer}` : ''}` : '',
-    }))
-    updateCass((d) => {
-      const target = d.sales.find((x) => x.id === sale.id)
-      if (target) target.loads.push(...loads)
+    let loads = []
+    const kept = saveRecord(() => {
+      loads = chosen.map((t) => ({
+        id: newId('bol'),
+        bolNumber: store.allocateResellBolNumber(),
+        date: String(t.arrivedAt || today()).slice(0, 10),
+        ticketNumber: t.ticketNumber,
+        truckNumber: t.truckNumber || '',
+        truckingCompanyId: '',
+        driver: '',
+        grossLb: t.grossLb ?? null,
+        tareLb: t.tareLb ?? null,
+        netLb: t.netLb ?? null,
+        tons: t.tons ?? null,
+        source: 'import',
+        notes: t.product ? `${t.product}${t.customer ? ` · ${t.customer}` : ''}` : '',
+      }))
+      updateCass((d) => {
+        const target = d.sales.find((x) => x.id === sale.id)
+        if (target) target.loads.push(...loads)
+      })
     })
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     onDone(`${loads.length} load${loads.length === 1 ? '' : 's'} added with bills of lading.`)
   }
   return (
@@ -174,7 +186,7 @@ function ImportTickets({ sale, onDone }) {
           Close
         </button>
       </div>
-      {note ? <p className="muted">{note}</p> : null}
+      {note ? <NoteLine text={note} /> : null}
       {tickets ? (
         <Fragment>
           <div className="field" style={{ maxWidth: 320 }}>
@@ -237,11 +249,18 @@ function ManualLoad({ sale, onDone }) {
   const set = (key, value) => setLoad((l) => ({ ...l, [key]: value }))
   const tons = M.loadTons(load)
   function add() {
-    const bolNumber = D.useStore.getState().allocateResellBolNumber()
-    updateCass((d) => {
-      const target = d.sales.find((x) => x.id === sale.id)
-      if (target) target.loads.push({ ...load, id: newId('bol'), bolNumber, netLb: null, source: 'manual' })
+    let bolNumber = ''
+    const kept = saveRecord(() => {
+      bolNumber = D.useStore.getState().allocateResellBolNumber()
+      updateCass((d) => {
+        const target = d.sales.find((x) => x.id === sale.id)
+        if (target) target.loads.push({ ...load, id: newId('bol'), bolNumber, netLb: null, source: 'manual' })
+      })
     })
+    if (!kept.ok) {
+      onDone(kept.message)
+      return
+    }
     onDone(`BOL ${bolNumber} added.`)
     setLoad((l) => ({ ...l, ticketNumber: '', grossLb: 0, tareLb: 0, tons: 0, notes: '' }))
   }
@@ -315,12 +334,19 @@ function SaleDetail({ sale }) {
   function makeInvoice() {
     const chosen = totals.unbilledLoads.filter((l) => billPick[l.id] !== false).map((l) => l.id)
     if (!chosen.length) return
-    const number = D.useStore.getState().allocateResellInvoiceNumber(sale.commodity)
     const built = M.invoiceFor(sale, chosen)
-    update((target) => {
-      target.invoices = target.invoices || []
-      target.invoices.push({ id: newId('inv'), number, date: today(), dueDate: '', loadIds: built.loadIds, tons: built.tons, amount: built.amount, paidAt: '' })
+    let number = ''
+    const kept = saveRecord(() => {
+      number = D.useStore.getState().allocateResellInvoiceNumber(sale.commodity)
+      update((target) => {
+        target.invoices = target.invoices || []
+        target.invoices.push({ id: newId('inv'), number, date: today(), dueDate: '', loadIds: built.loadIds, tons: built.tons, amount: built.amount, paidAt: '' })
+      })
     })
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     setBillPick({})
     setNote(`Invoice ${number} for ${fmtMoney(built.amount)}.`)
   }
@@ -384,7 +410,7 @@ function SaleDetail({ sale }) {
           </div>
           {mode === 'manual' ? <ManualLoad sale={sale} onDone={(msg) => { setMode(msg ? 'manual' : ''); setNote(msg) }} /> : null}
           {mode === 'import' ? <ImportTickets sale={sale} onDone={(msg) => { setMode(''); setNote(msg) }} /> : null}
-          {note ? <p className="muted">{note}</p> : null}
+          {note ? <NoteLine text={note} /> : null}
           <div className="dairy-table-scroll">
             <table className="data-table">
               <thead>
@@ -607,7 +633,7 @@ function SalesDesk({ commodity }) {
       />
       <section className="panel panel-pad cass-section">
         <h2 className="section-title">Quotes and sales catalog</h2>
-        {note ? <p className="muted">{note}</p> : null}
+        {note ? <NoteLine text={note} /> : null}
         <div className="btn-row" style={{ marginTop: 0 }}>
           {[
             ['open', 'Open'],

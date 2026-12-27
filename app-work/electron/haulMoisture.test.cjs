@@ -13,6 +13,7 @@ const M = require('../src/cass/cassMath.cjs')
 const T = require('../src/cass/auditTrace.cjs')
 const QbIif = require('../src/cass/quickbooksIif.cjs')
 const QbOnline = require('../src/cass/quickbooksOnline.cjs')
+const Recovery = require('../src/cass/quickbooksRecovery.cjs')
 const Closed = require('../src/cass/closedSeasons.cjs')
 const Paid = require('../src/cass/paidHauling.cjs')
 const { settleHarvestLoad } = require('./silageSettlement.cjs')
@@ -171,6 +172,20 @@ test('a bill made before the change stays on its tons when its payment is finish
   pay(b, 'chopper', 'chop', 142.05, { ...bill, txn: 'bp-1', qboBillPaymentId: 'bp-1', day: '12', marked: true })
   assert.equal(balance(b, 'chopper', 'chop').status, 'posted')
   assert.equal(M.presentHarvest(context(b)).lines[0].pgcil.chopping, 142.05)
+})
+
+test('a payment read back from QuickBooks keeps the tons it was figured on', () => {
+  const now = Date.now()
+  const day = (back) => new Date(now - back * 86400000).toISOString()
+  const found = (amount, memoOf) => {
+    const b = book('alfalfa_silage', [load(1, '05', { arrivedAt: day(8) })])
+    const mine = entry(b, 'chopper', 'chop')
+    const Purchase = [{ Id: '901', TotalAmt: amount, TxnDate: day(3).slice(0, 10), MetaData: { CreateTime: day(3) }, PrivateNote: `${memoOf(mine)} [SH:${mine.id}]` }]
+    b.cass.quickbooksOnline = Recovery.findSettlements({ entries: [mine], sent: { Purchase }, state: b.cass.quickbooksOnline, realmId: REALM, environment: 'sandbox' }).state
+    return [M.presentHarvest(context(b)).lines[0].pgcil.chopping, balance(b, 'chopper', 'chop').status]
+  }
+  assert.deepEqual(found(178.57, (mine) => mine.memo), [178.57, 'posted'])
+  assert.deepEqual(found(142.05, () => 'Alfalfa Haylage chopping settlement'), [142.05, 'posted'])
 })
 
 test('choppers who split a field by percentage: the paid one keeps their amount, the other is figured at 30%', () => {

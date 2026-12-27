@@ -6,9 +6,12 @@ import Track from './simpleTrack.cjs'
 import Ship from './simpleTrackShipments.cjs'
 import QbIif from './quickbooksIif.cjs'
 import QbOnline from './quickbooksOnline.cjs'
+import QbCompany from './quickbooksCompany.cjs'
+import QbRecovery from './quickbooksRecovery.cjs'
 import Closed from './closedSeasons.cjs'
 import PaidHauling from './paidHauling.cjs'
 import { R } from './react.js'
+import { onSaveNow } from './recordGate.js'
 import { normalizeHistory } from './importUndo.cjs'
 import demoTrucks from '../harvest-day/demo-trucks.json' with { type: 'json' }
 
@@ -153,18 +156,25 @@ let saveTimer = 0
 
 function persist() {
   clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(state))
-    } catch (error) {
-      console.error('[cass] could not save', error)
-    }
-  }, 120)
+  saveTimer = setTimeout(writeState, 120)
 }
+
+function writeState() {
+  clearTimeout(saveTimer)
+  saveTimer = 0
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state))
+  } catch (error) {
+    console.error('[cass] could not save', error)
+  }
+}
+
+onSaveNow(() => {
+  if (saveTimer) writeState()
+})
 
 /** Show the records the company's computers share (recordSync.js). */
 export function applySyncedCassState(merged) {
-  clearTimeout(saveTimer)
   const base = blankState()
   const next = { ...base, ...merged }
   next.views = { ...base.views, ...(merged.views || {}) }
@@ -195,11 +205,7 @@ export function applySyncedCassState(merged) {
   next.seededDemo = !!merged.seededDemo
   next.exampleTrucksApplied = !!merged.exampleTrucksApplied
   state = PaidHauling.stampPaidHauling(next)
-  try {
-    localStorage.setItem(KEY, JSON.stringify(state))
-  } catch (error) {
-    console.error('[cass] could not save synced state', error)
-  }
+  writeState()
   for (const listener of listeners) listener()
 }
 
@@ -216,8 +222,16 @@ export function updateCass(mutate) {
   for (const listener of listeners) listener()
 }
 
+/** Go back to a state from before a change that could not be saved. */
+export function putBackCass(before) {
+  state = before
+  writeState()
+  for (const listener of listeners) listener()
+}
+
 export function flushCass() {
   clearTimeout(saveTimer)
+  saveTimer = 0
   localStorage.setItem(KEY, JSON.stringify(state))
 }
 
@@ -305,4 +319,4 @@ export function recordGacLabel(entry) {
   }
 }
 
-export { M, F, Track, Ship, QbIif, QbOnline, Closed }
+export { M, F, Track, Ship, QbIif, QbOnline, QbCompany, QbRecovery, Closed }

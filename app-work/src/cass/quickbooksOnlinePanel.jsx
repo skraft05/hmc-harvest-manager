@@ -1,7 +1,7 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
 import { ChopperHoldNote, holdsOf } from './chopperShares.jsx'
-import { useCass, updateCass, programFor, M, QbIif, QbOnline, Closed } from './store.js'
+import { useCass, updateCass, programFor, M, QbIif, QbOnline, QbCompany, QbRecovery, Closed } from './store.js'
 import { fmtMoney } from './ui.jsx'
 
 const ALL = 'cass'
@@ -75,7 +75,7 @@ function formatPostedBadge(record, balance) {
   }
   if (balance?.status === 'partial' && balance.pendingPartial?.qboBillId) {
     const prior = completedRefs ? ` — prior: ${completedRefs}` : ''
-    return `Bill #${balance.pendingPartial.qboBillId} posted (payment retry needed)${prior}`
+    return `Bill #${balance.pendingPartial.qboBillId} created, not paid${prior}`
   }
   if (balance?.status === 'delta' && balance.postedTotal > 0) {
     return `Posted ${fmtMoney(balance.postedTotal)}${completedRefs ? ` (${completedRefs})` : ''} — ${fmtMoney(balance.toPost)} remaining`
@@ -84,7 +84,7 @@ function formatPostedBadge(record, balance) {
     return `Posted ${fmtMoney(balance.postedTotal)}${completedRefs ? ` (${completedRefs})` : ''}`
   }
   if (record?.partial && record.qboBillId) {
-    return `Bill #${record.qboBillId} posted (payment retry needed)`
+    return `Bill #${record.qboBillId} created, not paid`
   }
   if (completedRefs) {
     return `Posted (${completedRefs})`
@@ -95,7 +95,7 @@ function formatPostedBadge(record, balance) {
 function formatPostedInvoiceBadge(record, entry) {
   if (!record) return ''
   if (record.partial && record.qboInvoiceId) {
-    return `Inv #${record.qboInvoiceId} posted (payment retry needed)`
+    return `Inv #${record.qboInvoiceId} created, not paid`
   }
   if (record.qboInvoiceId && record.qboPaymentId) {
     return `Posted (Inv #${record.qboInvoiceId} / Pay #${record.qboPaymentId})`
@@ -135,7 +135,8 @@ function paidForText(row) {
 }
 
 function LoadStatus({ row, checkDate }) {
-  if (row.pending) return <span>Bill #{row.pending.qboBillId} (payment retry needed)</span>
+  if (row.pending) return <span data-qbo-load-waiting="1"><strong>Bill #{row.pending.qboBillId} created, not paid.</strong> Send to finish it.</span>
+  if (row.waitsForBill) return <span className="muted">Waits until Bill #{row.waitsForBill} is paid</span>
   const refs = [...new Set(row.payments.map(formatTxnRef).filter(Boolean))].join(', ')
   const paid = `Paid ${fmtMoney(row.paid)}${refs ? ` (${refs})` : ''}`
   if (row.over > 0) {
@@ -176,15 +177,6 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     window.hmcDesktop?.isDesktop &&
     typeof window.hmcDesktop.qboStatus === 'function'
 
-  const qboConfig = R.useMemo(
-    () => QbOnline.normalizeQbOnlineState(cass.quickbooksOnline),
-    [cass.quickbooksOnline],
-  )
-  const iifConfig = R.useMemo(
-    () => QbIif.normalizeQbIifState(cass.quickbooksIif),
-    [cass.quickbooksIif],
-  )
-
   const [conn, setConn] = R.useState({
     configured: false,
     credentialSource: 'none',
@@ -192,7 +184,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     connected: false,
     realmId: '',
     companyName: '',
-    environment: qboConfig.environment || 'sandbox',
+    environment: cass.quickbooksOnline?.environment || 'sandbox',
     redirectUri: 'http://localhost:43821/qbo/callback',
     storageMode: 'os-keychain',
   })
@@ -205,6 +197,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
   const [customers, setCustomers] = R.useState([])
   const [items, setItems] = R.useState([])
   const [listsLoaded, setListsLoaded] = R.useState(false)
+  const [sentChecks, setSentChecks] = R.useState(0)
   const [entryType, setEntryType] = R.useState('check')
   const [trancheMode, setTrancheMode] = R.useState('tranche')
   const [txnDate, setTxnDate] = R.useState(() => todayStamp())
@@ -238,11 +231,33 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     return parsed
   }
 
+  const activeRealmId = conn.connected ? conn.realmId : ''
+  // The choices of the connected company only. Another company's are never shown or sent.
+  const { qboConfig, iifConfig, isOwner } = R.useMemo(
+    () => QbCompany.forCompany(cass.quickbooksOnline, cass.quickbooksIif, activeRealmId, { accounts, items }),
+    [cass.quickbooksOnline, cass.quickbooksIif, activeRealmId, accounts, items],
+  )
+
   function updateQboConfig(mutate) {
     updateCass((draft) => {
-      draft.quickbooksOnline = QbOnline.normalizeQbOnlineState(draft.quickbooksOnline)
-      mutate(draft.quickbooksOnline)
+      draft.quickbooksOnline = QbCompany.changeChoices(draft.quickbooksOnline, draft.quickbooksIif, activeRealmId, { accounts, items }, mutate)
     })
+  }
+
+  function recordResult(result) {
+    if (!result?.posted?.length && !result?.cancelledBills?.length) return
+    updateCass((draft) => {
+      draft.quickbooksOnline = QbRecovery.applyResult(QbOnline.normalizeQbOnlineState(draft.quickbooksOnline), result)
+    })
+  }
+
+  function clearLists() {
+    setVendors([])
+    setAccounts([])
+    setCustomers([])
+    setItems([])
+    setListsLoaded(false)
+    setQboInvoiceSeq(null)
   }
 
   async function refreshStatusAndLists(shouldFetchLists = true) {
@@ -260,6 +275,10 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
             setCustomers(Array.isArray(lists.customers) ? lists.customers : [])
             setItems(Array.isArray(lists.items) ? lists.items : [])
             setListsLoaded(true)
+            setSentChecks((count) => count + 1)
+            updateCass((draft) => {
+              draft.quickbooksOnline = QbCompany.claimChoices(draft.quickbooksOnline, draft.quickbooksIif, lists.realmId || status.realmId, lists)
+            })
             if (lists.invoiceSequence && typeof lists.invoiceSequence === 'object') {
               setQboInvoiceSeq(lists.invoiceSequence)
               const qboNext = QbOnline.normalizeInvoiceSequence(lists.invoiceSequence.nextInvoiceNumber, 0)
@@ -275,12 +294,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
             setError(lists.message)
           }
         } else if (!status.connected) {
-          setVendors([])
-          setAccounts([])
-          setCustomers([])
-          setItems([])
-          setListsLoaded(false)
-          setQboInvoiceSeq(null)
+          clearLists()
         }
       }
     } catch (err) {
@@ -338,7 +352,20 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     [cass.sales, resellCustomers, commodity],
   )
 
-  const activeRealmId = conn.connected ? conn.realmId : ''
+  // Payments that QuickBooks has and this computer never heard back about, from a send that
+  // was cut off or from another computer. Send looks again, so a failed check here can wait.
+  R.useEffect(() => {
+    if (!sentChecks || !activeRealmId || typeof window.hmcDesktop?.qboFindSent !== 'function') return
+    window.hmcDesktop.qboFindSent({
+      entries,
+      resellEntries,
+      realmId: activeRealmId,
+      closed: QbRecovery.closedPaid(cass.closedSeasons, activeRealmId),
+      qboConfig: cass.quickbooksOnline,
+    }).then((result) => {
+      if (result?.ok) recordResult(result)
+    }).catch(() => {})
+  }, [sentChecks])
 
   const vendorMatch = R.useMemo(
     () => QbOnline.matchVendorsByExactName(entries, vendors, iifConfig.vendors),
@@ -635,6 +662,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
         setError(res?.message || 'QuickBooks Online connection failed.')
         return
       }
+      clearLists()
       setConn(res)
       setNote(`Connected to QuickBooks Online (${res.companyName || `Realm ${res.realmId}`}).`)
       await refreshStatusAndLists(true)
@@ -653,12 +681,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
       const res = await window.hmcDesktop.qboDisconnect()
       if (res?.ok) {
         setConn(res)
-        setVendors([])
-        setAccounts([])
-        setCustomers([])
-        setItems([])
-        setListsLoaded(false)
-        setQboInvoiceSeq(null)
+        clearLists()
         setNote('Disconnected from QuickBooks Online and cleared local tokens.')
       } else {
         setError(res?.message || 'Could not disconnect QuickBooks Online.')
@@ -757,27 +780,22 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
         entries: selectedEntries,
         entryType,
         txnDate,
-        qboConfig,
-        iifConfig,
+        realmId: activeRealmId,
+        closed: QbRecovery.closedPaid(cass.closedSeasons, activeRealmId),
+        qboConfig: cass.quickbooksOnline,
+        iifConfig: cass.quickbooksIif,
       })
 
       if (Array.isArray(res?.createdVendors) && res.createdVendors.length > 0) {
         setVendors((prev) => [...prev, ...res.createdVendors])
       }
 
-      if (Array.isArray(res?.posted) && res.posted.length > 0) {
-        updateQboConfig((cfg) => {
-          for (const rec of res.posted) {
-            cfg.posted = QbOnline.recordPostedSettlement(cfg.posted, rec)
-            cfg.postedLoads = QbOnline.recordPostedLoads(cfg.postedLoads, rec)
-          }
-        })
-      }
+      recordResult(res)
 
       if (!res?.ok) {
         if (Array.isArray(res?.missingAccounts) && res.missingAccounts.length) setShowAccounts(true)
         const parts = []
-        if (res?.posted?.length) parts.push(`Posted ${res.posted.filter((p) => !p.partial).length}`)
+        if (res?.posted?.length) parts.push(`Posted ${res.posted.filter((p) => !p.partial && !p.recovered).length}`)
         if (res?.skipped?.length) parts.push(`skipped ${res.skipped.length} already posted`)
         if (res?.errors?.length) parts.push(res.errors.join(' | '))
         else if (res?.message) parts.push(res.message)
@@ -785,12 +803,13 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
         return
       }
 
-      const postedComplete = (res.posted || []).filter((p) => !p.partial).length
+      const postedComplete = (res.posted || []).filter((p) => !p.partial && !p.recovered).length
+      const foundCount = (res.posted || []).filter((p) => p.recovered && !p.partial).length
       const skippedCount = (res.skipped || []).length
       const createdCount = (res.createdVendors || []).length
       const kindLabel = entryType === 'bill' ? 'bill + payment' : 'check'
       setNote(
-        `QuickBooks Online sync complete: posted ${postedComplete} ${kindLabel}${postedComplete === 1 ? '' : 's'}${createdCount ? `, auto-created ${createdCount} vendor${createdCount === 1 ? '' : 's'}` : ''}${skippedCount ? `, skipped ${skippedCount} already posted` : ''}.`,
+        `QuickBooks Online sync complete: posted ${postedComplete} ${kindLabel}${postedComplete === 1 ? '' : 's'}${createdCount ? `, auto-created ${createdCount} vendor${createdCount === 1 ? '' : 's'}` : ''}${foundCount ? `, ${foundCount} already in QuickBooks and not sent again` : skippedCount ? `, skipped ${skippedCount} already posted` : ''}.`,
       )
     } catch (err) {
       setError(err instanceof Error ? err.message : 'QuickBooks Online sync failed.')
@@ -820,21 +839,16 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     try {
       const res = await window.hmcDesktop.qboSyncResellInvoices({
         entries: selectedResellEntries,
-        qboConfig,
-        iifConfig,
+        realmId: activeRealmId,
+        qboConfig: cass.quickbooksOnline,
+        iifConfig: cass.quickbooksIif,
       })
 
       if (Array.isArray(res?.createdCustomers) && res.createdCustomers.length > 0) {
         setCustomers((prev) => [...prev, ...res.createdCustomers])
       }
 
-      if (Array.isArray(res?.posted) && res.posted.length > 0) {
-        updateQboConfig((cfg) => {
-          for (const rec of res.posted) {
-            cfg.postedInvoices = QbOnline.recordPostedInvoice(cfg.postedInvoices, rec)
-          }
-        })
-      }
+      recordResult(res)
 
       if (!res?.ok) {
         if (Array.isArray(res?.missingItems) && res.missingItems.length) setShowAccounts(true)
@@ -928,8 +942,8 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                   value={qboConfig.environment}
                   data-qbo-environment="1"
                   onChange={(event) =>
-                    updateQboConfig((cfg) => {
-                      cfg.environment = event.target.value === 'production' ? 'production' : 'sandbox'
+                    updateCass((draft) => {
+                      draft.quickbooksOnline = { ...QbOnline.normalizeQbOnlineState(draft.quickbooksOnline), environment: event.target.value === 'production' ? 'production' : 'sandbox' }
                     })
                   }
                 >
@@ -1584,6 +1598,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                           <td data-qbo-loads-summary={entry.id}>
                             {isPerLoad ? (
                               <span>
+                                {summary.waitingBill ? <strong data-qbo-waiting-bill={entry.id}>Bill #{summary.waitingBill} created, not paid. </strong> : null}
                                 {summary.selectedCount} of {summary.totalCount} loads
                                 {summary.postedCount > 0 ? (
                                   <span className="muted"> ({summary.postedCount} posted)</span>
@@ -1617,11 +1632,27 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                             ) : !listsLoaded ? (
                               <span className="muted">Connect to verify ({expectedName})</span>
                             ) : matchedVendor ? (
-                              <span>{matchedVendor.displayName}</span>
+                              <span>
+                                {matchedVendor.displayName}{' '}
+                                {!isOwner && iifConfig.vendors[entry.payeeKey] ? (
+                                  <button type="button" className="btn btn-secondary" style={{ padding: '2px 6px' }} data-qbo-vendor-change={entry.payeeKey} onClick={() => updateQboConfig((own) => { delete own.vendors[entry.payeeKey] })}>Change</button>
+                                ) : null}
+                              </span>
                             ) : isInactive ? (
                               <strong style={{ color: 'var(--danger, #b42318)' }}>Inactive in QBO: {expectedName}</strong>
-                            ) : (
+                            ) : isOwner ? (
                               <span className="muted">Will auto-create: <strong>{expectedName}</strong></span>
+                            ) : (
+                              <select
+                                value=""
+                                data-qbo-vendor={entry.payeeKey}
+                                onChange={(event) => updateQboConfig((own) => { own.vendors[entry.payeeKey] = event.target.value })}
+                              >
+                                <option value="">Create {expectedName}</option>
+                                {vendors.filter((vendor) => vendor.Active !== false).map((vendor) => (
+                                  <option key={vendor.Id} value={vendor.DisplayName}>{vendor.DisplayName}</option>
+                                ))}
+                              </select>
                             )}
                           </td>
                           <td>
@@ -1802,11 +1833,27 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                           {!listsLoaded ? (
                             <span className="muted">Connect to verify ({expectedName})</span>
                           ) : matchedCustomer ? (
-                            <span>{matchedCustomer.displayName}</span>
+                            <span>
+                              {matchedCustomer.displayName}{' '}
+                              {!isOwner && iifConfig.customers[entry.customerKey] ? (
+                                <button type="button" className="btn btn-secondary" style={{ padding: '2px 6px' }} data-qbo-customer-change={entry.customerKey} onClick={() => updateQboConfig((own) => { delete own.customers[entry.customerKey] })}>Change</button>
+                              ) : null}
+                            </span>
                           ) : isInactive ? (
                             <strong style={{ color: 'var(--danger, #b42318)' }}>Inactive in QBO: {expectedName}</strong>
-                          ) : (
+                          ) : isOwner ? (
                             <span className="muted">Will auto-create: <strong>{expectedName}</strong></span>
+                          ) : (
+                            <select
+                              value=""
+                              data-qbo-customer={entry.customerKey}
+                              onChange={(event) => updateQboConfig((own) => { own.customers[entry.customerKey] = event.target.value })}
+                            >
+                              <option value="">Create {expectedName}</option>
+                              {customers.filter((customer) => customer.Active !== false).map((customer) => (
+                                <option key={customer.Id} value={customer.DisplayName}>{customer.DisplayName}</option>
+                              ))}
+                            </select>
                           )}
                         </td>
                         <td>

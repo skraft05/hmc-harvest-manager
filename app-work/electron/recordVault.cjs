@@ -1,6 +1,8 @@
 /**
  * Keeps the company's saved records from being lost on this computer.
  *
+ * - `records/` has the records themselves, written and flushed before the app
+ *   says "Saved" (recordFiles.cjs).
  * - `record-backups/latest.json` follows every good save, a few seconds behind.
  * - `record-backups/records-<date>.json` is made once a day, before that day's
  *   work, and one more is made before a first sync, an import or a clear.
@@ -16,6 +18,7 @@ const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
 const companyMove = require('./companyMove.cjs')
+const { createRecordFiles } = require('./recordFiles.cjs')
 const { CASS_STORE_KEY, HMC_STORE_KEY, countCore, readStore, totalCore: total } = require('./recordCounts.cjs')
 
 const KEYS = [HMC_STORE_KEY, CASS_STORE_KEY]
@@ -49,6 +52,11 @@ function createRecordVault({ userDataDir, now = () => new Date() }) {
   /** The last good save of each store. */
   let last = null
   let timer = null
+  const files = createRecordFiles({ userDataDir: root })
+  /** Stores whose newest save is not on the disk. */
+  const failing = new Set()
+  /** The number of the save each store opened with. */
+  const numbers = {}
 
   function readBackup(file) {
     try {
@@ -98,6 +106,14 @@ function createRecordVault({ userDataDir, now = () => new Date() }) {
     return file
   }
 
+  function tryBackup(action) {
+    try {
+      action()
+    } catch (error) {
+      console.error('[record-vault] could not write the backup', error)
+    }
+  }
+
   function flush() {
     clearTimeout(timer)
     timer = null
@@ -106,9 +122,23 @@ function createRecordVault({ userDataDir, now = () => new Date() }) {
 
   /**
    * A save the window made. A blank one over real records is refused unless a person asked for it.
-   * @returns {{ ok: boolean, store?: object, reason?: string }}
+   * `ok` means it is on the disk.
+   * @returns {{ ok: boolean, store?: object, reason?: string, code?: string }}
    */
-  function save(key, raw, { allowBlank = false } = {}) {
+  function save(key, raw, options = {}) {
+    let result
+    try {
+      result = put(key, raw, options)
+    } catch (error) {
+      console.error('[record-vault] could not save the records', error)
+      result = { ok: false, reason: 'disk', code: String(error?.code || '') }
+    }
+    if (result.ok) failing.delete(key)
+    else failing.add(key)
+    return result
+  }
+
+  function put(key, raw, { allowBlank = false, seq = 0 }) {
     if (!KEYS.includes(key)) return { ok: false, reason: 'unknown' }
     const store = readStore(key, raw)
     if (!store) return { ok: false, reason: 'unreadable' }
@@ -117,15 +147,10 @@ function createRecordVault({ userDataDir, now = () => new Date() }) {
       if (!allowBlank) return { ok: false, reason: 'blank' }
       backupBefore('clearing')
     }
+    files.write(key, raw, seq)
     last = { ...lastGood(), [key]: store }
     if (!timer) {
-      timer = setTimeout(() => {
-        try {
-          flush()
-        } catch (error) {
-          console.error('[record-vault] could not write the backup', error)
-        }
-      }, LATEST_DELAY_MS)
+      timer = setTimeout(() => tryBackup(flush), LATEST_DELAY_MS)
       timer.unref?.()
     }
     return { ok: true, store }
@@ -141,31 +166,68 @@ function createRecordVault({ userDataDir, now = () => new Date() }) {
     return file
   }
 
-  /** Called with the saved text of each store before the app opens. */
-  function check(raws) {
+  /** The copy is a help, not a condition: without room for it, the damaged file is still not written over. */
+  function tryKeepDamaged(key, raw) {
+    try {
+      return keepDamaged(key, raw)
+    } catch (error) {
+      console.error('[record-vault] could not copy the damaged records', error)
+      return ''
+    }
+  }
+
+  /** The newer of the two places a store is saved in: its file, or the window's own storage, which can lag behind. */
+  function newest(key, inWindow, mark) {
+    const file = files.read(key)
+    const usable = inWindow !== null && readStore(key, inWindow)
+    if (file.text !== null && (!usable || file.seq > mark)) {
+      if (inWindow !== null && !usable) tryKeepDamaged(key, inWindow)
+      return { raw: file.text, seq: Math.max(file.seq, mark), damaged: file.damaged, bad: file.bad }
+    }
+    return { raw: inWindow, seq: Math.max(file.seq, mark), damaged: file.damaged, bad: file.bad }
+  }
+
+  /**
+   * Called before the app opens with the text of each store in the window's own
+   * storage, and the number of the save each is from. `texts` is what to open with.
+   */
+  function check(raws, marks) {
     const good = lastGood()
     const damaged = []
     const stores = {}
+    const texts = {}
+    const seqs = {}
     for (const key of KEYS) {
-      const raw = typeof raws?.[key] === 'string' ? raws[key] : null
+      const found = newest(key, typeof raws?.[key] === 'string' ? raws[key] : null, Number(marks?.[key]) || 0)
+      const { raw } = found
+      seqs[key] = found.seq
+      numbers[key] = found.seq
+      if (raw !== null && raw !== raws?.[key]) texts[key] = raw
       const store = raw === null ? null : readStore(key, raw)
       const had = good[key] ? total(countCore(key, good[key])) : 0
-      if (raw !== null && !store) damaged.push({ key, reason: 'unreadable', savedCopy: keepDamaged(key, raw) })
+      if (found.damaged) {
+        // What could still be read may be behind, so it is offered with the backups and not opened by itself.
+        if (store) tryBackup(() => backupBefore('recovery', { [key]: store }))
+        const copies = found.bad.map((data) => tryKeepDamaged(key, data))
+        damaged.push({ key, reason: 'unreadable', savedCopy: copies[0] || '' })
+      } else if (raw !== null && !store) damaged.push({ key, reason: 'unreadable', savedCopy: tryKeepDamaged(key, raw) })
       else if (!store && had > 0) damaged.push({ key, reason: 'missing', savedCopy: '' })
-      else if (store && had > 1 && total(countCore(key, store)) === 0) damaged.push({ key, reason: 'blank', savedCopy: keepDamaged(key, raw) })
+      else if (store && had > 1 && total(countCore(key, store)) === 0) damaged.push({ key, reason: 'blank', savedCopy: tryKeepDamaged(key, raw) })
       else if (store) stores[key] = store
     }
     if (damaged.length) return { ok: false, damaged, backups: list(damaged.map((item) => item.key)) }
     if (Object.keys(stores).length) {
       last = { ...good, ...stores }
-      const today = `records-${localDay(now())}.json`
-      if (!fs.existsSync(fileOf(today)) && KEYS.some((key) => last[key] && total(countCore(key, last[key])))) {
-        write(today, last)
-        prune(/^records-/, KEEP_DAILY)
-      }
-      flush()
+      tryBackup(() => {
+        const today = `records-${localDay(now())}.json`
+        if (!fs.existsSync(fileOf(today)) && KEYS.some((key) => last[key] && total(countCore(key, last[key])))) {
+          write(today, last)
+          prune(/^records-/, KEEP_DAILY)
+        }
+        flush()
+      })
     }
-    return { ok: true }
+    return { ok: true, texts, seqs }
   }
 
   /** Backups that hold records for any of these stores, newest first. */
@@ -197,20 +259,27 @@ function createRecordVault({ userDataDir, now = () => new Date() }) {
     backupBefore('recovery')
     const next = { ...lastGood() }
     for (const key of keys) {
-      if (stores[key]) next[key] = stores[key]
-      else delete next[key]
+      if (stores[key]) {
+        // Grower portal PINs are gone from the app, and an old backup can still have them.
+        if (stores[key].state?.portalPinVault) stores[key].state.portalPinVault = {}
+        files.write(key, JSON.stringify(stores[key]), (numbers[key] || files.read(key).seq) + 1)
+        next[key] = stores[key]
+      } else {
+        files.remove(key)
+        delete next[key]
+      }
     }
     last = next
     flush()
   }
 
-  return { save, check, list, open, settle, backupBefore, flush, stores: lastGood }
+  return { save, check, list, open, settle, backupBefore, flush, stores: lastGood, isBehind: () => failing.size > 0 }
 }
 
 function register({ ipcMain, dialog, vault, getWindow, onReplaced, isShared }) {
-  ipcMain.on('hmc:records-check', (event, raws) => {
+  ipcMain.on('hmc:records-check', (event, raws, marks) => {
     try {
-      event.returnValue = { ...vault.check(raws), shared: Boolean(isShared()) }
+      event.returnValue = { ...vault.check(raws, marks), shared: Boolean(isShared()) }
     } catch (error) {
       console.error('[record-vault]', error)
       event.returnValue = { ok: true, error: String((error && error.message) || error) }

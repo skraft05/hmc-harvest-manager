@@ -1,5 +1,6 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
+import { saveRecord } from './saveRecord.js'
 import { updateCass, Track, Ship } from './store.js'
 import { Empty, Text, useDocument } from './ui.jsx'
 import { readLabelSettings, exportCsv } from './trackDevice.js'
@@ -31,11 +32,11 @@ function beep(ok) {
 /** Runs a flow step on the live catalog and keeps the result when it worked. */
 function step(run, keep = (result) => result.ok) {
   let result
-  updateCass((draft) => {
+  const kept = saveRecord(() => updateCass((draft) => {
     result = run(draft.track)
     if (keep(result)) draft.track = result.track
-  })
-  return result
+  }))
+  return kept.ok ? result : kept
 }
 
 function plural(n, one, many) {

@@ -1,7 +1,8 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
+import { saveRecord } from './saveRecord.js'
 import { useCass, getCass, updateCass, M } from './store.js'
-import { Header, fmtDate } from './ui.jsx'
+import { Header, fmtDate, NoteLine } from './ui.jsx'
 import SheetFile from '../../electron/sheetFile.cjs'
 import Lab from './labImport.cjs'
 
@@ -39,10 +40,10 @@ function ReviewRow({ item, row, reason, loads, onDone, chosen, onChoose }) {
 
   function match(action, done, target = load) {
     let outcome = { ok: false, message: '' }
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       outcome = action(draft, result, target, { updateLoad: D.useStore.getState().updateLoad, replace: true })
-    })
-    onDone(outcome.ok ? done : outcome.message)
+    }))
+    onDone(!kept.ok ? kept.message : outcome.ok ? done : outcome.message)
   }
 
   return (
@@ -207,10 +208,12 @@ export function LabImport({ xlsx }) {
 
   function save() {
     let out = null
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       const store = D.useStore.getState()
       out = Lab.saveImport(draft, Lab.planImport({ results: files?.results, review: getCass().labReview, names: getCass().labNames, cass: getCass(), hmcLoads: store.loads, growers: store.growers }), { updateLoad: store.updateLoad })
-    })
+    }))
+    setError(kept.ok ? '' : kept.message)
+    if (!kept.ok) return
     const notes = Object.entries(out.saved).map(([id, n]) => `${M.commodityLabel(id)}: ${plural(n, 'result')} saved.`)
     if (out.already) notes.push(`${plural(out.already, 'result')} already saved, not added again.`)
     if (out.aside) notes.push(`${plural(out.aside, 'result')} set aside earlier.`)
@@ -297,7 +300,7 @@ export function LabImport({ xlsx }) {
       {(files ? aside.length : listed.length || aside.length || note) ? (
         <section className="panel panel-pad" data-lab-review-list="1">
           <h2 className="section-title">{files || !listed.length ? 'Lab results set aside' : `Results to match to a load (${listed.length})`}</h2>
-          {note ? <p className="muted" data-lab-note="1">{note}</p> : null}
+          {note ? <NoteLine text={note} data-lab-note="1" /> : null}
           {!files && listed.length ? (
             <div className="btn-row" style={{ marginBottom: 12 }}>
               <button type="button" className="btn btn-secondary btn-sm" disabled={!marked.length} data-lab-aside-chosen="1" onClick={() => putAside(stored(marked))}>Set aside selected{marked.length ? ` (${marked.length})` : ''}</button>
