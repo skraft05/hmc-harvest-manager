@@ -121,6 +121,8 @@ function register({ app, ipcMain, shell, safeStorage }) {
         entries: Array.isArray(p.entries) ? p.entries : [],
         entryType: p.entryType === 'bill' ? 'bill' : 'check',
         txnDate: p.txnDate || '',
+        realmId: p.realmId || '',
+        closed: p.closed || {},
         qboConfig: p.qboConfig || {},
         iifConfig: p.iifConfig || {},
         userDataDir: userDataDir(),
@@ -132,11 +134,29 @@ function register({ app, ipcMain, shell, safeStorage }) {
     }
   })
 
+  ipcMain.handle('hmc:qbo-find-sent', async (_e, payload) => {
+    try {
+      const p = payload && typeof payload === 'object' ? payload : {}
+      return await qbo.findSent({
+        entries: Array.isArray(p.entries) ? p.entries : [],
+        resellEntries: Array.isArray(p.resellEntries) ? p.resellEntries : [],
+        realmId: p.realmId || '',
+        closed: p.closed || {},
+        qboConfig: p.qboConfig || {},
+        userDataDir: userDataDir(),
+        safeStorage,
+      })
+    } catch (error) {
+      return failure(error)
+    }
+  })
+
   ipcMain.handle('hmc:qbo-sync-resell-invoices', async (_e, payload) => {
     try {
       const p = payload && typeof payload === 'object' ? payload : {}
       const result = await qbo.syncResellInvoices({
         entries: Array.isArray(p.entries) ? p.entries : [],
+        realmId: p.realmId || '',
         qboConfig: p.qboConfig || {},
         iifConfig: p.iifConfig || {},
         userDataDir: userDataDir(),

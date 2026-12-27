@@ -37,6 +37,8 @@ import { UpdateBanner } from './updateBanner.jsx'
 import { FormulaNotice } from './formulaNotice.jsx'
 import { startRecordSync } from './recordSync.js'
 import { SyncNotice } from './syncNotice.jsx'
+import { SaveNotice } from './saveNotice.jsx'
+import { saveRecord } from './saveRecord.js'
 import rfvMath from './rfvMath.cjs'
 import CmeSync from './cmeSync.cjs'
 import { CompanyStateSelector } from './companyStateSelector.jsx'
@@ -48,11 +50,8 @@ const checkoffApi = {
   ...CheckoffReport,
   buildReports(growers, contracts, loads, opts = {}) {
     const cass = opts.cass !== undefined ? opts.cass : getCass()
-    const computeDryCornLines =
-      typeof opts.computeDryCornLines === 'function'
-        ? opts.computeDryCornLines
-        : (c, g) => (c && M && typeof M.commodityLines === 'function' ? M.commodityLines('dry_corn', c, { growers: g }) : [])
-    return CheckoffReport.buildReports(growers, contracts, loads, { ...opts, cass, computeDryCornLines })
+    const { dairySettings: settings, truckUnits, truckingCompanies } = D.useStore.getState()
+    return CheckoffReport.buildReports(growers, contracts, loads, { settings, truckUnits, truckingCompanies, ...opts, cass })
   },
 }
 
@@ -77,6 +76,7 @@ function carryScale(ticket) {
 function TopBanners({ demo }) {
   return (
     <Fragment>
+      <SaveNotice />
       <UpdateBanner demo={demo} />
       {demo?.pending || demo?.locked ? null : <SyncNotice />}
       {demo?.pending || demo?.locked ? null : <FormulaNotice />}
@@ -177,6 +177,8 @@ window.HmcCass = {
   recordGacLabel,
   /** The Harvest Day load form (the HMC screen) reads Dry Corn through this hook; null for HMC. */
   useHarvestDayEntry,
+  /** The Harvest Day form and the Load audit editor save through this, so "Saved" means on the disk. */
+  saveRecord,
   /** The HMC entry form parks a load that has no grower or contract yet. */
   holdHmcLoad(load) {
     let result = { ok: false, message: 'Could not save the load.' }

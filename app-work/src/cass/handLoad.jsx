@@ -1,9 +1,10 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, newId, M } from './store.js'
-import { Text, Select } from './ui.jsx'
+import { NoteLine, Text, Select } from './ui.jsx'
 import Entry from './harvestDayEntry.cjs'
 import Scale from './scaleImport.cjs'
+import { saveRecord } from './saveRecord.js'
 import { typedTicket, loadLine, freshLine } from './ticketChoice.js'
 
 export const fieldChoices = Entry.fieldChoices
@@ -121,7 +122,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
       }
       const parked = M.Held.hasTicket(harvest, number)
       let result = { ok: false, message: '' }
-      updateCass((draft) => {
+      const kept = saveRecord(() => updateCass((draft) => {
         result = M.Held.holdLoad(
           draft.harvests[commodity],
           {
@@ -149,7 +150,11 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
           },
           newId,
         )
-      })
+      }))
+      if (!kept.ok) {
+        setNote(kept.message)
+        return
+      }
       setTicket('')
       setGross('')
       setTare('')
@@ -160,7 +165,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
     }
     const customer = [grower.name, field?.name].filter(Boolean).join(' ')
     let moved = null
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       const hv = draft.harvests[commodity]
       if (!hv.assign) hv.assign = {}
       hv.held = (hv.held || []).filter((item) => String(item.ticketNumber).trim() !== number)
@@ -208,7 +213,11 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
       }
       hv.assign[number] = placed
       if (dry) moved = Entry.settleProvisional(draft, { growers: allGrowers })
-    })
+    }))
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     const replaced = Boolean(existing)
     setTicket('')
     setGross('')
@@ -227,11 +236,15 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
       setNote(`Ticket ${number} is settled, so it cannot be removed. Unsettle it in Settlements first.`)
       return
     }
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       const hv = draft.harvests[commodity]
       hv.loads = (hv.loads || []).filter((load) => String(load.ticketNumber).trim() !== number)
       Scale.forgetTicket(hv, number)
-    })
+    }))
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     setTicket('')
     setNote(`Removed ticket ${number}.`)
   }
@@ -306,7 +319,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '' }) {
           </button>
         ) : null}
       </div>
-      {note ? <p className="muted" data-hand-note="1">{note}</p> : null}
+      {note ? <NoteLine text={note} data-hand-note="1" /> : null}
     </section>
   )
 }

@@ -15,6 +15,15 @@ function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hmc-qbo-test-'))
 }
 
+/** Answers the look-up of earlier payments from the given bills, and passes every other request on. */
+function withBills(fakeFetch, bills = []) {
+  return async (url, init) => {
+    const entity = /\/query\?.*FROM[+%20]+(\w+?)[+%]/.exec(url)?.[1]
+    if (!entity) return fakeFetch(url, init)
+    return { ok: true, status: 200, text: async () => JSON.stringify({ QueryResponse: { [entity]: entity === 'Bill' ? bills : [] } }) }
+  }
+}
+
 function makeSampleEntries() {
   return [
     {
@@ -223,6 +232,7 @@ test('syncSettlements is idempotent on re-run and skips already-posted settlemen
     { Id: '401', Name: 'Feed Purchases', AccountType: 'Expense', Active: true },
   ]
   const qboConfig = {
+    ownerRealmId: '9130350000111111',
     bankAccountId: '35',
     accounts: { grower: '401' },
     posted: {},
@@ -236,7 +246,7 @@ test('syncSettlements is idempotent on re-run and skips already-posted settlemen
     qboConfig,
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors,
     accounts,
   })
@@ -262,7 +272,7 @@ test('syncSettlements is idempotent on re-run and skips already-posted settlemen
     qboConfig: { ...qboConfig, posted: ledger },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors,
     accounts,
   })
@@ -281,17 +291,23 @@ test('syncSettlements is idempotent on re-run and skips already-posted settlemen
     environment: 'production',
     accessTokenExpiresAt: Date.now() + 3600 * 1000,
   })
-  const prodRun = await qboMain.syncSettlements({
+  const sendToSecond = (companies) => qboMain.syncSettlements({
     entries: [growerEntry],
     entryType: 'check',
     txnDate: '2026-11-15',
-    qboConfig: { ...qboConfig, posted: ledger },
+    qboConfig: { ...qboConfig, posted: ledger, companies },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors,
     accounts,
   })
+  // It has its own accounts: the first company's are not used.
+  const unmapped = await sendToSecond({})
+  assert.equal(unmapped.ok, false)
+  assert.deepEqual(unmapped.missingAccounts.map((account) => account.key), ['bankAccount', 'grower'])
+  assert.equal(apiCalls.length, 1)
+  const prodRun = await sendToSecond({ 9999999999222222: { bankAccountId: '35', accounts: { grower: '401' } } })
   assert.equal(prodRun.ok, true)
   assert.equal(prodRun.posted.length, 1)
   assert.equal(apiCalls.length, 2)
@@ -346,6 +362,7 @@ test('syncSettlements in bill mode creates Bill + BillPayment and resumes cleanl
     { Id: '401', Name: 'Feed Purchases', AccountType: 'Expense', Active: true },
   ]
   const qboConfig = {
+    ownerRealmId: '9130350000111111',
     bankAccountId: '35',
     apAccountId: '33',
     accounts: { grower: '401' },
@@ -360,7 +377,7 @@ test('syncSettlements in bill mode creates Bill + BillPayment and resumes cleanl
     qboConfig,
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch, [{ Id: '7701', TotalAmt: 12500.5, Balance: 12500.5, VendorRef: { value: '101' } }]),
     vendors,
     accounts,
   })
@@ -385,7 +402,7 @@ test('syncSettlements in bill mode creates Bill + BillPayment and resumes cleanl
     qboConfig: { ...qboConfig, posted: ledger },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch, [{ Id: '7701', TotalAmt: 12500.5, Balance: 12500.5, VendorRef: { value: '101' } }]),
     vendors,
     accounts,
   })
@@ -757,7 +774,7 @@ test('syncSettlements auto-creates missing QBO Vendors with contact info, caches
     { Id: '35', Name: 'Operating Checking', AccountType: 'Bank', Active: true },
     { Id: '401', Name: 'Feed Purchases', AccountType: 'Expense', Active: true },
   ]
-  const qboConfig = { bankAccountId: '35', accounts: { grower: '401' }, posted: {} }
+  const qboConfig = { ownerRealmId: '9130350000333333', bankAccountId: '35', accounts: { grower: '401' }, posted: {} }
 
   const res = await qboMain.syncSettlements({
     entries,
@@ -766,7 +783,7 @@ test('syncSettlements auto-creates missing QBO Vendors with contact info, caches
     qboConfig,
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors: [],
     accounts,
   })
@@ -796,7 +813,7 @@ test('syncSettlements auto-creates missing QBO Vendors with contact info, caches
     qboConfig,
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors: [{ Id: '99', DisplayName: 'Sunrise Dairy LLC', Active: false }],
     accounts,
   })
@@ -891,6 +908,7 @@ test('syncResellInvoices auto-creates Customer, posts per-load Invoice + freight
   ]
   const accounts = [{ Id: '35', Name: 'Operating Checking', AccountType: 'Bank', Active: true }]
   const qboConfig = {
+    ownerRealmId: '9130350000444444',
     resellProductItemId: '701',
     resellProductItemName: 'Resell Silage',
     resellFreightItemId: '702',
@@ -906,7 +924,7 @@ test('syncResellInvoices auto-creates Customer, posts per-load Invoice + freight
     qboConfig,
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     customers: [],
     items,
     accounts,
@@ -950,7 +968,7 @@ test('syncResellInvoices auto-creates Customer, posts per-load Invoice + freight
     qboConfig: { ...qboConfig, postedInvoices },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     customers: run1.createdCustomers,
     items,
     accounts,
@@ -967,7 +985,7 @@ test('syncResellInvoices auto-creates Customer, posts per-load Invoice + freight
     qboConfig: { ...qboConfig, postedInvoices },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     customers: run1.createdCustomers,
     items,
     accounts,
@@ -1308,10 +1326,10 @@ test('posts only the unposted delta ($5,898.79) after Check #145, skips at zero,
     entries: [entry2],
     entryType: 'check',
     txnDate: '2026-12-18',
-    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
+    qboConfig: { ownerRealmId: '9341458937261719', bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors,
     accounts,
   })
@@ -1338,10 +1356,10 @@ test('posts only the unposted delta ($5,898.79) after Check #145, skips at zero,
     entries: [entry2],
     entryType: 'check',
     txnDate: '2026-12-18',
-    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
+    qboConfig: { ownerRealmId: '9341458937261719', bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors,
     accounts,
   })
@@ -1361,10 +1379,10 @@ test('posts only the unposted delta ($5,898.79) after Check #145, skips at zero,
     entries: [entryLower],
     entryType: 'check',
     txnDate: '2026-12-18',
-    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
+    qboConfig: { ownerRealmId: '9341458937261719', bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors,
     accounts,
   })
@@ -1379,10 +1397,10 @@ test('posts only the unposted delta ($5,898.79) after Check #145, skips at zero,
     entries: [entry3],
     entryType: 'check',
     txnDate: '2026-12-19',
-    qboConfig: { bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
+    qboConfig: { ownerRealmId: '9341458937261719', bankAccountId: '35', accounts: { grower: '401' }, posted: ledger },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors,
     accounts,
   })
@@ -1487,10 +1505,10 @@ test('preserves partial-Bill retry behavior on a delta transaction without dupli
     entries: [entry2],
     entryType: 'bill',
     txnDate: '2026-12-18',
-    qboConfig: { bankAccountId: '35', apAccountId: '33', accounts: { grower: '401' }, posted: ledger },
+    qboConfig: { ownerRealmId: '9341458937261719', bankAccountId: '35', apAccountId: '33', accounts: { grower: '401' }, posted: ledger },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch, [{ Id: '7701', TotalAmt: 5898.79, Balance: 5898.79, VendorRef: { value: '101' } }]),
     vendors,
     accounts,
   })
@@ -1516,10 +1534,10 @@ test('preserves partial-Bill retry behavior on a delta transaction without dupli
     entries: [entry2],
     entryType: 'bill',
     txnDate: '2026-12-18',
-    qboConfig: { bankAccountId: '35', apAccountId: '33', accounts: { grower: '401' }, posted: ledger },
+    qboConfig: { ownerRealmId: '9341458937261719', bankAccountId: '35', apAccountId: '33', accounts: { grower: '401' }, posted: ledger },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch, [{ Id: '7701', TotalAmt: 5898.79, Balance: 5898.79, VendorRef: { value: '101' } }]),
     vendors,
     accounts,
   })
@@ -1620,10 +1638,10 @@ test('per-load selection: single-load and multi-load selection posts ONE combine
     entries: [singleEntry],
     entryType: 'check',
     txnDate: '2026-12-18',
-    qboConfig: { bankAccountId: '35', accounts: { grower: '401', hauler: '402' }, posted: {}, postedLoads: {} },
+    qboConfig: { ownerRealmId: '9130350000991111', bankAccountId: '35', accounts: { grower: '401', hauler: '402' }, posted: {}, postedLoads: {} },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors,
     accounts,
   })
@@ -1657,10 +1675,10 @@ test('per-load selection: single-load and multi-load selection posts ONE combine
     entries: [multiEntry],
     entryType: 'check',
     txnDate: '2026-12-19',
-    qboConfig: { bankAccountId: '35', accounts: { grower: '401', hauler: '402' }, posted, postedLoads },
+    qboConfig: { ownerRealmId: '9130350000991111', bankAccountId: '35', accounts: { grower: '401', hauler: '402' }, posted, postedLoads },
     iifConfig: {},
     userDataDir: dir,
-    fetchImpl: fakeFetch,
+    fetchImpl: withBills(fakeFetch),
     vendors,
     accounts,
   })
