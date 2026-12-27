@@ -40,8 +40,9 @@ let chunk = fs.readFileSync(chunkPath, 'utf8')
 
 const changes = []
 
-function once(label, text, from, to, file) {
-  if (text.includes(to)) {
+// `done` is text that shows the change is in even after a later patch script rewrote it.
+function once(label, text, from, to, file, done) {
+  if (text.includes(to) || (done && text.includes(done))) {
     changes.push(`already applied: ${label}`)
     return text
   }
@@ -103,6 +104,7 @@ chunk = once(
   'ee=d.map(e=>({weight:e.tranche.percentOfTons||1/Math.max(d.length,1),cme:e.tranche.option===`opt7_set_offer`?e.tranche.setPricePerBu:e.tranche.cmePrice,basis:e.tranche.option===`opt7_set_offer`?0:e.tranche.basis}))',
   'ee=d.map(e=>({weight:e.tranche.percentOfTons||1/Math.max(d.length,1),cme:hmcRuleTranchePriced(e.tranche)?e.tranche.option===`opt7_set_offer`?e.tranche.setPricePerBu:e.tranche.cmePrice:0,basis:hmcRuleTranchePriced(e.tranche)&&e.tranche.option!==`opt7_set_offer`?e.tranche.basis:0}))',
   chunkName,
+  'e.tranche.setPricePerBu:e.tranche.cmePrice:0,basis:hmcRuleTranchePriced(e.tranche)',
 )
 chunk = once(
   'settlement sheet banner says UNPRICED without a CME price',

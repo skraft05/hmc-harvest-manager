@@ -36,6 +36,11 @@
  *     over 1% is docked unless the office rejects the load; a rejected load
  *     has no paid bushels and pays $0. Loads settled before these docks keep
  *     the pay they were settled at.
+ * 10. The information premium is $0.066/bu on the corrected bushels of every
+ *     option when the grower's Information Premium HMC Form was returned
+ *     (Exhibit A: "Gain another $0.066/bu"). priceLock.reconcile puts it on each
+ *     pricing option as infoPremium from the contract's tick, so a load already
+ *     paid keeps the pay it had.
  */
 
 'use strict'
@@ -46,9 +51,16 @@ function hmcRuleEntryFraction(value) {
   return Number.isFinite(n) && n !== 0 ? n / 100 : 0
 }
 
+/** Exhibit A's information premium, in dollars per corrected bushel. */
+function hmcRuleInfoPremiumRate() {
+  return 0.066
+}
+
+/** What one pricing option pays per corrected bushel. The information premium is added only to an option that has a price. */
 function hmcRuleTranchePrice(tranche) {
-  if (tranche && tranche.option === 'opt7_set_offer') return Number(tranche.setPricePerBu) || 0
-  return (Number(tranche && tranche.cmePrice) || 0) + (Number(tranche && tranche.basis) || 0)
+  const premium = hmcRuleTranchePriced(tranche) ? Number(tranche.infoPremium) || 0 : 0
+  if (tranche && tranche.option === 'opt7_set_offer') return (Number(tranche.setPricePerBu) || 0) + premium
+  return (Number(tranche && tranche.cmePrice) || 0) + (Number(tranche && tranche.basis) || 0) + premium
 }
 
 /**
@@ -451,7 +463,7 @@ function hmcRuleAllInLines(totals) {
 function hmcRulePaidContract(contract, load) {
   const paid = load && load.settledAs === 'paid' && Array.isArray(load.paidPricing) ? load.paidPricing : []
   if (!contract || !paid.length) return contract
-  const key = (list) => JSON.stringify((list || []).map((t) => [t.option, Number(t.cmePrice) || 0, Number(t.basis) || 0, Number(t.setPricePerBu) || 0, Number(t.percentOfTons) || 0, t.payoutDueDate || '']))
+  const key = (list) => JSON.stringify((list || []).map((t) => [t.option, Number(t.cmePrice) || 0, Number(t.basis) || 0, Number(t.setPricePerBu) || 0, Number(t.percentOfTons) || 0, t.payoutDueDate || '', Number(t.infoPremium) || 0]))
   if (key(paid) === key(contract.tranches)) return contract
   return Object.assign({}, contract, {
     id: `${contract.id}|paid|${key(paid)}`,
@@ -478,9 +490,58 @@ function hmcRulePaidView(contracts, loads) {
   return extra.size ? [[...contracts, ...extra.values()], moved] : [contracts, loads]
 }
 
-const SHARED_FUNCTIONS = [hmcRuleOver, hmcRuleLightLimit, hmcRuleNoDocks, hmcRuleRejected, hmcRuleQuality, hmcRuleDocks, hmcRuleLoadDock, hmcRuleDockText, hmcRulePaidContract, hmcRulePaidView, hmcRuleOverContract, hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
+/**
+ * Why a grower or contract cannot be deleted, or ''. `loads` are the loads the
+ * delete would take with it. A settled load is the record of a payment.
+ */
+function hmcRuleDeleteBlock(what, loads) {
+  const settled = (loads || []).filter((load) => load && (load.settled || load.settledAt))
+  if (!settled.length) return ''
+  const list = (rows) => {
+    const names = rows.slice(0, 8).map((load) => `${load.ticketNumber || '?'}${load.settledAs === 'paid' && load.paidDate ? ` (paid ${load.paidDate})` : ''}`)
+    return `${rows.length === 1 ? 'ticket' : 'tickets'} ${names.join(', ')}${rows.length > 8 ? ` and ${rows.length - 8} more` : ''}`
+  }
+  const paid = settled.filter((load) => load.settledAs === 'paid')
+  const finalized = settled.filter((load) => load.settledAs !== 'paid')
+  const why = []
+  if (paid.length) why.push(`${list(paid)} ${paid.length === 1 ? 'is a load' : 'are loads'} already marked PAID`)
+  if (finalized.length) why.push(`${list(finalized)} ${finalized.length === 1 ? 'is' : 'are'} finalized`)
+  return `${what} cannot be deleted: ${why.join(', and ')}. Deleting would remove the payment record. Nothing was deleted. Click Deactivate to put it away and keep its loads.`
+}
+
+/**
+ * What picking a pricing option does to the options already on a contract.
+ * Options 6 and 7 do not combine with the others (Exhibit A). `rowId` is the
+ * row being switched, or empty when an option is added.
+ *   removed  rows that would have to go
+ *   share    what is left of 100% for the option
+ *   ask      the question to put to the person when rows would go
+ *   full     why the option cannot be added yet, or ''
+ */
+function hmcRuleOptionPlan(rows, option, name, rowId) {
+  const alone = (id) => id === 'opt6_average' || id === 'opt7_set_offer'
+  const others = (rows || []).filter((row) => row && row.id !== rowId)
+  const removed = others.filter((row) => (alone(option) ? row.option !== option : alone(row.option)))
+  const kept = others.filter((row) => !removed.includes(row))
+  const share = Math.max(0, Math.round((1 - kept.reduce((sum, row) => sum + (Number(row.percentOfTons) || 0), 0)) * 1e6) / 1e6)
+  const percent = (value) => `${Math.round((Number(value) || 0) * 10000) / 100}%`
+  const gone = removed.map((row) => `${row.label || row.option} (${percent(row.percentOfTons)} of tons)`).join(', ')
+  return {
+    removed,
+    share,
+    ask: removed.length
+      ? `${alone(option) ? name : 'Option 6 or Option 7'} cannot be combined with other options.\n\nPicking ${name} removes ${gone} and gives ${name} ${percent(share)} of the tons. Loads on this contract that are not paid yet are then paid at the ${name} price.\n\nClick OK to replace, or Cancel to keep the options as they are.`
+      : '',
+    full: !rowId && !removed.length && !(share > 0) ? `The options on this contract already add up to 100% of the tons, so ${name} was not added. Lower the Payout % of tons on another option first; ${name} then takes what is left.` : '',
+  }
+}
+
+const SHARED_FUNCTIONS = [hmcRuleInfoPremiumRate, hmcRuleDeleteBlock, hmcRuleOptionPlan, hmcRuleOver, hmcRuleLightLimit, hmcRuleNoDocks, hmcRuleRejected, hmcRuleQuality, hmcRuleDocks, hmcRuleLoadDock, hmcRuleDockText, hmcRulePaidContract, hmcRulePaidView, hmcRuleOverContract, hmcRuleAllInCost, hmcRuleAllInLines, hmcRuleTons, hmcRuleTonsNote, hmcRuleTonsPatch, hmcRuleEntryFraction, hmcRuleTranchePrice, hmcRuleTranchePriced, hmcRuleContractPriced, hmcRuleUnpriced, hmcRuleBlend, hmcRuleMoney, hmcRulePadDock, hmcRulePullOut, hmcRulePercentCell, hmcRuleCorrectedBushelWeight, hmcRuleContractProblems, hmcRuleLoadBlock, hmcRuleCents, hmcRuleLandowner, hmcRuleSplit, hmcRuleReconcile]
 
 module.exports = {
+  hmcRuleInfoPremiumRate,
+  hmcRuleDeleteBlock,
+  hmcRuleOptionPlan,
   hmcRuleOver,
   hmcRuleLightLimit,
   hmcRuleNoDocks,

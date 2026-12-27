@@ -145,19 +145,12 @@ function ExhibitSection({ commodity, contract, patch }) {
   )
 }
 
-function WriterSection({ commodity, grower, contract, patch, patchGrower }) {
+function WriterSection({ commodity, contract, patch }) {
   const [note, setNote] = R.useState('')
   const setScreen = D.useStore((state) => state.setScreen)
   function sync() {
-    const company = D.useStore.getState().companyProfile || {}
-    patchGrower({
-      address: grower.address || company.mailingAddress || '',
-      cityStateZip: grower.cityStateZip || company.cityStateZip || '',
-      phone: grower.phone || company.phone || '',
-      email: grower.email || company.email || '',
-    })
     if (!contract.contractAdditions) patch({ contractAdditions: OPS[commodity] || '' })
-    setNote('Synced blank grower fields from the company profile. The contract’s own wording is unchanged.')
+    setNote('Filled in the operations notes where they were blank. The grower’s address, phone and email and the contract’s own wording are unchanged.')
   }
   return (
     <section className="panel panel-pad">
@@ -398,7 +391,7 @@ function PricingSection({ commodity, contract, patch }) {
   )
 }
 
-function ReviewTable({ title, hint, rows, picks, setChecked }) {
+export function ReviewTable({ title, hint, rows, picks, setChecked }) {
   if (!rows.length) return null
   return (
     <div className="import-review-group">
@@ -789,7 +782,7 @@ export function ContractPage({ commodity, lines }) {
             <ImportSection key={contract.id} commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <PartySection grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <ExhibitSection commodity={commodity} contract={contract} patch={patch} />
-            <WriterSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
+            <WriterSection commodity={commodity} contract={contract} patch={patch} />
             <FieldsSection commodity={commodity} contract={contract} patch={patch} />
             <PricingSection commodity={commodity} contract={contract} patch={patch} />
             <WordSection commodity={commodity} grower={grower} contract={contract} />

@@ -803,7 +803,8 @@ function tranchePriceOf(input, tranche) {
 
 function trancheLabel(tranche, price) {
   const how = tranche?.option === 'opt7_set_offer' ? `set price ${usd(tranche.setPricePerBu, 4)}` : `CME ${usd(tranche?.cmePrice, 4)} + basis ${usd(tranche?.basis, 4)}`
-  return `${text(tranche?.option)} · ${how} = ${usd(price, 4)} / bu · ${pct(num(tranche?.percentOfTons) * 100, 0)} of tons · due ${text(tranche?.payoutDueDate)}`
+  const premium = num(tranche?.infoPremium) > 0 ? ` + information premium ${usd(tranche.infoPremium, 4)}` : ''
+  return `${text(tranche?.option)} · ${how}${premium} = ${usd(price, 4)} / bu · ${pct(num(tranche?.percentOfTons) * 100, 0)} of tons · due ${text(tranche?.payoutDueDate)}`
 }
 
 function padDockFormula(fees) {
@@ -925,7 +926,7 @@ function hmcSteps(load, input, contract, r) {
   const rowGross = (row) => row.price * r.correctedBushels + r.premiumPerLoad - r.qualityDock
   const rowNet = (row) => rowGross(row) + r.coloradoCornAssessment
   const optionNote = priced.length > 1 ? `This load is split across ${priced.length} pricing options by the contract’s shares, the same way Dairy Analytics splits it.` : ''
-  add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price). Blended = Σ Share × Price', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
+  add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price), plus the information premium when the form was returned. Blended = Σ Share × Price', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
   add({ id: 'gross', group: 'Grower pay', title: 'Gross payout', formula: 'Gross = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)})`).join(' + '), result: r.grossPayout, shown: usd(r.grossPayout), expected: priced.reduce((sum, row) => sum + row.share * rowGross(row), 0), tolerance: 0.0001 })
   add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks + CCA)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
 
