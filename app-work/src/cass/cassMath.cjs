@@ -2103,6 +2103,11 @@ function campaignPackerTons(service, campaignTons) {
   return num(campaignTons)
 }
 
+/** Delivered tons a per-ton packer is paid for on HMC. A load rejected for heat never went in the pile, so it adds none. */
+function hmcPackerTons(loads) {
+  return (loads || []).reduce((total, load) => total + (R.hmcRuleRejected(load) ? 0 : num(load?.deliveredTons)), 0)
+}
+
 /** Private packer bills for one commodity. Off until the commodity says yes. */
 function campaignPackerBills(packers, commodity, campaignTons, enabled) {
   if (enabled !== true) return []
@@ -3307,6 +3312,7 @@ module.exports = {
   readFuelUse,
   fuelCharges,
   packerBill,
+  hmcPackerTons,
   campaignPackerBills,
   rateCardFor,
   describeChopperRates,

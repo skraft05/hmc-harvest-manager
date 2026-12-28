@@ -231,7 +231,7 @@ function HmcPackerExport() {
   const company = D.useStore((st) => st.companyProfile)
   const [busy, setBusy] = R.useState(false)
   const [note, setNote] = R.useState('')
-  const tons = loads.reduce((sum, load) => sum + (Number(load.deliveredTons) || 0), 0)
+  const tons = M.hmcPackerTons(loads)
   const built = R.useMemo(
     () =>
       buildCassExport({
@@ -250,7 +250,7 @@ function HmcPackerExport() {
     <section className="panel panel-pad" style={{ margin: 16 }} data-hmc-packer-export="1">
       <h2 className="section-title">Packer settlement sheets</h2>
       <p className="muted">
-        One packing settlement for each packer company on high moisture corn. Operator pay uses delivered tons unless the packer is paid by the hour. Come full, leave full leaves fuel off the sheet.
+        One packing settlement for each packer company on high moisture corn. Operator pay uses delivered tons unless the packer is paid by the hour. Loads rejected for heat are left out. Come full, leave full leaves fuel off the sheet.
       </p>
       <p className="muted">{built.counts.packerSettlements} packer settlement {built.counts.packerSettlements === 1 ? 'sheet' : 'sheets'}.</p>
       <div className="btn-row">
