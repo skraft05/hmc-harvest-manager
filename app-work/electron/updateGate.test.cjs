@@ -109,9 +109,10 @@ test('demoLicense.readDownloadProof rejects trial/locked machines and produces s
     assert.equal(expiredProof.ok, false)
     assert.equal(expiredProof.unlocked, false)
 
-    // Legacy unlock codes still verify on the site
+    // Legacy unlock codes verify on the site only with the secret they were made from
+    const codeSecret = 'test-only-license-code-secret'
     const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
-    const hash = crypto.createHash('sha256').update(`simple-harvest-offline-unlock-v1:${status.machineCode.replace(/-/g, '')}`).digest()
+    const hash = crypto.createHash('sha256').update(`${codeSecret}:${status.machineCode.replace(/-/g, '')}`).digest()
     let acc = 0n
     let bits = 0n
     let raw = ''
@@ -125,7 +126,8 @@ test('demoLicense.readDownloadProof rejects trial/locked machines and produces s
       if (raw.length >= 16) break
     }
     const onceCode = `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`
-    assert.equal(verifyDesktopLicenseProof(status.machineCode, onceCode), true)
+    assert.equal(verifyDesktopLicenseProof(status.machineCode, onceCode, codeSecret), true)
+    assert.equal(verifyDesktopLicenseProof(status.machineCode, onceCode), false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

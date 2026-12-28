@@ -167,7 +167,6 @@ export function verifyLease(token, publicKeyPem, options = {}) {
   return { valid: true, payload }
 }
 
-export const DEFAULT_LICENSE_CODE_SECRET = 'simple-harvest-offline-unlock-v1'
 const LICENSE_MACHINE_SHAPE = new RegExp(`^[${ALPHABET}]{12}$`)
 const LICENSE_MONTHLY_MAX = 12
 const LICENSE_RENEWAL_MAX = 40
@@ -233,13 +232,14 @@ function legacyCodesMatch(entered, expected) {
 /**
  * Verifies a legacy offline (machineCode, unlockCode) pair so previously
  * unlocked installs can still download updates without re-entering Stripe trial.
+ * With no secret set, every legacy code is refused.
  */
-export function verifyDesktopLicenseProof(machineCode, licenseCode, secret = DEFAULT_LICENSE_CODE_SECRET) {
+export function verifyDesktopLicenseProof(machineCode, licenseCode, secret) {
   const normalizedMachine = normalizeLegacyCode(machineCode)
   if (!LICENSE_MACHINE_SHAPE.test(normalizedMachine)) return false
   const rawLicense = String(licenseCode || '').trim()
   if (!rawLicense || rawLicense.length > 64) return false
-  const key = String(secret || DEFAULT_LICENSE_CODE_SECRET).trim()
+  const key = String(secret || '').trim()
   if (!key) return false
 
   const tagged = rawLicense.toUpperCase().replace(/\s+/g, '').match(/^([MY])(\d{1,2})-([0-9A-Z-]{19})$/)
