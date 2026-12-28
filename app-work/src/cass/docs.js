@@ -92,7 +92,7 @@ export function settlementSheet(opts) {
   const { kind, commodity, settlement: s, party, company, program, pricing } = opts
   const t = s.totals
   const label = M.commodityLabel(commodity)
-  const year = String(s.lines[0]?.arrivedAt || new Date().toISOString()).slice(0, 4)
+  const year = M.F.localDay(s.lines[0]?.arrivedAt || new Date()).slice(0, 4)
   const first = s.lines.map((l) => l.arrivedAt).filter(Boolean).sort()[0]
   const last = s.lines.map((l) => l.arrivedAt).filter(Boolean).sort().slice(-1)[0]
   const fields = [...new Set(s.lines.map((l) => l.fieldName || l.customer).filter(Boolean))].join(', ')
@@ -326,7 +326,7 @@ export function commodityStatementSheet(opts) {
   const statement = opts.statement
   const company = opts.company || {}
   const label = opts.commodity === 'all' ? 'All commodities' : M.commodityLabel(opts.commodity)
-  const year = String(statement.first || statement.asOf || new Date().toISOString()).slice(0, 4)
+  const year = M.F.localDay(statement.first || statement.asOf || new Date()).slice(0, 4)
   const moneyLine = (name, row) => pair(name, usd(row.total), '$ / pay ton', usd(row.perPayTon))
   return `
   <div class="sheet settlement-sheet">
@@ -391,7 +391,7 @@ export function commodityStatementBoard(opts) {
     return (left < 0 ? 99 : left) - (right < 0 ? 99 : right)
   })
   const total = M.combineCommodityStatements(rows.map((row) => row.statement))
-  const year = String(total.first || total.asOf || new Date().toISOString()).slice(0, 4)
+  const year = M.F.localDay(total.first || total.asOf || new Date()).slice(0, 4)
   const heads = [
     'Commodity',
     'Loads',

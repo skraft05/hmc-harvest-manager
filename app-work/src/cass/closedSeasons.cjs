@@ -264,7 +264,7 @@ function closeSeason({ commodity, hmc, cass, connection, calculateLoad, label = 
       seasonId: id,
       growerName: grower?.name || '',
       lien: entry.role === 'grower' ? lienOf(grower) : null,
-      memo: `${entry.memo} (season closed ${closedAt.slice(0, 10)})`,
+      memo: `${entry.memo} (season closed ${M.F.localDay(now)})`,
       loads,
       tickets: hauledBy[entry.role] ? hauledBy[entry.role](entry.partyId) : list(entry.tickets).length ? entry.tickets : ticketsOf(entry),
     }

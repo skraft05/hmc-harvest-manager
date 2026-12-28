@@ -1,12 +1,8 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, programFor, M } from './store.js'
-import { useDocument } from './ui.jsx'
+import { useDocument, today } from './ui.jsx'
 import GS from './growerSummary.cjs'
-
-function todayStamp() {
-  return new Date().toISOString().slice(0, 10)
-}
 
 function downloadText(name, mimeType, text) {
   const blob = new Blob([text], { type: mimeType })
@@ -90,7 +86,7 @@ export function useGrowerSummary(includeInactive = false) {
         company,
         calculateLoad: D.calculateLoad,
         includeInactive,
-        asOf: todayStamp(),
+        asOf: today(),
       }),
     [growers, hmcContracts, cass.contracts, hmcLoads, linesByCommodity, archivedSeasons, company, includeInactive],
   )

@@ -22,7 +22,7 @@ const isFixed = (tx) => QbOnline.isTransactionComplete(tx) || Boolean(tx.partial
 
 const latestDay = (transactions) =>
   transactions
-    .flatMap((tx) => [String(tx.postedAt || '').slice(0, 10), String(tx.txnDate || '').slice(0, 10)])
+    .flatMap((tx) => [F.localDay(tx.postedAt || ''), String(tx.txnDate || '').slice(0, 10)])
     .sort()
     .pop() || ''
 

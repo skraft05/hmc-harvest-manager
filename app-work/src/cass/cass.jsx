@@ -721,7 +721,7 @@ export function CassScreen({ fixedCommodity, openSection, harvestDay = false }) 
                     ) : line.contractProblem ? (
                       <div><span className="flag flag-warn" data-contract-year={line.ticketNumber}>{M.contractProblemText(line)}</span></div>
                     ) : null}
-                    {dry && line.settled ? <div className="muted" data-settled-load={line.ticketNumber}><span className="flag">Settled</span> {line.settledAs === 'paid' ? 'Paid' : 'Finalized'}{line.settledAt ? ` ${String(line.settledAt).slice(0, 10)}` : ''}. It does not move. Unsettle it in Settlements to change it.</div> : null}
+                    {dry && line.settled ? <div className="muted" data-settled-load={line.ticketNumber}><span className="flag">Settled</span> {line.settledAs === 'paid' ? 'Paid' : 'Finalized'}{line.settledAt ? ` ${M.F.localDay(line.settledAt)}` : ''}. It does not move. Unsettle it in Settlements to change it.</div> : null}
                     {dry && line.contractProvisional ? <div className="muted" data-provisional-load={line.ticketNumber}>Provisional: no tons yet. Placed again by contract date when tons are entered.</div> : null}
                     {dry && line.contractAuto && !line.contractProvisional && (line.portions || []).length <= 1 ? <div className="muted">By contract date</div> : null}
                     {dry && (line.portions || []).length > 1 ? (

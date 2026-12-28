@@ -56,8 +56,7 @@ function typedValue(cass, commodity, key) {
 }
 
 function yearOf(load) {
-  const dated = String(load && load.arrivedAt ? load.arrivedAt : '')
-  return /^\d{4}/.test(dated) ? dated.slice(0, 4) : ''
+  return F.localDay((load && load.arrivedAt) || '').slice(0, 4)
 }
 
 /** Averages from this season's loads; null until enough loads carry the figure. */

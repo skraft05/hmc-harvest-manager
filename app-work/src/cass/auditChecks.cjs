@@ -99,7 +99,7 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
     const raw = rawLoads[index] && String(rawLoads[index].ticketNumber || '') === line.ticketNumber ? rawLoads[index] : rawLoads.find((load) => String(load.ticketNumber || '') === line.ticketNumber) || {}
     const where = ticketLabel(line.ticketNumber)
     const to = link(line)
-    if (!line.ticketNumber) add(section, 'error', 'Missing ticket number', `A ${label} load from ${line.customer || 'an unknown customer'} (${line.arrivedWall || line.arrivedAt || 'no time'}) has no ticket number.`, { link: to })
+    if (!line.ticketNumber) add(section, 'error', 'Missing ticket number', `A ${label} load from ${line.customer || 'an unknown customer'} (${line.arrivedWall || M.F.localWhen(line.arrivedAt) || 'no time'}) has no ticket number.`, { link: to })
     if (!(num(line.wetTons) > 0)) add(section, 'error', 'Missing or zero tons', `${where} has no wet tons.`, { link: to })
     if (line.grossLb != null && line.tareLb != null && line.netLb != null && num(line.grossLb) > num(line.tareLb) && Math.abs(num(line.grossLb) - num(line.tareLb) - num(line.netLb)) > 1) {
       add(section, 'warn', 'Scale weights do not add up', `${where}: gross ${fixed(line.grossLb, 0)} − tare ${fixed(line.tareLb, 0)} = ${fixed(num(line.grossLb) - num(line.tareLb), 0)} lb, but net is ${fixed(line.netLb, 0)} lb.`, { link: to })
@@ -493,7 +493,7 @@ function auditShared(add, input) {
     }
     if (contract.lastImport && contract.lastImport.at) {
       const grower = byId(growers, contract.growerId)
-      const when = String(contract.lastImport.at).slice(0, 10)
+      const when = M.F.localDay(contract.lastImport.at)
       const changed = Array.isArray(contract.lastImport.changed) ? contract.lastImport.changed.join(', ') : ''
       add('growers', 'info', 'Contract changed by an import', `${grower ? grower.name : 'A grower'}'s ${M.commodityLabel(contract.commodity)} contract was changed by a contract import on ${when}${changed ? `: ${changed}` : ''}. Check it against the signed paper.`, { link: grower ? { kind: 'grower', growerId: grower.id, commodity: contract.commodity } : null })
     }

@@ -207,8 +207,7 @@ function acreBasis(cutting, field, contract, customer) {
 }
 
 function yearOf(load) {
-  const dated = String(load?.arrivedAt || '')
-  return /^\d{4}/.test(dated) ? dated.slice(0, 4) : ''
+  return F.localDay(load?.arrivedAt || '').slice(0, 4)
 }
 
 function payTons(wetTons, dryMatterPct, commodity, pricing) {
@@ -667,7 +666,7 @@ function paidOnGrowerTons(ctx) {
         const settlement = settlementFor(kind, id, lines, { company: (companies || []).find((item) => item.id === id), commodity: ctx.commodity })
         const reach = num(payment.amount) - num(settlement.mobilization) + num(settlement.deductions) + 0.05
         const loads = settlement.lines
-          .filter((line) => !line.chopperHold && String(line.arrivedAt).slice(0, 10) <= payment.through)
+          .filter((line) => !line.chopperHold && F.localDay(line.arrivedAt || '') <= payment.through)
           .sort((a, b) => String(a.arrivedAt).localeCompare(String(b.arrivedAt)))
         const tickets = new Set()
         let used = 0
@@ -1499,7 +1498,7 @@ function summarize(lines) {
   const pay = sum(list, (l) => l.payTons)
   const matchedWet = sum(matched, (l) => l.wetTons)
   const weightedMoisture = matchedWet > 0 ? sum(matched, (l) => l.moisturePct * l.wetTons) / matchedWet : null
-  const days = new Set(list.map((l) => String(l.arrivedAt).slice(0, 10)).filter(Boolean))
+  const days = new Set(list.map((l) => F.localDay(l.arrivedAt || '')).filter(Boolean))
   const totals = {
     loads: list.length,
     matched: matched.length,
@@ -1562,7 +1561,7 @@ function commodityStatement(lines, options = {}) {
   const totals = summarize(list)
   const growers = new Set(list.map((line) => String(line.growerId || line.customer || '').trim()).filter(Boolean))
   const trucks = new Set(list.map((line) => truckKey(line.truckNumber)).filter(Boolean))
-  const dates = list.map((line) => String(line.arrivedAt || '').slice(0, 10)).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day)).sort()
+  const dates = list.map((line) => F.localDay(line.arrivedAt || '')).filter(Boolean).sort()
   const dateKeys = [...new Set(dates)]
   const growerKeys = [...growers]
   const truckKeys = [...trucks]
@@ -1570,7 +1569,7 @@ function commodityStatement(lines, options = {}) {
   const shrinkPercent = Math.min(40, Math.max(0, num(options.shrinkPercent)))
   const annualInterestPercent = num(options.annualInterestPercent)
   const dayCountBasis = Number(options.dayCountBasis) === 360 ? 360 : 365
-  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(options.asOf || '')) ? String(options.asOf) : new Date().toISOString().slice(0, 10)
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(options.asOf || '')) ? String(options.asOf) : F.localDay()
   const start = dates[0] || asOf
   const interestDays = Math.max(0, Math.round((Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000))
   const dmPounds = totals.avgDryMatterPct != null && totals.wetTons > 0 ? totals.wetTons * (totals.avgDryMatterPct / 100) * 2000 : null
@@ -1709,7 +1708,7 @@ function hmcPool(loads, bands, fees, contract) {
 function hmcFirstDate(loads) {
   let first = ''
   for (const load of loads || []) {
-    const day = String(load.date || load.receivedAt || '').slice(0, 10)
+    const day = F.localDay(load.date || load.receivedAt || '')
     if (/^\d{4}-\d{2}-\d{2}$/.test(day) && (!first || day < first)) first = day
   }
   return first
@@ -1775,7 +1774,7 @@ function hmcCommodityStatement(input = {}) {
   const fees = settings.fees || {}
   const bands = settings.moistureBands
   const shrinkPercent = Math.min(40, Math.max(0, num(settings.feedShrinkPercent)))
-  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(input.asOf || '')) ? String(input.asOf) : new Date().toISOString().slice(0, 10)
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(input.asOf || '')) ? String(input.asOf) : F.localDay()
   const through = /^\d{4}-\d{2}-\d{2}$/.test(String(interest.carryThroughDate || '').slice(0, 10))
     ? String(interest.carryThroughDate).slice(0, 10)
     : asOf
@@ -1807,7 +1806,7 @@ function hmcCommodityStatement(input = {}) {
   const remember = (load) => {
     const id = load.id || `${load.ticketNumber || ''}|${load.date || ''}|${load.growerId || ''}`
     seen.add(id)
-    const day = String(load.date || load.receivedAt || '').slice(0, 10)
+    const day = F.localDay(load.date || load.receivedAt || '')
     if (/^\d{4}-\d{2}-\d{2}$/.test(day)) dateKeys.add(day)
     const growerId = String(load.growerId || '').trim()
     if (growerId) growerKeys.add(growerId)
@@ -2268,7 +2267,9 @@ function payFacts(line) {
   return {
     loadId: line.loadId || line.ticketNumber || '',
     ticketNumber: String(line.ticketNumber || line.loadId || ''),
-    date: String(line.arrivedAt || line.arrivedWall || line.sampleDate || '').slice(0, 10),
+    date: F.localDay(line.arrivedAt || '') || String(line.arrivedWall || line.sampleDate || '').slice(0, 10),
+    // Payments of a load with no ticket number are recorded under this day, so it stays as it was.
+    keyDate: String(line.arrivedAt || line.arrivedWall || line.sampleDate || '').slice(0, 10),
     tons: line.payTons != null ? num(line.payTons) : num(line.wetTons),
     moisturePct: line.moisturePct ?? null,
     rate: num(line.growerPrice),

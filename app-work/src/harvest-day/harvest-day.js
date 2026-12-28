@@ -74,9 +74,7 @@ function harvestProgram() {
 }
 
 function yearOf(load) {
-  const dated = String(load?.arrivedAt || '')
-  if (/^\d{4}/.test(dated)) return dated.slice(0, 4)
-  return ''
+  return F.localDay(load?.arrivedAt || '').slice(0, 4)
 }
 
 function money(tons, rate) {

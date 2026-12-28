@@ -30,6 +30,29 @@ const HmcFiguring = (function () {
     return Math.round(num(value) * 100) / 100
   }
 
+  /**
+   * The day of a saved time, or of now, on this computer's clock. Times are saved
+   * in UTC, where an evening is already the next day. A date with no time is
+   * returned as it is.
+   */
+  function localDay(value = new Date()) {
+    const text = value instanceof Date ? '' : String(value ?? '').trim()
+    if (!(value instanceof Date) && !/^\d{4}-\d{2}-\d{2}/.test(text)) return ''
+    if (text.length === 10) return text
+    const at = value instanceof Date ? value : new Date(text)
+    if (Number.isNaN(at.getTime())) return text.slice(0, 10)
+    const two = (n) => String(n).padStart(2, '0')
+    return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`
+  }
+
+  /** A saved time to read, on this computer's clock: "Oct 5, 2026, 7:30 PM". */
+  function localWhen(value) {
+    const text = String(value ?? '').trim()
+    const at = new Date(text)
+    if (text.length <= 10 || Number.isNaN(at.getTime())) return text
+    return at.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+  }
+
   function blankBucket() {
     return { dollarsPerHour: 0, hours: 0, tons: 0, dollarsPerTon: 0 }
   }
@@ -1093,7 +1116,7 @@ const HmcFiguring = (function () {
 
   function campaignFromLines(lines) {
     const dates = (lines || [])
-      .map((line) => String(line.arrivedAt || '').slice(0, 10))
+      .map((line) => localDay(line.arrivedAt || ''))
       .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date))
       .sort()
     let days = 0
@@ -1151,6 +1174,8 @@ const HmcFiguring = (function () {
     straightLineMiles,
     rematchLoads,
     campaignFromLines,
+    localDay,
+    localWhen,
     silageRoles,
     ensureHmcRoles,
     newLabourRole,

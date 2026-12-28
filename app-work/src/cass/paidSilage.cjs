@@ -12,6 +12,7 @@
 
 'use strict'
 
+const F = require('../harvest-day/figuring.cjs')
 const QbOnline = require('./quickbooksOnline.cjs')
 
 const SILAGE = ['corn_silage', 'alfalfa_silage', 'sorghum_silage', 'small_grains_silage']
@@ -36,7 +37,7 @@ function paidPrices(quickbooksOnline, harvest, commodity) {
   for (const load of harvest?.loads || []) {
     const ticket = String(load.ticketNumber || '')
     const payments = (byLoad.get(String(load.id || '')) || byLoad.get(ticket) || [])
-      .filter((payment) => !QbOnline.isStalePayment(payment, String(load.arrivedAt || '').slice(0, 10)))
+      .filter((payment) => !QbOnline.isStalePayment(payment, F.localDay(load.arrivedAt || '')))
       .sort((a, b) => String(a.postedAt || a.txnDate).localeCompare(String(b.postedAt || b.txnDate)))
     const last = payments[payments.length - 1]
     if (!last || !(last.rate > 0) || !(last.tons > 0)) continue

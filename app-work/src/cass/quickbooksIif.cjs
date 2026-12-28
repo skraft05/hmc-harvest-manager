@@ -341,7 +341,7 @@ function collectEntries(input = {}) {
       // One dry corn load can fill two contracts, each with its own landowner.
       const contractsOf = new Map()
       for (const { load, contractId } of row.shares) contractsOf.set(load.loadId, (contractsOf.get(load.loadId) || new Set()).add(contractId))
-      const loadIdOf = ({ load }) => cleanText(load.loadId) || `no-ticket-${load.date}-${load.tons}`
+      const loadIdOf = ({ load }) => cleanText(load.loadId) || `no-ticket-${load.keyDate ?? load.date}-${load.tons}`
       if (include.grower && row.total > 0) {
         const afterSplit = !hmc && row.landowners.some((owner) => owner.total > 0)
         entries.push(...payeeEntries({

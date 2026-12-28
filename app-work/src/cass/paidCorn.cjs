@@ -168,7 +168,7 @@ function dryLoads(input) {
       loadId,
       ticketNumber: text(line.ticketNumber || line.loadId),
       growerId: line.growerId,
-      date: isoDate(line.arrivedAt || line.arrivedWall || line.sampleDate),
+      date: M.F.localDay(line.arrivedAt || '') || isoDate(line.arrivedWall || line.sampleDate),
       bushels: num(line.dryCorn.correctedBushels),
       gross: num(line.dryCorn.grossPay),
       tons: line.payTons != null ? num(line.payTons) : num(line.wetTons),

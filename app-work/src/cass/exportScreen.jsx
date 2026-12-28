@@ -1,7 +1,7 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, programFor, M } from './store.js'
-import { CommodityBar, Header } from './ui.jsx'
+import { CommodityBar, Header, today } from './ui.jsx'
 import { CASS_EXPORT_KINDS, buildCassExport, buildCassExports, storeZip } from './cassExport.js'
 import { buildRfvExportFiles } from './rfvExport.js'
 import { useArchivedActuals } from './rfvPricing.jsx'
@@ -10,10 +10,6 @@ import { QuickBooksIifPanel } from './quickbooksIifPanel.jsx'
 import { QuickBooksOnlinePanel } from './quickbooksOnlinePanel.jsx'
 
 const ALL = 'cass'
-
-function todayStamp() {
-  return new Date().toISOString().slice(0, 10)
-}
 
 function packetInputs(cass, commodity, extras) {
   const ids = commodity === ALL ? M.CASS_SCREEN_IDS : [commodity]
@@ -46,7 +42,7 @@ function packetInputs(cass, commodity, extras) {
       pricing: presented.pricing,
       fields: cass.fields || [],
       dairySettings: extras.dairySettings,
-      asOf: todayStamp(),
+      asOf: today(),
     }
   })
 }
@@ -111,7 +107,7 @@ export function CassExportPanel({ commodity }) {
         else if (result?.ok) setNote(result.message)
         else setError(result?.message || 'Export failed.')
       } else {
-        const stamp = todayStamp()
+        const stamp = today()
         const name = commodity === ALL ? `CASS_Export_${stamp}.zip` : `${built.folder.replace(/\s+/g, '_')}_Export_${stamp}.zip`
         downloadZip(storeZip(built.files), name)
         const counts = built.counts
@@ -262,7 +258,7 @@ function HmcPackerExport() {
             setBusy(true)
             setNote('')
             try {
-              downloadZip(storeZip(built.files), `HMC_Packer_Settlements_${todayStamp()}.zip`)
+              downloadZip(storeZip(built.files), `HMC_Packer_Settlements_${today()}.zip`)
               setNote('Downloaded the high moisture corn packer settlement sheets. Open an HTML file and use Print → Save as PDF.')
             } finally {
               setBusy(false)
@@ -301,7 +297,7 @@ function RfvScheduleExport() {
         else if (result?.ok) setNote(result.message)
         else setError(result?.message || 'Export failed.')
       } else {
-        downloadZip(storeZip(files), `RFV_Forage_Pricing_${todayStamp()}.zip`)
+        downloadZip(storeZip(files), `RFV_Forage_Pricing_${today()}.zip`)
         setNote('Downloaded RFV Forage Pricing Schedule (.html and .csv). Open the HTML file and Print -> Save as PDF, or open the CSV in Excel.')
       }
     } catch (err) {

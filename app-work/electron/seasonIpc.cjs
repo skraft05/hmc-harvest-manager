@@ -7,6 +7,7 @@
 const fs = require('fs')
 const path = require('path')
 const { COMMODITIES } = require('../src/season/seasonCore.cjs')
+const { localDay } = require('../src/harvest-day/figuring.cjs')
 const seasonArchive = require('./seasonArchive.cjs')
 
 function safeFileName(text) {
@@ -70,7 +71,7 @@ function register({ app, ipcMain, dialog, getWindow }) {
     try {
       const text = seasonArchive.exportArchiveText(userData(), id)
       const { manifest } = seasonArchive.readArchive(userData(), id)
-      const stamp = String(manifest.createdAt || '').slice(0, 10) || new Date().toISOString().slice(0, 10)
+      const stamp = localDay(manifest.createdAt || new Date())
       const win = getWindow()
       const options = {
         title: 'Save a copy of this season archive',

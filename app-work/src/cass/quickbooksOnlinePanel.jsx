@@ -2,13 +2,9 @@ import { h, R } from './react.js'
 import { D } from './deps.js'
 import { ChopperHoldNote, holdsOf } from './chopperShares.jsx'
 import { useCass, updateCass, programFor, M, QbIif, QbOnline, QbCompany, QbRecovery, Closed } from './store.js'
-import { fmtMoney } from './ui.jsx'
+import { fmtMoney, today } from './ui.jsx'
 
 const ALL = 'cass'
-
-function todayStamp() {
-  return new Date().toISOString().slice(0, 10)
-}
 
 function buildInputsForCommodity(cass, commodity, extras) {
   if (commodity === 'hmc') {
@@ -200,7 +196,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
   const [sentChecks, setSentChecks] = R.useState(0)
   const [entryType, setEntryType] = R.useState('check')
   const [trancheMode, setTrancheMode] = R.useState('tranche')
-  const [txnDate, setTxnDate] = R.useState(() => todayStamp())
+  const [txnDate, setTxnDate] = R.useState(today)
   const [include, setInclude] = R.useState({
     grower: true,
     landowner: true,
@@ -1610,7 +1606,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                           </td>
                           <td>
                             {entry.commodityName}
-                            {entry.closedAt ? <div className="muted">Season closed {entry.closedAt.slice(0, 10)}</div> : null}
+                            {entry.closedAt ? <div className="muted">Season closed {M.F.localDay(entry.closedAt)}</div> : null}
                           </td>
                           <td>{entry.dueDate || '—'}</td>
                           <td>{fmtMoney(isPerLoad ? summary.totalNet : (balance?.currentNet ?? entry.net))}</td>

@@ -1,7 +1,7 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, programFor, M } from './store.js'
-import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, fmtPct, Empty, useDocument } from './ui.jsx'
+import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, fmtPct, Empty, today, useDocument } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
 import Analytics from './dairyAnalytics.cjs'
@@ -12,7 +12,7 @@ function statementOptions(settings) {
     shrinkPercent: settings?.feedShrinkPercent,
     annualInterestPercent: settings?.interest?.annualRatePercent,
     dayCountBasis: settings?.interest?.dayCountBasis,
-    asOf: new Date().toISOString().slice(0, 10),
+    asOf: today(),
   }
 }
 
