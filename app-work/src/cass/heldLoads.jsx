@@ -169,7 +169,7 @@ export function HeldLoads({ commodity }) {
     const kept = saveRecord(() => updateCass((draft) => {
       let bookId = field && !String(field.id).startsWith('contract:') ? field.id : ''
       if (field && String(field.id).startsWith('contract:')) {
-        draft.fields = M.rememberFields(draft.fields, grower.id, [field.field], String(entry.row?.arrivedAt || '').slice(0, 4), () => newId('field'))
+        draft.fields = M.rememberFields(draft.fields, grower.id, [field.field], M.yearOf(entry.row), () => newId('field'))
         bookId = (draft.fields || []).find((item) => item.growerId === grower.id && M.fieldNameKey(item.name) === M.fieldNameKey(field.name))?.id || ''
       }
       result = Held.releaseCassLoad(draft.harvests[commodity], entry.id, {

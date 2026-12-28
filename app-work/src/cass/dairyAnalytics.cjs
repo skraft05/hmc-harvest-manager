@@ -38,7 +38,7 @@ const COSTS = ['grower', 'chopping', 'trucking', 'pgcil', 'other']
 
 const text = (value) => String(value ?? '').trim()
 const positive = (value) => (Number(value) > 0 ? Number(value) : null)
-const day = (value) => (/^\d{4}-\d{2}-\d{2}/.test(text(value)) ? text(value).slice(0, 10) : '')
+const day = (value) => M.F.localDay(text(value))
 const total = (list, pick) => list.reduce((sum, item) => sum + pick(item), 0)
 const same = (needs) => Object.fromEntries(COSTS.map((key) => [key, needs]))
 

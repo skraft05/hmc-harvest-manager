@@ -1843,7 +1843,7 @@ ipcMain.handle('hmc:payment-calendar-export', async (_e, payload) => {
       return { ok: false, message: built.summary }
     }
 
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = localIsoDate()
     const defaultName = `HMC_Payment_Calendar_${stamp}`
     const { canceled, filePaths } = await dialog.showOpenDialog({
       title: 'Choose folder for payment calendar .ics files',
@@ -2660,7 +2660,7 @@ ipcMain.handle('hmc:export-to-folder', async (_e, files) => {
       return { ok: false, message: 'Nothing to export.' }
     }
 
-    const stamp = new Date().toISOString().slice(0, 10)
+    const stamp = localIsoDate()
     const defaultName = `HMC_Document_Export_${stamp}`
     const { canceled, filePaths } = await dialog.showOpenDialog({
       title: 'Choose folder for Simple Harvest export',

@@ -213,7 +213,7 @@ function entryLoads(lines, harvest) {
         growerId: line.growerId || '',
         contractId: line.contractId || '',
         fieldId: line.fieldId || '',
-        date: String(line.arrivedAt || '').slice(0, 10),
+        date: M.F.localDay(line.arrivedAt || ''),
         arrivedAt: line.arrivedAt || '',
         testedMoisture: line.moisturePct ?? 0,
         testedBushelWeight: line.testWeightLbsBu ?? load.testWeightLbsBu ?? 0,
@@ -242,7 +242,7 @@ function findRaw(harvest, ticket) {
 function findLoad(harvest, ticket) {
   const load = findRaw(harvest, ticket)
   if (!load || positive(load.moisturePct) == null) return null
-  return { ticketNumber: load.ticketNumber, date: String(load.arrivedAt || '').slice(0, 10) }
+  return { ticketNumber: load.ticketNumber, date: M.F.localDay(load.arrivedAt || '') }
 }
 
 /** The newest GAC reading for this ticket's own number with the moisture the form is saving, if any. */

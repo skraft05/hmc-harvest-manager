@@ -27,6 +27,7 @@
 'use strict'
 
 const { COMMODITIES: ALL_COMMODITIES } = require('../cass/commodities.cjs')
+const { localDay } = require('../harvest-day/figuring.cjs')
 
 const COMMODITIES = ALL_COMMODITIES.map(({ id, label }) => ({ id, label }))
 const IDS = COMMODITIES.map((item) => item.id)
@@ -122,7 +123,7 @@ function buildArchive({ commodities, hmc, cass, seasons, readExtra, label, kind,
 
   return {
     manifest: {
-      label: String(label || '').trim() || `Season archive ${new Date().toISOString().slice(0, 10)}`,
+      label: String(label || '').trim() || `Season archive ${localDay()}`,
       kind: kind || 'season',
       commodities: ids,
       // What the screens that read past seasons look for.

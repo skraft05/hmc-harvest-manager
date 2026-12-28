@@ -29,15 +29,14 @@ export function fmtWhen(iso, wall) {
 
 export function fmtDate(iso) {
   if (!iso) return '—'
-  const date = new Date(iso)
+  // A date with no time is that day here, not midnight in UTC.
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T12:00:00` : iso)
   if (Number.isNaN(date.getTime())) return String(iso)
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
 export function today() {
-  const now = new Date()
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  return M.F.localDay()
 }
 
 /** The line under a form that says what happened. A save that did not reach the disk is red. */

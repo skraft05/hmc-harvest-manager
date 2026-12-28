@@ -1,7 +1,7 @@
 import { h, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, programFor, M } from './store.js'
-import { Header, useDocument, Empty } from './ui.jsx'
+import { Header, useDocument, Empty, today } from './ui.jsx'
 import { focusCassTicket } from './auditFocus.js'
 import { auditAll } from './auditChecks.cjs'
 import T from './auditTrace.cjs'
@@ -40,10 +40,6 @@ function cassContext(cass, commodity, main) {
     pileScales: cass.pileScales,
     homeLocation: cass.homeLocation,
   }
-}
-
-function today() {
-  return new Date().toISOString().slice(0, 10)
 }
 
 function stamp() {

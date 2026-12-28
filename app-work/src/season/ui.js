@@ -1,4 +1,7 @@
 import core from './seasonCore.cjs'
+import figuring from '../harvest-day/figuring.cjs'
+
+const { localDay } = figuring
 
 const STYLE_ID = 'hmc-season-style'
 const CSS = `
@@ -89,7 +92,7 @@ function when(iso) {
 function defaultLabel() {
   const now = new Date()
   const year = now.getFullYear()
-  return `Season ${year} - archived ${now.toISOString().slice(0, 10)}`
+  return `Season ${year} - archived ${localDay(now)}`
 }
 
 function freshView(tab, commodities) {

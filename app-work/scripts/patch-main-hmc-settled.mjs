@@ -49,7 +49,7 @@ const edits = [
   [
     'Load audit shows a Settled label under the ticket',
     '(0,X.jsx)(`td`,{children:(0,X.jsx)(`strong`,{children:e.load.ticketNumber})}),(0,X.jsx)(`td`,{children:(0,X.jsx)(`button`,{type:`button`,className:`linkish`,onClick:()=>{c(e.load.growerId),l(`growers`)},children:e.growerName})})',
-    '(0,X.jsxs)(`td`,{children:[(0,X.jsx)(`strong`,{children:e.load.ticketNumber}),e.load.settled||e.load.settledAt?(0,X.jsxs)(`div`,{className:`muted`,"data-settled-load":e.load.ticketNumber,title:`Settled loads do not move. Unsettle it in Settlements to change it.`,children:[(0,X.jsx)(`span`,{className:`badge`,children:`Settled`}),` `,e.load.settledAs===`paid`?`Paid`:`Finalized`,e.load.settledAt?` `+String(e.load.settledAt).slice(0,10):``]}):null]}),(0,X.jsx)(`td`,{children:(0,X.jsx)(`button`,{type:`button`,className:`linkish`,onClick:()=>{c(e.load.growerId),l(`growers`)},children:e.growerName})})',
+    '(0,X.jsxs)(`td`,{children:[(0,X.jsx)(`strong`,{children:e.load.ticketNumber}),e.load.settled||e.load.settledAt?(0,X.jsxs)(`div`,{className:`muted`,"data-settled-load":e.load.ticketNumber,title:`Settled loads do not move. Unsettle it in Settlements to change it.`,children:[(0,X.jsx)(`span`,{className:`badge`,children:`Settled`}),` `,e.load.settledAs===`paid`?`Paid`:`Finalized`,e.load.settledAt?` `+window.HmcCass.localDay(e.load.settledAt):``]}):null]}),(0,X.jsx)(`td`,{children:(0,X.jsx)(`button`,{type:`button`,className:`linkish`,onClick:()=>{c(e.load.growerId),l(`growers`)},children:e.growerName})})',
   ],
   [
     'removeLoad leaves a settled load',

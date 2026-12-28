@@ -1,6 +1,6 @@
 import { R } from './react.js'
 import { D } from './deps.js'
-import { programFor } from './store.js'
+import { programFor, M } from './store.js'
 
 function cassContext(cass, commodity, main) {
   return {
@@ -33,7 +33,7 @@ export function useMathSources(cass) {
       hmc: { loads, contracts, growers, settings },
       calculateLoad: D.calculateLoad,
       tranchePrice: D.tranchePrice,
-      asOf: new Date().toISOString().slice(0, 10),
+      asOf: M.F.localDay(),
     }),
     [cass, growers, loads, contracts, truckUnits, truckingCompanies, settings],
   )

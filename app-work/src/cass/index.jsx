@@ -190,6 +190,7 @@ window.HmcCass = {
   moistureProblem,
   /** The form's date and time boxes: empty means now. */
   arrival: Arrival,
+  localDay: M.F.localDay,
   /** The Harvest Day form and the Load audit editor save through this, so "Saved" means on the disk. */
   saveRecord,
   /** The HMC entry form parks a load that has no grower or contract yet. */

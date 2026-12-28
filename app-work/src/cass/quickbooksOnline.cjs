@@ -1,5 +1,6 @@
 'use strict'
 
+const F = require('../harvest-day/figuring.cjs')
 const QbIif = require('./quickbooksIif.cjs')
 
 const DEFAULT_QBO_ENVIRONMENT = 'sandbox'
@@ -929,7 +930,7 @@ function payeeOf(settlementId) {
 
 /** True when a payment was made well before the load was hauled, so it cannot be for this load. */
 function isStalePayment(payment, loadDate) {
-  const paidOn = Date.parse(payment.txnDate || payment.postedAt.slice(0, 10))
+  const paidOn = Date.parse(payment.txnDate || F.localDay(payment.postedAt))
   const hauledOn = Date.parse(loadDate || '')
   return Number.isFinite(paidOn) && Number.isFinite(hauledOn) && hauledOn - paidOn > STALE_DAYS * 86400000
 }

@@ -3,13 +3,9 @@ import { D } from './deps.js'
 import { ChopperHoldNote, holdsOf } from './chopperShares.jsx'
 import { useCass, updateCass, programFor, M, QbIif, QbOnline, Closed } from './store.js'
 import { buildQuickBooksIifExport, buildQuickBooksResellIifExport } from './cassExport.js'
-import { fmtMoney } from './ui.jsx'
+import { fmtMoney, today } from './ui.jsx'
 
 const ALL = 'cass'
-
-function todayStamp() {
-  return new Date().toISOString().slice(0, 10)
-}
 
 function downloadTextFile(text, filename) {
   const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
@@ -86,7 +82,7 @@ export function QuickBooksIifPanel({ commodity, style }) {
   const config = R.useMemo(() => QbIif.normalizeQbIifState(cass.quickbooksIif), [cass.quickbooksIif])
   const [entryType, setEntryType] = R.useState('check')
   const isResell = entryType === 'invoice'
-  const [txnDate, setTxnDate] = R.useState(() => todayStamp())
+  const [txnDate, setTxnDate] = R.useState(today)
   const [include, setInclude] = R.useState({
     grower: true,
     landowner: true,

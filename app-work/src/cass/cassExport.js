@@ -455,7 +455,7 @@ export function buildQuickBooksIifExport({ inputs = [], closed = [], config = {}
   // Closed-season payments go out for what is still unpaid.
   for (const payment of closed) entries.push({ ...payment, ...payment.unpaid })
   const result = QbIif.generateIif({ entries, config, entryType, txnDate })
-  const stamp = String(txnDate || new Date().toISOString().slice(0, 10)).slice(0, 10)
+  const stamp = String(txnDate || M.F.localDay()).slice(0, 10)
   const kindLabel = entryType === 'bill' ? 'Bills' : 'Checks'
   const filename = `${safeName(label)}_QuickBooks_${kindLabel}_${stamp}.iif`
   const files = result.ok ? [{ relativePath: filename, content: result.iif }] : []
@@ -469,7 +469,7 @@ export function buildQuickBooksIifExport({ inputs = [], closed = [], config = {}
 export function buildQuickBooksResellIifExport({ sales = [], resellCustomers = [], config = {}, commodity = 'all', label = 'Resell' } = {}) {
   const entries = QbIif.collectResellInvoiceEntries({ sales, resellCustomers, commodity })
   const result = QbIif.generateResellIif({ entries, config })
-  const stamp = new Date().toISOString().slice(0, 10)
+  const stamp = M.F.localDay()
   const filename = `${safeName(label)}_QuickBooks_Resell_Invoices_${stamp}.iif`
   const files = result.ok ? [{ relativePath: filename, content: result.iif }] : []
   return { ...result, entries, filename, files }

@@ -40,6 +40,12 @@ function extractYear(value) {
   return m ? m[1] : ''
 }
 
+/** The year a load came in, on this computer's clock. */
+function loadYear(load) {
+  const dated = load.arrivedAt || load.date || load.harvestDate
+  return extractYear(M.F.localDay(dated || '') || dated)
+}
+
 function fullAddress(address, cityStateZip) {
   const a = clean(address)
   const b = clean(cityStateZip)
@@ -208,7 +214,7 @@ function collectArchivedYears(grower, archivedSeasons) {
     for (const l of Array.isArray(hmcState.loads) ? hmcState.loads : []) {
       if (l && matchedGrowerIds.has(l.growerId)) {
         foundInArchive = true
-        const y = extractYear(l.arrivedAt || l.date || l.harvestDate) || manifestYear
+        const y = loadYear(l) || manifestYear
         if (y) years.add(y)
       }
     }
@@ -285,7 +291,7 @@ function buildGrowerSummary(input = {}) {
       byCommodity.hmc.loadCount += 1
       byCommodity.hmc.deliveredBushels += num(M.hmcLoadBushels(load, calculateLoad)) || num(load.correctedBushels || load.bushels)
       byCommodity.hmc.deliveredWetTons += num(load.wetTons || load.deliveredTons || load.netTons)
-      const y = extractYear(load.arrivedAt || load.date || load.harvestDate)
+      const y = loadYear(load)
       if (y) years.add(y)
     }
 
@@ -304,7 +310,7 @@ function buildGrowerSummary(input = {}) {
           bucket.deliveredPayTons += num(line.payTons)
           bucket.deliveredWetTons += num(line.wetTons)
         }
-        const y = extractYear(line.arrivedAt || line.date)
+        const y = loadYear(line)
         if (y) years.add(y)
       }
     }
@@ -454,7 +460,7 @@ function buildGrowerSummary(input = {}) {
   }
 
   return {
-    asOf: clean(input.asOf) || new Date().toISOString().slice(0, 10),
+    asOf: clean(input.asOf) || M.F.localDay(),
     company: input.company || {},
     commodities: COMMODITIES,
     rows,
@@ -798,7 +804,7 @@ function growerSummaryCsv(summary) {
 
 function buildGrowerSummaryFiles(summary) {
   const s = summary || buildGrowerSummary()
-  const stamp = s.asOf || new Date().toISOString().slice(0, 10)
+  const stamp = s.asOf || M.F.localDay()
   return [
     {
       relativePath: `Grower_Contract_Summary_${stamp}.html`,

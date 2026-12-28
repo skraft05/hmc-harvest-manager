@@ -91,7 +91,7 @@ function lookup(ctx) {
     return seen.get(key)
   }
   const { growers = [], contracts = [], companies = [], units = [], fields = [], pricing = {} } = ctx
-  const year = (row) => String(row.arrivedAt).slice(0, 4)
+  const year = (row) => M.yearOf(row)
   const live = (item) => item && item.active !== false
   const growerId = (row) =>
     once(`g|${row.commodity}|${year(row)}|${row.customer}|${row.growerId}|${row.pinned ? row.contractId : '-'}`, () => {

@@ -125,7 +125,9 @@ function ImportTickets({ sale, onDone }) {
   const sold = new Map()
   for (const load of s.sales.flatMap((x) => x.loads || [])) if (load.ticketNumber) sold.set(String(load.ticketNumber), [...(sold.get(String(load.ticketNumber)) || []), load])
   // The number alone can be another scale's ticket, so the date and the weight have to agree too.
-  const isUsed = (t) => (sold.get(String(t.ticketNumber)) || []).some((l) => (!l.date || !t.arrivedAt || l.date === String(t.arrivedAt).slice(0, 10)) && (!(l.tons > 0) || !(t.tons > 0) || Math.abs(l.tons - t.tons) < 0.0051))
+  // Loads added before dates were local have an evening ticket under the next day.
+  const sameDay = (l, t) => !l.date || !t.arrivedAt || l.date === M.F.localDay(t.arrivedAt) || l.date === String(t.arrivedAt).slice(0, 10)
+  const isUsed = (t) => (sold.get(String(t.ticketNumber)) || []).some((l) => sameDay(l, t) && (!(l.tons > 0) || !(t.tons > 0) || Math.abs(l.tons - t.tons) < 0.0051))
   async function pick() {
     if (!window.hmcDesktop || !window.hmcDesktop.readScaleTickets) {
       setNote('Scale workbooks can be imported in the desktop app.')
@@ -152,7 +154,7 @@ function ImportTickets({ sale, onDone }) {
       loads = chosen.map((t) => ({
         id: newId('bol'),
         bolNumber: store.allocateResellBolNumber(),
-        date: String(t.arrivedAt || today()).slice(0, 10),
+        date: M.F.localDay(t.arrivedAt || new Date()),
         ticketNumber: t.ticketNumber,
         truckNumber: t.truckNumber || '',
         truckingCompanyId: '',

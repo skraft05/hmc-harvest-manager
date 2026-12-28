@@ -164,7 +164,7 @@ function dryCornInputs(ctx, present, line, raw) {
       rows: [
         ['Ticket #', text(line.ticketNumber)],
         ['Scale customer name', text(line.customer)],
-        ['Arrived', text(line.arrivedWall || line.arrivedAt)],
+        ['Arrived', text(line.arrivedWall || M.F.localWhen(line.arrivedAt))],
         ['Truck #', text(line.truckNumber)],
         ['Gross (lb)', line.grossLb == null ? '—' : fixed(line.grossLb, 0)],
         ['Tare (lb)', line.tareLb == null ? '—' : fixed(line.tareLb, 0)],
@@ -213,7 +213,7 @@ function cassInputs(ctx, present, line, raw, rec) {
       rows: [
         ['Ticket #', text(line.ticketNumber)],
         ['Scale customer name', text(line.customer)],
-        ['Arrived', text(line.arrivedWall || line.arrivedAt)],
+        ['Arrived', text(line.arrivedWall || M.F.localWhen(line.arrivedAt))],
         ['Truck #', text(line.truckNumber)],
         ['Hauler on the scale file', text(line.haulerName)],
         ['Driver', text(raw?.driverName)],
@@ -786,7 +786,7 @@ function buildCassTrace(ctx, present, line, rec, raw) {
     commodityLabel: M.commodityLabel(ctx.commodity),
     ticket: line.ticketNumber,
     title: `${M.commodityLabel(ctx.commodity)} · ticket ${line.ticketNumber || '(no ticket)'}`,
-    subtitle: [growerNameFor(ctx, line) || line.customer, line.arrivedWall || line.arrivedAt].filter(Boolean).join(' · '),
+    subtitle: [growerNameFor(ctx, line) || line.customer, line.arrivedWall || M.F.localWhen(line.arrivedAt)].filter(Boolean).join(' · '),
     inputs: cassInputs(ctx, present, line, raw, rec),
     steps,
     results: cassResults(line),

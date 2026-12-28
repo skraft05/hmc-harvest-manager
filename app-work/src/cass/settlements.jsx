@@ -283,7 +283,7 @@ export function CommoditySettlements({ commodity }) {
                               <tr key={line.ticketNumber} data-settled-row={line.ticketNumber}>
                                 <td>{line.ticketNumber}</td>
                                 <td>{(s.contracts || []).find((contract) => contract.id === line.contractId)?.name || M.contractProblemText(line) || '—'}</td>
-                                <td><span className="flag">Settled</span> {line.settledAs === 'paid' ? `Paid ${line.paidDate || String(line.settledAt || '').slice(0, 10)}` : `Finalized ${String(line.settledAt || '').slice(0, 10)}`}</td>
+                                <td><span className="flag">Settled</span> {line.settledAs === 'paid' ? `Paid ${line.paidDate || M.F.localDay(line.settledAt || '')}` : `Finalized ${M.F.localDay(line.settledAt || '')}`}</td>
                                 <td><button type="button" className="btn btn-secondary btn-sm" data-unsettle={line.ticketNumber} onClick={() => unsettle([line.ticketNumber])}>Unsettle</button></td>
                               </tr>
                             ))}
@@ -479,7 +479,7 @@ function ClosedSeasonPayments({ commodity }) {
                 <td>{payment.lien ? `${payment.lien.name}${payment.lien.phone ? `, ${payment.lien.phone}` : ''}` : '—'}</td>
                 <td>{payment.tickets.join(', ') || '—'}</td>
                 <td>{fmtMoney(payment.left > 0 ? payment.left : payment.net)}</td>
-                <td>{payment.closedAt.slice(0, 10)}</td>
+                <td>{M.F.localDay(payment.closedAt)}</td>
                 <td>
                   {payment.left > 0 ? (
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => change((qbo) => Closed.markPaid(qbo, payment, { connection }))}>
@@ -645,7 +645,7 @@ function HmcSettledPanel() {
               <tr key={load.id || load.ticketNumber} data-settled-row={load.ticketNumber}>
                 <td>{load.ticketNumber}</td>
                 <td>{contracts.find((contract) => contract.id === load.contractId)?.name || '—'}</td>
-                <td><span className="flag">Settled</span> {load.settledAs === 'paid' ? `Paid ${load.paidDate || String(load.settledAt || '').slice(0, 10)}` : `Finalized ${String(load.settledAt || '').slice(0, 10)}`}</td>
+                <td><span className="flag">Settled</span> {load.settledAs === 'paid' ? `Paid ${load.paidDate || M.F.localDay(load.settledAt || '')}` : `Finalized ${M.F.localDay(load.settledAt || '')}`}</td>
                 <td><button type="button" className="btn btn-secondary btn-sm" data-unsettle={load.ticketNumber} onClick={() => unsettle([load.ticketNumber])}>Unsettle</button></td>
               </tr>
             ))}
