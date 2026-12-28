@@ -1,6 +1,7 @@
 'use strict'
 
 const M = require('./cassMath.cjs')
+const forms = require('./contractForms.cjs')
 const { hmcRuleLandowner } = require('./hmcRules.cjs')
 
 const COMMODITIES = M.CASS_SCREEN_COMMODITIES || [
@@ -72,7 +73,10 @@ function contractFieldCount(contract) {
   return meaningful.length
 }
 
-function formatPayoutDates(contract) {
+function formatPayoutDates(contract, commodity) {
+  if (forms.BODIES[commodity] && contract?.tranches?.length) {
+    return [...new Set(contract.tranches.map((row) => forms.trancheDue(contract, row, commodity) || forms.payoutText(contract, row, commodity)))]
+  }
   const dates = new Set()
   if (clean(contract?.payoutDueDate)) dates.add(clean(contract.payoutDueDate))
   const tranches = Array.isArray(contract?.tranches) ? contract.tranches : []
@@ -390,7 +394,7 @@ function buildGrowerSummary(input = {}) {
         contractedTons: num(c.contractedTons),
         contractedBushels: num(c.contractedBushels),
         priceSummary: formatPriceSummary(c, c.commodity),
-        payoutDates: formatPayoutDates(c),
+        payoutDates: formatPayoutDates(c, c.commodity),
         varieties: clean(c.varieties),
         crop: clean(c.crop),
         plantedSeason: clean(c.plantedSeason),
@@ -809,6 +813,7 @@ function buildGrowerSummaryFiles(summary) {
 
 module.exports = {
   buildGrowerSummary,
+  formatPayoutDates,
   growerSummaryHtml,
   growerSummaryCsv,
   buildGrowerSummaryFiles,

@@ -143,6 +143,19 @@ test('loads already paid keep their amount, and loads that came later are figure
   assert.deepEqual(M.presentHarvest(context(b)).lines.map((line) => line.pgcil.chopping), [142.05, 142.05, 178.57])
 })
 
+test('a grower paid in full keeps their price, and the chopper is still figured on their own tons', () => {
+  for (const commodity of HAY) {
+    const b = book(commodity, [load(1, '05')])
+    b.cass.contracts[0].pricePerPayTon = 120
+    b.cass.harvests[commodity].paid = { 1: { rate: 90, tons: 14.2045, net: 1278.41 } }
+    const amounts = () => [settle(b, 'grower', 'g1').net, settle(b, 'chopper', 'chop').net]
+    assert.deepEqual(amounts(), [1278.41, 178.57])
+    pay(b, 'chopper', 'chop', 142.05)
+    assert.deepEqual(amounts(), [1278.41, 142.05])
+    reconciles(b)
+  }
+})
+
 test('a fully paid settlement stays paid with nothing more owed, fees and fuel included', () => {
   const b = book('small_grains_silage', [load(1, '05'), load(2, '06')])
   b.hmc.truckingCompanies[0].fuelUse = { small_grains_silage: { clearGallons: 10, clearPricePerGallon: 4, mobilizationFee: 150 } }

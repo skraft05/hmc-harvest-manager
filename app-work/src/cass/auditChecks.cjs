@@ -125,7 +125,13 @@ function auditCassCommodity(add, ctx, shared, statementOptions) {
       }
       if (line.overCap) add(section, 'info', 'Harvest stop (over the moisture cap)', `${where} is ${pct(line.moisturePct)} moisture, over the ${pct(pricing.maxMoisturePct, 0)} cap. The load is still paid.`, { link: to })
     }
-    if (!line.contractId) {
+    const contract = !dry && line.contractId ? byId(ctx.contracts, line.contractId) : null
+    if (contract?.harvestYear && line.arrivedAt && String(contract.harvestYear).trim() !== M.yearOf(line)) {
+      add(section, 'warn', 'Contract is for another year', `${where} was delivered in ${M.yearOf(line)} and is set to ${contract.name || 'a contract'}, a ${contract.harvestYear} contract.`, { link: to })
+    }
+    if (line.contractProblem) {
+      add(section, 'error', { year: 'No contract for this year', price: 'Contract has no price' }[line.contractProblem] || 'Choose a contract', `${where} (${line.customer || 'no customer'}) is not paid yet. ${M.contractProblemText(line)}${line.contractProblem === 'year' ? ' for this grower. Add one, or set the load to No contract' : line.contractProblem === 'choose' ? ` on the load list${line.contractWhy ? `: ${line.contractWhy}` : ''}` : ''}.`, { link: to })
+    } else if (!line.contractId) {
       if (line.growerPrice > 0) add(section, 'warn', 'No grower contract', `${where} (${line.customer || 'no customer'}) has no contract, so it is paid at the Pricing Rules default of ${usd(line.growerPrice)} / ${unit}.`, { link: to })
       else add(section, 'error', 'No grower contract or price', `${where} (${line.customer || 'no customer'}) has no contract and no default price, so the grower is not paid.`, { link: to })
     } else if (!(line.growerPrice > 0)) {

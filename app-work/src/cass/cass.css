@@ -677,6 +677,13 @@
   margin-top: 0;
 }
 
+.contract-ask {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  margin-top: 6px;
+}
+
 .missing-strip {
   display: flex;
   justify-content: space-between;

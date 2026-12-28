@@ -282,7 +282,7 @@ export function CommoditySettlements({ commodity }) {
                             {done.map((line) => (
                               <tr key={line.ticketNumber} data-settled-row={line.ticketNumber}>
                                 <td>{line.ticketNumber}</td>
-                                <td>{(s.contracts || []).find((contract) => contract.id === line.contractId)?.name || '—'}</td>
+                                <td>{(s.contracts || []).find((contract) => contract.id === line.contractId)?.name || M.contractProblemText(line) || '—'}</td>
                                 <td><span className="flag">Settled</span> {line.settledAs === 'paid' ? `Paid ${line.paidDate || String(line.settledAt || '').slice(0, 10)}` : `Finalized ${String(line.settledAt || '').slice(0, 10)}`}</td>
                                 <td><button type="button" className="btn btn-secondary btn-sm" data-unsettle={line.ticketNumber} onClick={() => unsettle([line.ticketNumber])}>Unsettle</button></td>
                               </tr>

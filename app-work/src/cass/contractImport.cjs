@@ -110,10 +110,33 @@ function moistureCap(flat) {
 }
 
 const PAYMENT_MONTHS = { january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8, september: 9, october: 10, november: 11, december: 12 }
-const TEMPLATE_PAY_DATES = new Set(['2026-12-10', '2027-01-10', '2027-02-10'])
 
-/** Checked payment dates that are not the dates already on the template. */
-function customPaymentDates(source) {
+/** The commodity a contract form is for, from its title. '' when no title is readable. */
+const FORM_TITLES = [
+  ['corn_silage', /\bcorn\s+silage\s+contract/i],
+  ['sorghum_silage', /\bsorghum\s+silage\s+contract/i],
+  ['alfalfa_silage', /\balfalfa\s+haylage\s+contract/i],
+  ['small_grains_silage', /\bsmall\s+grains\s+(?:cereal\s+)?silage\s+contract/i],
+  ['hmc', /\bhigh\s+moisture\s+(?:shelled\s+|ground\s+)?corn\s+contract/i],
+]
+function formCommodity(flat) {
+  const found = FORM_TITLES.map(([id, title]) => [id, flat.search(title)]).filter(([, at]) => at >= 0)
+  return found.sort((a, b) => a[1] - b[1])[0]?.[0] || ''
+}
+
+/** The harvest year the form is printed for: its payment dates name it, or the year printed over the initials. */
+function formYear(flat) {
+  const december = /December 10th,?\s*(20\d{2})/i.exec(flat)
+  if (december) return Number(december[1])
+  const after = /(?:January|February) 10th\s*,?\s*(20\d{2})/i.exec(flat)
+  if (after) return Number(after[1]) - 1
+  const printed = /\b(20\d{2})\s+Initials/i.exec(flat)
+  return printed ? Number(printed[1]) : 0
+}
+
+/** Checked payment dates that are not the dates printed on the form for its year. */
+function customPaymentDates(source, year) {
+  const printed = new Set([`${year}-12-10`, `${year + 1}-01-10`, `${year + 1}-02-10`])
   const start = String(source || '').search(/Preferred Payment Date|Payment schedule/i)
   if (start < 0) return []
   const section = String(source).slice(start, start + 900)
@@ -128,7 +151,7 @@ function customPaymentDates(source) {
     const year = Number(match[3])
     if (!month || !day || !year) continue
     const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-    if (TEMPLATE_PAY_DATES.has(iso)) continue
+    if (printed.has(iso)) continue
     found.push(iso)
   }
   return [...new Set(found)]
@@ -170,11 +193,12 @@ function parseContractText(text) {
   const landownerPhone = phoneNumber(grab(flat, /Landowner Contact:\s*[^:]*Telephone number:\s*([0-9() .\-]{7,})/i))
   const landownerAddress = plainLine(lineValue(source, 'Landowner Address:?'))
   const payouts = []
+  const year = formYear(flat)
   const mark = '(?:☑|☒|✓|✔|\\[\\s*[xX]\\s*\\]|[xX]\\s*\\))'
   if (new RegExp(`30 days after harvest completion\\s*${mark}`).test(flat)) payouts.push('days_30')
-  if (new RegExp(`December 10th, 2026,\\s*${mark}`).test(flat)) payouts.push('dec_2026')
-  if (new RegExp(`January 10th, 2027,\\s*${mark}`).test(flat)) payouts.push('jan_2027')
-  if (new RegExp(`February 10th\\s*,\\s*2027\\s*${mark}`).test(flat)) payouts.push('feb_2027')
+  if (new RegExp(`December 10th, ${year},\\s*${mark}`).test(flat)) payouts.push('dec_2026')
+  if (new RegExp(`January 10th, ${year + 1},\\s*${mark}`).test(flat)) payouts.push('jan_2027')
+  if (new RegExp(`February 10th\\s*,\\s*${year + 1}\\s*${mark}`).test(flat)) payouts.push('feb_2027')
   const infoPremium = /Information Premium CS Form:\s*\$0\.50/i.test(flat) && Boolean(growerName)
   const fields = []
   for (const hit of source.matchAll(/Field\s+(\d+)\s+([^\n]*?)\s+Lat\s+(-?\d+(?:\.\d+)?)\s+Long\s+(-?\d+(?:\.\d+)?)/gi)) {
@@ -217,7 +241,9 @@ function parseContractText(text) {
     notes,
     payTargetDmPct: dryMatterPercent(flat),
     maxMoisturePct: moistureCap(flat),
-    customDueDates: customPaymentDates(source),
+    customDueDates: customPaymentDates(source, year),
+    harvestYear: year ? String(year) : '',
+    commodity: formCommodity(flat),
     rawText: source.slice(0, 20000),
   }
 }

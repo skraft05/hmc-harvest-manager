@@ -38,6 +38,9 @@ test('corn and sorghum payout options are the dates on those contracts', () => {
       ['December 10th, 2026', '2026-12-10'],
       ['January 10th, 2027', '2027-01-10'],
       ['February 10th, 2027', '2027-02-10'],
+      ['March 10th, 2027', '2027-03-10'],
+      ['May 10th, 2027', '2027-05-10'],
+      ['July 10th, 2027', '2027-07-10'],
     ],
   )
   const early = forms.trancheDue({ lastHarvestDate: '2026-09-20' }, { option: 'days_30', payoutDueDate: '2026-10-01' }, 'corn_silage')

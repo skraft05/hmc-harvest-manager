@@ -44,6 +44,7 @@ const SOURCE_LABEL = {
   pricing_cutting: 'Pricing Rules price for this cutting',
   contract: 'contract $ / pay ton',
   pricing: 'Pricing Rules default $ / pay ton',
+  paid: 'price this load was already paid at',
 }
 
 const MILE_SOURCE = {
@@ -242,7 +243,7 @@ function cassInputs(ctx, present, line, raw, rec) {
       title: 'Grower, contract, and field',
       rows: [
         ['Grower', text(growerNameFor(ctx, line))],
-        ['Contract', contract ? `${text(growerNameFor(ctx, line))} · ${M.commodityLabel(contract.commodity)}${contract.harvestYear ? ` ${contract.harvestYear}` : ''}${line.contractPinned ? ' (picked on the load)' : ' (matched by scale name)'}` : 'No contract'],
+        ['Contract', contract ? `${text(growerNameFor(ctx, line))} · ${M.commodityLabel(contract.commodity)}${contract.harvestYear ? ` ${contract.harvestYear}` : ''}${line.contractPinned ? ' (picked on the load)' : line.contractField ? ` (matched by field ${line.contractField})` : ' (matched by scale name)'}` : 'No contract'],
         ['Contract $ / pay ton', contract ? usd(contract.pricePerPayTon) : '—'],
         ['Information premium add-on', contract?.infoPremiumAddon ? `Yes (+${usd(pricing.infoPremiumPerPayTon)} / pay ton on corn silage)` : 'No'],
         ...(ctx.commodity === 'alfalfa_silage' ? [['Cutting', text(grower.cutting || line.cutting)]] : []),
@@ -571,7 +572,7 @@ function cassSteps(ctx, present, line, rec) {
   })
   if (line.payTons != null) {
     if (!(line.growerPrice > 0)) {
-      add({ id: 'growerGross', group: 'Grower pay', title: 'Grower gross', formula: 'Grower gross = Pay tons × Price', plugged: `${fixed(line.payTons, 3)} × $0.00`, result: null, shown: 'Not figured — no price', note: 'Set a contract price or a Pricing Rules default.' })
+      add({ id: 'growerGross', group: 'Grower pay', title: 'Grower gross', formula: 'Grower gross = Pay tons × Price', plugged: `${fixed(line.payTons, 3)} × $0.00`, result: null, shown: 'Not figured — no price', note: line.contractProblem ? `${M.contractProblemText(line)}.` : 'Set a contract price or a Pricing Rules default.' })
     } else {
       add({ id: 'growerGross', group: 'Grower pay', title: 'Grower gross', formula: 'Grower gross = Pay tons × Price (rounded to the cent)', plugged: `${fixed(line.payTons, 3)} × ${usd(line.growerPrice)}`, result: line.growerGross, shown: usd(line.growerGross), expected: money(line.payTons * line.growerPrice) })
     }

@@ -34,7 +34,7 @@ function rowOf(load, commodity, assigned = {}) {
     truckNumber: text(load.truckNumber),
     fieldName: text(load.fieldName),
     contractId: assigned?.contractId || '',
-    pinned: Boolean(assigned && Object.prototype.hasOwnProperty.call(assigned, 'contractId')),
+    pinned: M.chosenContractId(assigned, commodity) !== undefined,
     growerId: '',
     fieldId: assigned?.fieldId || '',
     companyId: assigned?.truckingCompanyId || '',
@@ -96,8 +96,9 @@ function lookup(ctx) {
   const growerId = (row) =>
     once(`g|${row.commodity}|${year(row)}|${row.customer}|${row.growerId}|${row.pinned ? row.contractId : '-'}`, () => {
       if (row.growerId) return growers.some((grower) => grower.id === row.growerId) ? row.growerId : ''
-      const contract = row.pinned ? contracts.find((item) => item.id === row.contractId) : M.isCass(row.commodity) ? M.contractFor(row, contracts, growers, row.commodity) : null
-      return contract?.growerId || M.bestGrower(row.customer, growers)?.id || ''
+      const match = !row.pinned && M.isCass(row.commodity) ? M.matchContract(row, contracts, growers, row.commodity) : { contract: null, candidates: [] }
+      const contract = row.pinned ? contracts.find((item) => item.id === row.contractId) : match.contract
+      return contract?.growerId || M.bestGrower(row.customer, growers)?.id || M.sharedGrower(match.candidates)
     })
   const field = (row) =>
     once(`f|${year(row)}|${row.customer}|${row.fieldName}|${row.fieldId}|${growerId(row)}`, () => {

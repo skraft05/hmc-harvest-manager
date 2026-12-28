@@ -15,7 +15,7 @@ const contactPaper = 'Between Bernie Hoogland, (“Grower”)\nPricing: $42 / to
 const messyScan = 'Between Ye Hh 3:44 (“Grower”)\nPricing: $37 / ton, standing at 30% dry matter\nNumber of Acres Contracted: 384\nPreferred Payment Date: (30 days after harvest completion [J ) (December 10th, 2026, [J) (January 10th, 2027, X) (February 10,2027 J)'
 
 function bernie() {
-  const contract = forms.blankSilageContract('g1', 'corn_silage', 0, 'c1')
+  const contract = forms.blankSilageContract('g1', 'corn_silage', 0, 'c1', new Date(2026, 5, 1))
   return {
     grower: { id: 'g1', name: 'Bernie Hoogland', contactName: 'Bernie Hoogland', phone: '970-555-0100' },
     contract: {

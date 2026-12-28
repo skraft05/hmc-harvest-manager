@@ -13,6 +13,17 @@ import { typedTicket, loadLine, freshLine } from './ticketChoice.js'
 
 export const fieldChoices = Entry.fieldChoices
 
+/** Every field a grower's silage contracts list, then the grower's saved fields. */
+export function fieldsOfContracts(contracts, book, growerId) {
+  return fieldChoices({ fields: contracts.flatMap((contract) => contract.fields || []) }, book, growerId)
+}
+
+/** The one contract that lists a chosen field, or null. */
+export function contractOfField(contracts, choice) {
+  const listed = M.contractsWithField(contracts, choice?.field)
+  return listed.length === 1 ? listed[0] : null
+}
+
 function arrivedFrom(date, time) {
   const at = Arrival.stamp(date, time)
   const when = new Date(at.createdAt)
@@ -34,12 +45,8 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
   const harvest = cass.harvests[commodity]
   const contracts = (cass.contracts || []).filter((contract) => contract.commodity === commodity && contract.active !== false)
   const [growerId, setGrowerId] = R.useState('')
-  const growerContracts = contracts.filter((contract) => contract.growerId === growerId)
   const [contractId, setContractId] = R.useState('')
-  const contract = growerContracts.find((item) => item.id === contractId) || (growerContracts.length === 1 ? growerContracts[0] : null)
-  const fields = fieldChoices(contract, cass.fields, growerId)
   const [fieldId, setFieldId] = R.useState('')
-  const field = fields.find((item) => item.id === fieldId) || null
   const [ticket, setTicket] = R.useState('')
   // Empty means now. See arrival.cjs.
   const [date, setDate] = R.useState('')
@@ -47,6 +54,16 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
   // The saved load being changed: { ticket, start }, where `start` is what the form opened with.
   const [editing, setEditing] = R.useState(null)
   const box = R.useRef(null)
+  const dry = M.isDryCorn(commodity)
+  const boxes = editing ? { date, time } : Arrival.shown(date, time)
+  const year = String(boxes.date).slice(0, 4)
+  const allOfGrower = contracts.filter((contract) => contract.growerId === growerId)
+  const growerContracts = contractsShown(growerId, year, editing ? contractId : '')
+  const chosenContract = growerContracts.find((item) => item.id === contractId) || (growerContracts.length === 1 ? growerContracts[0] : null)
+  const fields = fieldsShown(chosenContract, growerContracts, growerId)
+  const field = fields.find((item) => item.id === fieldId) || null
+  const contract = chosenContract || (dry ? null : contractOfField(growerContracts, field))
+  const chooseContractText = field ? `${field.name} does not settle which contract this load belongs to. Choose the contract.` : 'Choose the field, or which contract this load belongs to.'
   const [gross, setGross] = R.useState('')
   const [tare, setTare] = R.useState('')
   const [net, setNet] = R.useState('')
@@ -61,7 +78,6 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
     showNote(text)
     setUndo(() => step)
   }
-  const dry = M.isDryCorn(commodity)
   const weights = M.scaleTicket({ grossLb: gross, tareLb: tare, netLb: net })
   // A number two loads can have is asked about; the choice is the full number the load is saved under.
   const [choice, setChoice] = R.useState('')
@@ -74,13 +90,23 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
   const grower = growers.find((item) => item.id === growerId) || null
   const choppers = (cass.choppers || []).filter((chopper) => chopper.active !== false)
   const form = { growerId, contractId: contract?.id || '', fieldId: field?.id || '', date, time, gross, tare, net, haulerId, truck, driver, chopperId, moisture }
-  const boxes = editing ? { date, time } : Arrival.shown(date, time)
   const settled = (number) => Boolean(harvest.assign?.[number]?.settled || harvest.assign?.[number]?.settledAt)
 
   R.useEffect(() => {
     if (!edit) return
     if (openEdit(edit.ticket)) box.current?.scrollIntoView({ block: 'start' })
   }, [edit])
+
+  /** The grower's contracts for the load's year, and the one a saved load is already on. */
+  function contractsShown(id, forYear, ownId) {
+    const all = contracts.filter((item) => item.growerId === id)
+    const inYear = M.contractsForYear(all, commodity, forYear)
+    return all.filter((item) => inYear.includes(item) || item.id === ownId)
+  }
+
+  function fieldsShown(own, list, id) {
+    return dry ? fieldChoices(own, cass.fields, id) : fieldsOfContracts(list, cass.fields, id)
+  }
 
   function fill(values) {
     setGrowerId(values.growerId || '')
@@ -112,10 +138,11 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
     const assigned = harvest.assign?.[key] || {}
     const line = lines.find((item) => String(item.ticketNumber).trim() === key) || {}
     const saved = (cass.fields || []).find((item) => item.id === (assigned.fieldId || line.fieldId))
-    const mine = contracts.filter((item) => item.growerId === line.growerId)
+    const at = new Date(load.arrivedAt)
+    const mine = contractsShown(line.growerId, load.arrivedAt && !Number.isNaN(at.getTime()) ? Arrival.dayOf(at).slice(0, 4) : '', line.contractId)
     const own = mine.find((item) => item.id === line.contractId) || null
-    const shown = saved && fieldChoices(own, cass.fields, line.growerId).find((item) => item.id === saved.id || M.fieldNameKey(item.name) === M.fieldNameKey(saved.name))
-    const start = Edit.formOf({ load, assigned, line: { ...line, contractId: own?.id || (mine.length === 1 ? mine[0].id : '') }, fieldId: shown?.id || '' })
+    const shown = saved && fieldsShown(own, mine, line.growerId).find((item) => item.id === saved.id || M.fieldNameKey(item.name) === M.fieldNameKey(saved.name))
+    const start = Edit.formOf({ load, assigned, line: { ...line, contractId: own?.id || (mine.length === 1 ? mine[0].id : dry ? '' : contractOfField(mine, shown)?.id || '') }, fieldId: shown?.id || '' })
     fill(start)
     setTicket(key)
     setEditing({ ticket: key, start })
@@ -138,6 +165,12 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
     const next = contracts.filter((item) => item.growerId === id)
     setContractId(M.isDryCorn(commodity) ? next[0]?.id || '' : '')
     setFieldId('')
+  }
+
+  /** With several contracts the field decides, so a contract chosen for another field does not stay behind. */
+  function chooseField(id) {
+    setFieldId(id)
+    if (!dry && growerContracts.length > 1 && (editing || contractOfField(growerContracts, fields.find((item) => item.id === id)))) setContractId('')
   }
 
   function changeTicket(value) {
@@ -168,7 +201,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
       return
     }
     if (grower && growerContracts.length > 1 && !contract) {
-      setNote('Choose which contract this load belongs to.')
+      setNote(chooseContractText)
       return
     }
     if (!(weights.wetTons > 0)) {
@@ -275,7 +308,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
     }
     clearLoad()
     setNote(
-      `Saved ticket ${number}: ${weights.wetTons} tons from ${Number(weights.netLb).toLocaleString()} lb net.${weights.netMismatch ? ' The typed net did not match gross minus tare, so the calculated net was used.' : ''}${contract ? '' : ' No contract is on this commodity for that grower yet.'}${moved && moved.note ? ` ${moved.note}` : ''}`,
+      `Saved ticket ${number}: ${weights.wetTons} tons from ${Number(weights.netLb).toLocaleString()} lb net.${weights.netMismatch ? ' The typed net did not match gross minus tare, so the calculated net was used.' : ''}${contract ? '' : allOfGrower.length ? ` No ${year} contract is on this commodity for that grower yet.` : ' No contract is on this commodity for that grower yet.'}${moved && moved.note ? ` ${moved.note}` : ''}`,
     )
   }
 
@@ -306,7 +339,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
     }
     const stop =
       (!grower && has('growerId') && `Choose a grower for ticket ${number}.`) ||
-      (has('growerId') && growerContracts.length > 1 && !contract && 'Choose which contract this load belongs to.') ||
+      (has('growerId', ...(dry ? [] : ['fieldId', 'contractId'])) && growerContracts.length > 1 && !contract && chooseContractText) ||
       (has('gross', 'tare', 'net') && !(weights.wetTons > 0) && 'Enter gross and tare, or the net weight. Tons are the net pounds divided by 2,000.') ||
       (has('date', 'time') && ((!date && 'Enter the date this load arrived.') || Arrival.problem(date, time))) ||
       (dry && has('moisture') && moistureProblem(moisture, commodity))
@@ -377,7 +410,7 @@ export function HandLoad({ commodity, title = 'New load', intro = '', lines = []
         {growerContracts.length > 1 ? (
           <Select label="Contract" blank="Choose a contract" value={contract?.id || ''} onChange={setContractId} options={growerContracts.map((item) => [item.id, item.name || M.commodityLabel(commodity)])} />
         ) : null}
-        <Select label="Field" blank="No field yet" value={field?.id || ''} onChange={setFieldId} options={fields.map((item) => [item.id, item.name])} />
+        <Select label="Field" blank="No field yet" value={field?.id || ''} onChange={chooseField} options={fields.map((item) => [item.id, item.name])} />
         {editing ? (
           <div className="field">
             <label>Ticket number</label>
