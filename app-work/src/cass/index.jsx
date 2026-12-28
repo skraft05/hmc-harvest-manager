@@ -17,6 +17,7 @@ import { DashboardScreen } from './dashboard.jsx'
 import { PgcilScreen, PricingScreen } from './pgcil.jsx'
 import { GrowersScreen } from './growers.jsx'
 import { FieldGround } from './fieldGround.jsx'
+import { SignedNumber } from './signedNumber.jsx'
 import { fillBuyerMarkup } from './contractBuyer.cjs'
 import { LabelCommoditySetup } from './labelCommoditySetup.jsx'
 import LabelCommodity from './labelCommodity.cjs'
@@ -157,6 +158,8 @@ window.HmcCass = {
   /** The High Moisture Corn contract takes the buyer's details from Company & Access through this. */
   fillBuyerMarkup,
   FieldGround,
+  /** The main bundle's number boxes that take negatives: basis, moisture discounts, labour hours adjust. */
+  SignedNumber,
   /** The HMC contract import shows this before anything is saved. */
   HmcImportReview,
   /** Deleting a grower asks this for Dry Corn loads already finalized or paid. */
