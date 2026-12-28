@@ -1214,7 +1214,7 @@ test('a later note replaces that visitor own oldest row', async () => {
     text: 'later honest note',
     at: '2026-11-28T00:00:03.000Z',
     visitor: '203.0.113.10',
-  }, { listMax: 500, visitorMax: 2, tagSecret: secret })
+  }, { listMax: 500, visitorMax: 2, tagSecret: secret, now: Date.parse('2026-11-28T00:00:03.000Z') })
   assert.deepEqual(saved, { full: false })
   assert.deepEqual(rows.map((row) => row.text), ['second own', 'kept other', 'later honest note'])
   const insert = client.queries.find((query) => query.text === INSERT_SQL)
@@ -1971,7 +1971,7 @@ test('one saved visitor cannot crowd out another while a later note still saves'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simple-harvest-own-'))
   const dataPath = path.join(dir, 'submissions.json')
   const store = openStore({ storage: 'file', dataPath })
-  const opts = { listMax: 10, visitorMax: 2, tagSecret: 'alpha-key-0123456789abcdef0123456789abcdef' }
+  const opts = { listMax: 10, visitorMax: 2, tagSecret: 'alpha-key-0123456789abcdef0123456789abcdef', now: Date.parse('2026-11-28T00:00:00.000Z') }
   const row = (id, text, visitor) => ({ id, name: '', text, at: '2026-11-28T00:00:00.000Z', visitor })
   try {
     assert.deepEqual(await store.add('questions', row('a1', 'first', '203.0.113.10'), opts), { full: false })

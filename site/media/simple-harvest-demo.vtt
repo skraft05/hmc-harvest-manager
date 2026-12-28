@@ -17,249 +17,261 @@ It takes a scale ticket from the pit and carries it all the way to the grower's 
 I'll walk through one buying day, in the order it happens.
 
 5
-00:00:18.027 --> 00:00:23.253
-This copy belongs to Cedar Ridge Grain, and the company name sits at the top of the menu.
+00:00:18.027 --> 00:00:24.661
+This copy belongs to Cedar Ridge Grain, a made-up company, and the company name sits at the top of the menu.
 
 6
-00:00:23.803 --> 00:00:32.145
+00:00:25.211 --> 00:00:33.553
 There are six crops: High Moisture Corn, Corn Silage, Sorghum Silage, Small Grains Silage, Alfalfa Haylage, and Dry Corn.
 
 7
-00:00:32.695 --> 00:00:41.121
-On the dashboard, each crop gets its own card, with the number of growers, the loads that have come in, and the acres or bushels behind them.
+00:00:34.103 --> 00:00:41.697
+The cards at the top of the dashboard show the number of growers, the loads that have come in, and the acres or bushels behind them.
 
 8
-00:00:41.671 --> 00:00:47.303
+00:00:42.247 --> 00:00:47.879
 If you only care about one crop, the commodity box at the top narrows the whole page down to it.
 
 9
-00:00:47.853 --> 00:00:54.125
+00:00:48.429 --> 00:00:54.701
 Under the cards is every grower, with a bar that shows how much of the contract has been delivered so far.
 
 10
-00:00:55.575 --> 00:00:58.050
+00:00:56.151 --> 00:00:58.626
 Everything else is in the menu on the left.
 
 11
-00:00:58.600 --> 00:01:02.269
-It runs the full height of the window, so it never covers the work.
+00:00:59.176 --> 00:01:06.515
+It runs the full height of the window, so it never covers the work, and it scrolls down to Math Check and the season archive.
 
 12
-00:01:02.819 --> 00:01:10.862
-It scrolls cleanly, so Harvest Day, Simple Track, RFV pricing, Math Check, and the season archive are all a click away.
+00:01:07.065 --> 00:01:14.361
+At the bottom of every page is a status line showing the loads on file, the version, and how many days are left in the demo.
 
 13
-00:01:11.412 --> 00:01:18.367
-At the bottom of every page is a status line showing the season, the version, and how many days are left in the demo.
-
-14
-00:01:19.817 --> 00:01:22.441
+00:01:15.811 --> 00:01:18.435
 Before harvest, each grower gets a record.
 
-15
-00:01:22.991 --> 00:01:29.049
+14
+00:01:18.985 --> 00:01:25.043
 Mara Ellison is one of ours, and she grows High Moisture Corn, Corn Silage, and Dry Corn.
 
-16
-00:01:29.599 --> 00:01:35.445
+15
+00:01:25.593 --> 00:01:31.439
 Her bank, First Harvest Bank, is listed as the lien holder, so the bank's name goes on her check.
 
-17
-00:01:35.995 --> 00:01:42.928
+16
+00:01:31.989 --> 00:01:38.922
 Her landowner, Ellison Land LLC, gets twenty-five percent of each payout, and that is set right here too.
 
+17
+00:01:39.472 --> 00:01:41.136
+Further down is the pricing.
+
 18
-00:01:43.478 --> 00:01:51.585
-Further down is the pricing. The board price comes in from the market on its own, while the basis stays blank until the contract is priced.
+00:01:41.686 --> 00:01:47.574
+The board price comes in from the market on its own until the contract is signed, and then it is locked.
 
 19
-00:01:52.135 --> 00:01:56.487
-North Pivot Farm hasn't been priced yet, so its basis box is empty.
+00:01:48.124 --> 00:01:52.604
+North Pivot Farm still has no basis, so its basis box is empty.
 
 20
-00:01:57.037 --> 00:02:04.077
+00:01:53.154 --> 00:02:00.194
 Once I type in a basis of minus fifteen cents, the contract has a price, and the line under it shows what it comes to.
 
 21
-00:02:04.627 --> 00:02:15.677
+00:02:00.744 --> 00:02:11.795
 Dry Corn contracts carry their own priority, payout months, foreign material, and overnight pay, and each grower still only needs one record across all six crops.
 
 22
-00:02:17.127 --> 00:02:23.933
+00:02:13.245 --> 00:02:20.050
 Forage contracts are priced on the RFV pricing page from the December corn price and the lab results.
 
 23
-00:02:24.483 --> 00:02:31.928
-The corn price comes in from CME quotes on its own, or you can type your own and hold it without overwriting what you typed.
+00:02:20.600 --> 00:02:25.784
+The corn price comes in from CME quotes on its own, or you can type your own and hold it.
 
 24
-00:02:32.478 --> 00:02:42.355
+00:02:26.334 --> 00:02:36.211
 Corn Silage, Sorghum Silage, Small Grains Silage, and each cutting of Alfalfa Haylage sit on the same sheet, with Alfalfa Haylage following feed value.
 
 25
-00:02:42.905 --> 00:02:52.185
-The delivered cost column adds the median price, PGCIL, and CPHT per ton, with a per-row source so you can see the full number at a glance.
+00:02:36.761 --> 00:02:44.825
+The delivered cost column adds the median price, PGCIL, and CPHT per ton, so you can see the full number at a glance.
 
 26
-00:02:53.635 --> 00:02:55.662
+00:02:46.275 --> 00:02:48.302
 Now a truck comes across the scale.
 
 27
-00:02:56.212 --> 00:03:02.420
-Harvest Day holds both High Moisture Corn and Dry Corn load entry, each on its own sub-page.
+00:02:48.852 --> 00:02:54.761
+Harvest Day holds both High Moisture Corn and Dry Corn load entry, each on its own page.
 
 28
-00:03:02.970 --> 00:03:10.927
-I pick the grower, type in the ticket number, and choose the field the load came from, then enter the moisture and test weight from the lab.
+00:02:55.311 --> 00:03:02.501
+I pick the grower, type in the ticket number, and choose the field the load came from, then enter the moisture and test weight.
 
 29
-00:03:11.477 --> 00:03:14.699
+00:03:03.051 --> 00:03:06.272
 A scale ticket is in pounds, while this box is tons.
 
 30
-00:03:15.249 --> 00:03:20.305
+00:03:06.822 --> 00:03:11.878
 If I type two hundred forty-five, the note turns red and asks me to check the number.
 
 31
-00:03:20.855 --> 00:03:28.407
+00:03:12.428 --> 00:03:19.980
 If I type forty-nine thousand, it reads that as pounds and divides by two thousand, giving twenty-four and a half tons.
 
 32
-00:03:28.957 --> 00:03:37.085
+00:03:20.530 --> 00:03:28.658
 Before I save anything, the card under the form already shows corrected tons, corrected bushels, moisture premium, and net payout.
 
 33
-00:03:37.635 --> 00:03:42.029
+00:03:29.208 --> 00:03:33.603
 I pick the hauler, the truck number fills in by itself, and I save the load.
 
 34
-00:03:42.579 --> 00:03:51.838
+00:03:34.153 --> 00:03:43.411
 If a truck rolls across before you know the grower, you can save the load anyway, and it waits in the Needs grower or field list until someone assigns it.
 
 35
-00:03:52.388 --> 00:04:03.673
-Dry Corn loads with no tons yet are placed provisionally and recalculate by contract date as soon as tons are entered, whether typed by hand or brought in through Scale import.
+00:03:43.961 --> 00:03:49.529
+Loads can also come in from a scale file. Scale import sends each load to its own crop.
 
 36
-00:04:05.123 --> 00:04:12.569
+00:03:50.979 --> 00:03:58.425
 Sample labels are set up per commodity for High Moisture Corn, Dry Corn, Simple Track samples, and shipping boxes.
 
 37
-00:04:13.119 --> 00:04:22.079
-You get a live label preview and a field arranger to choose which lines print and in what order, with Date and Time always printing when turned on.
+00:03:58.975 --> 00:04:04.841
+You get a live label preview and a field arranger to choose which lines print and in what order.
 
 38
-00:04:22.629 --> 00:04:31.141
-You can run in confirm mode or automatic mode, printing exactly one complete label per sample with no accidental reprints.
+00:04:05.391 --> 00:04:11.834
+You can confirm each label before it prints, or let one complete label print by itself for every sample.
 
 39
-00:04:31.691 --> 00:04:44.704
-Each commodity keeps its own margins and horizontal or vertical shift, with a Copy from button to reuse a layout and a calibration label with preview steppers so any thermal printer lines up cleanly.
+00:04:12.384 --> 00:04:21.707
+Each label keeps its own margins and shift, and a calibration label shows how much of the edge the printer clips, so any thermal printer lines up cleanly.
 
 40
-00:04:46.154 --> 00:04:50.762
+00:04:23.157 --> 00:04:27.765
 Simple Track is its own tab for tagging samples and shipping them to the lab.
 
 41
-00:04:51.312 --> 00:05:00.123
+00:04:28.315 --> 00:04:37.125
 Pick a crop, Grinder, or write in your own type, choose the grower and field, and save to get a unique Sample ID and a thermal QR label.
 
 42
-00:05:00.673 --> 00:05:10.251
+00:04:37.675 --> 00:04:47.254
 Every Simple Track sample and every Harvest Day label lands in one searchable catalog that you can filter, print, or save as a CSV.
 
 43
-00:05:10.801 --> 00:05:16.881
+00:04:47.804 --> 00:04:53.884
 When it is time to ship, start a shipment and a box, then scan each sample's QR code into the box.
 
 44
-00:05:17.431 --> 00:05:29.442
-The app warns you if a sample is already packed or missing from the catalog, then prints box labels, a full lab manifest with per-sample QR codes, and one shipment CSV for the lab.
+00:04:54.434 --> 00:05:04.439
+The app warns you if a sample is already packed or missing from the catalog, then prints box labels, a full lab manifest, and one shipment CSV for the lab.
 
 45
-00:05:30.892 --> 00:05:38.017
+00:05:05.889 --> 00:05:13.015
 Silage loads go on the CASS page for Corn Silage, Sorghum Silage, Small Grains Silage, and Alfalfa Haylage.
 
 46
-00:05:38.567 --> 00:05:45.458
+00:05:13.565 --> 00:05:20.455
 Pick the crop at the top, choose Mara Ellison, type the ticket number, and enter the gross and tare weights off the scale.
 
 47
-00:05:46.008 --> 00:05:54.008
+00:05:21.005 --> 00:05:29.005
 Moisture can come in from the lab file, or you can enter in-house moisture readings per truck or across a field until the next test.
 
 48
-00:05:55.458 --> 00:06:01.581
+00:05:30.455 --> 00:05:36.578
 In Load audit, every saved load sits in one place with its hauling summary, filters, and export.
 
 49
-00:06:02.131 --> 00:06:09.085
-Pad dock and pull-out each have a checkbox. When I mark a pad dock, the fee comes off the grower's net right away.
+00:05:37.128 --> 00:05:39.560
+Pad dock and pull-out each have a checkbox.
 
 50
-00:06:09.635 --> 00:06:14.542
-Pull-out, feed, and pad docks belong to the grower, so they stay on the grower's check.
+00:05:40.110 --> 00:05:44.185
+When I mark a pad dock, the fee shows here, and it comes off the settlement.
 
 51
-00:06:15.092 --> 00:06:21.407
-Once a settlement is finalized, settled loads are clearly marked and guarded against accidental edits.
+00:05:44.564 --> 00:05:49.471
+Pull-out, feed, and pad docks belong to the grower, so they stay on the grower's check.
 
 52
-00:06:21.957 --> 00:06:33.477
-And before you close a season, Math Check sits between Export and Season Archive, re-checking random loads step by step so you can verify every formula or send a report straight to us.
+00:05:50.021 --> 00:05:57.103
+Before you close a season, Math Check re-checks random loads step by step, so you can follow every formula yourself.
 
 53
-00:06:34.927 --> 00:06:38.127
+00:05:58.553 --> 00:06:01.753
 Dairy Analytics shows what the pile has cost so far.
 
 54
-00:06:38.677 --> 00:06:46.890
+00:06:02.303 --> 00:06:10.517
 Pile before shrink is the all-in cost: the corn price times corrected bushels, plus the moisture premium, plus the pile costs.
 
 55
-00:06:47.440 --> 00:06:52.581
+00:06:11.067 --> 00:06:16.208
 That number leaves out the corn assessment and the docks, because those are not the buyer's cost.
 
 56
-00:06:53.131 --> 00:06:58.294
+00:06:16.758 --> 00:06:21.921
 Further down, the build-up shows the same money line by line, while harvest is still going.
 
 57
-00:06:59.744 --> 00:07:01.984
+00:06:23.371 --> 00:06:25.611
 Settlements is where the check gets made.
 
 58
-00:07:02.534 --> 00:07:13.457
+00:06:26.161 --> 00:06:37.083
 Each grower has a card with corrected tons, corrected bushels, moisture premium, and net payout, with the corn assessment going to the Colorado Corn Promotion Council.
 
 59
-00:07:14.007 --> 00:07:23.756
-From the same card you can print the settlement sheet and load sheet, finalize and mark loads paid, or explicitly unsettle a load if something needs to change.
+00:06:37.633 --> 00:06:41.153
+From the same card you can print the settlement sheet and load sheet.
 
 60
-00:07:24.306 --> 00:07:36.423
-Further down is the payout calendar. Ellison Land LLC gets its own line for twenty-five percent, and First Harvest Bank is named on Mara Ellison's check so the money is paid once.
+00:06:41.703 --> 00:06:48.594
+When a settlement is final, one click settles its loads, and settled loads are guarded against accidental edits.
 
 61
-00:07:37.873 --> 00:07:43.783
-That's the whole path, from the scale ticket and sample label to the lab manifest and the grower's check.
+00:06:49.144 --> 00:06:51.277
+Further down is the payout calendar.
 
 62
-00:07:44.333 --> 00:07:50.029
-The office keeps moving while harvest is on the scale, with no second spreadsheet at the end of the day.
+00:06:51.827 --> 00:07:01.449
+Ellison Land LLC gets its own line for twenty-five percent, and First Harvest Bank is named on Mara Ellison's check so the money is paid once.
 
 63
-00:07:50.579 --> 00:08:01.160
-And every operation is a little different, so we can help tailor the program to your exact needs, from custom commodities and contract rules to label layouts and workflows.
+00:07:01.999 --> 00:07:07.695
+When a crop is finished, you archive its season and start the next one, without closing the other crops.
 
 64
-00:08:01.710 --> 00:08:10.350
-Simple Harvest costs four thousand dollars once, or five hundred dollars a month for twelve months, then one thousand dollars a year for updates.
+00:07:09.145 --> 00:07:15.054
+That's the whole path, from the scale ticket and sample label to the lab manifest and the grower's check.
 
 65
-00:08:10.900 --> 00:08:17.321
-It starts with a thirty-day demo on Mac or Windows, and the harvest you save stays put after the demo ends.
+00:07:15.604 --> 00:07:21.300
+The office keeps moving while harvest is on the scale, with no second spreadsheet at the end of the day.
 
 66
-00:08:17.871 --> 00:08:19.173
+00:07:21.850 --> 00:07:32.431
+And every operation is a little different, so we can help tailor the program to your exact needs, from custom commodities and contract rules to label layouts and workflows.
+
+67
+00:07:32.981 --> 00:07:41.621
+Simple Harvest costs four thousand dollars once, or five hundred dollars a month for twelve months, then one thousand dollars a year for updates.
+
+68
+00:07:42.171 --> 00:07:48.593
+It starts with a thirty-day demo on Mac or Windows, and the harvest you save stays put after the demo ends.
+
+69
+00:07:49.143 --> 00:07:50.444
 Thanks for watching.
