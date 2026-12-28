@@ -50,6 +50,11 @@ const edits = [
     '(0,X.jsx)(window.HmcCass.SignedNumber,{step:`0.01`,value:e.payoutPerBu,zero:0,onNumber:t=>N(e.id,{payoutPerBu:t,payoutLabel:ms(t)})})',
   ],
   [
+    'the label filled in for a typed dock reads -$0.20, like the starting labels',
+    'function ms(e){return e===0?`$0.00`:`${e>0?`+`:``}$${e.toFixed(2)}`}',
+    'function ms(e){return e===0?`$0.00`:`${e>0?`+`:`-`}$${Math.abs(e).toFixed(2)}`}',
+  ],
+  [
     'labour hours adjust',
     '(0,X.jsx)(`input`,{type:`number`,step:`0.5`,value:e.hoursAdjust||``,placeholder:`0`,onChange:t=>f(e.id,{hoursAdjust:Number(t.target.value)||0})})',
     '(0,X.jsx)(window.HmcCass.SignedNumber,{step:`0.5`,value:e.hoursAdjust,placeholder:`0`,onNumber:t=>f(e.id,{hoursAdjust:t})})',

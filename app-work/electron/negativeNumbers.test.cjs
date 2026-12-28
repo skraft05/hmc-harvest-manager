@@ -134,6 +134,11 @@ test('the shipped basis, moisture dock and hours adjust boxes use it', () => {
   assert.match(fs.readFileSync(path.join(dist, 'assets/cass.js'), 'utf8'), /SignedNumber:\w+/)
 })
 
+test('the label filled in for a typed dock puts the minus sign before the dollar sign', () => {
+  const label = new Function(`${main.match(/function ms\(e\)\{return e===0\?.*?\}`\}/)[0]};return ms`)()
+  assert.deepEqual([-0.2, 0, 0.05].map(label), ['-$0.20', '$0.00', '+$0.05'])
+})
+
 test('a typed basis of -0.15 on a $4.40 board price pays $4.25 a bushel', async () => {
   const chunk = main.match(/from"\.\/(jsx-runtime-[\w-]+\.js)"/)[1]
   const mod = await import(pathToFileURL(path.join(dist, 'assets', chunk)).href)
