@@ -7127,7 +7127,7 @@ test('GET /api/download accepts valid Ed25519 signed leases and legacy unlock co
     return `${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}-${out.slice(12, 16)}`
   }
   const normMachine = machineCode.replace(/-/g, '')
-  const secret = 'simple-harvest-offline-unlock-v1'
+  const secret = 'test-only-license-code-secret'
   const onceCode = legacyDigest(`${secret}:${normMachine}`)
   const ownerCode = legacyDigest(`${secret}:owner:${normMachine}`)
   const monthlyCode = `M3-${legacyDigest(`${secret}:monthly:3:${normMachine}`)}`
@@ -7157,12 +7157,14 @@ test('GET /api/download accepts valid Ed25519 signed leases and legacy unlock co
     ],
   }), { status: 200, headers: { 'Content-Type': 'application/json' } })
 
+  let codeSecret = secret
   const handler = createRealHandler({
     dataPath: path.join(dir, 'submissions.json'),
     root: ROOT,
     storage: 'file',
     fetch: fakeFetch,
     licenseSigningPrivateKey: () => privatePem,
+    licenseCodeSecret: () => codeSecret,
     downloadMax: 50,
     downloadHintedMax: 50,
     downloadCeiling: 100,
@@ -7234,6 +7236,23 @@ test('GET /api/download accepts valid Ed25519 signed leases and legacy unlock co
       })
       assert.equal(winRes.status, 302)
       assert.match(winRes.headers.get('location') || '', /1\.20\.85-windows\.zip$/)
+    }
+
+    // With no secret, or a different one, every legacy code is refused and leases still work
+    for (const unset of [undefined, '', '   ', 'another-secret']) {
+      codeSecret = unset
+      for (const code of [onceCode, ownerCode, monthlyCode, renewalCode]) {
+        assert.equal((await download('mac', {
+          'x-simple-harvest-client': 'hmc-desktop',
+          'x-simple-harvest-machine': machineCode,
+          'x-simple-harvest-license': code,
+        })).status, 403)
+      }
+      assert.equal((await download('mac', {
+        'x-simple-harvest-client': 'hmc-desktop',
+        'x-simple-harvest-machine': machineCode,
+        'x-simple-harvest-lease': activeLease,
+      })).status, 302)
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
@@ -7862,4 +7881,11 @@ test('make-comp-license refuses to run without DATABASE_URL and inserts active n
   assert.equal(queries[0].params[5], 'active')
   assert.equal(res.company.billing_status, 'active')
   assert.equal(res.company.max_seats, 2)
+})
+
+test('the site has no built-in license code secret', () => {
+  for (const name of ['license.mjs', 'server.mjs']) {
+    const src = fs.readFileSync(path.join(ROOT, name), 'utf8')
+    assert.doesNotMatch(src, /DEFAULT_LICENSE_CODE_SECRET|offline-unlock-v1/)
+  }
 })

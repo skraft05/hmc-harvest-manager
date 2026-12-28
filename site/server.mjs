@@ -82,7 +82,6 @@ import { sendQuestionMail, sendReportMail, sendTrialMail, sendLicenseCredentials
 import { buildOwnerOverview, buildCompanyDetail } from './ownerOverview.mjs'
 import {
   DAY_MS as LICENSE_DAY_MS,
-  DEFAULT_LICENSE_CODE_SECRET,
   MAX_EXTRA_STATIONS,
   buildLeasePayload,
   clampLeaseDays,
@@ -388,7 +387,7 @@ export function createHandler(options = {}) {
   const downloadHintedMax = options.downloadHintedMax ?? DEFAULT_DOWNLOAD_HINTED_MAX
   const downloadCeiling = options.downloadCeiling ?? DEFAULT_DOWNLOAD_CEILING
   const downloadWindowMs = options.downloadWindowMs ?? DEFAULT_DOWNLOAD_WINDOW_MS
-  const readLicenseCodeSecret = options.licenseCodeSecret || (() => process.env.LICENSE_CODE_SECRET || DEFAULT_LICENSE_CODE_SECRET)
+  const readLicenseCodeSecret = options.licenseCodeSecret || (() => process.env.LICENSE_CODE_SECRET)
   const readGithubToken = options.githubToken || (() => process.env.GITHUB_TOKEN)
   const sendReport = options.sendReport || ((message, to) => sendReportMail(message, { to }))
   const sendTrialAlert = options.sendTrialMail || ((signup, to, stage) => sendTrialMail(signup, { to, stage }))
