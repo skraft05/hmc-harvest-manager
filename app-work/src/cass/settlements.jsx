@@ -1,13 +1,14 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
+import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, programFor, M, F, Closed } from './store.js'
 import CheckoffReport from './cornCheckoffReport.cjs'
 import Entry from './harvestDayEntry.cjs'
 import HmcSettled from './hmcSettled.cjs'
-import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument } from './ui.jsx'
+import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument, NoteLine } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
-import { settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
+import { payTonsLabel, settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
 import { ChopperFields } from './chopperShares.jsx'
 import Checkoff from './cornCheckoffStates.cjs'
 
@@ -76,9 +77,13 @@ export function CommoditySettlements({ commodity }) {
   function settleSelected(as) {
     const mine = lines.filter((line) => (line.growerId || '') === (current?.id || ''))
     let result = { settled: 0, skipped: [] }
-    updateCass((d) => {
+    const kept = saveRecord(() => updateCass((d) => {
       result = Entry.settleLoads(d, mine.map((line) => line.ticketNumber), { as, now: new Date(), paidDate, growers })
-    })
+    }))
+    if (!kept.ok) {
+      setSettleNote(kept.message)
+      return
+    }
     const skipped = result.skipped.length ? ` ${result.skipped.length} not settled: ${result.skipped.slice(0, 6).map((row) => `${row.ticketNumber} (${row.reason})`).join(', ')}${result.skipped.length > 6 ? ', …' : ''}.` : ''
     setSettleNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? `paid (${paidDate || localToday()})` : 'finalized'}. Settled loads do not move.${skipped}`)
   }
@@ -88,10 +93,10 @@ export function CommoditySettlements({ commodity }) {
     const text = tickets.length === 1 ? `ticket ${tickets[0]}` : `${tickets.length} loads`
     if (typeof window.confirm === 'function' && !window.confirm(`Unsettle ${text}? After this the load can move: it can be placed on another contract when tons are entered or contract amounts and dates change, and its pay can change. Settle it again when the settlement is final.`)) return
     let count = 0
-    updateCass((d) => {
+    const kept = saveRecord(() => updateCass((d) => {
       count = Entry.unsettleLoads(d, tickets)
-    })
-    setSettleNote(`${count} load${count === 1 ? '' : 's'} unsettled. ${count === 1 ? 'It' : 'They'} can move again.`)
+    }))
+    setSettleNote(!kept.ok ? kept.message : `${count} load${count === 1 ? '' : 's'} unsettled. ${count === 1 ? 'It' : 'They'} can move again.`)
   }
 
   function partyName(p) {
@@ -151,7 +156,7 @@ export function CommoditySettlements({ commodity }) {
             cells={[
               [kind === 'grower' ? 'Growers' : kind === 'chopper' ? 'Choppers' : kind === 'truck' ? 'Trucks' : 'Haulers', String(parties.filter((p) => p.id).length)],
               ['Loads', String(lines.length)],
-              dry ? ['Corrected bushels', fmtTons(M.summarize(lines).correctedBushels, 0)] : ['Pay tons', fmtTons(M.summarize(lines).payTons)],
+              dry ? ['Corrected bushels', fmtTons(M.summarize(lines).correctedBushels, 0)] : ['Pay tons', fmtTons(kind === 'grower' ? M.summarize(lines).payTons : parties.reduce((sum, p) => sum + p.s.totals.payTons, 0))],
               ['Total due (assigned)', fmtMoney(totalNet), 'is-good'],
             ]}
           />
@@ -164,7 +169,7 @@ export function CommoditySettlements({ commodity }) {
                   <div className="list-meta">
                     {p.s.totals.loads} load{p.s.totals.loads === 1 ? '' : 's'}
                     {kind === 'trucking' && p.s.trucks ? ` · ${p.s.trucks.filter((truck) => truck.key).length} trucks` : ''}
-                    {kind === 'truck' && p.party?.contactName ? ` · ${p.party.contactName}` : ''} · {dry ? `${fmtTons(p.s.totals.correctedBushels, 0)} bu` : `${fmtTons(p.s.totals.payTons)} pay tons`} · {fmtMoney(p.s.net)}
+                    {kind === 'truck' && p.party?.contactName ? ` · ${p.party.contactName}` : ''} · {dry ? `${fmtTons(p.s.totals.correctedBushels, 0)} bu` : `${fmtTons(p.s.totals.payTons)} ${payTonsLabel(kind, p.s.lines, 'pay tons')}`} · {fmtMoney(p.s.net)}
                     {p.s.heldFields?.length ? ` · ${p.s.heldFields.length} field${p.s.heldFields.length === 1 ? '' : 's'} not payable yet` : ''}
                   </div>
                 </button>
@@ -230,7 +235,7 @@ export function CommoditySettlements({ commodity }) {
                         <tr><td>{Checkoff.getActiveConfig().hasAssessment ? Checkoff.getActiveConfig().assessmentName : 'State Corn Assessment (None)'}</td><td>{fmtMoney(current.s.totals.assessment)}</td></tr>
                       </Fragment>
                     ) : (
-                      <tr><td>Pay (adjusted) tons</td><td>{fmtTons(current.s.totals.payTons)}</td></tr>
+                      <tr><td>{payTonsLabel(kind, current.s.lines, 'Pay (adjusted) tons')}</td><td>{fmtTons(current.s.totals.payTons)}</td></tr>
                     )}
                     {kind === 'trucking' || kind === 'truck' ? <tr><td>Loaded miles</td><td>{fmtTons(current.s.totals.miles, 1)}</td></tr> : null}
                     {kind === 'trucking' || kind === 'truck' ? <tr><td>Trucking</td><td>{fmtMoney(current.s.totals.trucking)}</td></tr> : null}
@@ -269,7 +274,7 @@ export function CommoditySettlements({ commodity }) {
                         <button type="button" className="btn btn-secondary" data-mark-paid="1" onClick={() => settleSelected('paid')}>Mark paid</button>
                         {done.length ? <button type="button" className="btn btn-secondary" data-unsettle-all="1" onClick={() => unsettle(done.map((line) => line.ticketNumber))}>Unsettle all</button> : null}
                       </div>
-                      {settleNote ? <p className="banner ok" data-settle-note="1">{settleNote}</p> : null}
+                      {settleNote ? <NoteLine text={settleNote} className="banner ok" data-settle-note="1" /> : null}
                       {done.length ? (
                         <table className="data-table">
                           <thead><tr><th>Ticket</th><th>Contract</th><th>Settled</th><th></th></tr></thead>
@@ -277,7 +282,7 @@ export function CommoditySettlements({ commodity }) {
                             {done.map((line) => (
                               <tr key={line.ticketNumber} data-settled-row={line.ticketNumber}>
                                 <td>{line.ticketNumber}</td>
-                                <td>{(s.contracts || []).find((contract) => contract.id === line.contractId)?.name || '—'}</td>
+                                <td>{(s.contracts || []).find((contract) => contract.id === line.contractId)?.name || M.contractProblemText(line) || '—'}</td>
                                 <td><span className="flag">Settled</span> {line.settledAs === 'paid' ? `Paid ${line.paidDate || String(line.settledAt || '').slice(0, 10)}` : `Finalized ${String(line.settledAt || '').slice(0, 10)}`}</td>
                                 <td><button type="button" className="btn btn-secondary btn-sm" data-unsettle={line.ticketNumber} onClick={() => unsettle([line.ticketNumber])}>Unsettle</button></td>
                               </tr>
@@ -298,7 +303,7 @@ export function CommoditySettlements({ commodity }) {
                           <th>Truck</th>
                           <th>Loads</th>
                           <th>Wet tons</th>
-                          <th>Pay tons</th>
+                          <th>{payTonsLabel(kind, current.s.lines, 'Pay tons')}</th>
                           <th>Hauling</th>
                           <th></th>
                         </tr>
@@ -598,7 +603,11 @@ function HmcSettledPanel() {
   function settle(as) {
     const state = D.useStore.getState()
     const result = HmcSettled.settleLoads({ growerId, contracts: state.contracts, loads: state.loads, bushelsOf, as, now: new Date(), paidDate })
-    if (result.settled) D.useStore.setState({ loads: result.loads })
+    const kept = result.settled ? saveRecord(() => D.useStore.setState({ loads: result.loads })) : { ok: true }
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     const skipped = result.skipped.length ? ` ${result.skipped.length} not settled: ${result.skipped.slice(0, 6).map((row) => `${row.ticketNumber} (${row.reason})`).join(', ')}${result.skipped.length > 6 ? ', …' : ''}.` : ''
     setNote(`${result.settled} load${result.settled === 1 ? '' : 's'} settled as ${as === 'paid' ? `paid (${paidDate || localToday()})` : 'finalized'}. Settled loads do not move.${skipped}`)
   }
@@ -609,8 +618,8 @@ function HmcSettledPanel() {
     if (typeof window.confirm === 'function' && !window.confirm(`Unsettle ${text}? After this the load can move: its contract, grower, weights and moisture can be changed, it can be removed, and its pay can change. Settle it again when the settlement is final.`)) return
     const state = D.useStore.getState()
     const result = HmcSettled.unsettleLoads(state.loads, tickets)
-    if (result.count) D.useStore.setState({ loads: result.loads })
-    setNote(`${result.count} load${result.count === 1 ? '' : 's'} unsettled. ${result.count === 1 ? 'It' : 'They'} can move again.`)
+    const kept = result.count ? saveRecord(() => D.useStore.setState({ loads: result.loads })) : { ok: true }
+    setNote(!kept.ok ? kept.message : `${result.count} load${result.count === 1 ? '' : 's'} unsettled. ${result.count === 1 ? 'It' : 'They'} can move again.`)
   }
 
   return (
@@ -627,7 +636,7 @@ function HmcSettledPanel() {
         <button type="button" className="btn btn-secondary" data-mark-paid="1" onClick={() => settle('paid')}>Mark paid</button>
         {done.length ? <button type="button" className="btn btn-secondary" data-unsettle-all="1" onClick={() => unsettle(done.map((load) => load.ticketNumber))}>Unsettle all</button> : null}
       </div>
-      {note ? <p className="banner ok" data-settle-note="1">{note}</p> : null}
+      {note ? <NoteLine text={note} className="banner ok" data-settle-note="1" /> : null}
       {done.length ? (
         <table className="data-table">
           <thead><tr><th>Ticket</th><th>Contract</th><th>Settled</th><th></th></tr></thead>
@@ -666,7 +675,7 @@ export function SettlementsScreen({ Hmc }) {
         </Fragment>
       ) : (
         <Fragment>
-          <Header kicker="Settlements" title={`Settlements — ${M.commodityLabel(commodity)}`} lead="Every matched load is paid from its lab-adjusted tons. Hauler sheets list each truck in its own section. Truck sheets do the same for one truck number. Held loads stay off the grower check only." />
+          <Header kicker="Settlements" title={`Settlements — ${M.commodityLabel(commodity)}`} lead={`Every matched load is paid from its lab-adjusted tons.${F.contractRule(commodity)?.haulTargetDmPct ? ' Growers are paid at 12% moisture, truckers and choppers at 30%.' : ''} Hauler sheets list each truck in its own section. Truck sheets do the same for one truck number. Held loads stay off the grower check only.`} />
           <CommoditySettlements commodity={commodity} />
           <PayoutCalendar commodity={commodity} />
           <PackerSettlements commodity={commodity} />

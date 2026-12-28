@@ -100,7 +100,7 @@ function parseScaleRows(rows, opts = {}) {
 function parseScaleXls(filePath, opts = {}) {
   const XLSX = require('xlsx')
   const read = readSheets(readSheetFile(XLSX, require('node:fs').readFileSync(filePath)))
-  return asParsed(read.tickets.map((ticket) => withCommodity(ticket, opts.genericSilageProfileId || '')))
+  return { ...asParsed(read.tickets.map((ticket) => withCommodity(ticket, opts.genericSilageProfileId || ''))), voided: read.voided }
 }
 
 /**

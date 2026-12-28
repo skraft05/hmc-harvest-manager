@@ -1,15 +1,18 @@
 import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
-import { updateCass, flushCass, newId, useCass, M } from './store.js'
-import { Text, Num, Empty, useDocument, fmtMoney } from './ui.jsx'
+import { saveRecord } from './saveRecord.js'
+import { updateCass, newId, useCass, M } from './store.js'
+import { Text, Num, Empty, useDocument, fmtMoney, NoteLine } from './ui.jsx'
 import forms from './contractForms.cjs'
 import { FieldGround } from './fieldGround.jsx'
+import { toggleDryContract } from './dryCornContracts.jsx'
 import { parseContractText, fileToContract } from './contractImport.cjs'
 import { buildReview, applyReview, defaultPicks } from './importReview.cjs'
 import { makeEntry, lastImportOf, pushEntry, removeEntry, planUndo, resolveUndo } from './importUndo.cjs'
 
+/** `{year}` is the contract's harvest year. */
 const OPS = {
-  corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Base up to 80 miles from the buyer\'s yard, then $.15/ton/mile deduct to the grower. Information Premium CS Form adds $0.50/ton standing at 30% dry matter when returned by April 15th, 2026.',
+  corn_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Base up to 80 miles from the buyer\'s yard, then $.15/ton/mile deduct to the grower. Information Premium CS Form adds $0.50/ton standing at 30% dry matter when returned by April 15th, {year}.',
   sorghum_silage: 'Silage over 68% moisture will not be accepted. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest.',
   alfalfa_silage: 'Haylage with a moisture content higher than 66.9% will be refused. Payment terms may be arranged for time of payment, but in no case will final settlement be made before 30 days from the last day of harvest. Pricing is based on dry hay delivered at 12 % moisture. Exhibit B is an example of the pricing formula only.',
   small_grains_silage: 'Silage with a moisture content higher than 66.9% will be refused. Pricing is based on dry Cereal hay delivered at 12 % moisture. Base up to 80 miles from the buyer\'s yard, then .15/ton/mile deduct to the grower. Final settlement will not be made before 30 days from the last day of harvest.',
@@ -105,7 +108,7 @@ function ExhibitSection({ commodity, contract, patch }) {
       {commodity === 'alfalfa_silage' ? (
         <div style={{ marginTop: 12 }}>
           <h3 className="section-title">Cuttings</h3>
-          <p className="muted">Select each cutting on this contract. Acres can differ by cutting. A price of 0 uses that cutting’s price from Pricing Rules, then the agreed dry hay price below.</p>
+          <p className="muted">Select each cutting on this contract. Acres can differ by cutting. A price of 0 uses the agreed dry hay price below. The cutting’s price in Pricing Rules is used only when this contract has neither.</p>
           {forms.CUTTINGS.map((cutting) => {
             const row = cuttings[cutting.id]
             const rule = Number(pricing?.cuttings?.[cutting.id]) || 0
@@ -120,7 +123,7 @@ function ExhibitSection({ commodity, contract, patch }) {
                   label="$ / dry ton"
                   value={row.price}
                   onChange={(value) => setCutting(cutting.id, { price: value })}
-                  hint={rule > 0 ? `Pricing rule ${fmtMoney(rule)} when this is 0.` : '0 uses the agreed dry hay price.'}
+                  hint={Number(contract.pricePerPayTon) > 0 || !(rule > 0) ? '0 uses the agreed dry hay price.' : `0 uses the Pricing Rules price, ${fmtMoney(rule)}. This contract has no agreed price.`}
                 />
               </div>
             )
@@ -144,19 +147,12 @@ function ExhibitSection({ commodity, contract, patch }) {
   )
 }
 
-function WriterSection({ commodity, grower, contract, patch, patchGrower }) {
+function WriterSection({ commodity, contract, patch }) {
   const [note, setNote] = R.useState('')
   const setScreen = D.useStore((state) => state.setScreen)
   function sync() {
-    const company = D.useStore.getState().companyProfile || {}
-    patchGrower({
-      address: grower.address || company.mailingAddress || '',
-      cityStateZip: grower.cityStateZip || company.cityStateZip || '',
-      phone: grower.phone || company.phone || '',
-      email: grower.email || company.email || '',
-    })
-    if (!contract.contractAdditions) patch({ contractAdditions: OPS[commodity] || '' })
-    setNote('Synced blank grower fields from the company profile. The contract’s own wording is unchanged.')
+    if (!contract.contractAdditions) patch({ contractAdditions: (OPS[commodity] || '').replace('{year}', forms.contractYear(contract)) })
+    setNote('Filled in the operations notes where they were blank. The grower’s address, phone and email and the contract’s own wording are unchanged.')
   }
   return (
     <section className="panel panel-pad">
@@ -171,7 +167,7 @@ function WriterSection({ commodity, grower, contract, patch, patchGrower }) {
         <button type="button" className="btn btn-secondary" onClick={() => setScreen('pricing')}>Pricing rules</button>
         <button type="button" className="btn btn-secondary" onClick={() => setScreen('archive')}>Season archive</button>
       </div>
-      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {note ? <NoteLine text={note} className="banner ok" style={{ marginTop: 12 }} /> : null}
     </section>
   )
 }
@@ -188,10 +184,10 @@ function FieldsSection({ commodity, contract, patch }) {
     return Boolean(String(field.name || '').trim() && field.name !== 'Field 1') || field.location || field.crossroads || field.latitude != null || Number(field.acres) > 0 || field.landownerName
   }
   function remember() {
-    updateCass((draft) => {
+    const kept = saveRecord(() => updateCass((draft) => {
       draft.fields = M.rememberFields(draft.fields, contract.growerId, fields, contract.harvestYear, () => newId('field'))
-    })
-    setNote('Saved these fields under this grower. A later contract can add them back by the same field names.')
+    }))
+    setNote(!kept.ok ? kept.message : 'Saved these fields under this grower. A later contract can add them back by the same field names.')
   }
   function recall() {
     const saved = M.contractFieldsFromBook(book.fields, contract.growerId, () => newId('field'))
@@ -209,6 +205,7 @@ function FieldsSection({ commodity, contract, patch }) {
     <section className="panel panel-pad">
       <h2 className="section-title">Field location(s)</h2>
       <p className="muted">Pin each field on the satellite map, or enter the crossroads, GPS lat/long, or physical address. The field identifier below is what stops the same ground from being contracted twice. Acres on each field print on Exhibit A.</p>
+      <p className="muted">When this grower has more than one contract for the year, each load is paid on the contract that lists its field. Use the same field name as the scale ticket or the saved fields.</p>
       {fields.map((field, index) => (
         <div key={field.id} style={{ marginBottom: 20, paddingBottom: 16, borderBottom: index < fields.length - 1 ? '1px solid var(--line, #d4cdc0)' : undefined }}>
           {MapView ? (
@@ -271,14 +268,55 @@ function FieldsSection({ commodity, contract, patch }) {
         <button type="button" className="btn btn-primary" onClick={remember}>Remember these fields</button>
         <button type="button" className="btn btn-secondary" onClick={recall}>Add from saved fields</button>
       </div>
-      {note ? <p className="muted">{note}</p> : null}
+      {note ? <NoteLine text={note} /> : null}
       <p className="muted cass-hint">The pin is the field entrance. The legal piece is what locks the ground. Saved fields stay with this grower and come back on a later contract under the same field name, with the entrance, the legal piece, and the landowner.</p>
     </section>
   )
 }
 
-function PricingSection({ commodity, contract, patch }) {
-  const options = forms.payoutOptions(commodity)
+/**
+ * The last day of each harvest window, taken from the loads. Typing a date
+ * corrects it, and clearing the box goes back to the loads.
+ */
+function HarvestEnds({ commodity, contract, loads, patch }) {
+  const from = (typed, lines) => {
+    const last = forms.harvestEnd({}, lines)
+    if (typed) return last && last !== typed ? `Typed here. The last load came in ${forms.formatLong(last)}. Clear this to use it.` : 'Typed here.'
+    return last ? `From the last load. Type a date to correct it.` : 'Fills in from the last load.'
+  }
+  const cuttings = forms.contractCuttings(contract)
+  const shown = commodity === 'alfalfa_silage' ? forms.CUTTINGS.filter(({ id }) => cuttings[id].on || loads.some((line) => line.cutting === id)) : []
+  return (
+    <Fragment>
+      {!shown.length || contract.lastHarvestDate ? (
+        <Text
+          label={shown.length ? 'Last day of harvest, every cutting' : 'Last day of harvest'}
+          type="date"
+          value={forms.harvestEnd(contract, loads)}
+          onChange={(value) => patch({ lastHarvestDate: value })}
+          hint={from(contract.lastHarvestDate, loads)}
+        />
+      ) : null}
+      {shown.map(({ id, mark }) => {
+        const mine = loads.filter((line) => line.cutting === id)
+        return (
+          <Text
+            key={id}
+            label={`Last day of harvest, ${mark} cutting`}
+            type="date"
+            value={forms.harvestEnd(contract, mine, id)}
+            onChange={(value) => patch({ cuttings: { ...cuttings, [id]: { ...cuttings[id], lastHarvestDate: value } } })}
+            hint={from(cuttings[id].lastHarvestDate || contract.lastHarvestDate, mine)}
+          />
+        )
+      })}
+    </Fragment>
+  )
+}
+
+function PricingSection({ commodity, contract, loads, patch }) {
+  const options = forms.payoutOptions(commodity, contract)
+  const windows = M.harvestWindows(contract, loads, commodity)
   const tranches = contract.tranches?.length ? contract.tranches : [forms.blankTranche(commodity)]
   const total = tranches.reduce((sum, row) => sum + (Number(row.percentOfTons) || 0), 0)
   const example = (forms.BODIES[commodity] || []).filter((paragraph) => /Exhibit B|Pricing formula|0\.03977|1760 lbs|28\.63|79\.54/.test(paragraph))
@@ -286,7 +324,7 @@ function PricingSection({ commodity, contract, patch }) {
     patch({ tranches: next })
   }
   function add(id) {
-    const option = forms.payoutOption(commodity, id)
+    const option = forms.payoutOption(commodity, id, contract)
     updateCass((draft) => {
       const row = draft.contracts.find((item) => item.id === contract.id)
       if (!row) return
@@ -300,14 +338,14 @@ function PricingSection({ commodity, contract, patch }) {
     })
   }
   const template = forms.templateDefaults(commodity)
-  const dryMatter = Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : template.payTargetDmPct
+  const dryMatter = !forms.isHay(commodity) && Number(contract.payTargetDmPct) > 0 ? Number(contract.payTargetDmPct) : template.payTargetDmPct
   const moistureCap = Number(contract.maxMoisturePct) > 0 ? Number(contract.maxMoisturePct) : template.maxMoisturePct
   const priceLabel = forms.isStanding(commodity) ? `$ / ton, standing at ${dryMatter}% dry matter` : commodity === 'alfalfa_silage' ? 'Agreed dry hay base price $ / dry ton' : 'Agreed dry cereal hay base price $ / dry ton'
   const worked = forms.isHay(commodity) && Number(contract.pricePerPayTon) > 0 ? forms.wetTonFromDryHay(contract.pricePerPayTon, 36) : null
   return (
     <section className="panel panel-pad">
       <h2 className="section-title">Pricing options (Exhibit A)</h2>
-      <p className="muted">Dry matter basis {dryMatter}%. Moisture cap {moistureCap}%. A value the imported file does not change stays on this starting setup.</p>
+      <p className="muted">Dry matter basis {dryMatter}%. Moisture cap {moistureCap}%. A value this contract does not set stays on the starting setup.</p>
       {forms.isStanding(commodity) ? (
         <p className="muted">One standing price. Each option below is a payout date from the contract, and the percent of tons paid on that date. Dates printed on the contract stay locked.</p>
       ) : (
@@ -316,8 +354,10 @@ function PricingSection({ commodity, contract, patch }) {
       <div className="field-grid cols-3">
         <Num label={priceLabel} value={contract.pricePerPayTon} onChange={(value) => patch({ pricePerPayTon: value })} />
         {tranches.some((row) => row.option === 'days_30') ? (
-          <Text label="Last day of harvest" type="date" value={contract.lastHarvestDate} onChange={(value) => patch({ lastHarvestDate: value })} />
+          <HarvestEnds commodity={commodity} contract={contract} loads={loads} patch={patch} />
         ) : null}
+        {forms.isHay(commodity) ? null : <Num label="Dry matter basis, % (from the contract)" step="0.1" value={contract.payTargetDmPct || ''} onChange={(value) => patch({ payTargetDmPct: value })} hint={`Blank uses ${template.payTargetDmPct}%.`} />}
+        <Num label="Moisture cap, % (from the contract)" step="0.1" value={contract.maxMoisturePct || ''} onChange={(value) => patch({ maxMoisturePct: value })} hint={`Blank uses ${template.maxMoisturePct}%.`} />
       </div>
       <div className="grower-picker" style={{ margin: '12px 0' }}>
         {options.map((option) => (
@@ -332,9 +372,12 @@ function PricingSection({ commodity, contract, patch }) {
         </div>
       ) : null}
       {tranches.map((row) => {
-        const option = forms.payoutOption(commodity, row.option)
-        const due = forms.trancheDue(contract, row, commodity)
-        const warning = forms.payoutWarning(contract, row, commodity)
+        const option = forms.payoutOption(commodity, row.option, contract)
+        const dues = windows.map(({ cutting, end }) => ({ cutting, due: forms.trancheDue(contract, row, commodity, end) })).filter((item) => item.due)
+        const due = dues[0]?.due || ''
+        const warning = windows.map(({ end }) => forms.payoutWarning(contract, row, commodity, end)).find(Boolean)
+        const markOf = (id) => forms.CUTTINGS.find((cutting) => cutting.id === id)?.mark
+        const paysOn = [...new Set(dues.map((item) => `${forms.formatLong(item.due)}${dues.length > 1 && item.cutting ? ` for the ${markOf(item.cutting)} cutting` : ''}`))].join(', ')
         return (
           <div key={row.id} className="panel panel-pad" style={{ marginBottom: 12, background: 'var(--paper)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
@@ -349,11 +392,11 @@ function PricingSection({ commodity, contract, patch }) {
                 <select
                   value={row.option}
                   onChange={(event) => {
-                    const next = forms.payoutOption(commodity, event.target.value)
+                    const next = forms.payoutOption(commodity, event.target.value, contract)
                     setRows(tranches.map((item) => (item.id === row.id ? { ...item, option: next.id, label: next.label, payoutDueDate: next.locked ? next.due : item.payoutDueDate } : item)))
                   }}
                 >
-                  {options.map((item) => (
+                  {(option.custom ? [...options, option] : options).map((item) => (
                     <option key={item.id} value={item.id}>{item.label}</option>
                   ))}
                 </select>
@@ -364,8 +407,8 @@ function PricingSection({ commodity, contract, patch }) {
                 <input type="date" value={option.locked ? option.due : row.payoutDueDate || due} readOnly={option.locked} onChange={(event) => setRows(tranches.map((item) => (item.id === row.id ? { ...item, payoutDueDate: event.target.value } : item)))} />
               </div>
             </div>
-            {option.locked ? <p className="muted">This date is the one printed on the contract.</p> : null}
-            {!option.locked && due ? <p className="muted">Pays {forms.formatLong(due)}. The contract will not settle sooner than 30 days after the last day of harvest.</p> : null}
+            {option.locked ? <p className="muted">{option.board ? 'A CME board month for this harvest year.' : 'This date is the one printed on the contract.'}</p> : null}
+            {!option.locked && due ? <p className="muted">Pays {paysOn}. The contract will not settle sooner than 30 days after the last day of harvest.</p> : null}
             {warning ? <div className="banner warn">{warning}</div> : null}
           </div>
         )
@@ -380,16 +423,16 @@ function PricingSection({ commodity, contract, patch }) {
             </p>
           ) : null}
           {commodity === 'small_grains_silage' ? (
-            <p className="muted">Base up to 80 miles from the buyer\'s yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+            <p className="muted">Base up to 80 miles from the buyer's yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
           ) : null}
         </Fragment>
       ) : null}
       {commodity === 'corn_silage' ? (
         <Fragment>
-          <p className="muted">Base up to 80 miles from the buyer\'s yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
+          <p className="muted">Base up to 80 miles from the buyer's yard, then $.15/ton/mile deduct to the grower. That deduct comes off the grower check.</p>
           <label className="check-row" style={{ marginTop: 8 }}>
             <input type="checkbox" checked={Boolean(contract.infoPremiumAddon)} onChange={(event) => patch({ infoPremiumAddon: event.target.checked })} />
-            Information Premium CS Form returned — add $0.50/ton standing at 30% dry matter. Return the form by April 15th, 2026.
+            Information Premium CS Form returned — add $0.50/ton standing at 30% dry matter. Return the form by April 15th, {forms.contractYear(contract)}.
           </label>
         </Fragment>
       ) : null}
@@ -397,7 +440,7 @@ function PricingSection({ commodity, contract, patch }) {
   )
 }
 
-function ReviewTable({ title, hint, rows, picks, setChecked }) {
+export function ReviewTable({ title, hint, rows, picks, setChecked }) {
   if (!rows.length) return null
   return (
     <div className="import-review-group">
@@ -468,6 +511,9 @@ function ReviewPanel({ review, picks, setChecked, setPicks, onApply, onCancel })
   return (
     <div className="import-review-panel">
       <h3 className="section-title">Review before applying</h3>
+      {review.mismatch.length ? (
+        <div className="banner warn" data-import-mismatch="1">{review.mismatch.join(' ')} Nothing is ticked. Tick a row only if it belongs on this contract.</div>
+      ) : null}
       <p className="muted">Nothing is saved until you press Apply. Rows already matching what is on file are left out{review.same ? ` (${review.same} matched)` : ''}. Values the paper did not show are never written over what you have.</p>
       {nothing ? <p>Everything the paper says is already on the form.</p> : null}
       <ReviewTable title="Contract" rows={review.contractRows} picks={picks} setChecked={setChecked} />
@@ -544,11 +590,16 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
     if (!scan || !review || !picks) return
     const result = applyReview(review, picks, { grower, contract, commodity })
     if (!result.labels.length) return
-    if (Object.keys(result.growerPatch).length) patchGrower(result.growerPatch)
-    patch(result.contractPatch)
-    const entry = makeEntry(result, { contract, grower })
-    updateCass((draft) => { draft.importHistory = pushEntry(draft.importHistory, entry) })
-    flushCass()
+    const kept = saveRecord(() => {
+      if (Object.keys(result.growerPatch).length) patchGrower(result.growerPatch)
+      patch(result.contractPatch)
+      const entry = makeEntry(result, { contract, grower })
+      updateCass((draft) => { draft.importHistory = pushEntry(draft.importHistory, entry) })
+    })
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     setScan(null)
     setPicks(null)
     setNote(`Applied ${result.labels.length} change${result.labels.length === 1 ? '' : 's'} from the contract.`)
@@ -562,10 +613,15 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
   function finishUndo(entry, plan, ticked) {
     const { restore, kept } = resolveUndo(plan, ticked)
     const rest = history.filter((item) => item.id !== entry.id)
-    if (Object.keys(restore.grower).length) patchGrower(restore.grower)
-    patch({ ...restore.contract, lastImport: lastImportOf(rest[0]) })
-    updateCass((draft) => { draft.importHistory = removeEntry(draft.importHistory, contract.id, entry.id) })
-    flushCass()
+    const saving = saveRecord(() => {
+      if (Object.keys(restore.grower).length) patchGrower(restore.grower)
+      patch({ ...restore.contract, lastImport: lastImportOf(rest[0]) })
+      updateCass((draft) => { draft.importHistory = removeEntry(draft.importHistory, contract.id, entry.id) })
+    })
+    if (!saving.ok) {
+      setNote(saving.message)
+      return
+    }
     setUndoing(null)
     setNote(kept.length ? `Undid the import. Left as they are now: ${kept.join(', ')}.` : 'Undid the import. The grower and contract are back to what they were before.')
   }
@@ -595,7 +651,7 @@ function ImportSection({ commodity, grower, contract, patch, patchGrower }) {
       >
         Read pasted text
       </button>
-      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {note ? <NoteLine text={note} className="banner ok" style={{ marginTop: 12 }} /> : null}
       {saved ? (
         <div className="banner ok import-undo" style={{ marginTop: 12 }}>
           Imported {saved.labels.length} change{saved.labels.length === 1 ? '' : 's'} on {new Date(saved.at).toLocaleString()}: {saved.labels.join(', ')}.{' '}
@@ -662,7 +718,7 @@ function WordSection({ commodity, grower, contract }) {
   return (
     <section className="panel panel-pad">
       <h2 className="section-title">Starting template</h2>
-      <p className="muted">This is the starting template for this commodity, with the information from this page filled in. It is not the customer's live contract until their own file is imported. Exhibit B stays the example printed in the file. The template file itself is not deleted.</p>
+      <p className="muted">This is the starting template for this commodity, with the information from this page filled in. Exhibit B stays the example printed in the file. The template file itself is not deleted.</p>
       <div className="btn-row">
         <button type="button" className="btn btn-primary" onClick={() => openDoc(`${contract.name || 'Contract'}`, forms.contractHtml(commodity, model), 'letter')}>
           View contract
@@ -673,7 +729,7 @@ function WordSection({ commodity, grower, contract }) {
         <button type="button" className="btn btn-secondary" onClick={() => wordFile(true)}>Open in Word</button>
         <button type="button" className="btn btn-secondary" onClick={() => wordFile(false)}>Download Word (.docx)</button>
       </div>
-      {note ? <div className="banner ok" style={{ marginTop: 12 }}>{note}</div> : null}
+      {note ? <NoteLine text={note} className="banner ok" style={{ marginTop: 12 }} /> : null}
       {view}
     </section>
   )
@@ -688,6 +744,7 @@ export function ContractPage({ commodity, lines }) {
   const [selectedContract, setSelectedContract] = R.useState('')
   const [newName, setNewName] = R.useState('')
   const [showInactive, setShowInactive] = R.useState(false)
+  const [switched, setSwitched] = R.useState(null)
   const list = (growers || []).filter((grower) => showInactive || grower.active !== false)
   const growerId = selectedGrower && list.some((grower) => grower.id === selectedGrower) ? selectedGrower : list[0]?.id || ''
   const grower = (growers || []).find((item) => item.id === growerId)
@@ -707,6 +764,10 @@ export function ContractPage({ commodity, lines }) {
     setSelectedContract(row.id)
     setNewName('')
   }
+  function toggleActive() {
+    if (M.isDryCorn(commodity)) setSwitched({ id: contract.id, text: toggleDryContract(contract, growers) })
+    else patch({ active: contract.active === false })
+  }
   function addContract() {
     if (!grower) return
     const row = forms.blankSilageContract(grower.id, commodity, mine.length, newId('sc'))
@@ -714,7 +775,7 @@ export function ContractPage({ commodity, lines }) {
     setSelectedContract(row.id)
   }
 
-  const unmatched = [...new Set((lines || []).filter((line) => !line.contractId).map((line) => line.customer))]
+  const unmatched = [...new Set((lines || []).filter((line) => !line.contractId && !line.contractProblem).map((line) => line.customer))]
   const proposals = M.proposeGrowers(unmatched, growers, book.fields)
   function addProposed() {
     if (!proposals.length || !D.newGrower) return
@@ -756,8 +817,10 @@ export function ContractPage({ commodity, lines }) {
       <div className="stack">
         {grower && contract ? (
           <Fragment>
-            {contract.live === false ? (
-              <div className="banner warn">This is a starting template, not a live contract. Import this customer's own contract for {M.commodityLabel(commodity)}. Until that file sets a price, dry matter, payment schedule, or moisture, the app keeps the starting setup.</div>
+            {contract.live === false && M.contractIsLive(contract) ? (
+              <div className="banner ok">This contract is in use at the price typed here. Import the customer's file to check the rest against it.</div>
+            ) : contract.live === false ? (
+              <div className="banner warn">This is a starting template, not a live contract. Import this customer's own contract for {M.commodityLabel(commodity)}. Until it has a price, from that file or typed below, loads are not paid from it.</div>
             ) : contract.live === true ? (
               <div className="banner ok">This is the live contract. Numbers the customer's file set are in use. Anything it left out stays on the starting setup.</div>
             ) : null}
@@ -766,27 +829,28 @@ export function ContractPage({ commodity, lines }) {
               <div className="btn-row" style={{ marginTop: 0 }}>
                 {mine.map((item) => (
                   <button key={item.id} type="button" className={`btn ${item.id === contract.id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setSelectedContract(item.id)}>
-                    {item.name}{item.active === false ? ' (inactive)' : ''}
+                    {item.name}{item.harvestYear ? ` (${item.harvestYear})` : ''}{item.active === false ? ' (inactive)' : ''}
                   </button>
                 ))}
                 <button type="button" className="btn btn-secondary" onClick={addContract}>+ Add contract</button>
-                <button type="button" className="btn btn-secondary" onClick={() => patch({ active: contract.active === false })}>
+                <button type="button" className="btn btn-secondary" onClick={toggleActive}>
                   {contract.active === false ? 'Activate contract' : 'Deactivate contract'}
                 </button>
               </div>
+              {switched && switched.id === contract.id ? <p className="banner ok" role="status">{switched.text}</p> : null}
             </section>
             <ImportSection key={contract.id} commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <PartySection grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
             <ExhibitSection commodity={commodity} contract={contract} patch={patch} />
-            <WriterSection commodity={commodity} grower={grower} contract={contract} patch={patch} patchGrower={patchGrower} />
+            <WriterSection commodity={commodity} contract={contract} patch={patch} />
             <FieldsSection commodity={commodity} contract={contract} patch={patch} />
-            <PricingSection commodity={commodity} contract={contract} patch={patch} />
+            <PricingSection commodity={commodity} contract={contract} loads={(lines || []).filter((line) => line.contractId === contract.id)} patch={patch} />
             <WordSection commodity={commodity} grower={grower} contract={contract} />
           </Fragment>
         ) : grower ? (
           <section className="panel panel-pad">
             <h2 className="section-title">{grower.name}</h2>
-            <p className="muted">No live contract on this commodity yet. Adding one starts from the starting template. Import the customer's own contract before it is used for pay.</p>
+            <p className="muted">No live contract on this commodity yet. Adding one starts from the starting template. It is used for pay once a price is typed on it or the customer's own contract is imported.</p>
             <button type="button" className="btn btn-primary" onClick={addContract}>+ Add contract</button>
           </section>
         ) : (

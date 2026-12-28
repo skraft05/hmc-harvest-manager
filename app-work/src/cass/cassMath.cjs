@@ -126,33 +126,65 @@ function typedMoisture(load, sample) {
   return null
 }
 
-/** Dry corn price: a live contract's $ / bu, else the Pricing Rules default. */
+/**
+ * Dry corn price: the contract's $ / bu, else the Pricing Rules default. Turning a
+ * contract off only stops new loads going to it; the loads on it keep its price.
+ */
 function dryCornRate(contract, pricing) {
-  if (contractIsLive(contract) && num(contract.pricePerBu) > 0) return { rate: num(contract.pricePerBu), source: 'contract' }
+  if (contract && contract.live !== false && num(contract.pricePerBu) > 0) return { rate: num(contract.pricePerBu), source: 'contract' }
   return { rate: num(pricing.dryCorn?.defaultPricePerBu), source: 'pricing' }
 }
 
+/** A new contract starts as a blank template. It counts once a file is imported onto it or a price is typed on it. */
 function contractIsLive(contract) {
-  return Boolean(contract) && contract.live !== false && contract.active !== false
+  if (!contract || contract.active === false) return false
+  return contract.live !== false || hasPayTonPrice(contract)
 }
 
-/** A live customer contract replaces the starting contract's basis only for the numbers it names. */
+function hasPayTonPrice(contract) {
+  return num(contract.pricePerPayTon) > 0 || Object.values(forms.contractCuttings(contract)).some((row) => row.on && num(row.price) > 0)
+}
+
+/**
+ * A live customer contract replaces the starting contract's basis only for the numbers it names.
+ * Haylage and small grains growers are always paid on the 12% moisture basis, whatever a paper was read as.
+ */
 function contractTerms(pricing, contract) {
   if (!contractIsLive(contract)) return pricing
   const next = { ...pricing }
-  if (num(contract.payTargetDmPct) > 0) next.payTargetDmPct = num(contract.payTargetDmPct)
+  if (!forms.isHay(contract.commodity) && num(contract.payTargetDmPct) > 0) next.payTargetDmPct = num(contract.payTargetDmPct)
   if (num(contract.maxMoisturePct) > 0) next.maxMoisturePct = num(contract.maxMoisturePct)
   return next
 }
 
+/** The contract's own prices come first: its price for the cutting, then its agreed price. Pricing Rules fill in only what it leaves out. */
 function growerRate(contract, pricing, cutting) {
-  if (contractIsLive(contract) && cutting) {
-    const row = forms.cuttingRecord(contract?.cuttings?.[cutting])
+  if (contractIsLive(contract)) {
+    const row = forms.cuttingRecord(cutting ? contract.cuttings?.[cutting] : null)
     if (num(row.price) > 0) return { rate: num(row.price), source: 'contract_cutting' }
-    if (num(pricing.cuttings?.[cutting]) > 0) return { rate: num(pricing.cuttings[cutting]), source: 'pricing_cutting' }
+    if (num(contract.pricePerPayTon) > 0) return { rate: num(contract.pricePerPayTon), source: 'contract' }
+    if (cutting && num(pricing.cuttings?.[cutting]) > 0) return { rate: num(pricing.cuttings[cutting]), source: 'pricing_cutting' }
   }
-  if (contractIsLive(contract) && num(contract.pricePerPayTon) > 0) return { rate: num(contract.pricePerPayTon), source: 'contract' }
   return { rate: num(pricing.growerPerPayTon), source: 'pricing' }
+}
+
+/**
+ * A load paid in full keeps the price it was paid at (harvest.paid, worked out in
+ * paidSilage.cjs). A load waiting for a contract has no price, not the default one.
+ */
+function silageRate({ paid, contractProblem, contract, terms, cutting }) {
+  if (paid) return { rate: paid.rate, source: 'paid' }
+  if (contractProblem) return { rate: 0, source: '' }
+  return growerRate(contract, terms, cutting)
+}
+
+/** The payments on a load when they cover it at the price they were made at, within rounding. */
+function paidInFull(paid, deduct) {
+  return paid && paid.net >= paid.tons * paid.rate - deduct - 0.05 ? paid : null
+}
+
+function samePayTons(paidTons, tons) {
+  return tons != null && Math.abs(num(paidTons) - num(tons)) < 0.005
 }
 
 /** Optional step recorder for Audit all. Set only while presentHarvest runs with ctx.trace. */
@@ -297,27 +329,143 @@ function aliasScore(alias, customer) {
   return known.length
 }
 
-function contractFor(load, contracts, growers, commodity) {
-  const pool = (contracts || []).filter((c) => c.commodity === commodity && contractIsLive(c))
-  if (!pool.length) return null
+/** The contract the office chose for a load, or undefined when the scale name decides. Silage saved with no contract was never a choice. */
+function chosenContractId(assigned, commodity) {
+  if (!assigned || !Object.prototype.hasOwnProperty.call(assigned, 'contractId')) return undefined
+  return assigned.contractId || isDryCorn(commodity) ? assigned.contractId || '' : undefined
+}
+
+/** The scale names typed on a contract, and how much of a load's scale name they account for. */
+function scaleNamesOn(contract) {
+  return String(contract.scaleNames || '')
+    .split(/[,;\n]/)
+    .map((name) => name.trim())
+    .filter(Boolean)
+}
+
+function scaleNameScore(contract, customer) {
+  return scaleNamesOn(contract).reduce((best, alias) => Math.max(best, aliasScore(alias, customer)), 0)
+}
+
+function activeFields(contract) {
+  return (contract.fields || []).filter((field) => field && field.active !== false)
+}
+
+/**
+ * The field a silage load came from: the one set on the load, then the field named
+ * on its scale ticket, then a field name inside the scale customer ("Test Farm North").
+ */
+function fieldOfLoad(load, assigned, contracts, growers, book) {
+  const set = assigned?.fieldId && (book || []).find((field) => field.id === assigned.fieldId)
+  if (set) return set
+  const growerIds = new Set(contracts.map((contract) => contract.growerId))
+  const saved = (book || []).filter((field) => field && field.active !== false && (!field.growerId || growerIds.has(field.growerId)))
+  const ticketField = String(load.ticketField || load.fieldName || '').trim()
+  if (ticketField) return saved.find((field) => isNamed(field, ticketField)) || { name: ticketField }
+  const have = nameTokens(load.customer)
+  const growerWords = new Set((growers || []).filter((grower) => growerIds.has(grower.id)).flatMap((grower) => nameTokens(grower.name)))
+  const hits = new Map()
+  for (const field of [...saved, ...contracts.flatMap(activeFields)]) {
+    const words = nameTokens(field.name)
+    if (genericFieldName(field.name) || !words.every((word) => have.includes(word)) || words.every((word) => growerWords.has(word))) continue
+    if (!hits.has(fieldNameKey(field.name))) hits.set(fieldNameKey(field.name), { field, words: words.length })
+  }
+  const most = Math.max(...[...hits.values()].map((hit) => hit.words))
+  const best = [...hits.values()].filter((hit) => hit.words === most)
+  return best.length === 1 ? best[0].field : null
+}
+
+/** The contracts that list a field: by its name, or by its legal piece or entrance pin when no name matches. */
+function contractsWithField(contracts, field) {
+  if (!field) return []
+  const byName = contracts.filter((contract) => activeFields(contract).some((row) => !genericFieldName(row.name) && isNamed(field, row.name)))
+  if (byName.length) return byName
+  const place = claimFromField({}, field)
+  return contracts.filter((contract) => activeFields(contract).some((row) => sameGround(place, claimFromField({}, row))))
+}
+
+/**
+ * Which of a grower's contracts for the year a silage load belongs to: the one that
+ * lists its field. `why` tells the office what is missing when that is not one contract.
+ */
+function pickContract(contracts, load, assigned, growers, book) {
+  const field = fieldOfLoad(load, assigned, contracts, growers, book)
+  const name = field ? String(field.name || '').trim() || 'This field' : ''
+  const listed = contractsWithField(contracts, field)
+  if (listed.length === 1) return hasPayTonPrice(listed[0]) ? { contract: listed[0], field: name } : { problem: 'price', candidates: listed, field: name }
+  if (listed.length) return { problem: 'choose', candidates: listed, why: `${name} is on more than one contract` }
+  if (field) return { problem: 'choose', why: `${name} is on no contract` }
+  // Scale names typed on every contract tell the fields apart when the load names no field.
+  if (contracts.every((contract) => scaleNamesOn(contract).length)) {
+    const best = Math.max(...contracts.map((contract) => scaleNameScore(contract, load.customer)))
+    const named = best > 0 ? contracts.filter((contract) => scaleNameScore(contract, load.customer) === best) : []
+    if (named.length === 1 && hasPayTonPrice(named[0])) return { contract: named[0] }
+  }
+  return { problem: 'choose', why: 'No field on this load' }
+}
+
+/**
+ * The contract a load belongs to, from its scale name and crop year, and for silage
+ * from its field when the grower has more than one contract that year.
+ * With no single answer `contract` is null and `problem` says why:
+ *   'choose' - more than one fits and the field does not settle it, listed in `candidates`
+ *   'price'  - the contract that lists the field has no price
+ *   'year'   - the grower only has contracts for other years, listed in `candidates`
+ */
+function matchContract(load, contracts, growers, commodity, { assigned, fields } = {}) {
   const year = yearOf(load)
   const ranked = []
-  for (const contract of pool) {
-    const aliases = String(contract.scaleNames || '')
-      .split(/[,;\n]/)
-      .map((name) => name.trim())
-      .filter(Boolean)
-    const named = aliases.reduce((best, alias) => Math.max(best, aliasScore(alias, load.customer)), 0)
+  for (const contract of contracts || []) {
+    if (contract.commodity !== commodity || !contractIsLive(contract)) continue
+    const named = scaleNameScore(contract, load.customer)
     const grower = (growers || []).find((item) => item.id === contract.growerId)
     const fit = named || !grower ? null : knownAs(grower, load.customer) ? { score: 10 } : growerFit(grower.name, load.customer)
     const score = named ? 10 + named : fit ? fit.score : 0
     if (!score) continue
-    ranked.push({ contract, score, sameYear: !contract.harvestYear || String(contract.harvestYear) === year })
+    const contractYear = String(contract.harvestYear || '').trim()
+    ranked.push({ contract, score, sameYear: !contractYear || contractYear === year })
   }
-  const usable = ranked.some((row) => row.sameYear) ? ranked.filter((row) => row.sameYear) : ranked
-  usable.sort((a, b) => b.score - a.score)
-  if (!usable.length || (usable.length > 1 && usable[0].score === usable[1].score)) return null
-  return usable[0].contract
+  const strict = !isDryCorn(commodity)
+  const inYear = ranked.filter((row) => row.sameYear || (strict && !year))
+  const usable = inYear.length || strict ? inYear : ranked
+  const best = Math.max(...usable.map((row) => row.score))
+  const candidates = usable.filter((row) => row.score === best).map((row) => row.contract)
+  if (!strict) return { contract: candidates.length === 1 ? candidates[0] : null, problem: '', candidates: [] }
+  if (candidates.length) {
+    // A scale name typed on one contract, or a price missing from another, does not hide the grower's other contracts.
+    const growerIds = new Set(candidates.map((contract) => contract.growerId).filter(Boolean))
+    const others = contractsForYear(contracts, commodity, year).filter((contract) => contract.commodity === commodity && contract.active !== false && growerIds.has(contract.growerId) && !candidates.includes(contract))
+    const live = [...candidates, ...others.filter(contractIsLive)]
+    const drafts = others.filter((contract) => !contractIsLive(contract))
+    const field = drafts.length ? fieldOfLoad(load, assigned, [...live, ...drafts], growers, fields) : null
+    const fits = [...live, ...contractsWithField(drafts, field)]
+    if (fits.length === 1) return { contract: fits[0], problem: '', candidates: [] }
+    return { contract: null, problem: '', candidates: fits, ...pickContract(fits, load, assigned, growers, fields) }
+  }
+  return { contract: null, problem: ranked.length ? 'year' : '', candidates: ranked.map((row) => row.contract) }
+}
+
+function contractFor(load, contracts, growers, commodity) {
+  return matchContract(load, contracts, growers, commodity).contract
+}
+
+/** The contracts a silage load of this year can be put on. Dry corn is not held to its contract's year. */
+function contractsForYear(contracts, commodity, year) {
+  if (isDryCorn(commodity) || !year) return contracts
+  return contracts.filter((contract) => !String(contract.harvestYear || '').trim() || String(contract.harvestYear).trim() === String(year))
+}
+
+/** Why a load waits for a contract, in the words every screen uses. '' when it does not. */
+function contractProblemText(line) {
+  if (line.contractProblem === 'choose') return `${line.contractCandidates.length} contracts fit. Choose one`
+  if (line.contractProblem === 'price') return `The contract for ${line.contractField} has no price`
+  if (line.contractProblem === 'year') return `No ${yearOf(line)} contract`
+  return ''
+}
+
+function sharedGrower(contracts) {
+  const ids = new Set(contracts.map((contract) => contract.growerId))
+  return ids.size === 1 ? [...ids][0] : ''
 }
 
 function prettyName(customer, count) {
@@ -484,15 +632,56 @@ function customerMatchedLoads(harvest) {
  * @param {object[]} [ctx.truckUnits]
  * @param {object[]} [ctx.truckingCompanies]
  * @param {boolean} [ctx.oldChopperMath]  figure choppers the way the app did before fields were shared
+ * @param {boolean} [ctx.haulOnGrowerTons]  figure truckers and choppers on the grower's tons, the way the app did before they had their own
  */
 function presentHarvest(ctx) {
-  if (typeof ctx?.trace !== 'function') return presentHarvestLines(ctx)
+  const paid = paidOnGrowerTons(ctx)
+  if (typeof ctx?.trace !== 'function') return presentHarvestLines(ctx, paid)
   const previous = tracer
   tracer = ctx.trace
   try {
-    return presentHarvestLines(ctx)
+    return presentHarvestLines(ctx, paid)
   } finally {
     tracer = previous
+  }
+}
+
+const NONE_PAID = { hauler: new Map(), chopper: new Map() }
+const isPaidOnGrowerTons = (paid, role, partyId, ticket) => Boolean(paid[role].get(partyId || '')?.has(String(ticket || '')))
+
+/**
+ * Haylage and small grains loads whose trucker or chopper was already paid on
+ * the grower's 12% tons. They keep those tons, so what was paid does not move.
+ *
+ * A payment is one total for all of a company's loads (harvest.paidHauling, see
+ * paidHauling.cjs). It covers their loads in the order they arrived, up to the
+ * day it was made, for as long as it reaches the whole load.
+ */
+function paidOnGrowerTons(ctx) {
+  const payments = ctx?.harvest?.paidHauling
+  if (!payments || ctx.haulOnGrowerTons || !F.contractRule(ctx.commodity)?.haulTargetDmPct) return NONE_PAID
+  const { lines } = presentHarvest({ ...ctx, trace: null, haulOnGrowerTons: true })
+  const covered = (kind, companies, byParty, amountOf) =>
+    new Map(
+      Object.entries(byParty || {}).map(([id, payment]) => {
+        const settlement = settlementFor(kind, id, lines, { company: (companies || []).find((item) => item.id === id), commodity: ctx.commodity })
+        const reach = num(payment.amount) - num(settlement.mobilization) + num(settlement.deductions) + 0.05
+        const loads = settlement.lines
+          .filter((line) => !line.chopperHold && String(line.arrivedAt).slice(0, 10) <= payment.through)
+          .sort((a, b) => String(a.arrivedAt).localeCompare(String(b.arrivedAt)))
+        const tickets = new Set()
+        let used = 0
+        for (const line of loads) {
+          used += amountOf(line.pgcil)
+          if (used > reach) break
+          tickets.add(line.ticketNumber)
+        }
+        return [id, tickets]
+      }),
+    )
+  return {
+    hauler: covered('trucking', ctx.truckingCompanies, payments.hauler, (pgcil) => num(pgcil.trucking) + num(pgcil.fuelSurcharge)),
+    chopper: covered('chopper', ctx.choppers, payments.chopper, chopperPay),
   }
 }
 
@@ -585,7 +774,7 @@ function dryCornSchedule(portion, contracts) {
   return rows.map((row, index) => ({ contractId: portion.contractId, date: row.date, percent: row.percent, amount: amounts[index] }))
 }
 
-function presentHarvestLines(ctx) {
+function presentHarvestLines(ctx, paid = NONE_PAID) {
   const commodity = ctx.commodity
   const pricing = normalizePricing(commodity, ctx.pricing)
   const harvest = ctx.harvest || {}
@@ -635,6 +824,7 @@ function presentHarvestLines(ctx) {
       overCap: status === 'refused',
       payTons: matched && !dry ? payTons(load.wetTons, dryMatterPct, commodity, pricing) : null,
       moistureSource: source.source,
+      ticketField: load.fieldName || '',
       moistureSourceLabel: source.label,
       moistureNeeded: source.needed,
       moistureNote: source.reason,
@@ -671,28 +861,31 @@ function presentHarvestLines(ctx) {
     const assigned = assign[line.ticketNumber] || {}
     const mileage = lineMiles(line, fields, yearOf(line), assigned, ctx.pileScales)
     const field = mileage.field
-    const contractPinned = Object.prototype.hasOwnProperty.call(assigned, 'contractId')
-    const contract = contractPinned
-      ? assigned.contractId && assigned.contractId !== 'none'
-        ? (ctx.contracts || []).find((c) => c.id === assigned.contractId) || null
-        : null
-      : contractFor(line, ctx.contracts, ctx.growers, commodity)
+    const chosenId = chosenContractId(assigned, commodity)
+    const contractPinned = chosenId !== undefined
+    const match = contractPinned
+      ? { contract: (ctx.contracts || []).find((c) => c.id === chosenId) || null, problem: '', candidates: [] }
+      : matchContract(line, ctx.contracts, ctx.growers, commodity, { assigned, fields })
+    const { contract } = match
+    const home = homeMilesOf(field)
+    const mileageOff = mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles)
+    const paidGrower = dry ? null : paidInFull(harvest.paid?.[line.ticketNumber], mileageOff)
+    const contractProblem = paidGrower ? '' : match.problem
     const cutting = commodity === 'alfalfa_silage' ? alfalfaCutting(assigned, contract) : ''
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
-    const terms = contractTerms(pricing, contract)
+    const terms = paidGrower && samePayTons(paidGrower.tons, line.payTons) ? pricing : contractTerms(pricing, contract)
     const dryParts = dry && line.matched ? dryCornParts(line, assigned, contract, ctx.contracts, pricing) : null
-    const rated = dry ? (dryParts ? dryParts.rated : dryCornRate(contract, pricing)) : growerRate(contract, terms, cutting)
+    const rated = dry ? (dryParts ? dryParts.rated : dryCornRate(contract, pricing)) : silageRate({ paid: paidGrower, contractProblem, contract, terms, cutting })
     const dryCalc = dryParts ? dryParts.calc : null
     const payTonsNow = dryCalc ? dryCalc.correctedTons : dry ? null : line.matched ? payTons(line.wetTons, line.dryMatterPct, commodity, terms) : line.payTons
     const statusNow = line.matched ? moistureStatus(line.moisturePct, terms) : line.contractStatus
     line = { ...line, payTons: payTonsNow, contractStatus: statusNow, overCap: statusNow === 'refused' }
     let price = rated.rate
-    const infoPremium = price > 0 && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
+    const infoPremium = price > 0 && !paidGrower && contract?.infoPremiumAddon && commodity === 'corn_silage' ? num(pricing.infoPremiumPerPayTon) : 0
     price += infoPremium
     note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
     const growerGross = dryCalc ? (price > 0 ? dryCalc.netPay : null) : line.payTons != null && price > 0 ? money(line.payTons * price) : null
-    const home = homeMilesOf(field)
-    const deduct = line.payTons != null ? mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles) : 0
+    const deduct = line.payTons != null ? mileageOff : 0
     const growerAmount = growerGross == null ? null : money(growerGross - deduct)
     const holdGrower = Boolean(holds[line.ticketNumber])
     const dryPay = dryParts ? dryCornPayouts(dryParts.parts, growerAmount, deduct, holdGrower, ctx.contracts) : { portions: [], payouts: [] }
@@ -702,8 +895,14 @@ function presentHarvestLines(ctx) {
     const card = rateCardFor(program, chopper, commodity)
     const rateCard = lineRateCard(card, commodity)
     const ownedChop = inhouse && rateCard.chopping?.costMode === 'owned'
+    const truckingCompanyId = truckingCompanyFor(line, full, field, assigned)
+    const work = workTons(line, commodity, {
+      hauler: ctx.haulOnGrowerTons || isPaidOnGrowerTons(paid, 'hauler', truckingCompanyId, line.ticketNumber),
+      chopper: ctx.haulOnGrowerTons || isPaidOnGrowerTons(paid, 'chopper', chopperId, line.ticketNumber),
+    })
     const metrics = {
       adjustedTons: line.payTons || 0,
+      ...(work ? { haulTons: work.haulTons || 0, chopTons: work.chopTons || 0 } : {}),
       straightTons: line.wetTons || 0,
       acres: shares.get(line.ticketNumber) || 0,
       miles: mileage.miles || 0,
@@ -717,7 +916,7 @@ function presentHarvestLines(ctx) {
     }
     const costs = F.calculateSilagePgcil(metrics, used)
     const support = supportRatesFor(program, card, inhouse)
-    const supportInhouse = money((line.payTons || 0) * support.perPayTon)
+    const supportInhouse = money((metrics.chopTons ?? metrics.adjustedTons) * support.perPayTon)
     const customSupport = card.own ? money(support.perLoad) : 0
     if (tracer) {
       note(line.ticketNumber, 'pgcil', {
@@ -749,6 +948,7 @@ function presentHarvestLines(ctx) {
     }
     return {
       ...line,
+      ...work,
       fieldId: field ? field.id : '',
       fieldName: field ? field.name : '',
       miles: mileage.miles,
@@ -760,7 +960,11 @@ function presentHarvestLines(ctx) {
       spreadAcres: basis.acres,
       contractId: contract ? contract.id : '',
       contractPinned,
-      growerId: contract ? contract.growerId : bestGrower(line.customer, ctx.growers)?.id || '',
+      contractProblem,
+      contractCandidates: contractProblem ? match.candidates.map((item) => item.id) : [],
+      contractField: match.field || '',
+      contractWhy: contractProblem ? match.why || '' : '',
+      growerId: contract ? contract.growerId : bestGrower(line.customer, ctx.growers)?.id || sharedGrower(match.candidates),
       growerPrice: price,
       dryCorn: dryCalc ? DC.lineFigures(dryCalc) : null,
       ...(dry ? { portions: dryPay.portions, payouts: dryPay.payouts, splitContracts: dryParts && dryParts.split ? dryParts.parts.length : 0, contractAuto: Boolean(assigned.auto), settled: Boolean(assigned.settled || assigned.settledAt), settledAs: assigned.settledAs || '', settledAt: assigned.settledAt || '', paidDate: assigned.paidDate || '', contractProvisional: Boolean(assigned.auto && !assigned.settled && (assigned.provisional || !(num(line.wetTons) > 0))) } : {}),
@@ -775,7 +979,7 @@ function presentHarvestLines(ctx) {
       chopperId,
       chopperSource: chopperSourceFor(full, field, assigned),
       ...chopperTerms(card, inhouse, rateCard),
-      truckingCompanyId: truckingCompanyFor(line, full, field, assigned),
+      truckingCompanyId,
       pgcil: costs,
     }
   })
@@ -784,10 +988,11 @@ function presentHarvestLines(ctx) {
     plan.acres = acreTargetFor(plan.lines, fields)
     plan.label = fieldLabel(plan.lines[0], ctx.contracts)
     if (plan.status === 'hold') holdChoppers(plan)
-    else if (plan.status === 'percent') splitByPercent(plan, { program, choppers: ctx.choppers, commodity })
+    else if (plan.status === 'percent') splitByPercent(plan, { program, choppers: ctx.choppers, commodity, haulOnGrowerTons: ctx.haulOnGrowerTons, paid })
     else if (plan.status === 'tons') shareByTons(plan)
   }
   spreadAcreCharges(lines, fields, program)
+  spreadCampaignExtras(lines, program)
   const charged = chopperLines(lines).filter((line) => !line.chopperHold)
   const sharedInhouse = charged.filter((line) => line.inhouse && !line.ownRates)
   spreadOwnedCost(sharedInhouse, () => true, program.choppingInhouse, 'chopping')
@@ -808,6 +1013,22 @@ function presentHarvestLines(ctx) {
   return { lines, program, pricing, rates: lines[0]?.pgcil.rates || F.calculateHmcPgcil(program), moisture: moisture.report, chopperFields }
 }
 
+/**
+ * The tons a load's trucker and chopper are paid on, or null when the commodity
+ * pays them on the grower's tons. `onGrowerTons` says which of them was already
+ * paid that way for this load.
+ */
+function workTons(line, commodity, onGrowerTons) {
+  if (!F.contractRule(commodity)?.haulTargetDmPct) return null
+  const tons = line.payTons == null ? null : F.haulTonsFor(line.wetTons, line.dryMatterPct, commodity)
+  return {
+    haulTons: onGrowerTons.hauler ? line.payTons : tons,
+    chopTons: onGrowerTons.chopper ? line.payTons : tons,
+    haulOnGrowerTons: Boolean(onGrowerTons.hauler),
+    chopOnGrowerTons: Boolean(onGrowerTons.chopper),
+  }
+}
+
 /* ---------------------- fields with more than one chopper ---------------------- */
 
 const CHOPPER_SERVICES = ['chopping', 'swathing', 'merging']
@@ -817,8 +1038,8 @@ function lineRateCard(card, commodity) {
   const alfalfa = commodity === 'alfalfa_silage'
   return {
     chopping: card.chopping,
-    swathing: alfalfa ? card.swathing : { basis: 'adjusted_ton', rate: 0 },
-    merging: alfalfa ? card.merging : { basis: 'adjusted_ton', rate: 0 },
+    swathing: alfalfa ? card.swathing : F.acreService(),
+    merging: alfalfa ? card.merging : F.acreService(),
   }
 }
 
@@ -832,7 +1053,7 @@ function chopperTerms(card, inhouse, rateCard) {
   }
 }
 
-/** Support equipment: a flat charge per load, and an in-house rate per pay ton. */
+/** Support equipment: a flat charge per load, and an in-house rate per ton the chopper is paid on. */
 function supportRatesFor(program, card, inhouse) {
   const config = card.own ? card.support : program.supportVehiclesInhouse || {}
   return {
@@ -885,7 +1106,7 @@ function shareByTons(plan) {
     for (const line of part.lines) line.chopperShare = share
   }
   for (const key of CHOPPER_SERVICES) {
-    const paid = plan.parts.filter((part) => part.lines[0].rateCard[key]?.basis === 'acre')
+    const paid = plan.parts.filter((part) => part.lines[0].rateCard[key]?.basis === 'acre' && num(part.lines[0].rateCard[key].rate) > 0)
     const targets = Split.roundTogether(paid.map((part) => part.acres * num(part.lines[0].rateCard[key].rate)), 100)
     paid.forEach((part, index) => {
       const rate = num(part.lines[0].rateCard[key].rate)
@@ -903,7 +1124,7 @@ function shareByTons(plan) {
  * Each load is carried as one part per chopper: their percent of its tons at
  * their own rates. The load's chopper costs are the sum of its parts.
  */
-function splitByPercent(plan, { program, choppers, commodity }) {
+function splitByPercent(plan, { program, choppers, commodity, haulOnGrowerTons, paid }) {
   const acres = Split.divide(plan.acres, plan.shares.map((row) => row.percent))
   plan.lines.forEach(clearChopperCosts)
   plan.parts = plan.shares.map((row, index) => {
@@ -915,11 +1136,15 @@ function splitByPercent(plan, { program, choppers, commodity }) {
     const chopperShare = { key: plan.key, label: plan.label, mode: 'percent', acres: acres[index], fieldAcres: plan.acres, percent: row.percent }
     const lines = plan.lines.map((line) => ({
       ...line,
+      ...workTons(line, commodity, { hauler: line.haulOnGrowerTons, chopper: haulOnGrowerTons || isPaidOnGrowerTons(paid, 'chopper', row.chopperId, line.ticketNumber) }),
       ...terms,
       chopperId: row.chopperId,
       chopperShare,
       wetTons: num(line.wetTons) * share,
       payTons: line.payTons == null ? null : line.payTons * share,
+    })).map((line) => ({
+      ...line,
+      ...(line.chopTons == null ? {} : { chopTons: line.chopTons * share }),
       pgcil: Object.fromEntries([...CHOPPER_COSTS, 'packing', 'cover', 'inoculant', 'labour', 'trucking', 'fuelSurcharge', 'other', 'total'].map((key) => [key, 0])),
     }))
     return { chopperId: row.chopperId, name: chopper.name || 'Chopper', share, acres: acres[index], lines, support: supportRatesFor(program, card, inhouse) }
@@ -927,32 +1152,41 @@ function splitByPercent(plan, { program, choppers, commodity }) {
   plan.lines.forEach((line, index) => {
     line.chopperParts = plan.parts.map((part) => part.lines[index])
   })
-  const fieldPayTons = sum(plan.lines, (line) => line.payTons)
   const fieldWetTons = sum(plan.lines, (line) => line.wetTons)
+  // A chopper already paid on the grower's tons for some of these loads keeps them there. Each
+  // way of counting tons is spread over the whole field, and a load takes the one it is paid on.
+  const paidWays = [...new Set(plan.parts.flatMap((part) => part.lines.map((line) => Boolean(line.chopOnGrowerTons))))]
   const charge = (keys, pick) => {
-    const terms = plan.parts.map(pick)
-    const targets = Split.roundTogether(terms.map((term) => term.quantity * term.rate), 100)
-    plan.parts.forEach((part, index) => {
-      if (!targets[index]) return
-      spreadTarget(part.lines, targets[index], (line, amount, info) => {
-        note(line.ticketNumber, 'chopperPart', { key: keys[0], chopperId: part.chopperId, name: part.name, percent: part.share * 100, amount, payTons: num(line.payTons), ...info, ...terms[index] })
-        for (const key of keys) line.pgcil[key] = money(line.pgcil[key] + amount)
-        line.pgcil.total = money(line.pgcil.total + amount)
+    for (const onGrowerTons of paidWays) {
+      const tonsOf = (line) => (onGrowerTons ? null : F.haulTonsFor(line.wetTons, line.payTons == null ? 0 : line.dryMatterPct, commodity)) ?? num(line.payTons)
+      const fieldTons = sum(plan.lines, tonsOf)
+      const terms = plan.parts.map((part) => pick(part, fieldTons))
+      const targets = Split.roundTogether(terms.map((term) => term.quantity * term.rate), 100)
+      plan.parts.forEach((part, index) => {
+        if (!targets[index]) return
+        const perTon = terms[index].basis === 'adjusted_ton'
+        const spread = (line, amount, info) => {
+          if (Boolean(line.chopOnGrowerTons) !== onGrowerTons) return
+          note(line.ticketNumber, 'chopperPart', { key: keys[0], chopperId: part.chopperId, name: part.name, percent: part.share * 100, amount, payTons: perTon ? tonsOf(line) : num(line.payTons), tonsUnit: tonsUnit(line.chopTons, onGrowerTons), ...info, ...terms[index] })
+          for (const key of keys) line.pgcil[key] = money(line.pgcil[key] + amount)
+          line.pgcil.total = money(line.pgcil.total + amount)
+        }
+        spreadTarget(part.lines, targets[index], spread, perTon ? tonsOf : undefined)
       })
-    })
+    }
   }
   for (const key of CHOPPER_SERVICES) {
-    charge([key], (part) => {
+    charge([key], (part, fieldTons) => {
       const service = part.lines[0].rateCard[key]
       const rate = service?.costMode === 'owned' ? 0 : num(service?.rate)
       if (service?.basis === 'acre') return { basis: 'acre', field: plan.acres, quantity: part.acres, rate }
       const straight = service?.basis === 'straight_ton'
-      const field = straight ? fieldWetTons : fieldPayTons
+      const field = straight ? fieldWetTons : fieldTons
       return { basis: straight ? 'straight_ton' : 'adjusted_ton', field, quantity: field * part.share, rate }
     })
   }
   charge(['supportVehicles'], (part) => ({ basis: 'flat_load', field: plan.lines.length, quantity: plan.lines.length * part.share, rate: part.support.perLoad }))
-  charge(['supportVehicles', 'supportVehiclesInhouse'], (part) => ({ basis: 'adjusted_ton', field: fieldPayTons, quantity: fieldPayTons * part.share, rate: part.support.perPayTon }))
+  charge(['supportVehicles', 'supportVehiclesInhouse'], (part, fieldTons) => ({ basis: 'adjusted_ton', field: fieldTons, quantity: fieldTons * part.share, rate: part.support.perPayTon }))
 }
 
 function addUpParts(line) {
@@ -964,6 +1198,31 @@ function addUpParts(line) {
 /** The loads as the choppers are paid for them: a load split by percentage counts once per chopper. */
 function chopperLines(lines) {
   return (lines || []).flatMap((line) => line.chopperParts || [line])
+}
+
+/** What to call the tons a trucker or chopper is paid on. Without tons of their own they are pay tons. */
+function tonsUnit(tons, onGrowerTons) {
+  if (tons === undefined) return 'pay tons'
+  return onGrowerTons ? 'tons at 12% moisture' : 'tons at 30% moisture'
+}
+
+/** The loads as a trucker or chopper settles them: their pay tons are the tons they are paid on. */
+function onWorkTons(lines, key) {
+  return lines.map((line) => (line[key] === undefined ? line : { ...line, payTons: line[key] }))
+}
+
+/**
+ * The moisture a trucker's or chopper's tons are figured at on a settlement, in
+ * words, or '' when they are paid on the grower's tons.
+ */
+function workTonsNote(kind, lines) {
+  const flag = kind === 'chopper' ? 'chopOnGrowerTons' : kind === 'trucking' || kind === 'truck' ? 'haulOnGrowerTons' : ''
+  const list = flag ? (lines || []).filter((line) => line[flag] !== undefined) : []
+  if (!list.length) return ''
+  const paid = list.filter((line) => line[flag]).length
+  if (!paid) return '30% moisture'
+  if (paid === list.length) return '12% moisture, as already paid'
+  return `30% moisture, ${paid} already paid at 12%`
 }
 
 /** What a chopper is paid for: custom support equipment is a cost, not part of their check. */
@@ -1095,12 +1354,12 @@ function spreadAcreCharge(lines, fields, rate, read, write) {
   }
 }
 
-/** One amount over a group of loads by pay tons. The last load takes the cents left. */
-function spreadTarget(group, target, write) {
-  const tons = group.reduce((sum, line) => sum + num(line.payTons), 0)
+/** One amount over a group of loads by pay tons, or by `tonsOf`. The last load takes the cents left. */
+function spreadTarget(group, target, write, tonsOf = (line) => num(line.payTons)) {
+  const tons = group.reduce((sum, line) => sum + tonsOf(line), 0)
   let running = 0
   group.forEach((line, index) => {
-    const share = tons > 0 ? target * (num(line.payTons) / tons) : target / group.length
+    const share = tons > 0 ? target * (tonsOf(line) / tons) : target / group.length
     const last = index === group.length - 1
     const amount = last ? money(target - running) : money(share)
     write(line, amount, { target, groupPayTons: tons, groupLoads: group.length, last, running })
@@ -1132,8 +1391,8 @@ function rateCardFor(program, chopper, commodity) {
     return {
       own: true,
       chopping: inhouse ? F.normalizeOwnedCost(own.chopping) : fieldServiceCopy(own.chopping),
-      swathing: fieldServiceCopy(own.swathing),
-      merging: fieldServiceCopy(own.merging),
+      swathing: F.acreService(own.swathing),
+      merging: F.acreService(own.merging),
       support: inhouse ? F.normalizeOwnedCost(own.support) : { rate: Math.max(0, num(own.support?.rate)) },
     }
   }
@@ -1141,16 +1400,16 @@ function rateCardFor(program, chopper, commodity) {
     return {
       own: false,
       chopping: cloneService(program.choppingInhouse || program.chopping),
-      swathing: cloneService(program.swathingInhouse || program.swathing),
-      merging: cloneService(program.mergingInhouse || program.merging),
+      swathing: F.acreService(program.swathingInhouse || program.swathing),
+      merging: F.acreService(program.mergingInhouse || program.merging),
       support: null,
     }
   }
   return {
     own: false,
     chopping: cloneService(program.chopping),
-    swathing: cloneService(program.swathing),
-    merging: cloneService(program.merging),
+    swathing: F.acreService(program.swathing),
+    merging: F.acreService(program.merging),
     support: null,
   }
 }
@@ -1175,7 +1434,7 @@ function spreadAcreCharges(lines, fields, program) {
     for (const line of lines) {
       if (line.chopperHold || line.chopperShare || line.chopperParts) continue
       const service = line.rateCard?.[key] || program[key]
-      if (service?.basis !== 'acre') continue
+      if (service?.basis !== 'acre' || !(num(service.rate) > 0)) continue
       const id = `${key}|${num(service.rate)}|${acreGroupKey(line)}`
       if (!buckets.has(id)) buckets.set(id, { rate: service.rate, lines: [] })
       buckets.get(id).lines.push(line)
@@ -1209,6 +1468,20 @@ function spreadAcreCharges(lines, fields, program) {
         line.pgcil.total = money(line.pgcil.total + delta)
       },
     )
+  }
+}
+
+/** An "Other" piece with one cost for the whole harvest, shared by every load by pay tons. */
+function spreadCampaignExtras(lines, program) {
+  for (const extra of program.extras || []) {
+    const cost = F.extraCampaignCost(extra)
+    if (!cost) continue
+    spreadTarget(lines, cost, (line, amount, info) => {
+      note(line.ticketNumber, 'campaignSpread', { extraId: extra.id, name: extra.name || 'Other', method: extra.method, rate: extra.rate, hours: extra.hours, amount, ...info })
+      line.pgcil.extras.find((row) => row.id === extra.id).amount = amount
+      line.pgcil.other = money(line.pgcil.other + amount)
+      line.pgcil.total = money(line.pgcil.total + amount)
+    })
   }
 }
 
@@ -1858,12 +2131,13 @@ function applyFuel(settlement, usage, fuelKind) {
 function settlementFor(kind, id, lines, extras = {}) {
   if (kind === 'truck') {
     const key = truckKey(id)
-    const mine = (lines || []).filter((line) => truckKey(line.truckNumber) === key)
+    const mine = onWorkTons((lines || []).filter((line) => truckKey(line.truckNumber) === key), 'haulTons')
     return haulSettlement(kind, key, mine, { truckLabel: displayTruck(mine) })
   }
   const pick =
     kind === 'grower' ? (l) => l.growerId : kind === 'chopper' ? (l) => l.chopperId : (l) => l.truckingCompanyId
-  const mine = (kind === 'chopper' ? chopperLines(lines) : lines || []).filter((line) => (pick(line) || '') === (id || ''))
+  const theirs = (kind === 'chopper' ? chopperLines(lines) : lines || []).filter((line) => (pick(line) || '') === (id || ''))
+  const mine = kind === 'grower' ? theirs : onWorkTons(theirs, kind === 'chopper' ? 'chopTons' : 'haulTons')
   const totals = summarize(mine)
   if (kind === 'grower') {
     return {
@@ -1955,6 +2229,10 @@ function calendarNotes(row, commodity) {
     const loads = row.held.filter((load) => load.reason === reason)
     notes.push(`Held, not in the totals: ${loads.length} load${loads.length === 1 ? '' : 's'} ${reason}, ${usd(loads.reduce((sum, load) => sum + load.amount, 0))} (ticket ${loads.map((load) => load.ticketNumber).join(', ')})`)
   }
+  for (const reason of new Set(row.waiting.map((load) => load.reason))) {
+    const loads = row.waiting.filter((load) => load.reason === reason)
+    notes.push(`Not priced, not in the totals: ${loads.length} load${loads.length === 1 ? '' : 's'} (ticket ${loads.map((load) => load.ticketNumber).join(', ')}). ${reason}${reason.startsWith('No ') ? ' for this grower' : ' on the load list'}.`)
+  }
   for (const { contractName, percent } of row.shareWarnings) {
     const effect =
       commodity === 'hmc' || isDryCorn(commodity)
@@ -1965,6 +2243,15 @@ function calendarNotes(row, commodity) {
     notes.push(`Payout shares on ${contractName} add up to ${percent}%, not 100%. ${effect}`)
   }
   return notes
+}
+
+/**
+ * A contract's loads by harvest window, with the last day of each. The 30 days
+ * run from that day, so each alfalfa cutting has its own payment date.
+ */
+function harvestWindows(contract, lines, commodity) {
+  if (commodity !== 'alfalfa_silage' || !lines.length) return [{ cutting: '', end: forms.harvestEnd(contract, lines), lines }]
+  return [...groupBy(lines, (line) => line.cutting || '')].map(([cutting, group]) => ({ cutting, end: forms.harvestEnd(contract, group, cutting), lines: group }))
 }
 
 /** Splits a total to the cent over loads in proportion to what each one figures to. The parts always add up to the total. */
@@ -2026,7 +2313,7 @@ function payoutCalendar(input = {}) {
     return out
   }
 
-  function pushRow(grower, payments, held, shareWarnings) {
+  function pushRow(grower, payments, held, shareWarnings, waiting = []) {
     const growerCells = {}
     const shares = []
     const owners = new Map()
@@ -2073,6 +2360,7 @@ function payoutCalendar(input = {}) {
       total: money(Object.values(growerCells).reduce((sum, value) => sum + num(value), 0)),
       shares,
       held,
+      waiting: waiting.map((line) => ({ ticketNumber: line.ticketNumber, reason: contractProblemText(line) })),
       shareWarnings,
       landowners,
       landowner: landowners.length
@@ -2102,7 +2390,9 @@ function payoutCalendar(input = {}) {
   if (commodity === 'hmc') {
     const [allContracts, saved] = R.hmcRulePaidView(input.contracts || [], input.loads || [])
     const loads = saved.filter((load) => !R.hmcRuleRejected(load))
-    const contracts = allContracts.filter((contract) => contract && contract.active !== false)
+    // A contract turned off still owes what was delivered on it.
+    const inUse = new Set(loads.map((load) => load.contractId))
+    const contracts = allContracts.filter((contract) => contract && (contract.active !== false || inUse.has(contract.id)))
     const settings = input.settings || {}
     const { calculateLoad } = input
     const byGrower = new Map()
@@ -2113,7 +2403,7 @@ function payoutCalendar(input = {}) {
     }
     const growerIds = [...byGrower.keys()].filter(Boolean)
     for (const contract of contracts) {
-      if (contract.active !== false && contract.growerId && !growerIds.includes(contract.growerId)) growerIds.push(contract.growerId)
+      if (contract.growerId && !growerIds.includes(contract.growerId)) growerIds.push(contract.growerId)
     }
     for (const growerId of growerIds) {
       const grower = growers.find((item) => item.id === growerId) || { id: growerId, name: 'Grower' }
@@ -2161,7 +2451,8 @@ function payoutCalendar(input = {}) {
     }
   } else {
     const lines = input.lines || []
-    const contracts = (input.contracts || []).filter((contract) => contract && contract.commodity === commodity && contract.active !== false)
+    const inUse = new Set(isDryCorn(commodity) ? lines.flatMap((line) => [line.contractId, ...(line.portions || []).map((part) => part.contractId)]) : [])
+    const contracts = (input.contracts || []).filter((contract) => contract && contract.commodity === commodity && (contract.active !== false || inUse.has(contract.id)))
     const byGrower = new Map()
     for (const line of lines) {
       const id = line.growerId || ''
@@ -2200,19 +2491,21 @@ function payoutCalendar(input = {}) {
         const tranches = contract.tranches && contract.tranches.length ? contract.tranches : [forms.blankTranche(commodity)]
         const percents = tranches.reduce((sum, tranche) => sum + num(tranche.percentOfTons), 0)
         const scale = percents > 1 ? 1 / percents : 1
-        const parts = tranches
-          .filter((tranche) => num(tranche.percentOfTons) > 0)
-          .map((tranche) => {
-            const date = forms.trancheDue(contract, tranche, commodity)
-            return { date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', percent: num(tranche.percentOfTons) * scale }
+        for (const { end, lines: windowLines } of harvestWindows(contract, priced, commodity)) {
+          const parts = tranches
+            .filter((tranche) => num(tranche.percentOfTons) > 0)
+            .map((tranche) => {
+              const date = forms.trancheDue(contract, tranche, commodity, end)
+              return { date, label: date ? forms.formatLong(date) : tranche.label || 'Payout', percent: num(tranche.percentOfTons) * scale }
+            })
+          // Shares that do not reach 100% leave part of the settlement with no date. It is still owed.
+          if (percents < 0.9999) parts.push({ date: '', label: 'Not scheduled', percent: 1 - percents })
+          const owed = windowLines.reduce((sum, line) => sum + num(line.growerOnCheck), 0)
+          const amounts = R.hmcRuleReconcile(parts.map((part) => owed * part.percent))
+          parts.forEach(({ date, label, percent }, index) => {
+            payments.push({ date, label, amount: amounts[index], items: windowLines.map((line) => ({ load: payFacts(line), amount: num(line.growerOnCheck) * percent })), contract })
           })
-        // Shares that do not reach 100% leave part of the settlement with no date. It is still owed.
-        if (percents < 0.9999) parts.push({ date: '', label: 'Not scheduled', percent: 1 - percents })
-        const owed = priced.reduce((sum, line) => sum + num(line.growerOnCheck), 0)
-        const amounts = R.hmcRuleReconcile(parts.map((part) => owed * part.percent))
-        parts.forEach(({ date, label, percent }, index) => {
-          payments.push({ date, label, amount: amounts[index], items: priced.map((line) => ({ load: payFacts(line), amount: num(line.growerOnCheck) * percent })), contract })
-        })
+        }
       }
       const loose = growerLines.filter((line) => !used.has(line))
       if (loose.length) {
@@ -2221,7 +2514,7 @@ function payoutCalendar(input = {}) {
       }
       const held = growerLines.filter((line) => line.holdGrower && num(line.growerHeld) > 0).map((line) => ({ ...payFacts(line), amount: num(line.growerHeld), reason: 'held by the office' }))
       const warned = mine.filter((contract) => growerLines.some((line) => line.contractId === contract.id || (line.portions || []).some((part) => part.contractId === contract.id)))
-      if (payments.length) pushRow(grower, payments, held, badShares(warned))
+      if (payments.length) pushRow(grower, payments, held, badShares(warned), growerLines.filter((line) => line.contractProblem))
     }
   }
 
@@ -2962,6 +3255,8 @@ module.exports = {
   chopperLines,
   chopperHolds,
   chopperPayChange,
+  tonsUnit,
+  workTonsNote,
   Alloc,
   dryCornCalcForLine,
   defaultPricing,
@@ -2973,6 +3268,14 @@ module.exports = {
   homeMilesOf,
   hmcLoadBushels,
   contractFor,
+  matchContract,
+  contractsWithField,
+  chosenContractId,
+  contractProblemText,
+  contractsForYear,
+  contractIsLive,
+  sharedGrower,
+  harvestWindows,
   bestGrower,
   knownAs,
   isNamed,

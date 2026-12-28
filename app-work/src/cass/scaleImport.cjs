@@ -35,10 +35,7 @@ const WEIGHT_FIELDS = ['wetTons', 'grossLb', 'tareLb', 'netLb']
 const ticketKey = (value) => String(value ?? '').trim()
 const productKey = (product) => String(product || '').trim().toLowerCase()
 
-/** HMC loads are saved by the digits of the ticket. */
-const hmcTicket = (ticket) => ticketKey(ticket).replace(/\D/g, '') || ticketKey(ticket)
-
-const { hmcKey } = Identity
+const { hmcKey, digitsKey } = Identity
 
 /** The program commodity a product names, or '' when it does not say. */
 function commodityOf(product) {
@@ -58,6 +55,7 @@ function readScaleSheets(sheets) {
   const noWeight = read.tickets.length - usable.length
   const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`
   if (read.noProductColumn && usable.length) warnings.push('This file has no product column, so its tickets were read as High Moisture Corn.')
+  if (read.voided) warnings.push(`${count(read.voided, 'VOID ticket')} ${read.voided === 1 ? 'was' : 'were'} skipped.`)
   if (noWeight) warnings.push(`${count(noWeight, 'ticket')} had no weight or tons and ${noWeight === 1 ? 'was' : 'were'} left out.`)
   if (read.noTicket) warnings.push(`${count(read.noTicket, 'row')} had a weight but no ticket number and ${read.noTicket === 1 ? 'was' : 'were'} left out.`)
   const converted = usable.filter((ticket) => ticket.tonsConvertedFromLb).length
@@ -106,7 +104,7 @@ function routeTickets(tickets, choices = {}) {
       commodity = row.commodity
     }
     if (!commodity) continue
-    const ticketNumber = commodityById(commodity).cass ? ticketKey(ticket.ticketNumber) : hmcTicket(ticket.ticketNumber)
+    const ticketNumber = ticketKey(ticket.ticketNumber)
     const number = `${commodity}:${ticketNumber}`
     const marks = seen.get(number) || seen.set(number, []).get(number)
     const mark = `${ticket.location || ''}|${Identity.rowMark(ticket)}`
@@ -129,6 +127,29 @@ function routeTickets(tickets, choices = {}) {
 const savedKey = (commodity, ticketNumber) => `${commodity}:${hmcKey(ticketNumber)}`
 
 const selectionKey = (ticket) => `${ticket.commodity}:${ticket.ticketNumber}${ticket.copy ? `:${ticket.copy}` : ''}`
+
+/** Apply a person's choice ('weights' or 'typed') to tickets whose weights and typed tons disagree. */
+function resolveWeightChoices(byCommodity, weightChoices = {}) {
+  return Object.fromEntries(
+    Object.entries(byCommodity || {}).map(([id, tickets]) => [
+      id,
+      tickets.map((ticket) => {
+        if (!ticket.weightMismatch) return ticket
+        const choice = weightChoices[selectionKey(ticket)]
+        if (choice === 'weights') return { ...ticket, tons: ticket.weightTons, weightMismatch: false }
+        if (choice === 'typed') return { ...ticket, weightMismatch: false }
+        return ticket
+      }),
+    ]),
+  )
+}
+
+/** Selected tickets whose weights and typed tons still disagree. */
+function weightMismatches(byCommodity, weightChoices = {}) {
+  return Object.values(resolveWeightChoices(byCommodity, weightChoices))
+    .flat()
+    .filter((ticket) => ticket.weightMismatch)
+}
 
 /** The routed tickets without the ones unticked on screen. */
 function selectedTickets(byCommodity, skipped) {
@@ -326,8 +347,13 @@ function leaveSettled(draft, { load, mark }) {
  * corrections of its loads by id, and `remove` the ids of loads that left it.
  * `saved` says which loads are the file's, as savedKey.
  */
-function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, now = new Date(), whenText, fileName = '', place = '', answers = {} }) {
-  const plan = Identity.planTickets(draft, byCommodity, { hmcLoads, growers, place, answers })
+function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, now = new Date(), whenText, fileName = '', place = '', answers = {}, weightChoices = {} }) {
+  const resolved = resolveWeightChoices(byCommodity, weightChoices)
+  const mismatched = Object.values(resolved).flat().filter((ticket) => ticket.weightMismatch)
+  const ready = mismatched.length
+    ? Object.fromEntries(Object.entries(resolved).map(([id, tickets]) => [id, tickets.filter((ticket) => !ticket.weightMismatch)]).filter(([, tickets]) => tickets.length))
+    : resolved
+  const plan = Identity.planTickets(draft, ready, { hmcLoads, growers, place, answers })
   const main = { hmcLoads, remove: [], patches: {} }
   const own = {}
   for (const row of plan.rows) {
@@ -359,15 +385,25 @@ function saveTickets(draft, byCommodity, { hmcLoads = [], growers = [], newId, n
     if (more.older) results[id].older = more.older
     if (more.renamed.length) results[id].renamed = more.renamed
     if (more.stopped) results[id].stopped = more.stopped
+    const unweighed = mismatched.filter((ticket) => ticket.commodity === id).map((ticket) => ticketKey(ticket.ticketNumber))
+    if (unweighed.length) results[id].mismatched = unweighed
   }
   const saved = new Set([...plan.rows.map((row) => savedKey(row.commodity, row.ticketNumber)), ...plan.elsewhere.map((item) => savedKey(item.commodity, item.label))])
-  return { results, fill, saved, patches: main.patches, remove: main.remove, hmcTickets: own.hmc || [], conflicts: plan.conflicts }
+  return { results, fill, saved, patches: main.patches, remove: main.remove, hmcTickets: own.hmc || [], conflicts: plan.conflicts, weightMismatches: mismatched }
 }
 
 /** The main store's loads after a save: corrections on them, and loads that left it gone. */
 function correctedLoads(loads, { patches = {}, remove = [] }) {
   if (!remove.length && !Object.keys(patches).length) return loads
   return loads.filter((load) => !remove.includes(load.id)).map((load) => (patches[load.id] ? { ...load, ...patches[load.id] } : load))
+}
+
+/** The tickets a save left out because their typed tons and weights disagree, or ''. */
+function mismatchText(results) {
+  const tickets = Object.values(results || {}).flatMap((result) => result.mismatched || [])
+  if (!tickets.length) return ''
+  const more = tickets.length > 6 ? ` and ${tickets.length - 6} more` : ''
+  return `Not saved, because the typed tons do not match the weights: ticket ${tickets.slice(0, 6).join(', ')}${more}. Open this file in Scale Import to see both and choose.`
 }
 
 function resultText(id, result) {
@@ -507,12 +543,16 @@ module.exports = {
   savedKey,
   selectionKey,
   selectedTickets,
+  resolveWeightChoices,
+  weightMismatches,
   loadFromTicket,
   mergeLoads,
   importCass,
   linkFields,
   resultText,
+  mismatchText,
   hmcKey,
+  digitsKey,
   importHmc,
   hmcText,
   saveTickets,

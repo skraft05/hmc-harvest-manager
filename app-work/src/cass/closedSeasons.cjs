@@ -21,6 +21,7 @@ const M = require('./cassMath.cjs')
 const QbIif = require('./quickbooksIif.cjs')
 const QbOnline = require('./quickbooksOnline.cjs')
 const PaidCorn = require('./paidCorn.cjs')
+const PaidHauling = require('./paidHauling.cjs')
 
 const { F } = M
 const CLOSED = 'closed:'
@@ -57,7 +58,7 @@ function commodityInput(commodity, hmc, cass, calculateLoad) {
   }
   const { lines } = M.presentHarvest({
     commodity,
-    harvest: cass?.harvests?.[commodity],
+    harvest: PaidHauling.withPaidHauling(cass?.harvests?.[commodity], cass?.quickbooksOnline, commodity),
     program: F.normalizeProgram(cass?.programs?.[commodity] || F.defaultSilageProgram()),
     pricing: cass?.pricing?.[commodity],
     contracts: list(cass?.contracts),
@@ -380,6 +381,7 @@ function markPaid(quickbooksOnline, payment, { connection, now = new Date() } = 
     payeeName: payment.payeeName,
     commodity: payment.commodity,
     role: payment.role,
+    ...(payment.payMoisturePct ? { payMoisturePct: payment.payMoisturePct } : {}),
     ...(entry.loads.length ? { loadIds: entry.loads.map((load) => load.loadId), loads: entry.loads } : {}),
   }
   return {

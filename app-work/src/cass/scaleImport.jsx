@@ -2,6 +2,7 @@ import { h, Fragment, R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, newId, M } from './store.js'
 import { Header, fmtTons, fmtWhen } from './ui.jsx'
+import { saveStep, UndoButton } from './undo.jsx'
 import Entry from './harvestDayEntry.cjs'
 import Scale from './scaleImport.cjs'
 import Commodities from './commodities.cjs'
@@ -13,7 +14,7 @@ import { MissingInfo } from './missingInfo.jsx'
 import { openLoads, scrollToList, takeMissingInfoFocus } from './openLoads.js'
 
 const SHOWN = 200
-const EMPTY = { file: null, choices: {}, skipped: new Set(), saved: null, place: '', answers: {} }
+const EMPTY = { file: null, choices: {}, skipped: new Set(), saved: null, place: '', answers: {}, weightChoices: {} }
 
 /** The open file outlives the screen, so leaving and coming back does not lose it. */
 let kept = EMPTY
@@ -62,7 +63,7 @@ function resultLines(id, result) {
   ]
 }
 
-function Saved({ saved }) {
+function Saved({ saved, onUndone }) {
   const box = R.useRef(null)
   R.useEffect(() => scrollToList(box.current), [])
   const rows = Object.entries(saved.results)
@@ -93,6 +94,8 @@ function Saved({ saved }) {
           })}
         </tbody>
       </table>
+      <UndoButton undo={saved.undo} label="Undo this import" doneText={`Import of ${saved.name} undone. The loads are as they were before it.`} onDone={onUndone} />
+      {saved.undoProblem ? <div className="banner bad" role="alert">{saved.undoProblem}</div> : null}
       {saved.leftOut ? <p className="muted">{plural(saved.leftOut, 'ticket')} left out: not selected, or no commodity chosen for the product.</p> : null}
       {saved.repeats ? <p className="muted">{plural(saved.repeats, 'row')} repeated another row exactly and counted once.</p> : null}
     </section>
@@ -145,6 +148,38 @@ function Conflict({ item, onAnswer, onLeaveOut }) {
   )
 }
 
+/** A ticket whose weights and typed tons disagree: show both and ask which to use. */
+function WeightMismatch({ ticket, onChoose, onLeaveOut }) {
+  return (
+    <div className="ticket-conflict" data-weight-mismatch={ticket.ticketNumber}>
+      <h3 className="cass-subhead">Ticket {ticket.ticketNumber}: weights and typed tons do not match</h3>
+      <table className="data-table">
+        <thead>
+          <tr><th>Customer</th><th>Product</th><th>Gross / Tare / Net (lb)</th><th>From weights</th><th>Typed tons</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>{ticket.customer || '—'}</td>
+            <td>{ticket.product || '—'}</td>
+            <td>{pounds(ticket.grossLb)} / {pounds(ticket.tareLb)} / {pounds(ticket.netLb)}</td>
+            <td className="is-different"><strong>{fmtTons(ticket.weightTons, 3)} tons</strong></td>
+            <td className="is-different"><strong>{fmtTons(ticket.tons, 3)} tons</strong></td>
+          </tr>
+        </tbody>
+      </table>
+      <div className="btn-row">
+        <button type="button" className="btn btn-primary" data-weight-choice="weights" onClick={() => onChoose('weights')}>
+          Use {fmtTons(ticket.weightTons, 3)} tons (from weights)
+        </button>
+        <button type="button" className="btn btn-secondary" data-weight-choice="typed" onClick={() => onChoose('typed')}>
+          Use {fmtTons(ticket.tons, 3)} tons (typed)
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={onLeaveOut}>Leave out this ticket</button>
+      </div>
+    </div>
+  )
+}
+
 /** Scale Import: one file, every commodity, one save. `xlsx` is the main window's SheetJS. */
 export function ScaleImport({ xlsx }) {
   const cass = useCass()
@@ -158,31 +193,33 @@ export function ScaleImport({ xlsx }) {
   const [error, setError] = R.useState('')
   const [resume] = R.useState(takeMissingInfoFocus)
   const growers = D.useStore((st) => st.growers) || []
-  const { file, choices, skipped, saved, answers } = state
+  const { file, choices, skipped, saved, answers, weightChoices } = state
   const change = (patch) => {
     kept = { ...kept, ...patch }
     setState(kept)
   }
 
   const routed = R.useMemo(() => Scale.routeTickets(file?.tickets, choices), [file, choices])
-  const chosen = R.useMemo(() => Scale.selectedTickets(routed.byCommodity, skipped), [routed, skipped])
+  const resolvedByCommodity = R.useMemo(() => Scale.resolveWeightChoices(routed.byCommodity, weightChoices), [routed, weightChoices])
+  const chosen = R.useMemo(() => Scale.selectedTickets(resolvedByCommodity, skipped), [resolvedByCommodity, skipped])
+  const mismatches = R.useMemo(() => Scale.weightMismatches(chosen), [chosen])
   const places = R.useMemo(() => Identity.locationsOf(cass), [cass])
   const asksPlace = Boolean(file) && Identity.asksLocation(cass, file.tickets)
   const guessed = R.useMemo(() => (file ? Identity.locationOfFile(cass, file.tickets, { hmcLoads, growers }) : ''), [cass, file, hmcLoads, growers])
   const place = (asksPlace && state.place) || guessed
   const known = { hmcLoads, growers, place, answers }
-  const all = R.useMemo(() => Identity.planTickets(cass, routed.byCommodity, known), [cass, routed, hmcLoads, growers, place, answers])
+  const all = R.useMemo(() => Identity.planTickets(cass, resolvedByCommodity, known), [cass, resolvedByCommodity, hmcLoads, growers, place, answers])
   const plan = R.useMemo(() => (skipped.size ? Identity.planTickets(cass, chosen, known) : all), [all, chosen])
   const needsPlace = asksPlace && !place
   const conflicts = needsPlace ? [] : plan.conflicts
   const answerEach = (answer) => change({ answers: Identity.answerAll(cass, chosen, known, answer) })
   const isOnFile = (ticket) => all.onFile.has(ticket)
 
-  const groups = Object.entries(routed.byCommodity)
+  const groups = Object.entries(resolvedByCommodity)
   const rows = groups.flatMap(([, tickets]) => tickets)
   const picked = Object.values(chosen).reduce((sum, tickets) => sum + tickets.length, 0)
   const words = search.trim().toLowerCase()
-  const inView = (view === 'all' || !routed.byCommodity[view] ? rows : routed.byCommodity[view]).filter(
+  const inView = (view === 'all' || !resolvedByCommodity[view] ? rows : resolvedByCommodity[view]).filter(
     (ticket) => !words || `${ticket.ticketNumber} ${ticket.customer} ${ticket.truckNumber} ${ticket.haulerName}`.toLowerCase().includes(words),
   )
   useUnsavedGuard(file && rows.length ? file.name : '')
@@ -223,15 +260,20 @@ export function ScaleImport({ xlsx }) {
   function save() {
     const store = D.useStore.getState()
     let out = { results: {}, fill: [], saved: new Set() }
-    updateCass((draft) => {
-      out = Scale.saveTickets(draft, chosen, { hmcLoads: store.loads, growers: store.growers, newId, whenText: fmtWhen, fileName: file.name, place, answers })
-      Entry.settleProvisional(draft, { growers: store.growers })
+    let profiles = ''
+    const kept = saveStep(() => {
+      updateCass((draft) => {
+        out = Scale.saveTickets(draft, chosen, { hmcLoads: store.loads, growers: store.growers, newId, whenText: fmtWhen, fileName: file.name, place, answers, weightChoices })
+        Entry.settleProvisional(draft, { growers: store.growers })
+      })
+      if (out.fill.length) store.applyScaleTons(out.fill)
+      const corrected = Scale.correctedLoads(D.useStore.getState().loads, out)
+      if (corrected !== D.useStore.getState().loads) D.useStore.setState({ loads: corrected })
+      profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
     })
-    if (out.fill.length) store.applyScaleTons(out.fill)
-    const corrected = Scale.correctedLoads(D.useStore.getState().loads, out)
-    if (corrected !== D.useStore.getState().loads) D.useStore.setState({ loads: corrected })
-    const profiles = Haulers.createdText(createScaleProfiles(out.saved, out.hmcTickets))
-    change({ ...EMPTY, saved: { name: file.name, results: out.results, profiles, leftOut: file.tickets.length - routed.repeats - picked, repeats: routed.repeats } })
+    setError(kept.ok ? '' : kept.message)
+    if (!kept.ok) return
+    change({ ...EMPTY, saved: { undo: kept.undo, name: file.name, results: out.results, profiles, leftOut: file.tickets.length - routed.repeats - picked, repeats: routed.repeats } })
   }
 
   const drop = {
@@ -294,7 +336,8 @@ export function ScaleImport({ xlsx }) {
           </div>
         </section>
       ) : null}
-      {saved ? <Saved saved={saved} /> : null}
+      {saved ? <Saved saved={saved} onUndone={(text, ok) => change(ok ? { ...EMPTY, undone: text } : { saved: { ...saved, undo: null, undoProblem: text } })} /> : null}
+      {state.undone ? <section className="panel panel-pad"><div className="banner ok" role="status" data-import-undone="1">{state.undone}</div></section> : null}
       {file ? null : <PossibleDuplicates />}
       {file ? null : <MissingInfo key={saved ? 'saved' : 'later'} startOpen={Boolean(saved) || resume} scrollTo={resume && !saved} />}
 
@@ -324,6 +367,22 @@ export function ScaleImport({ xlsx }) {
               })}
             </tbody>
           </table>
+        </section>
+      ) : null}
+
+      {mismatches.length ? (
+        <section className="panel panel-pad" data-weight-mismatches={mismatches.length}>
+          <h2 className="section-title">{mismatches.length === 1 ? 'A ticket’s tons do not match its weights' : `${mismatches.length.toLocaleString('en-US')} tickets have tons that do not match their weights`}</h2>
+          <p className="muted">Check the scale weights and the typed tons below, and pick which one to save before importing.</p>
+          {mismatches.slice(0, 25).map((ticket) => (
+            <WeightMismatch
+              key={Scale.selectionKey(ticket)}
+              ticket={ticket}
+              onChoose={(choice) => change({ weightChoices: { ...weightChoices, [Scale.selectionKey(ticket)]: choice } })}
+              onLeaveOut={() => pick([ticket], false)}
+            />
+          ))}
+          {mismatches.length > 25 ? <p className="muted">Showing 25 of {mismatches.length.toLocaleString('en-US')}.</p> : null}
         </section>
       ) : null}
 
@@ -416,6 +475,7 @@ export function ScaleImport({ xlsx }) {
                       <td>{pounds(ticket.netLb)}</td>
                       <td>
                         {fmtTons(ticket.tons, 3)}
+                        {ticket.weightMismatch ? <div className="muted">weights say {fmtTons(ticket.weightTons, 3)}</div> : null}
                         {ticket.tonsConvertedFromLb ? <div className="muted">from {pounds(ticket.tonsConvertedFromLb)} lb</div> : null}
                       </td>
                       <td>{needsPlace ? '—' : all.asked.has(ticket) ? 'Number used' : isOnFile(ticket) ? 'Yes' : 'No'}</td>
@@ -434,10 +494,11 @@ export function ScaleImport({ xlsx }) {
 
           <div className="scale-save" data-scale-save="1">
             <div>
+              {error ? <div className="banner bad" role="alert" data-save-error="1">{error}</div> : null}
               <strong>{picked.toLocaleString('en-US')} of {plural(rows.length, 'load')} selected</strong>
-              <div>{needsPlace ? 'Choose the location of this file first.' : conflicts.length ? `${plural(conflicts.length, 'repeated ticket number')} to answer above first.` : 'Nothing is saved until you click Save.'}</div>
+              <div>{needsPlace ? 'Choose the location of this file first.' : mismatches.length ? `${plural(mismatches.length, 'ticket')} with mismatched weights to review above first.` : conflicts.length ? `${plural(conflicts.length, 'repeated ticket number')} to answer above first.` : 'Nothing is saved until you click Save.'}</div>
             </div>
-            <button type="button" className="btn btn-primary" data-save-all="1" disabled={!picked || needsPlace || conflicts.length > 0} onClick={save}>
+            <button type="button" className="btn btn-primary" data-save-all="1" disabled={!picked || needsPlace || mismatches.length > 0 || conflicts.length > 0} onClick={save}>
               Save {plural(picked, 'load')}
             </button>
           </div>

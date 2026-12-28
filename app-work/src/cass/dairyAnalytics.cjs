@@ -16,7 +16,7 @@
 
 const M = require('./cassMath.cjs')
 const { COMMODITIES, commodityById } = require('./commodities.cjs')
-const { hmcKey } = require('./scaleImport.cjs')
+const { hmcKey, digitsKey } = require('./scaleImport.cjs')
 const { hmcRuleContractPriced, hmcRuleEntryFraction, hmcRulePaidContract, hmcRuleRejected } = require('./hmcRules.cjs')
 
 const NOT_ENTERED = 'Not entered'
@@ -149,10 +149,12 @@ function mainLoads(id, { cass, hmcLoads, hmcContracts, growers, truckingCompanie
   const all = hmcLoads || []
   const loads = all.filter((load) => !hmcRuleRejected(load))
   const seen = new Set(all.map((load) => hmcKey(load.ticketNumber)))
+  const seenDigits = new Set(all.map((load) => digitsKey(load.ticketNumber)).filter(Boolean))
   const waiting = []
   for (const entry of cass.harvests?.[id]?.held || []) {
     const key = hmcKey(entry.ticketNumber)
-    if (seen.has(key)) continue
+    // Only a ticket waiting without its letters can be a lettered load already saved.
+    if (seen.has(key) || (key === digitsKey(entry.ticketNumber) && seenDigits.has(key))) continue
     seen.add(key)
     waiting.push({ ...entry.load, ticketNumber: entry.ticketNumber, growerId: entry.growerId || entry.load?.growerId || '', contractId: entry.contractId || '', fieldId: entry.fieldId || entry.load?.scaleFieldId || '' })
   }

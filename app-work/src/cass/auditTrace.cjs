@@ -44,6 +44,7 @@ const SOURCE_LABEL = {
   pricing_cutting: 'Pricing Rules price for this cutting',
   contract: 'contract $ / pay ton',
   pricing: 'Pricing Rules default $ / pay ton',
+  paid: 'price this load was already paid at',
 }
 
 const MILE_SOURCE = {
@@ -65,6 +66,8 @@ const BASIS_LABEL = {
   straight_ton_miles: 'per wet ton + per mile',
   none: 'none',
   flat: 'flat per load',
+  campaign_total: 'for the whole harvest',
+  campaign_hours: 'per hour',
 }
 
 /** Collects numbered steps. `expected` is recomputed from the plugged-in numbers. */
@@ -97,7 +100,7 @@ function stepList() {
 /* ---------------------------------- CASS ---------------------------------- */
 
 function blankRecords() {
-  return { grower: [], pgcil: [], acreSpread: [], ownedSpread: [], chopperPart: [] }
+  return { grower: [], pgcil: [], acreSpread: [], campaignSpread: [], ownedSpread: [], chopperPart: [] }
 }
 
 /** One presentHarvest run with every load's recorded steps. */
@@ -240,7 +243,7 @@ function cassInputs(ctx, present, line, raw, rec) {
       title: 'Grower, contract, and field',
       rows: [
         ['Grower', text(growerNameFor(ctx, line))],
-        ['Contract', contract ? `${text(growerNameFor(ctx, line))} · ${M.commodityLabel(contract.commodity)}${contract.harvestYear ? ` ${contract.harvestYear}` : ''}${line.contractPinned ? ' (picked on the load)' : ' (matched by scale name)'}` : 'No contract'],
+        ['Contract', contract ? `${text(growerNameFor(ctx, line))} · ${M.commodityLabel(contract.commodity)}${contract.harvestYear ? ` ${contract.harvestYear}` : ''}${line.contractPinned ? ' (picked on the load)' : line.contractField ? ` (matched by field ${line.contractField})` : ' (matched by scale name)'}` : 'No contract'],
         ['Contract $ / pay ton', contract ? usd(contract.pricePerPayTon) : '—'],
         ['Information premium add-on', contract?.infoPremiumAddon ? `Yes (+${usd(pricing.infoPremiumPerPayTon)} / pay ton on corn silage)` : 'No'],
         ...(ctx.commodity === 'alfalfa_silage' ? [['Cutting', text(grower.cutting || line.cutting)]] : []),
@@ -281,11 +284,41 @@ function cassInputs(ctx, present, line, raw, rec) {
         ['Support vehicles', `${usd(pg.supportVehicles?.rate)} per load${pg.supportRate ? ` + ${usd(pg.supportRate)} / pay ton in-house` : ''}${pg.customSupport ? ` + ${usd(pg.customSupport)} company rate` : ''}`],
         ['Trucking', truckingText(pg.trucking)],
         ['Fuel surcharge', pg.fuelSurcharge?.basis && pg.fuelSurcharge.basis !== 'none' ? `${pg.fuelSurcharge.basis === 'percent_trucking' ? pct(pg.fuelSurcharge.rate) : usd(pg.fuelSurcharge.rate)} ${BASIS_LABEL[pg.fuelSurcharge.basis] || ''}` : 'None'],
-        ...extras.map((row) => [`Other: ${row.name || 'Other'}`, `${row.method === 'percent_trucking' ? pct(row.rate) : usd(row.rate)} ${BASIS_LABEL[row.method] || ''}${row.perMile ? ` + ${usd(row.perMile)} / mile` : ''}`]),
+        ...extras.map((row) => [`Other: ${row.name || 'Other'}`, `${row.method === 'percent_trucking' ? pct(row.rate) : usd(row.rate)} ${BASIS_LABEL[row.method] || ''}${row.method === 'campaign_hours' ? ` × ${fixed(row.hours, 1)} hours` : row.perMile ? ` + ${usd(row.perMile)} / mile` : ''}`]),
       ],
     },
   ]
   return sections
+}
+
+/** The tons a load's trucker or chopper is paid on, and their name in a formula. */
+function workTonsOf(line, metrics, key) {
+  const chop = key === 'chopTons'
+  if (metrics[key] === undefined) return { tons: num(metrics.adjustedTons), name: 'Pay tons' }
+  const paid = chop ? line.chopOnGrowerTons : line.haulOnGrowerTons
+  return { tons: num(metrics[key]), name: `${chop ? 'Chopping' : 'Hauling'} tons`, paid }
+}
+
+/** Haylage and small grains: the step from wet tons to the tons the trucker and the chopper are paid on. */
+function workTonsSteps(add, line, metrics, commodity) {
+  const dm = M.F.contractRule(commodity)?.haulTargetDmPct
+  if (line.payTons == null || !dm) return
+  for (const [key, who] of [['haulTons', 'trucker'], ['chopTons', 'chopper']]) {
+    const { tons, name, paid } = workTonsOf(line, metrics, key)
+    if (key === 'chopTons' && line.chopperParts) continue
+    add({
+      id: key,
+      group: 'PGCIL and CPHT',
+      title: name,
+      formula: paid ? `${name} = Pay tons at 12% moisture` : `${name} = Wet tons × (Dry matter % ÷ ${dm}% DM, which is 30% moisture)`,
+      plugged: paid ? fixed(line.payTons, 3) : `${fixed(line.wetTons, 3)} × (${fixed(line.dryMatterPct, 2)} ÷ ${fixed(dm, 2)})`,
+      result: tons,
+      shown: `${fixed(tons, 3)} tons`,
+      expected: paid ? line.payTons : num(line.wetTons) * (num(line.dryMatterPct) / dm),
+      tolerance: 0.0005,
+      note: paid ? `The ${who} was already paid for this load on these tons, so they are kept.` : '',
+    })
+  }
 }
 
 function serviceStep(add, label, key, service, metrics, base, line, spreads) {
@@ -302,7 +335,8 @@ function serviceStep(add, label, key, service, metrics, base, line, spreads) {
   } else if (basis === 'acre') {
     add({ id: key, group: 'PGCIL and CPHT', title: label, formula: `${label} = Acre share × rate`, plugged: `${fixed(metrics.acres, 4)} ac × ${usd(rate)}`, result: line.pgcil[key], shown: usd(line.pgcil[key]), expected: money(metrics.acres * rate), note: 'No field acres were found for this load, so the acre charge uses its share of the matched field.' })
   } else {
-    add({ id: key, group: 'PGCIL and CPHT', title: label, formula: `${label} = Pay tons × rate`, plugged: `${fixed(metrics.adjustedTons, 3)} × ${usd(rate)}`, result: line.pgcil[key], shown: usd(line.pgcil[key]), expected: money(metrics.adjustedTons * rate) })
+    const work = workTonsOf(line, metrics, 'chopTons')
+    add({ id: key, group: 'PGCIL and CPHT', title: label, formula: `${label} = ${work.name} × rate`, plugged: `${fixed(work.tons, 3)} × ${usd(rate)}`, result: line.pgcil[key], shown: usd(line.pgcil[key]), expected: money(work.tons * rate) })
   }
 }
 
@@ -349,6 +383,33 @@ function addSpreadStep(add, label, key, spread, line, value) {
     shown: usd(amount),
     expected: spread.last ? money(spread.target - spread.running) : money(share),
     note: spread.last ? 'The last load takes the remainder so the field adds up to the cent.' : '',
+  })
+}
+
+/** An "Other" piece with one cost for the harvest: the cost, then this load's share of it. */
+function campaignExtraSteps(add, id, spread, line) {
+  const hourly = spread.method === 'campaign_hours'
+  const share = spread.groupPayTons > 0 ? spread.target * (num(line.payTons) / spread.groupPayTons) : spread.target / spread.groupLoads
+  add({
+    id: `${id}-campaign-cost`,
+    group: 'PGCIL and CPHT',
+    title: `${spread.name}: harvest total`,
+    formula: hourly ? `${spread.name} for the harvest = Hours × $ / hour` : `${spread.name} for the harvest = Actual cost entered`,
+    plugged: hourly ? `${fixed(spread.hours, 2)} × ${usd(spread.rate)}` : usd(spread.rate),
+    result: spread.target,
+    shown: usd(spread.target),
+    expected: money(hourly ? num(spread.hours) * num(spread.rate) : num(spread.rate)),
+  })
+  add({
+    id: `${id}-campaign-share`,
+    group: 'PGCIL and CPHT',
+    title: `${spread.name}: this load's share`,
+    formula: spread.last ? `Last load = Harvest total − what the other ${spread.groupLoads - 1} load(s) already carry` : "Share = Harvest total × (this load's pay tons ÷ harvest pay tons)",
+    plugged: spread.last ? `${usd(spread.target)} − ${usd(spread.running)}` : `${usd(spread.target)} × (${fixed(num(line.payTons), 3)} ÷ ${fixed(spread.groupPayTons, 3)})`,
+    result: spread.amount,
+    shown: usd(spread.amount),
+    expected: spread.last ? money(spread.target - spread.running) : money(share),
+    note: spread.last ? 'The last load takes the remainder so the harvest adds up to the cent.' : '',
   })
 }
 
@@ -399,7 +460,7 @@ function chopperPartSteps(add, line, rec) {
       id: `${row.key}-part-${index}`,
       group,
       title: `${label}: ${fixed(row.percent, 2)}% of the field`,
-      formula: `Field ${PART_UNIT[row.basis]} × percent × rate`,
+      formula: `Field ${row.basis === 'adjusted_ton' ? row.tonsUnit : PART_UNIT[row.basis]} × percent × rate`,
       plugged: `${fixed(row.field, 3)} × ${fixed(row.percent, 4)} ÷ 100 × ${usd(row.rate)}`,
       result: row.target,
       shown: usd(row.target),
@@ -412,7 +473,7 @@ function chopperPartSteps(add, line, rec) {
       id: `${row.key}-part-share-${index}`,
       group,
       title: `${label}: this load's share`,
-      formula: row.last ? 'Last load on the field = Field amount − what the other loads already carry' : "Share = Field amount × (this load's pay tons ÷ field pay tons)",
+      formula: row.last ? 'Last load on the field = Field amount − what the other loads already carry' : "Share = Field amount × (this load's tons ÷ field tons)",
       plugged: row.last ? `${usd(row.target)} − ${usd(row.running)}` : `${usd(row.target)} × (${fixed(row.payTons, 3)} ÷ ${fixed(row.groupPayTons, 3)})`,
       result: row.amount,
       shown: usd(row.amount),
@@ -511,7 +572,7 @@ function cassSteps(ctx, present, line, rec) {
   })
   if (line.payTons != null) {
     if (!(line.growerPrice > 0)) {
-      add({ id: 'growerGross', group: 'Grower pay', title: 'Grower gross', formula: 'Grower gross = Pay tons × Price', plugged: `${fixed(line.payTons, 3)} × $0.00`, result: null, shown: 'Not figured — no price', note: 'Set a contract price or a Pricing Rules default.' })
+      add({ id: 'growerGross', group: 'Grower pay', title: 'Grower gross', formula: 'Grower gross = Pay tons × Price', plugged: `${fixed(line.payTons, 3)} × $0.00`, result: null, shown: 'Not figured — no price', note: line.contractProblem ? `${M.contractProblemText(line)}.` : 'Set a contract price or a Pricing Rules default.' })
     } else {
       add({ id: 'growerGross', group: 'Grower pay', title: 'Grower gross', formula: 'Grower gross = Pay tons × Price (rounded to the cent)', plugged: `${fixed(line.payTons, 3)} × ${usd(line.growerPrice)}`, result: line.growerGross, shown: usd(line.growerGross), expected: money(line.payTons * line.growerPrice) })
     }
@@ -555,6 +616,7 @@ function cassSteps(ctx, present, line, rec) {
     if (num(inoc.totalPerTon) > 0) {
       add({ id: 'inoculantRate', group: 'PGCIL rates', title: 'Inoculant $ / ton', formula: 'Inoculant $ / ton = Product $ / ton + Water $ / ton', plugged: `${usd(inoc.productPerTon, 4)} + ${usd(inoc.waterPerTon, 4)}`, result: rates.inoculantPerTon, shown: usd(rates.inoculantPerTon, 4), expected: num(inoc.productPerTon) + num(inoc.waterPerTon), tolerance: 0.00005 })
     }
+    workTonsSteps(add, line, m, commodity)
     for (const [key, label, rate] of [
       ['packing', 'Packing', rates.packingPerTon],
       ['cover', 'Cover', rates.coveringPerTon],
@@ -588,8 +650,9 @@ function cassSteps(ctx, present, line, rec) {
         values.push(usd(flat))
       }
       if (pg.supportInhouse) {
-        parts.push('Pay tons × in-house $ / ton')
-        values.push(`(${fixed(line.payTons, 3)} × ${usd(pg.supportRate)})`)
+        const work = workTonsOf(line, m, 'chopTons')
+        parts.push(`${work.name} × in-house $ / ton`)
+        values.push(`(${fixed(work.tons, 3)} × ${usd(pg.supportRate)})`)
       }
       if (pg.customSupport) {
         parts.push('Company support rate per load')
@@ -604,9 +667,10 @@ function cassSteps(ctx, present, line, rec) {
       add({ id: 'supportVehicles', group: 'PGCIL and CPHT', title: 'Support vehicles', formula: `Support vehicles = ${parts.join(' + ')}`, plugged: values.join(' + '), result: line.pgcil.supportVehicles, shown: usd(line.pgcil.supportVehicles), expected })
     }
     const t = pg.trucking || {}
+    const haul = workTonsOf(line, m, 'haulTons')
     if (num(line.pgcil.trucking) > 0 || num(t.flatPerLoad) || num(t.adjustedTonRate) || num(t.straightTonRate) || num(t.perMile)) {
       if (t.mode === 'adjusted_ton_miles') {
-        add({ id: 'trucking', group: 'PGCIL and CPHT', title: 'Trucking', formula: 'Trucking = Pay tons × $ / pay ton + Miles × $ / mile', plugged: `${fixed(m.adjustedTons, 3)} × ${usd(t.adjustedTonRate)} + ${fixed(m.miles, 2)} × ${usd(t.perMile)}`, result: line.pgcil.trucking, shown: usd(line.pgcil.trucking), expected: money(m.adjustedTons * num(t.adjustedTonRate) + m.miles * num(t.perMile)) })
+        add({ id: 'trucking', group: 'PGCIL and CPHT', title: 'Trucking', formula: `Trucking = ${haul.name} × $ / ton + Miles × $ / mile`, plugged: `${fixed(haul.tons, 3)} × ${usd(t.adjustedTonRate)} + ${fixed(m.miles, 2)} × ${usd(t.perMile)}`, result: line.pgcil.trucking, shown: usd(line.pgcil.trucking), expected: money(haul.tons * num(t.adjustedTonRate) + m.miles * num(t.perMile)) })
       } else if (t.mode === 'straight_ton_miles') {
         add({ id: 'trucking', group: 'PGCIL and CPHT', title: 'Trucking', formula: 'Trucking = Wet tons × $ / wet ton + Miles × $ / mile', plugged: `${fixed(m.straightTons, 3)} × ${usd(t.straightTonRate)} + ${fixed(m.miles, 2)} × ${usd(t.perMile)}`, result: line.pgcil.trucking, shown: usd(line.pgcil.trucking), expected: money(m.straightTons * num(t.straightTonRate) + m.miles * num(t.perMile)) })
       } else {
@@ -618,7 +682,7 @@ function cassSteps(ctx, present, line, rec) {
       const rate = num(fuel.rate)
       const spec = {
         percent_trucking: ['Fuel surcharge = Trucking × % ÷ 100', `${usd(line.pgcil.trucking)} × ${fixed(rate, 2)} ÷ 100`, money((num(line.pgcil.trucking) * rate) / 100)],
-        adjusted_ton: ['Fuel surcharge = Pay tons × rate', `${fixed(m.adjustedTons, 3)} × ${usd(rate)}`, money(m.adjustedTons * rate)],
+        adjusted_ton: [`Fuel surcharge = ${haul.name} × rate`, `${fixed(haul.tons, 3)} × ${usd(rate)}`, money(haul.tons * rate)],
         straight_ton: ['Fuel surcharge = Wet tons × rate', `${fixed(m.straightTons, 3)} × ${usd(rate)}`, money(m.straightTons * rate)],
         mile: ['Fuel surcharge = Miles × rate', `${fixed(m.miles, 2)} × ${usd(rate)}`, money(m.miles * rate)],
         flat: ['Fuel surcharge = Flat $ per load', usd(rate), money(rate)],
@@ -632,6 +696,12 @@ function cassSteps(ctx, present, line, rec) {
         addSpreadStep(add, row.name || 'Other', `extra-${row.id}`, spread, line, row.amount)
         continue
       }
+      const campaign = rec.campaignSpread.find((item) => item.extraId === row.id)
+      if (campaign) {
+        campaignExtraSteps(add, `extra-${row.id}`, campaign, line)
+        continue
+      }
+      if (M.F.extraCampaignCost(cfg) != null) continue
       if (!num(cfg.rate) && !num(cfg.perMile) && !num(row.amount)) continue
       const rate = num(cfg.rate)
       const spec = {
@@ -697,6 +767,8 @@ function cassResults(line) {
   return [
     ['Wet tons', fixed(line.wetTons, 3)],
     ['Pay tons', line.payTons == null ? '—' : fixed(line.payTons, 3)],
+    ...(line.haulTons == null ? [] : [['Hauling tons', fixed(line.haulTons, 3)]]),
+    ...(line.chopTons == null || line.chopperParts ? [] : [['Chopping tons', fixed(line.chopTons, 3)]]),
     ['Grower price', `${usd(line.growerPrice)} / pay ton`],
     ['Grower amount', line.growerAmount == null ? '—' : `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ''}`],
     ['PGCIL and CPHT', usd(line.pgcil.total)],
@@ -803,7 +875,8 @@ function tranchePriceOf(input, tranche) {
 
 function trancheLabel(tranche, price) {
   const how = tranche?.option === 'opt7_set_offer' ? `set price ${usd(tranche.setPricePerBu, 4)}` : `CME ${usd(tranche?.cmePrice, 4)} + basis ${usd(tranche?.basis, 4)}`
-  return `${text(tranche?.option)} · ${how} = ${usd(price, 4)} / bu · ${pct(num(tranche?.percentOfTons) * 100, 0)} of tons · due ${text(tranche?.payoutDueDate)}`
+  const premium = num(tranche?.infoPremium) > 0 ? ` + information premium ${usd(tranche.infoPremium, 4)}` : ''
+  return `${text(tranche?.option)} · ${how}${premium} = ${usd(price, 4)} / bu · ${pct(num(tranche?.percentOfTons) * 100, 0)} of tons · due ${text(tranche?.payoutDueDate)}`
 }
 
 function padDockFormula(fees) {
@@ -925,7 +998,7 @@ function hmcSteps(load, input, contract, r) {
   const rowGross = (row) => row.price * r.correctedBushels + r.premiumPerLoad - r.qualityDock
   const rowNet = (row) => rowGross(row) + r.coloradoCornAssessment
   const optionNote = priced.length > 1 ? `This load is split across ${priced.length} pricing options by the contract’s shares, the same way Dairy Analytics splits it.` : ''
-  add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price). Blended = Σ Share × Price', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
+  add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price), plus the information premium when the form was returned. Blended = Σ Share × Price', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
   add({ id: 'gross', group: 'Grower pay', title: 'Gross payout', formula: 'Gross = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)})`).join(' + '), result: r.grossPayout, shown: usd(r.grossPayout), expected: priced.reduce((sum, row) => sum + row.share * rowGross(row), 0), tolerance: 0.0001 })
   add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks + CCA)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
 

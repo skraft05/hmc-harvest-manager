@@ -42,6 +42,7 @@ once('the picked waiting ticket is cleared', 'dropHeldTicket?.(__dc?__dc.commodi
 once('the message names the picked number', 'let c=y.ticketNumber.trim(),l=Number(y.testedMoisture)', 'let c=__tk,l=Number(y.testedMoisture)')
 once('the label keeps the number on the paper ticket', 'sampleId:o?.sampleId||c,moisture', 'sampleId:o?.sampleId||y.ticketNumber.trim(),moisture')
 once('the notice says Save will ask', '`. Change the ticket number — duplicates cannot be saved.`', '`. Save asks which load this is.`')
-once('Save stays on for a used number', 'disabled:!ne||!!W,onClick:me', 'disabled:!ne,onClick:me')
+// patch-main-load-entry.mjs puts its checks in __me, which then calls me.
+if (!main.includes('disabled:!ne,onClick:__me')) once('Save stays on for a used number', 'disabled:!ne||!!W,onClick:me', 'disabled:!ne,onClick:me')
 
 fs.writeFileSync(mainPath, main)

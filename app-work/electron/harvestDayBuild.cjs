@@ -87,6 +87,7 @@ function buildProfile({ profileId, scaleLoads, labSamples, opts }) {
       product: load.product,
       fieldName: load.fieldName || '',
       ...(load.location ? { location: load.location } : {}),
+      ...(load.weightMismatch ? { weightMismatch: true, weightTons: load.weightTons } : {}),
       profileId,
     })),
   }
@@ -113,6 +114,7 @@ function buildHarvestDay(opts) {
     ok: true,
     ...built,
     loads: built.harvestLoads,
+    voided: scale.voided || 0,
     warnings: scale.tickets
       .filter((load) => load.profileId && load.profileId !== profileId)
       .map((load) => `Skipped ticket ${load.ticketNumber || 'without a ticket'} (${load.product || 'unknown product'}): it belongs to another commodity.`),
@@ -150,6 +152,7 @@ function buildMixedHarvestDaysFromParsed({ scale, lab, opts }) {
     ok: true,
     commodities,
     hmcTickets,
+    voided: scale.voided || 0,
     warnings,
     scaleLoads: scale.harvestLoads.length,
     labSamples: lab.samples.length,

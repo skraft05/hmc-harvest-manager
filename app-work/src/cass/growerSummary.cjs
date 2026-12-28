@@ -1,6 +1,7 @@
 'use strict'
 
 const M = require('./cassMath.cjs')
+const forms = require('./contractForms.cjs')
 const { hmcRuleLandowner } = require('./hmcRules.cjs')
 
 const COMMODITIES = M.CASS_SCREEN_COMMODITIES || [
@@ -72,7 +73,10 @@ function contractFieldCount(contract) {
   return meaningful.length
 }
 
-function formatPayoutDates(contract) {
+function formatPayoutDates(contract, commodity) {
+  if (forms.BODIES[commodity] && contract?.tranches?.length) {
+    return [...new Set(contract.tranches.map((row) => forms.trancheDue(contract, row, commodity) || forms.payoutText(contract, row, commodity)))]
+  }
   const dates = new Set()
   if (clean(contract?.payoutDueDate)) dates.add(clean(contract.payoutDueDate))
   const tranches = Array.isArray(contract?.tranches) ? contract.tranches : []
@@ -89,7 +93,7 @@ function formatPriceSummary(contract, commodity) {
     const tranches = Array.isArray(contract.tranches) ? contract.tranches : []
     const prices = tranches
       .map((t) => {
-        const p = num(t.fixedPricePerBu) || (num(t.cmePrice) > 0 ? num(t.cmePrice) + num(t.basis) : 0)
+        const p = num(t.fixedPricePerBu) || (num(t.cmePrice) > 0 ? num(t.cmePrice) + num(t.basis) + num(t.infoPremium) : 0)
         return p > 0 ? `$${p.toFixed(2)}/bu` : ''
       })
       .filter(Boolean)
@@ -390,7 +394,7 @@ function buildGrowerSummary(input = {}) {
         contractedTons: num(c.contractedTons),
         contractedBushels: num(c.contractedBushels),
         priceSummary: formatPriceSummary(c, c.commodity),
-        payoutDates: formatPayoutDates(c),
+        payoutDates: formatPayoutDates(c, c.commodity),
         varieties: clean(c.varieties),
         crop: clean(c.crop),
         plantedSeason: clean(c.plantedSeason),
@@ -809,6 +813,7 @@ function buildGrowerSummaryFiles(summary) {
 
 module.exports = {
   buildGrowerSummary,
+  formatPayoutDates,
   growerSummaryHtml,
   growerSummaryCsv,
   buildGrowerSummaryFiles,

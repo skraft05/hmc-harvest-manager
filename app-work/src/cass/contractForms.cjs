@@ -22,87 +22,35 @@ const TEMPLATE_FILES = {
   small_grains_silage: '2026_Small_Grains_Cereal_Silage_Contract.docx',
 }
 
-/** Payout choices printed on the corn and sorghum contracts. Dates are locked to the form. */
+/** The year the Word forms and the payout ids below were written for. */
+const FORM_YEAR = 2026
+
+const DAYS_30 = { id: 'days_30', label: '30 days after harvest completion' }
+const HAY_30 = { id: 'days_30', label: '30 days from the last day of harvest' }
+/**
+ * Dated payout choices. `next` is a date in the year after harvest. The ids name
+ * the 2026 season because saved contracts carry them; the date itself always
+ * comes from the contract's own harvest year.
+ */
+const PRINTED_DATES = [
+  { id: 'dec_2026', month: 12 },
+  { id: 'jan_2027', month: 1, next: true },
+  { id: 'feb_2027', month: 2, next: true },
+]
+/** The CME board months left after December 10, up to July. The form has no box for them. */
+const BOARD_DATES = [
+  { id: 'mar_2027', month: 3, next: true, board: true },
+  { id: 'may_2027', month: 5, next: true, board: true },
+  { id: 'jul_2027', month: 7, next: true, board: true },
+]
 const PAYOUT_OPTIONS = {
-  corn_silage: [
-    {
-      id: 'days_30',
-      label: '30 days after harvest completion',
-      due: '',
-      locked: false,
-      contractText: '30 days after harvest completion',
-    },
-    {
-      id: 'dec_2026',
-      label: 'December 10th, 2026',
-      due: '2026-12-10',
-      locked: true,
-      contractText: 'December 10th, 2026',
-    },
-    {
-      id: 'jan_2027',
-      label: 'January 10th, 2027',
-      due: '2027-01-10',
-      locked: true,
-      contractText: 'January 10th, 2027',
-    },
-    {
-      id: 'feb_2027',
-      label: 'February 10th, 2027',
-      due: '2027-02-10',
-      locked: true,
-      contractText: 'February 10th, 2027',
-    },
-  ],
-  sorghum_silage: [
-    {
-      id: 'days_30',
-      label: '30 days after harvest completion',
-      due: '',
-      locked: false,
-      contractText: '30 days after harvest completion',
-    },
-    {
-      id: 'dec_2026',
-      label: 'December 10th, 2026',
-      due: '2026-12-10',
-      locked: true,
-      contractText: 'December 10th, 2026',
-    },
-    {
-      id: 'jan_2027',
-      label: 'January 10th, 2027',
-      due: '2027-01-10',
-      locked: true,
-      contractText: 'January 10th, 2027',
-    },
-    {
-      id: 'feb_2027',
-      label: 'February 10th, 2027',
-      due: '2027-02-10',
-      locked: true,
-      contractText: 'February 10th, 2027',
-    },
-  ],
-  alfalfa_silage: [
-    {
-      id: 'days_30',
-      label: '30 days from the last day of harvest',
-      due: '',
-      locked: false,
-      contractText: 'final settlement will not be made before 30 days from the last day of harvest',
-    },
-  ],
-  small_grains_silage: [
-    {
-      id: 'days_30',
-      label: '30 days from the last day of harvest',
-      due: '',
-      locked: false,
-      contractText: 'final settlement will not be made before 30 days from the last day of harvest',
-    },
-  ],
+  corn_silage: [DAYS_30, ...PRINTED_DATES, ...BOARD_DATES],
+  sorghum_silage: [DAYS_30, ...PRINTED_DATES],
+  alfalfa_silage: [HAY_30],
+  small_grains_silage: [HAY_30],
 }
+const PAY_DAY = 10
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
 const STANDING = new Set(['corn_silage', 'sorghum_silage'])
 const HAY = new Set(['alfalfa_silage', 'small_grains_silage'])
@@ -132,6 +80,7 @@ function cuttingRecord(value) {
     on: Boolean(value.on ?? value.selected),
     acres: value.acres == null ? '' : value.acres,
     price: value.price == null ? '' : value.price,
+    ...(value.lastHarvestDate ? { lastHarvestDate: value.lastHarvestDate } : {}),
   }
 }
 
@@ -166,12 +115,36 @@ function blankCuttings() {
   return rows
 }
 
-function payoutOptions(commodity) {
-  return PAYOUT_OPTIONS[commodity] || PAYOUT_OPTIONS.corn_silage
+/** The year a contract's crop is harvested: its harvest year, else the year it was signed. */
+function contractYear(contract) {
+  const typed = String(contract?.harvestYear || '').trim()
+  if (/^20\d{2}$/.test(typed)) return Number(typed)
+  const signed = /^(20\d{2})-/.exec(String(contract?.contractDate || ''))
+  return signed ? Number(signed[1]) : FORM_YEAR
 }
 
-function payoutOption(commodity, id) {
-  return payoutOptions(commodity).find((option) => option.id === id) || payoutOptions(commodity)[0]
+/** The payout choices for a commodity, dated for the contract's harvest year. */
+function payoutOptions(commodity, contract) {
+  const year = contractYear(contract)
+  return (PAYOUT_OPTIONS[commodity] || PAYOUT_OPTIONS.corn_silage).map(({ id, label, month, next, board }) => {
+    if (!month) return { id, label, due: '', locked: false }
+    const paid = next ? year + 1 : year
+    return {
+      id,
+      label: `${MONTHS[month - 1]} ${PAY_DAY}th, ${paid}`,
+      due: `${paid}-${String(month).padStart(2, '0')}-${PAY_DAY}`,
+      locked: true,
+      board: Boolean(board),
+    }
+  })
+}
+
+/** An imported date that is not one of the choices is kept as `date_YYYY-MM-DD`. */
+function payoutOption(commodity, id, contract) {
+  const options = payoutOptions(commodity, contract)
+  const own = /^date_(\d{4}-\d{2}-\d{2})$/.exec(String(id || ''))
+  if (own) return { id, label: `Paid on ${formatLong(own[1])}`, due: '', locked: false, custom: true }
+  return options.find((option) => option.id === id) || options[0]
 }
 
 function isStanding(commodity) {
@@ -255,8 +228,8 @@ function blankTranche(commodity) {
   }
 }
 
-function blankSilageContract(growerId, commodity, count, id) {
-  const year = '2026'
+function blankSilageContract(growerId, commodity, count, id, now = new Date()) {
+  const year = String(now.getFullYear())
   return {
     id: id || `sc_${Math.random().toString(36).slice(2, 10)}`,
     growerId,
@@ -312,29 +285,57 @@ function moneyText(value) {
   return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
+/** The day a load came in, on the clock here. */
+function loadDay(line) {
+  const text = String(line?.arrivedAt || '')
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text
+  const date = new Date(text)
+  if (!text || Number.isNaN(date.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/**
+ * The last day of a harvest window: the day typed on the contract when someone
+ * corrected it, else the day of the last load in `lines`.
+ */
+function harvestEnd(contract, lines, cutting) {
+  const typed = (cutting && cuttingRecord(contract?.cuttings?.[cutting]).lastHarvestDate) || contract?.lastHarvestDate
+  return typed || (lines || []).map(loadDay).sort().pop() || ''
+}
+
 /**
  * Due date for one pricing row.
- * Fixed contract dates stay on the date printed in the Word file.
- * "30 days" is the last harvest day plus 30, unless an arranged later date is entered.
+ * The contract's dated choices fall in its own harvest year.
+ * "30 days" runs from the last day of harvest, unless an arranged later date is entered.
  */
-function trancheDue(contract, tranche, commodity) {
-  const option = payoutOption(commodity, tranche.option)
-  if (option.locked && option.due) return option.due
-  const floor = addDays(contract.lastHarvestDate, 30)
+function trancheDue(contract, tranche, commodity, lastDay = contract.lastHarvestDate) {
+  const option = payoutOption(commodity, tranche.option, contract)
+  if (option.locked) return option.due
+  const floor = addDays(lastDay, 30)
   const arranged = String(tranche.payoutDueDate || '')
   if (floor && arranged && arranged < floor) return floor
   return arranged || floor || ''
 }
 
-function payoutWarning(contract, tranche, commodity) {
-  const option = payoutOption(commodity, tranche.option)
+function payoutWarning(contract, tranche, commodity, lastDay = contract.lastHarvestDate) {
+  const option = payoutOption(commodity, tranche.option, contract)
   if (option.locked) return ''
-  const floor = addDays(contract.lastHarvestDate, 30)
+  const floor = addDays(lastDay, 30)
   const arranged = String(tranche.payoutDueDate || '')
   if (floor && arranged && arranged < floor) {
     return `The contract will not settle before ${formatLong(floor)} (30 days from the last day of harvest).`
   }
   return ''
+}
+
+/** How a payout row reads on the printed contract and in lists. A date someone set is named as the date it is. */
+function payoutText(contract, tranche, commodity) {
+  const option = payoutOption(commodity, tranche.option, contract)
+  if (option.locked) return option.label
+  const due = trancheDue(contract, tranche, commodity)
+  if (due && (option.custom || due === tranche.payoutDueDate)) return `Paid on ${formatLong(due)}`
+  return due ? `${option.label} — ${formatLong(due)}` : option.label
 }
 
 function primaryDue(contract, commodity) {
@@ -364,15 +365,20 @@ function fillOpening(text, { day, month, year, grower }) {
   return next
 }
 
+/** The forms are written for the 2026 harvest. For another year, every date on them moves with it. */
+function yearText(paragraph, contract) {
+  const shift = contractYear(contract) - FORM_YEAR
+  return shift ? paragraph.replace(/(?<!\d)202[67](?!\d)/g, (year) => String(Number(year) + shift)) : paragraph
+}
+
 /** Everything but the buyer's marks, which are filled last so a blank buyer line is never taken for one of the form's own blanks. */
 function fillBlanks(paragraph, model) {
   const grower = model.grower || {}
   const contract = model.contract || {}
   const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(contract.contractDate || '')
-  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
   const opening = {
     day: date ? ordinal(date[3]) : '',
-    month: date ? months[Number(date[2]) - 1] : '',
+    month: date ? MONTHS[Number(date[2]) - 1] : '',
     year: date ? date[1] : '',
     grower: grower.name || '',
   }
@@ -381,7 +387,7 @@ function fillBlanks(paragraph, model) {
   const fields = fieldBlock(contract)
   const selected = new Set((contract.tranches || []).filter((row) => Number(row.percentOfTons) > 0).map((row) => row.option))
   const address = [grower.address, grower.cityStateZip].filter(Boolean).join(', ')
-  let text = fillOpening(paragraph, opening)
+  let text = fillOpening(yearText(paragraph, contract), opening)
     if (price && /Pricing:\s*\$/.test(text) && /standing at 30% dry matter/.test(text)) {
       const dm = Number(contract.payTargetDmPct) > 0 ? contract.payTargetDmPct : 30
       text = text.replace(/Pricing:\s*\$[_\s]+\/\s*ton,\s*standing at 30% dry matter\s*/, `Pricing: $${price} / ton, standing at ${dm}% dry matter`)
@@ -390,8 +396,8 @@ function fillBlanks(paragraph, model) {
       text = text.replace(/over\s+[0-9.]+\s*%\s*moisture/i, `over ${contract.maxMoisturePct}% moisture`)
       text = text.replace(/higher than\s+[0-9.]+\s*%/i, `higher than ${contract.maxMoisturePct}%`)
     }
-    if (price && /Agreed dry hay base Price:/.test(text)) {
-      text = text.replace(/Agreed dry hay base Price:\s*\$[_\s0-9]+\/dry ton/, `Agreed dry hay base Price: $${price} /dry ton`)
+    if (/Agreed dry hay base Price:/.test(text)) {
+      text = text.replace(/Agreed dry hay base Price:\s*\$[_\s0-9]+\/dry ton/, `Agreed dry hay base Price: $${price || '_____________'} /dry ton`)
     }
     if (price && /Agreed dry Cereal hay base Price:/.test(text)) {
       text = text.replace(/Agreed dry Cereal hay base Price:\s*\$[_\s]+\/dry ton/, `Agreed dry Cereal hay base Price: $${price} /dry ton`)
@@ -441,10 +447,13 @@ function fillBlanks(paragraph, model) {
       text = `Landowner Address: ${grower.landownerAddress}`
     }
     if (/Preferred Payment Date:/.test(text)) {
-      text = text.replace('30 days after harvest completion ☐', `30 days after harvest completion ${selected.has('days_30') ? '☑' : '☐'}`)
-      text = text.replace('December 10th, 2026,  ☐', `December 10th, 2026,  ${selected.has('dec_2026') ? '☑' : '☐'}`)
-      text = text.replace('January 10th, 2027,  ☐', `January 10th, 2027,  ${selected.has('jan_2027') ? '☑' : '☐'}`)
-      text = text.replace('February 10th ,2027 ☐', `February 10th ,2027 ${selected.has('feb_2027') ? '☑' : '☐'}`)
+      const box = (id) => (selected.has(id) ? '☑' : '☐')
+      text = text.replace(/(30 days after harvest completion\s*)☐/, `$1${box('days_30')}`)
+      text = text.replace(/(December 10th, \d{4},\s*)☐/, `$1${box('dec_2026')}`)
+      text = text.replace(/(January 10th, \d{4},\s*)☐/, `$1${box('jan_2027')}`)
+      text = text.replace(/(February 10th ,\d{4}\s*)☐/, `$1${box('feb_2027')}`)
+      const board = payoutOptions(contract.commodity, contract).filter((option) => option.board && selected.has(option.id))
+      for (const option of board) text = `${text}  (${option.label}, ☑)`
     }
     if (/^GROWER:/.test(text) && grower.name) {
       text = text.replace('GROWER:', `GROWER: ${grower.name}    `)
@@ -463,8 +472,8 @@ function fillParagraphs(commodity, model) {
 }
 
 function contractHtml(commodity, model) {
-  const contract = model.contract || {}
-  const paragraphs = fillParagraphs(commodity, model)
+  const contract = { ...model.contract, commodity }
+  const paragraphs = fillParagraphs(commodity, { ...model, contract })
   const body = paragraphs
     .map((paragraph) => {
       const tag = /^(Corn Silage Contract|Sorghum Silage Contract|Alfalfa Haylage Contract|Small Grains Cereal Silage Contract|EXHIBIT|Exhibit)/.test(paragraph.trim()) ? 'h2' : 'p'
@@ -476,9 +485,8 @@ function contractHtml(commodity, model) {
   if (contract.contractAdditions) extra.push(`<h2>Contract additions / extra requirements</h2><p>${escapeHtml(contract.contractAdditions)}</p>`)
   const splits = (contract.tranches || [])
     .map((row) => {
-      const due = trancheDue(contract, row, commodity)
       const pct = Math.round((Number(row.percentOfTons) || 0) * 100)
-      return `${row.label || payoutOption(commodity, row.option).label}${due ? ` — ${formatLong(due)}` : ''} (${pct}% of tons)`
+      return `${payoutText(contract, row, commodity)} (${pct}% of tons)`
     })
     .join('; ')
   if (splits) extra.push(`<h2>Pricing options — payout</h2><p>${escapeHtml(splits)}</p>`)
@@ -488,7 +496,7 @@ function contractHtml(commodity, model) {
 module.exports = {
   BODIES,
   TEMPLATE_FILES,
-  PAYOUT_OPTIONS,
+  contractYear,
   payoutOptions,
   payoutOption,
   templateDefaults,
@@ -510,7 +518,9 @@ module.exports = {
   blankSilageContract,
   fieldAcres,
   fieldBlock,
+  harvestEnd,
   trancheDue,
+  payoutText,
   payoutWarning,
   primaryDue,
   fillBlanks,

@@ -42,6 +42,8 @@
 
 'use strict'
 
+const { moistureProblem } = require('./moistureLimits.cjs')
+
 const DEFAULT_RANGE_HOURS = 4
 const MIN_RANGE_HOURS = 0.5
 const MAX_RANGE_HOURS = 5
@@ -150,6 +152,8 @@ function readingProblem(reading) {
   if (!Number.isFinite(reading.moisturePct) || !(reading.moisturePct > 0) || !(reading.moisturePct < 100)) {
     return 'Moisture must be a percent above 0 and below 100.'
   }
+  const impossible = moistureProblem(reading.moisturePct)
+  if (impossible) return impossible
   if (!reading.testedAt) return 'Enter the date and time of the test.'
   if (!reading.fieldKey) return 'Choose the field this reading is for.'
   if (reading.scope === 'truck' && !reading.ticketNumber) return 'Choose the ticket this reading is for.'

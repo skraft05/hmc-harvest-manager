@@ -2,8 +2,23 @@ import { R } from './react.js'
 import { D } from './deps.js'
 import { useCass, updateCass, newId, M } from './store.js'
 import { useHarvestLines } from './cass.jsx'
-import { useView } from './pgcil.jsx'
 import Entry from './harvestDayEntry.cjs'
+import Arrival from './arrival.cjs'
+
+const chosenGrower = {}
+
+/**
+ * The grower on the load form. Nobody is chosen when the app opens, so a load is
+ * never saved to a grower no one picked. The choice stays while the app is open.
+ */
+export function useHarvestGrower(commodity) {
+  const [id, setId] = R.useState(chosenGrower[commodity] || null)
+  const choose = (next) => {
+    chosenGrower[commodity] = next
+    setId(next)
+  }
+  return [id, choose]
+}
 
 /**
  * Called by the Harvest Day load form (the HMC screen in the main bundle) on
@@ -15,13 +30,11 @@ export function useHarvestDayEntry(commodity) {
   const dry = commodity === Entry.DRY
   const cass = useCass()
   const { lines } = useHarvestLines(dry ? Entry.DRY : 'hmc')
-  const [growerId, setGrowerId] = useView('harvestDayDryCornGrower', null)
-  const growers = D.useStore((state) => state.growers) || []
+  const [growerId, setGrowerId] = useHarvestGrower(Entry.DRY)
   const settings = M.normalizePricing(Entry.DRY, cass.pricing[Entry.DRY]).dryCorn
   const harvest = cass.harvests[Entry.DRY]
   const contracts = R.useMemo(() => (dry ? Entry.entryContracts(cass, lines) : []), [dry, cass.contracts, cass.fields, lines])
   const filled = R.useMemo(() => M.Alloc.filledByContract(dry ? lines : []), [dry, lines])
-  const shownGrower = growerId ?? growers.find((grower) => grower.active !== false)?.id ?? growers[0]?.id ?? null
   const loads = R.useMemo(() => (dry ? Entry.entryLoads(lines, harvest) : []), [dry, lines, harvest])
   if (!dry) return null
   return {
@@ -32,13 +45,13 @@ export function useHarvestDayEntry(commodity) {
     setSelectedGrowerId: setGrowerId,
     contractPrice: (contract) => Entry.contractPrice(contract, settings),
     calculate: (input) => Entry.calculate(input, settings),
-    calculateNew: (input) => Entry.calculateFor(cass, shownGrower, filled, input, settings),
+    calculateNew: (input) => Entry.calculateFor(cass, growerId, filled, input, settings),
     findLoad: (ticket) => Entry.findLoad(harvest, ticket),
     save(load) {
       const store = typeof D.useStore.getState === 'function' ? D.useStore.getState() : {}
       let result = { ok: false, message: 'Could not save the load.' }
       updateCass((draft) => {
-        result = Entry.saveLoad(draft, load, { growers: store.growers || [], readings: store.gacReadings || [], newId })
+        result = Entry.saveLoad(draft, load, { growers: store.growers || [], readings: store.gacReadings || [], newId, now: new Date(Arrival.stamp(load.date, load.timeArrived).createdAt) })
       })
       return result
     },

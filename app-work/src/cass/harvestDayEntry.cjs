@@ -17,6 +17,7 @@
 const M = require('./cassMath.cjs')
 const { scaleNumber } = require('./loadIdentity.cjs')
 const Checkoff = require('./cornCheckoffStates.cjs')
+const { moistureProblem } = require('./moistureLimits.cjs')
 
 const { DC, DS, Held, Alloc } = M
 const DRY = 'dry_corn'
@@ -67,7 +68,8 @@ function fieldChoices(contract, book, growerId) {
  *
  * `lines` are the presented Dry Corn lines. A load split across two contracts
  * also gets an inactive stand-in contract at its blended $ / bu, so Recent
- * loads figures it the way the load list does.
+ * loads figures it the way the load list does. A contract that was turned off is
+ * listed last, still inactive, while loads are on it, for the same reason.
  */
 function entryContracts(cass, lines) {
   const filled = Alloc.filledByContract(lines || [])
@@ -96,14 +98,18 @@ function entryContracts(cass, lines) {
     if (!(line.splitContracts > 1) || !line.growerId || !(num(line.dryCorn?.correctedBushels) > 0)) continue
     out.push({ id: `split:${line.ticketNumber}`, growerId: line.growerId, commodity: DRY, name: 'Split load', active: false, live: true, fields: [], blendedPricePerBu: line.growerPrice })
   }
+  const used = new Set((lines || []).map((line) => line.contractId).filter(Boolean))
+  for (const contract of cass?.contracts || []) {
+    if (contract.commodity === DRY && contract.active === false && used.has(contract.id)) out.push(shaped(contract))
+  }
   return out
 }
 
-/** The price a Dry Corn load is paid at: a live contract's $ / bu, else the Pricing rules default. */
+/** The price a Dry Corn load is paid at: its contract's $ / bu, also after the contract is turned off, else the Pricing rules default. */
 function contractPrice(contract, settings) {
   const dc = DC.normalizeSettings(settings)
   if (contract && contract.blendedPricePerBu != null) return num(contract.blendedPricePerBu)
-  if (contract && contract.live !== false && contract.active !== false && num(contract.pricePerBu) > 0) return num(contract.pricePerBu)
+  if (contract && contract.live !== false && num(contract.pricePerBu) > 0) return num(contract.pricePerBu)
   return num(dc.defaultPricePerBu)
 }
 
@@ -275,8 +281,9 @@ function saveLoad(draft, load, ctx = {}) {
   const number = String(load?.ticketNumber || '').trim()
   if (!number) return { ok: false, message: 'Ticket number is required.' }
   const moisture = positive(load.testedMoisture)
-  const limit = DC.LIMITS.maxMoisturePct.max
-  if (moisture == null || moisture > limit) return { ok: false, message: `Moisture must be a percent between 0 and ${limit}.` }
+  if (moisture == null) return { ok: false, message: 'Enter the moisture as a percent.' }
+  const impossible = moistureProblem(moisture, DRY)
+  if (impossible) return { ok: false, message: impossible }
   const testWeight = positive(load.testedBushelWeight)
   const existing = findRaw(hv, number)
   if (existing && positive(existing.moisturePct) != null) {
@@ -421,6 +428,49 @@ function placement(draft, grower, row, filled) {
     note = `Every contract is at its amount; this load went on ${nameOf(plan.contractId)}, past its amount.`
   }
   return { contractId: plan.contractId, split: plan.split, note, overfilled: plan.overfilled, provisional }
+}
+
+/** The Dry Corn tickets on one contract, whole or in part, however they came to be on it. */
+function loadsOnContract(draft, growers, contractId) {
+  const on = (item) => item && (item.contractId === contractId || (item.split || item.portions || []).some((part) => part.contractId === contractId))
+  const assign = draft.harvests[DRY].assign || {}
+  const saved = new Set((draft.harvests[DRY].loads || []).map((load) => String(load.ticketNumber)))
+  const placed = Object.keys(assign).filter((ticket) => saved.has(ticket) && on(assign[ticket]))
+  return [...new Set([...presentLines(draft, growers).filter(on).map((line) => String(line.ticketNumber)), ...placed])]
+}
+
+/**
+ * Turn a contract off, or on again. The loads already on it are pinned to it
+ * first, so a load the scale name put there, or one still waiting for its tons,
+ * keeps this contract and its price; only new loads go elsewhere.
+ * Returns how many loads stay on it.
+ */
+function setContractActive(draft, growers, contractId, active) {
+  const contract = draft.contracts.find((item) => item.id === contractId)
+  if (!contract) return 0
+  const tickets = loadsOnContract(draft, growers, contractId)
+  if (!active) {
+    const hv = draft.harvests[DRY]
+    if (!hv.assign) hv.assign = {}
+    for (const ticket of tickets) {
+      const current = hv.assign[ticket] || {}
+      const next = { ...current, contractId: Object.prototype.hasOwnProperty.call(current, 'contractId') ? current.contractId : contractId }
+      if (current.provisional || !current.split) delete next.auto
+      delete next.provisional
+      hv.assign[ticket] = next
+    }
+  }
+  contract.active = active
+  return tickets.length
+}
+
+/** Settled Dry Corn loads on any of a grower's contracts, for the question before the grower is deleted. */
+function settledForGrower(draft, growerId) {
+  const mine = new Set((draft.contracts || []).filter((contract) => contract.commodity === DRY && contract.growerId === growerId).map((contract) => contract.id))
+  const assign = (draft.harvests && draft.harvests[DRY] && draft.harvests[DRY].assign) || {}
+  return Object.entries(assign)
+    .filter(([, item]) => isSettled(item) && (mine.has(item.contractId) || (item.split || []).some((part) => mine.has(part.contractId))))
+    .map(([ticket, item]) => ({ ticketNumber: `${ticket} (Dry Corn)`, settled: true, settledAs: item.settledAs, paidDate: item.paidDate }))
 }
 
 /** A settled load is never moved. Set when its settlement is finalized or marked paid; cleared only by Unsettle in Settlements. */
@@ -701,6 +751,9 @@ module.exports = {
   placeByPriority,
   settleProvisional,
   fullGrowers,
+  loadsOnContract,
+  setContractActive,
+  settledForGrower,
   isSettled,
   settleLoads,
   unsettleLoads,

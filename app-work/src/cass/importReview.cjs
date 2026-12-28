@@ -8,6 +8,7 @@
  * into a grower patch, a contract patch and the old values needed to undo it.
  *
  * Rules:
+ *  - Paper for another grower, commodity or harvest year says so, and no row is checked.
  *  - A value that was not read from the paper never appears, so blanks never overwrite.
  *  - A row is checked when the form is blank there, and unchecked and marked
  *    as differing when something is already on file. A row with the same value is hidden.
@@ -17,6 +18,7 @@
  */
 
 const forms = require('./contractForms.cjs')
+const { contractIsLive } = require('./cassMath.cjs')
 
 const GROWER_ROWS = [
   ['growerName', 'name', 'Grower name'],
@@ -88,17 +90,64 @@ function describeField(field) {
   return [field.name, legal, field.location, field.crossroads, gps, field.acres ? `${Number(field.acres)} ac` : ''].map((part) => String(part || '').trim()).filter(Boolean).join(' · ') || 'Field'
 }
 
-function describeTranches(tranches) {
+function describeTranches(tranches, contract, commodity) {
   const list = tranches || []
-  return list.map((row) => `${row.label || row.option} — ${Math.round((Number(row.percentOfTons) || 0) * 1000) / 10}%`).join('; ')
+  return list.map((row) => `${row.option ? forms.payoutText(contract, row, commodity) : row.label || 'Payout'} — ${Math.round((Number(row.percentOfTons) || 0) * 1000) / 10}%`).join('; ')
 }
 
-function paperTranches(commodity, ids) {
-  const share = 1 / ids.length
-  return ids.map((id) => {
-    const option = forms.payoutOption(commodity, id)
-    return { ...forms.blankTranche(commodity), option: id, label: option.label, percentOfTons: share, payoutDueDate: option.due || '' }
+/**
+ * The paper's payment choices as payout rows. A date the contract offers is that
+ * choice; any other date is kept as it is on the paper.
+ */
+function paperTranches(commodity, contract, { ids, dates }, paperYear) {
+  const paper = { harvestYear: paperYear || forms.contractYear(contract) }
+  const offered = forms.payoutOptions(commodity, contract)
+  const picked = [...ids.map((id) => forms.payoutOption(commodity, id, paper).due || id), ...dates]
+  return [...new Set(picked)].map((pick, _index, all) => {
+    const option = offered.find((item) => item.id === pick || (item.due && item.due === pick)) || forms.payoutOption(commodity, `date_${pick}`, contract)
+    return { ...forms.blankTranche(commodity), option: option.id, label: option.label, percentOfTons: 1 / all.length, payoutDueDate: option.custom ? pick : option.due }
   })
+}
+
+/** A person or farm name as words to compare. Business words do not tell two growers apart. */
+const BUSINESS_WORDS = new Set(['farm', 'farms', 'ranch', 'ranches', 'dairy', 'dairies', 'cattle', 'ag', 'land', 'llc', 'llp', 'lp', 'inc', 'co', 'company', 'corp', 'bros', 'brothers', 'and', 'sons', 'son', 'the', 'jr', 'sr', 'partnership', 'trust', 'family'])
+function nameWords(value) {
+  const words = String(value || '').toLowerCase().replace(/['’.]/g, '').split(/[^a-z0-9]+/).filter(Boolean)
+  const own = words.filter((word) => !BUSINESS_WORDS.has(word))
+  return own.length ? own : words
+}
+
+/** The same word, an initial of it, or one letter misread. */
+function sameWord(a, b) {
+  if (a === b) return true
+  if (a.length === 1 || b.length === 1) return a[0] === b[0]
+  if (Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > 1) return false
+  let at = 0
+  while (at < a.length && a[at] === b[at]) at += 1
+  return a.slice(at + 1) === b.slice(at + 1) || a.slice(at) === b.slice(at + 1) || a.slice(at + 1) === b.slice(at)
+}
+
+/** Whether a name on the paper can be this grower. A name that is blank on either side is not a mismatch. */
+function couldBeGrower(paper, grower) {
+  const names = [grower.name, grower.contactName, ...(Array.isArray(grower.scaleAliases) ? grower.scaleAliases : [])].filter((name) => String(name || '').trim())
+  if (!names.length || !String(paper || '').trim()) return true
+  const read = nameWords(paper)
+  return names.some((name) => {
+    const own = nameWords(name)
+    const [few, many] = own.length <= read.length ? [own, read] : [read, own]
+    return few.some((word) => word.length > 1) && few.every((word) => many.some((other) => sameWord(word, other)))
+  })
+}
+
+const FORM_NAMES = { corn_silage: 'Corn Silage', sorghum_silage: 'Sorghum Silage', alfalfa_silage: 'Alfalfa Haylage', small_grains_silage: 'Small Grains Silage', hmc: 'High Moisture Corn' }
+
+/** Why this paper looks like another contract's, in words. Empty when nothing disagrees. */
+function mismatches(scan, grower, contract, commodity) {
+  const out = []
+  if (!couldBeGrower(scan.growerName, grower)) out.push(`This paper names ${scan.growerName}. This contract is for ${grower.name}.`)
+  if (scan.commodity && commodity && scan.commodity !== commodity) out.push(`This paper is a ${FORM_NAMES[scan.commodity]} contract. This contract is ${FORM_NAMES[commodity] || commodity}.`)
+  if (scan.harvestYear && contractIsLive(contract) && Number(scan.harvestYear) !== forms.contractYear(contract)) out.push(`This paper is for the ${scan.harvestYear} harvest. This contract is for ${forms.contractYear(contract)}.`)
+  return out
 }
 
 /* Pair each paper field with the existing field it fills: same name first, then an empty placeholder. */
@@ -121,10 +170,13 @@ function pairFields(scan, contract) {
 }
 
 function buildReview({ scan, grower, contract, commodity }) {
-  const review = { growerRows: [], contractRows: [], fieldRows: [], payoutRow: null, removable: [], kept: [], same: 0 }
+  const review = { growerRows: [], contractRows: [], fieldRows: [], payoutRow: null, removable: [], kept: [], same: 0, mismatch: [], paperYear: '' }
   if (!scan) return review
   const g = grower || {}
   const c = contract || {}
+  const crop = commodity || c.commodity
+  review.mismatch = mismatches(scan, g, c, crop)
+  review.paperYear = scan.harvestYear || ''
 
   for (const [from, to, label] of GROWER_ROWS) {
     const paper = scan[from]
@@ -146,6 +198,11 @@ function buildReview({ scan, grower, contract, commodity }) {
     if (!isBlank(current) && norm(current, to) === norm(paper, to)) { review.same += 1; continue }
     const blank = isBlank(current)
     review.contractRows.push({ id: `contract:${to}`, scope: 'contract', key: to, label, current: show(current, to), paper: show(paper, to), value: paper, differs: !blank, checked: blank })
+  }
+  if (scan.harvestYear) {
+    const current = String(c.harvestYear || '').trim()
+    if (current === String(scan.harvestYear)) review.same += 1
+    else review.contractRows.push({ id: 'contract:harvestYear', scope: 'contract', key: 'harvestYear', label: 'Harvest year', current, paper: String(scan.harvestYear), value: String(scan.harvestYear), differs: Boolean(current), checked: !current || (!review.mismatch.length && !contractIsLive(c)) })
   }
   if (scan.infoPremium) {
     if (c.infoPremiumAddon) review.same += 1
@@ -185,7 +242,7 @@ function buildReview({ scan, grower, contract, commodity }) {
   }
 
   const template = forms.templateDefaults(commodity || c.commodity)
-  offerMeasured(review, {
+  if (!forms.isHay(commodity || c.commodity)) offerMeasured(review, {
     id: 'contract:payTargetDmPct',
     key: 'payTargetDmPct',
     label: 'Dry matter basis (%)',
@@ -202,42 +259,34 @@ function buildReview({ scan, grower, contract, commodity }) {
     fallback: template.maxMoisturePct,
   })
 
-  const customDates = Array.isArray(scan.customDueDates) ? scan.customDueDates : []
-  const scheduleOpen = scheduleIsTemplate(c, commodity)
-  if (scan.payouts && scan.payouts.length && !customDates.length) {
+  const value = { ids: scan.payouts || [], dates: Array.isArray(scan.customDueDates) ? scan.customDueDates : [] }
+  if (value.ids.length || value.dates.length) {
     const current = c.tranches || []
-    const nowIds = [...new Set(current.map((row) => row.option))].sort().join('|')
-    const paperIds = [...new Set(scan.payouts)].sort().join('|')
-    if (nowIds === paperIds) review.same += 1
+    const rows = paperTranches(crop, contractAfter(review, c), value, review.paperYear)
+    const idsOf = (list) => [...new Set(list.map((row) => row.option))].sort().join('|')
+    if (idsOf(current) === idsOf(rows)) review.same += 1
     else {
-      const blank = current.length === 0 || scheduleOpen
+      const blank = current.length === 0 || scheduleIsTemplate(c, crop)
       review.payoutRow = {
         id: 'payouts',
         scope: 'contract',
         label: 'Payout options',
-        current: describeTranches(current),
-        paper: describeTranches(paperTranches(commodity || c.commodity, scan.payouts)),
-        value: scan.payouts,
+        current: describeTranches(current, c, crop),
+        paper: describeTranches(rows, contractAfter(review, c), crop),
+        value,
         differs: !blank,
         checked: blank,
       }
     }
-  } else if (customDates.length) {
-    const current = c.tranches || []
-    const rows = dueTranches(commodity || c.commodity, scan.payouts || [], customDates)
-    const blank = current.length === 0 || scheduleOpen
-    review.payoutRow = {
-      id: 'payouts',
-      scope: 'contract',
-      label: 'Payout options',
-      current: describeTranches(current),
-      paper: describeTranches(rows),
-      value: { ids: scan.payouts || [], dates: customDates },
-      differs: !blank,
-      checked: blank,
-    }
   }
+  if (review.mismatch.length) for (const row of rowsOf(review)) row.checked = false
   return review
+}
+
+/** The contract with the paper's harvest year on it, when that row starts ticked. */
+function contractAfter(review, contract) {
+  const year = review.contractRows.find((row) => row.key === 'harvestYear' && row.checked)
+  return year ? { ...contract, harvestYear: year.value } : contract
 }
 
 function scheduleIsTemplate(contract, commodity) {
@@ -270,21 +319,6 @@ function offerMeasured(review, { id, key, label, paper, stored, fallback }) {
     differs: !blank,
     checked: blank,
   })
-}
-
-function dueTranches(commodity, ids, dates) {
-  const rows = [
-    ...(ids.length ? paperTranches(commodity, ids) : []),
-    ...dates.map((due) => ({
-      ...forms.blankTranche(commodity),
-      option: `date_${due}`,
-      label: forms.formatLong(due) || due,
-      percentOfTons: 0,
-      payoutDueDate: due,
-    })),
-  ]
-  const share = rows.length ? 1 / rows.length : 1
-  return rows.map((row) => ({ ...row, percentOfTons: share }))
 }
 
 function rowsOf(review) {
@@ -349,10 +383,7 @@ function applyReview(review, picks, { grower, contract, commodity, now }) {
   }
 
   if (review.payoutRow && on(review.payoutRow)) {
-    const value = review.payoutRow.value
-    contractPatch.tranches = Array.isArray(value)
-      ? paperTranches(commodity || contract.commodity, value)
-      : dueTranches(commodity || contract.commodity, value.ids || [], value.dates || [])
+    contractPatch.tranches = paperTranches(commodity || contract.commodity, { ...contract, ...contractPatch }, review.payoutRow.value, review.paperYear)
     labels.push('Payout options')
   }
 

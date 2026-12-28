@@ -12,11 +12,13 @@ const HmcFiguring = (function () {
   const GRIND_TONS_PER_MINUTE = 1.12
   const SINGLE_DOSE_GALLONS_PER_MINUTE = 0.25
 
+  // Growers of haylage and small grains are paid at 12% moisture (88% DM). Their
+  // truckers and choppers are paid at 30% moisture (70% DM).
   const CONTRACTS = {
     corn_silage: { pricing: 'standing_dm', payTargetDmPct: 30, maxMoisturePct: 68 },
     sorghum_silage: { pricing: 'standing_dm', payTargetDmPct: 30, maxMoisturePct: 68 },
-    alfalfa_silage: { pricing: 'dry_hay', payTargetDmPct: 88, maxMoisturePct: 66.9 },
-    small_grains_silage: { pricing: 'dry_hay', payTargetDmPct: 88, maxMoisturePct: 66.9 },
+    alfalfa_silage: { pricing: 'dry_hay', payTargetDmPct: 88, haulTargetDmPct: 70, maxMoisturePct: 66.9 },
+    small_grains_silage: { pricing: 'dry_hay', payTargetDmPct: 88, haulTargetDmPct: 70, maxMoisturePct: 66.9 },
   }
 
   function num(value) {
@@ -484,11 +486,11 @@ const HmcFiguring = (function () {
       ...hmc,
       labourDetail: { ...hmc.labourDetail, roles: silageRoles() },
       chopping: { basis: 'adjusted_ton', rate: 0 },
-      swathing: { basis: 'adjusted_ton', rate: 0 },
-      merging: { basis: 'adjusted_ton', rate: 0 },
+      swathing: { basis: 'acre', rate: 0 },
+      merging: { basis: 'acre', rate: 0 },
       choppingInhouse: blankOwnedCost(),
-      swathingInhouse: { basis: 'adjusted_ton', rate: 0 },
-      mergingInhouse: { basis: 'adjusted_ton', rate: 0 },
+      swathingInhouse: { basis: 'acre', rate: 0 },
+      mergingInhouse: { basis: 'acre', rate: 0 },
       supportVehicles: { rate: 0 },
       supportVehiclesInhouse: blankOwnedCost(),
       extras: [],
@@ -517,13 +519,13 @@ const HmcFiguring = (function () {
     }
     const choppingBases = ['adjusted_ton', 'straight_ton', 'acre']
     program.chopping = fieldService(src.chopping, choppingBases)
-    program.swathing = fieldService(src.swathing, choppingBases)
-    program.merging = fieldService(src.merging, choppingBases)
-    program.choppingInhouse = normalizeOwnedCost(src.choppingInhouse)
-    program.swathingInhouse = fieldService(src.swathingInhouse, choppingBases)
-    program.mergingInhouse = fieldService(src.mergingInhouse, choppingBases)
+    program.swathing = acreService(src.swathing)
+    program.merging = acreService(src.merging)
+    program.choppingInhouse = inhouseDefault(src.choppingInhouse)
+    program.swathingInhouse = acreService(src.swathingInhouse)
+    program.mergingInhouse = acreService(src.mergingInhouse)
     program.supportVehicles = { rate: Math.max(0, num(src.supportVehicles?.rate)) }
-    program.supportVehiclesInhouse = normalizeOwnedCost(src.supportVehiclesInhouse)
+    program.supportVehiclesInhouse = inhouseDefault(src.supportVehiclesInhouse)
     program.extras = (Array.isArray(src.extras) ? src.extras : []).map(normalizeExtra)
     const truckModes = ['flat_load', 'adjusted_ton_miles', 'straight_ton_miles']
     program.trucking = {
@@ -542,6 +544,8 @@ const HmcFiguring = (function () {
   }
 
   const EXTRA_METHODS = [
+    'campaign_total',
+    'campaign_hours',
     'adjusted_ton',
     'straight_ton',
     'acre',
@@ -559,9 +563,24 @@ const HmcFiguring = (function () {
     }
   }
 
+  /**
+   * Swathing and merging are paid by the acre. A rate saved per ton before that rule keeps
+   * its basis, because the same number per acre would be a different amount of money.
+   */
+  function acreService(src) {
+    const rate = num(src?.rate)
+    if (!(rate > 0)) return { basis: 'acre', rate }
+    return fieldService(src, ['adjusted_ton', 'straight_ton', 'acre'])
+  }
+
+  /** A swathing or merging rate still saved per ton, waiting for its $ / acre rate. */
+  function needsAcreRate(service) {
+    return acreService(service).basis !== 'acre'
+  }
+
   function blankOwnedCost() {
     return {
-      costMode: 'adjusted_ton',
+      costMode: 'owned',
       basis: 'adjusted_ton',
       rate: 0,
       purchasePrice: 0,
@@ -575,8 +594,9 @@ const HmcFiguring = (function () {
 
   function normalizeOwnedCost(src) {
     const row = src || {}
+    const perTon = row.costMode === 'adjusted_ton' || (row.costMode !== 'owned' && num(row.rate) > 0)
     return {
-      costMode: row.costMode === 'owned' ? 'owned' : 'adjusted_ton',
+      costMode: perTon ? 'adjusted_ton' : 'owned',
       basis: 'adjusted_ton',
       rate: Math.max(0, num(row.rate)),
       purchasePrice: Math.max(0, num(row.purchasePrice)),
@@ -586,6 +606,16 @@ const HmcFiguring = (function () {
       hours: Math.max(0, num(row.hours)),
       unitCount: Math.max(1, Math.round(num(row.unitCount) || 1)),
     }
+  }
+
+  /**
+   * Commodity programs saved every in-house cost as per ton before anyone entered one.
+   * One with no numbers in it is that old default, not a choice.
+   */
+  function inhouseDefault(src) {
+    const row = normalizeOwnedCost(src)
+    const untouched = !(row.rate > 0) && !(row.purchasePrice > 0) && !(row.hours > 0)
+    return untouched ? { ...row, costMode: 'owned' } : row
   }
 
   function ownedCampaignCost(config) {
@@ -608,19 +638,27 @@ const HmcFiguring = (function () {
       method: EXTRA_METHODS.includes(source.method) ? source.method : 'adjusted_ton',
       rate: num(source.rate),
       perMile: num(source.perMile),
+      hours: Math.max(0, num(source.hours)),
     }
+  }
+
+  /** The whole harvest's cost of an "Other" piece, or null when the piece is priced load by load. */
+  function extraCampaignCost(row) {
+    if (row?.method === 'campaign_total') return money(num(row.rate))
+    if (row?.method === 'campaign_hours') return money(num(row.hours) * num(row.rate))
+    return null
   }
 
   function choppingCost(config, metrics) {
     if (config.basis === 'straight_ton') return money(num(metrics.straightTons) * num(config.rate))
     if (config.basis === 'acre') return money(num(metrics.acres) * num(config.rate))
-    return money(num(metrics.adjustedTons) * num(config.rate))
+    return money(num(metrics.chopTons ?? metrics.adjustedTons) * num(config.rate))
   }
 
   function truckingCost(config, metrics) {
     const miles = num(metrics.miles)
     if (config.mode === 'adjusted_ton_miles') {
-      return money(num(metrics.adjustedTons) * num(config.adjustedTonRate) + miles * num(config.perMile))
+      return money(num(metrics.haulTons ?? metrics.adjustedTons) * num(config.adjustedTonRate) + miles * num(config.perMile))
     }
     if (config.mode === 'straight_ton_miles') {
       return money(num(metrics.straightTons) * num(config.straightTonRate) + miles * num(config.perMile))
@@ -630,6 +668,8 @@ const HmcFiguring = (function () {
 
   function extraCost(row, metrics, trucking) {
     const tons = metrics || {}
+    // One load cannot know its share of a harvest cost. The harvest spreads it afterwards.
+    if (extraCampaignCost(row) != null) return 0
     if (row.method === 'straight_ton') return money(num(tons.straightTons) * num(row.rate))
     if (row.method === 'acre') return money(num(tons.acres) * num(row.rate))
     if (row.method === 'flat_load') return money(row.rate)
@@ -642,13 +682,17 @@ const HmcFiguring = (function () {
 
   function fuelCost(config, metrics, trucking) {
     if (config.basis === 'percent_trucking') return money((num(trucking) * num(config.rate)) / 100)
-    if (config.basis === 'adjusted_ton') return money(num(metrics.adjustedTons) * num(config.rate))
+    if (config.basis === 'adjusted_ton') return money(num(metrics.haulTons ?? metrics.adjustedTons) * num(config.rate))
     if (config.basis === 'straight_ton') return money(num(metrics.straightTons) * num(config.rate))
     if (config.basis === 'mile') return money(num(metrics.miles) * num(config.rate))
     if (config.basis === 'flat') return money(config.rate)
     return 0
   }
 
+  /**
+   * `metrics.haulTons` and `metrics.chopTons` are the tons the trucker and the
+   * chopper are paid on. Without them both are paid on the grower's tons.
+   */
   function calculateSilagePgcil(metrics, program) {
     const config = normalizeProgram(program)
     config.electricity = { dollarsPerHour: 0, hours: 0, tons: 0, dollarsPerTon: 0 }
@@ -721,6 +765,19 @@ const HmcFiguring = (function () {
     if (!(wet > 0) || !(dm > 0) || !rule) return null
     const target = num(targetDmPct) > 0 ? num(targetDmPct) : rule.payTargetDmPct
     return wet * (dm / target)
+  }
+
+  /** Tons at the truckers' and choppers' own moisture, or null when they are paid on the grower's tons. */
+  function haulTonsFor(wetTons, dryMatterPct, profileId) {
+    const target = contractRule(profileId)?.haulTargetDmPct
+    return target ? payTonsFor(wetTons, dryMatterPct, profileId, target) : null
+  }
+
+  /** How many haul tons one grower pay ton is: 88 / 70 on haylage and small grains, else 1. */
+  function haulTonsPerPayTon(profileId, payTargetDmPct) {
+    const rule = contractRule(profileId)
+    if (!rule || !rule.haulTargetDmPct) return 1
+    return (num(payTargetDmPct) > 0 ? num(payTargetDmPct) : rule.payTargetDmPct) / rule.haulTargetDmPct
   }
 
   function moistureStop(profileId, moisturePct) {
@@ -1061,6 +1118,9 @@ const HmcFiguring = (function () {
     defaultHmcPgcil,
     normalizeHmc,
     depreciationPerHour,
+    acreService,
+    needsAcreRate,
+    extraCampaignCost,
     blankOwnedCost,
     normalizeOwnedCost,
     ownedCampaignCost,
@@ -1078,6 +1138,8 @@ const HmcFiguring = (function () {
     extraCost,
     contractRule,
     payTonsFor,
+    haulTonsFor,
+    haulTonsPerPayTon,
     moistureStop,
     namesMatch,
     matchField,

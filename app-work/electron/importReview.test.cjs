@@ -12,7 +12,7 @@ const infoForm = 'Information Premium CS Form: $0.50/Ton Add-on to Contract Pric
 const contactPaper = 'Between Bernie Hoogland, (“Grower”)\nPricing: $42 / ton, standing at 30% dry matter\nNumber of Acres Contracted: 90\nGrower Contact: Jane Hoogland Telephone number: 970-555-0199'
 
 function bernie() {
-  const contract = forms.blankSilageContract('g1', 'corn_silage', 0, 'c1')
+  const contract = forms.blankSilageContract('g1', 'corn_silage', 0, 'c1', new Date(2026, 5, 1))
   return {
     grower: { id: 'g1', name: 'Bernie Hoogland', contactName: 'Bernie Hoogland', phone: '970-555-0100', address: '', lienHolder: '' },
     contract: {
@@ -186,7 +186,7 @@ test('a field with the same name only has its blanks filled, and a different val
 })
 
 test('an empty placeholder field is filled instead of leaving it empty beside the new one', () => {
-  const fresh = forms.blankSilageContract('g1', 'corn_silage', 0, 'c9')
+  const fresh = forms.blankSilageContract('g1', 'corn_silage', 0, 'c9', new Date(2026, 5, 1))
   const r = buildReview({ scan: { fields: [{ name: 'Field 1', location: 'North pivot', latitude: 40.2, longitude: -103.8 }], notes: [] }, grower: { id: 'g1' }, contract: fresh, commodity: 'corn_silage' })
   assert.equal(r.fieldRows[0].kind, 'fill')
   assert.deepEqual(r.removable, [])

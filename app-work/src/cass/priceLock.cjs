@@ -355,7 +355,22 @@ function paidPricing(contract) {
     setPricePerBu: num(tranche.setPricePerBu),
     percentOfTons: num(tranche.percentOfTons),
     payoutDueDate: tranche.payoutDueDate,
+    ...(num(tranche.infoPremium) > 0 ? { infoPremium: num(tranche.infoPremium) } : {}),
   }))
+}
+
+/** Every pricing option carries the information premium only while the form is ticked as returned and its recorded return/sign-off date is on or before April 15 of the contract's season year. */
+function applyInfoPremium(contract) {
+  const rate = contract.infoPremiumAddon === true && R.hmcRuleInfoPremiumDue(contract.infoPremiumReturnedOn, contract.harvestYear) ? R.hmcRuleInfoPremiumRate() : 0
+  if (!Array.isArray(contract.tranches) || contract.tranches.every((tranche) => !tranche || num(tranche.infoPremium) === rate)) return contract
+  return {
+    ...contract,
+    tranches: contract.tranches.map((tranche) => {
+      if (!tranche) return tranche
+      const { infoPremium: _old, ...rest } = tranche
+      return rate ? { ...rest, infoPremium: rate } : rest
+    }),
+  }
 }
 
 /**
@@ -375,6 +390,7 @@ function reconcile({ contracts, loads, growers, known = {}, now = new Date() }) 
     const lock = newerLock(contract.priceLock, known[contract.id])
     let next = lock && lock !== contract.priceLock && JSON.stringify(lock) !== JSON.stringify(contract.priceLock) ? { ...contract, priceLock: lock } : contract
     next = next.priceLock ? applyLock(next, now) : adoptContract(next, { grower: byGrower.get(next.growerId), loads, now })
+    next = applyInfoPremium(next)
     // Only a lock somebody made, or a price kept, has to outlive the contract it is on.
     if (next.priceLock !== known[next.id] && (isSigned(next) || num(next.priceLock.rev) > 0)) {
       locks[next.id] = next.priceLock
@@ -419,7 +435,8 @@ function priceText(value) {
 function printContract(contract, now = new Date()) {
   if (!contract) return contract
   const signed = isSigned(contract)
-  const tranches = (contract.tranches || []).map((tranche) => {
+  // Exhibit A prints the option's own price; the information premium has its own form on the paper.
+  const tranches = (contract.tranches || []).map(({ infoPremium: _premium, ...tranche }) => {
     if (!isBoardPriced(tranche)) return tranche
     const text = priceText(tranche.cmePrice)
     return { ...tranche, cmeText: text && !signed ? `${text} (not locked)` : text, noPrice: !text }

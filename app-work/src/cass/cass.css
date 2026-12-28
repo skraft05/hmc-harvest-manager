@@ -677,6 +677,13 @@
   margin-top: 0;
 }
 
+.contract-ask {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  margin-top: 6px;
+}
+
 .missing-strip {
   display: flex;
   justify-content: space-between;
@@ -818,4 +825,13 @@
   margin-top: 8px;
   text-align: left;
   white-space: normal;
+}
+
+.save-notice {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  flex: none;
+  margin-bottom: 16px;
+  border-width: 2px;
 }

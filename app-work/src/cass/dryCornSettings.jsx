@@ -1,6 +1,7 @@
 import { h, Fragment, R } from './react.js'
+import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, M } from './store.js'
-import { Header } from './ui.jsx'
+import { Header, NoteLine } from './ui.jsx'
 import Checkoff from './cornCheckoffStates.cjs'
 import { AssessmentDisclaimer } from './assessmentStatutes.jsx'
 
@@ -75,9 +76,13 @@ export function DryCornSettings() {
   function save() {
     if (errors.length) return
     const next = DC.normalizeSettings({ ...draft, creditBelowBase: draft.creditBelowBase })
-    updateCass((d) => {
+    const kept = saveRecord(() => updateCass((d) => {
       d.pricing.dry_corn = { ...M.normalizePricing('dry_corn', d.pricing.dry_corn), dryCorn: next, maxMoisturePct: next.maxMoisturePct }
-    })
+    }))
+    if (!kept.ok) {
+      setNote(kept.message)
+      return
+    }
     setDraft(toDraft(next))
     setNote('Saved. Every Dry Corn load is figured with these settings.')
   }
@@ -193,7 +198,7 @@ export function DryCornSettings() {
           <button type="button" className="btn btn-primary" data-save-dry-corn="1" disabled={!dirty || errors.length > 0} onClick={save}>Save Dry Corn settings</button>
           <button type="button" className="btn btn-secondary" disabled={!dirty} onClick={() => { setNote('Changes discarded.'); setDraft(savedDraft) }}>Discard changes</button>
         </div>
-        {note ? <p className="muted" data-dry-note="1">{note}</p> : dirty ? <p className="muted">You have unsaved changes.</p> : null}
+        {note ? <NoteLine text={note} data-dry-note="1" /> : dirty ? <p className="muted">You have unsaved changes.</p> : null}
       </section>
     </Fragment>
   )
