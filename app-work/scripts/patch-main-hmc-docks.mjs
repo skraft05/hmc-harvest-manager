@@ -52,7 +52,7 @@ if (!chunk.includes('function hmcRuleDocks(')) throw new Error('run patch-main-a
 /* ------------------------------ shared chunk ------------------------------ */
 
 const chunkEdits = [
-  ['load math: rejected loads have no paid tons', 'c=e.deliveredTons*o,l=c*te,u=ce(i,e.moistureBands),d=l*u.payout,f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d)', '__rj=hmcRuleRejected(e),c=__rj?0:e.deliveredTons*o,l=c*te,u=ce(i,e.moistureBands),d=l*u.payout,__dk=hmcRuleDocks(e,s,l),f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d-__dk.qualityDock)'],
+  ['load math: rejected loads have no paid tons', 'c=e.deliveredTons*o,l=c*te,u=ce(i,e.moistureBands),d=l*u.payout,f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d)', '__rj=hmcRuleRejected(e),c=__rj?0:e.deliveredTons*o,l=c*te,u=ce(i,e.moistureBands),d=l*u.payout,__dk=hmcRuleDocks(e,s,l),f=hmcStateAssessment(l,e.tranches,e.contractPricePerBu,d-__dk.qualityDock)', 'e.contractPricePerBu,d-__dk.qualityDock,[{load:e.assessmentLoad'],
   ['load math: docks come out of the pay', 'hmcRuleX=hmcRuleBlend(e.tranches,e.contractPricePerBu,l,d,f)', 'hmcRuleX=hmcRuleBlend(e.tranches,e.contractPricePerBu,l,d-__dk.qualityDock,f)'],
   ['load math: the contract’s light corn limit', 'bushelWeightPass:s>=54,', 'bushelWeightPass:Math.round(s*1e6)/1e6>=(e.lightLimit||54),lightLimit:e.lightLimit||54,rejected:__rj,...__dk,'],
   ['Dairy Analytics: docks per load', 'nightBefore:p.nightBefore,correctionSlope:t.correctionSlope,', 'nightBefore:p.nightBefore,...hmcRuleQuality(p,t),correctionSlope:t.correctionSlope,'],

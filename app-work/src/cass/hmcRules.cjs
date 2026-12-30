@@ -179,6 +179,8 @@ function hmcRuleQuality(load, contract) {
     heatDamage: load ? load.heatDamage : 0,
     heatDecision: load ? load.heatDecision : '',
     lightLimit: hmcRuleLightLimit(contract),
+    // The state assessment depends on whether this load is paid, so the load goes with it.
+    assessmentLoad: load,
     noDocks: hmcRuleNoDocks(load),
   }
 }

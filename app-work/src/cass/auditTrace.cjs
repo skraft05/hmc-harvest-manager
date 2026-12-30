@@ -11,6 +11,7 @@
 const M = require('./cassMath.cjs')
 const R = require('./hmcRules.cjs')
 const Checkoff = require('./cornCheckoffStates.cjs')
+const Rules = require('./assessmentRules.cjs')
 
 const { num, money } = M
 
@@ -595,7 +596,13 @@ function cassSteps(ctx, present, line, rec) {
       })
     }
     if (line.growerGross != null) {
-      add({ id: 'growerAmount', group: 'Grower pay', title: 'Grower amount', formula: 'Grower amount = Grower gross − Extra-mile deduct', plugged: `${usd(line.growerGross)} − ${usd(line.mileageDeduct)}`, result: line.growerAmount, shown: `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ' on the grower check'}`, expected: money(line.growerGross - line.mileageDeduct) })
+      const held = num(line.silageAssessment)
+      if (held > 0) {
+        const { rate, state, charge } = line.assessmentRule
+        const name = Checkoff.getStateConfig(state).silage?.find((item) => item.commodity === charge)?.assessmentName || 'State silage assessment'
+        add({ id: 'silageAssessment', group: 'Grower pay', title: name, formula: 'Assessment = Delivered (scale) tons × $ / ton', plugged: `${fixed(line.wetTons, 3)} × ${usd(rate, 3)}`, result: held, shown: usd(held), expected: money(num(line.wetTons) * rate) })
+      }
+      add({ id: 'growerAmount', group: 'Grower pay', title: 'Grower amount', formula: `Grower amount = Grower gross − Extra-mile deduct${held > 0 ? ' − State assessment' : ''}`, plugged: `${usd(line.growerGross)} − ${usd(line.mileageDeduct)}${held > 0 ? ` − ${usd(held)}` : ''}`, result: line.growerAmount, shown: `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ' on the grower check'}`, expected: money(line.growerGross - line.mileageDeduct - held) })
     }
   }
 
@@ -741,8 +748,9 @@ function cassSteps(ctx, present, line, rec) {
     })
   }
   const growerDollars = line.growerAmount == null ? 0 : line.growerAmount
-  const allIn = money(growerDollars + num(line.pgcil.total))
-  add({ id: 'allIn', group: 'Totals', title: 'All-in cost of this load', formula: 'All-in = Grower amount + PGCIL and CPHT total', plugged: `${usd(growerDollars)} + ${usd(line.pgcil.total)}`, result: allIn, shown: usd(allIn), expected: money(growerDollars + num(line.pgcil.total)) })
+  const toState = num(line.silageAssessment)
+  const allIn = money(growerDollars + toState + num(line.pgcil.total))
+  add({ id: 'allIn', group: 'Totals', title: 'All-in cost of this load', formula: `All-in = Grower amount + ${toState ? 'State assessment + ' : ''}PGCIL and CPHT total`, plugged: `${usd(growerDollars)} + ${toState ? `${usd(toState)} + ` : ''}${usd(line.pgcil.total)}`, result: allIn, shown: usd(allIn), expected: money(growerDollars + toState + num(line.pgcil.total)) })
   if (num(line.payTons) > 0) {
     add({ id: 'perPayTon', group: 'Totals', title: 'All-in per pay ton', formula: 'All-in $ / pay ton = All-in ÷ Pay tons', plugged: `${usd(allIn)} ÷ ${fixed(line.payTons, 3)}`, result: allIn / line.payTons, shown: usd(allIn / line.payTons), expected: allIn / line.payTons })
   }
@@ -763,7 +771,7 @@ function cassResults(line) {
       ['Grower amount', line.growerAmount == null ? '—' : `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ''}`],
     ]
   }
-  const allIn = money((line.growerAmount == null ? 0 : line.growerAmount) + num(line.pgcil.total))
+  const allIn = money((line.growerAmount == null ? 0 : line.growerAmount) + num(line.silageAssessment) + num(line.pgcil.total))
   return [
     ['Wet tons', fixed(line.wetTons, 3)],
     ['Pay tons', line.payTons == null ? '—' : fixed(line.payTons, 3)],
@@ -970,24 +978,21 @@ function hmcSteps(load, input, contract, r) {
     add({ id: 'docks', group: 'Grower pay', title: 'Exhibit B docks', formula: 'Docks = Corrected bushels × ($0.05 × FM points over 2% + $0.02 × lb under the limit + $0.12 if heat damage is over 1%)', plugged: r.rejected ? 'Rejected: no bushels are paid' : `${fixed(r.correctedBushels, 2)} × (${how.join(' + ')})`, result: r.qualityDock, shown: usd(-r.qualityDock), expected: dock, tolerance: 0.0001 })
   }
   const stateCfg = Checkoff.getActiveConfig()
-  const expectedCca = Checkoff.computeAssessment(stateCfg, { correctedBushels: r.correctedBushels, grossValue: r.grossPayout })
+  const rule = Rules.hmcRule(load)
+  const share = rule.share ?? 1
+  const rate = rule.per === 'pct' ? Checkoff.formatPct(rule.rate) : Checkoff.formatPerBu(rule.rate)
+  const chargedOn = rule.per === 'pct' ? usd(r.grossPayout * share) : fixed(r.correctedBushels * share, 2)
   add({
     id: 'cca',
     group: 'Grower pay',
     title: stateCfg.assessmentName,
-    formula: !stateCfg.hasAssessment
-      ? 'No state corn assessment for selected company state'
-      : stateCfg.rateType === 'percent_of_value'
-        ? `${stateCfg.shortLabel} = Gross × −${Checkoff.formatPct(stateCfg.ratePct)}`
-        : `${stateCfg.shortLabel} = Corrected bushels × −${Checkoff.formatPerBu(stateCfg.ratePerBu)}`,
-    plugged: !stateCfg.hasAssessment
-      ? 'None ($0.00)'
-      : stateCfg.rateType === 'percent_of_value'
-        ? `${usd(r.grossPayout)} × −${Checkoff.formatPct(stateCfg.ratePct)}`
-        : `${fixed(r.correctedBushels, 2)} × −${Checkoff.formatPerBu(stateCfg.ratePerBu)}`,
+    formula: rule.per === 'none'
+      ? rule.use === 'feeds' ? 'Not held: corn fed to your own livestock' : 'No state corn assessment for selected company state'
+      : `${stateCfg.shortLabel} = ${rule.per === 'pct' ? 'Gross' : share < 1 ? 'Corrected bushels over the yearly own-feed amount' : 'Corrected bushels'} × −${rate}`,
+    plugged: rule.per === 'none' ? 'None ($0.00)' : `${chargedOn} × −${rate}`,
     result: r.coloradoCornAssessment,
     shown: usd(r.coloradoCornAssessment),
-    expected: expectedCca,
+    expected: -Rules.amountFor(rule, { bushels: r.correctedBushels, gross: r.grossPayout }) || 0,
     tolerance: 0.0001,
   })
 

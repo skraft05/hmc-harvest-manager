@@ -3,9 +3,31 @@ import { saveRecord } from './saveRecord.js'
 import { useCass, updateCass, M } from './store.js'
 import { Header, NoteLine } from './ui.jsx'
 import Checkoff from './cornCheckoffStates.cjs'
+import Rules from './assessmentRules.cjs'
+import { keepLegacyAssessment } from './legacyAssessment.js'
 import { AssessmentDisclaimer } from './assessmentStatutes.jsx'
 
 const DC = M.DC
+
+/** The assessment as the form shows it. One that follows the state shows what is charged now. */
+function assessmentDraft(assessment) {
+  const isState = Rules.isStateRate(assessment)
+  const rule = isState ? Rules.currentDryRule(assessment, null) : null
+  return {
+    enabled: isState ? rule.per !== 'none' : assessment.enabled !== false,
+    perBu: String(isState ? (rule.per === 'bu' ? rule.rate : 0) : assessment.perBu),
+    source: isState ? 'state' : 'custom',
+  }
+}
+
+/** The assessment to save. It is only marked as typed in when a person changed it. */
+function assessmentFrom(draft, saved) {
+  const shown = assessmentDraft(saved)
+  if (sameDraft(draft, shown)) return saved
+  if (draft.source === 'state') return { ...Checkoff.dryCornAssessmentDefaults(Checkoff.getActiveState()), source: 'state' }
+  const isPercent = saved.rateType === 'percent_of_value' && draft.perBu === shown.perBu
+  return { enabled: draft.enabled, perBu: draft.perBu, source: 'custom', ...(isPercent ? { rateType: saved.rateType, ratePct: saved.ratePct } : {}) }
+}
 
 function toDraft(settings) {
   return {
@@ -14,7 +36,7 @@ function toDraft(settings) {
     creditBelowBase: settings.creditBelowBase === true,
     maxMoisturePct: String(settings.maxMoisturePct),
     defaultPricePerBu: String(settings.defaultPricePerBu),
-    assessment: { enabled: settings.assessment.enabled !== false, perBu: String(settings.assessment.perBu) },
+    assessment: assessmentDraft(settings.assessment),
     foreignMaterial: { freePct: String(settings.foreignMaterial.freePct), dockPerBuPerPoint: String(settings.foreignMaterial.dockPerBuPerPoint) },
     overnight: { pointsOff: String(settings.overnight.pointsOff) },
     bands: settings.bands.map((band) => ({ id: band.id, label: band.label, minPct: String(band.minPct), maxPct: String(band.maxPct), perBu: String(band.perBu) })),
@@ -75,7 +97,8 @@ export function DryCornSettings() {
   }
   function save() {
     if (errors.length) return
-    const next = DC.normalizeSettings({ ...draft, creditBelowBase: draft.creditBelowBase })
+    const next = DC.normalizeSettings({ ...draft, assessment: assessmentFrom(draft.assessment, saved.assessment) })
+    keepLegacyAssessment()
     const kept = saveRecord(() => updateCass((d) => {
       d.pricing.dry_corn = { ...M.normalizePricing('dry_corn', d.pricing.dry_corn), dryCorn: next, maxMoisturePct: next.maxMoisturePct }
     }))
@@ -84,10 +107,11 @@ export function DryCornSettings() {
       return
     }
     setDraft(toDraft(next))
-    setNote('Saved. Every Dry Corn load is figured with these settings.')
+    setNote('Saved. Every Dry Corn load is figured with these settings. A paid load keeps the assessment it was paid at.')
   }
   const stateCfg = Checkoff.getActiveConfig()
-  const example = DC.calculateDryCornLoad({ wetTons: 25, moisturePct: Math.min(100, Number(draft.baseMoisturePct) + 3 || 18), pricePerBu: 5, settings: errors.length ? saved : DC.normalizeSettings(draft) })
+  const example = DC.calculateDryCornLoad({ wetTons: 25, moisturePct: Math.min(100, Number(draft.baseMoisturePct) + 3 || 18), pricePerBu: 5, settings: Rules.withRule(errors.length ? saved : DC.normalizeSettings(draft), Rules.currentDryRule(assessmentFrom(draft.assessment, saved.assessment), null)) })
+  const customNote = Rules.customRateNote(saved.assessment)
   return (
     <Fragment>
       <Header
@@ -118,18 +142,22 @@ export function DryCornSettings() {
         <h2 className="section-title" style={{ marginTop: 18 }}>{stateCfg.hasAssessment ? stateCfg.assessmentName : `State Corn Assessment (${stateCfg.name} — None)`}</h2>
         <p className="muted">
           {stateCfg.hasAssessment
-            ? `Your company state is ${stateCfg.name} (${stateCfg.rateLabel}, remitted to ${stateCfg.councilName}). Turn it off or adjust the per-bushel rate below if your Dry Corn contracts handle it differently.`
+            ? `Your company state is ${stateCfg.name} (${stateCfg.rateLabel}, remitted to ${stateCfg.councilName}). ${draft.assessment.source === 'state' ? 'Dry Corn follows it. Changing the box or the rate below sets a rate of your own, which stays when the state’s rate changes.' : 'Dry Corn uses the rate below, which someone set by hand.'}`
             : `${stateCfg.name} does not have a statutory state corn checkoff assessment. Change your company state under Company & Access, or enable a custom rate below if needed.`}
         </p>
+        {customNote ? <p className="banner warn" data-custom-dry-rate="1">{customNote}</p> : null}
         <AssessmentDisclaimer cfg={stateCfg} />
         <div className="field-grid cols-4">
           <label className="check-row" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input type="checkbox" checked={draft.assessment.enabled} onChange={(event) => set('assessment', { ...draft.assessment, enabled: event.target.checked })} />
+            <input type="checkbox" checked={draft.assessment.enabled} onChange={(event) => set('assessment', { ...draft.assessment, enabled: event.target.checked, source: 'custom' })} />
             Take the assessment off dry corn loads
           </label>
           <Field label="Assessment $ / corrected bu">
-            <NumberBox label="Assessment dollars per bushel" step="0.001" value={draft.assessment.perBu} onChange={(v) => set('assessment', { ...draft.assessment, perBu: v })} />
+            <NumberBox label="Assessment dollars per bushel" step="0.001" value={draft.assessment.perBu} onChange={(v) => set('assessment', { ...draft.assessment, perBu: v, source: 'custom' })} />
           </Field>
+          {draft.assessment.source === 'custom' ? (
+            <button type="button" className="btn btn-secondary" data-use-state-rate="1" onClick={() => set('assessment', assessmentDraft({ ...Checkoff.dryCornAssessmentDefaults(Checkoff.getActiveState()), source: 'state' }))}>Use the state rate</button>
+          ) : null}
         </div>
         <h2 className="section-title" style={{ marginTop: 18 }}>Foreign material and overnight loads</h2>
         <p className="muted">Both start at 0, which means no dock: pay is the same whether or not a load is marked overnight or has foreign material. High Moisture Corn uses its own contract’s Exhibit B docks; its overnight rule is fixed at 2 points. Set the numbers here only if your Dry Corn contracts dock these.</p>
@@ -174,7 +202,7 @@ export function DryCornSettings() {
         </table>
         <div className="btn-row">
           <button type="button" className="btn btn-secondary" onClick={addBand} disabled={draft.bands.length >= DC.LIMITS.bands}>Add range</button>
-          <button type="button" className="btn btn-secondary" onClick={() => { setNote(''); setDraft(toDraft(DC.defaultSettings())) }}>Restore starting values</button>
+          <button type="button" className="btn btn-secondary" onClick={() => { setNote(''); setDraft(toDraft({ ...DC.defaultSettings(), assessment: { ...Checkoff.dryCornAssessmentDefaults(Checkoff.getActiveState()), source: 'state' } })) }}>Restore starting values</button>
         </div>
       </section>
       <section className="panel panel-pad cass-section">

@@ -7,6 +7,7 @@
  * Marks are added to the load (settled, settledAs, settledAt). A paid load also
  * keeps the pricing it was paid at (paidPricing), so a later price on the
  * contract does not change what it was paid.
+ * It keeps the state assessment it was charged the same way (paidAssessment).
  * docksApply marks a load settled with its Exhibit B docks taken; a settled load
  * without it was settled before those docks and keeps that pay.
  *
@@ -19,6 +20,7 @@
 
 const R = require('./hmcRules.cjs')
 const PriceLock = require('./priceLock.cjs')
+const Rules = require('./assessmentRules.cjs')
 
 function num(value) {
   const n = Number(value)
@@ -83,8 +85,9 @@ function pay(growerId, contracts, loads, bushelsOf) {
  * `tickets` limits it to some loads. Returns
  * { loads, settled, skipped: [{ ticketNumber, reason }] } where `loads` is the
  * new list for the store; loads that do not qualify are left exactly as they were.
+ * `assessmentOf(load)` is the assessment rule and amount a paid load keeps.
  */
-function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'finalized', now = new Date(), paidDate }) {
+function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'finalized', now = new Date(), paidDate, assessmentOf = (load) => Rules.savedRule(Rules.hmcRule(load), { bushels: bushelsOf(load) }) }) {
   const wanted = tickets ? new Set(tickets.map(key)) : null
   const stamp = (now instanceof Date ? now : new Date(now)).toISOString()
   const effectivePaidDate = as === 'paid' ? normalizePaidDate(paidDate, now) : ''
@@ -98,7 +101,7 @@ function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'fin
     if (isSettled(load)) {
       if (as === 'paid' && load.settledAs !== 'paid') {
         const paidPricing = PriceLock.paidPricing((contracts || []).find((contract) => contract && contract.id === load.contractId))
-        out.loads.push({ ...load, settled: true, settledAs: 'paid', settledAt: stamp, paidDate: effectivePaidDate, paidPricing })
+        out.loads.push({ ...load, settled: true, settledAs: 'paid', settledAt: stamp, paidDate: effectivePaidDate, paidPricing, paidAssessment: assessmentOf(load) })
         out.settled += 1
       } else {
         out.loads.push(load)
@@ -116,6 +119,7 @@ function settleLoads({ growerId, contracts, loads, bushelsOf, tickets, as = 'fin
         ? {
             paidDate: effectivePaidDate,
             paidPricing: PriceLock.paidPricing((contracts || []).find((contract) => contract && contract.id === load.contractId)),
+            paidAssessment: assessmentOf(load),
           }
         : {}
     // A load finalized before the docks stays at that pay when it is marked paid.
@@ -138,6 +142,7 @@ function unsettleLoads(loads, tickets) {
     delete copy.settledAt
     delete copy.paidDate
     delete copy.paidPricing
+    delete copy.paidAssessment
     delete copy.docksApply
     count += 1
     return copy

@@ -2,6 +2,7 @@
 
 const F = require('../harvest-day/figuring.cjs')
 const QbIif = require('./quickbooksIif.cjs')
+const { normalizeRule } = require('./assessmentRules.cjs')
 
 const DEFAULT_QBO_ENVIRONMENT = 'sandbox'
 /** What a load was paid for, kept with each payment so a later change can be shown. */
@@ -486,6 +487,9 @@ function normalizeLoadPayment(raw, fallbackSettlementId = '') {
   for (const key of PAID_FACTS) {
     if (raw[key] != null && raw[key] !== '' && Number.isFinite(Number(raw[key]))) out[key] = Number(raw[key])
   }
+  // The state assessment the load was charged stays with the payment.
+  const assessment = normalizeRule(raw.assessment)
+  if (assessment) out.assessment = assessment
   return out
 }
 

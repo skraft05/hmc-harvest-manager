@@ -22,6 +22,10 @@ const DEFAULT_STATE = 'CO'
  * @property {number} ratePerBu - Dollars per 56-lb bushel (0 for percent_of_value or none)
  * @property {number} ratePct - Decimal fraction of value (e.g. 0.0025 = 0.25%)
  * @property {string} rateLabel - Human-readable rate description
+ * @property {number} [unansweredRatePerBu] - Rate held until the company says what it does with the corn
+ * @property {string} [unansweredRateLabel]
+ * @property {OwnFeedRule} [ownFeed] - What the law says about a buyer that feeds the corn to its own livestock
+ * @property {SilageAssessment[]} [silage] - Charges on silage by the ton
  * @property {number|null} silageRatePerTon - Optional corn silage rate ($/ton), e.g. TX $0.148/ton
  * @property {string} appliesTo - Grain / HMC / silage applicability note
  * @property {string} shortLabel - Compact column/badge label ('CCA' for CO)
@@ -46,6 +50,24 @@ const DEFAULT_STATE = 'CO'
  * @property {Array<{citation: string, title: string, url: string, source: 'official'|'mirror'|'secondary', covers: string[], quote: string}>} governingStatutes
  * @property {'sourced'|'partial'|'none'} statuteSourcing
  * @property {string} statuteNotes
+ * @property {'official'|'not_confirmed'} [sourceStatus] - No-assessment states only: whether an official source is stored
+ */
+
+/**
+ * @typedef {Object} OwnFeedRule
+ * @property {'exempt'|'ask'} effect - 'exempt' holds $0; 'ask' changes no rate and asks the company to call the board
+ * @property {number} [allowanceBu] - Bushels a calendar year before the assessment starts
+ * @property {boolean} [growerPays] - The grower sends the assessment himself
+ * @property {string} citation
+ * @property {string} url
+ * @property {string} note
+ */
+
+/**
+ * @typedef {Object} SilageAssessment
+ * @property {string} commodity - CASS commodity id
+ * @property {number} ratePerTon - Dollars per delivered (scale) ton
+ * @property {string} since - First delivery day it applies to
  */
 
 /**
@@ -149,6 +171,14 @@ const GOVERNING_STATUTES = {
     sourcing: 'partial',
     citations: [
       {
+        citation: 'Iowa Code § 185C.1(8)',
+        title: 'Definitions — first purchaser',
+        url: 'https://www.legis.iowa.gov/docs/code/185C.pdf',
+        source: 'official',
+        covers: ['collection'],
+        quote: '“First purchaser” means a person … who purchases corn from a producer for the first time for any purpose except to feed it to the purchaser’s livestock or to manufacture a product from the corn purchased for the purchaser’s personal consumption.',
+      },
+      {
         citation: 'Iowa Code § 185C.21(1)–(2)',
         title: 'State assessment',
         url: 'https://www.legis.iowa.gov/docs/code/185C.pdf',
@@ -173,7 +203,7 @@ const GOVERNING_STATUTES = {
       {
         citation: '505 ILCS 40/15',
         title: 'Illinois Corn Marketing Act — assessments; first purchaser',
-        url: 'https://www.ilga.gov/legislation/ilcs/ilcs.asp',
+        url: 'https://www.ilga.gov/Documents/legislation/ilcs/documents/050500400K15.htm',
         source: 'official',
         covers: ['assessment', 'collection'],
         quote: 'The total assessment levied on the commodity of any affected producer shall be 1/4 cent per bushel … The corn marketing board shall require the first purchaser of corn to withhold and remit …',
@@ -201,12 +231,28 @@ const GOVERNING_STATUTES = {
     sourcing: 'sourced',
     citations: [
       {
+        citation: 'Ind. Code § 15-15-12-8(b)',
+        title: 'First purchaser — buyers for their own feed',
+        url: 'https://law.justia.com/codes/indiana/title-15/article-15/chapter-12/section-15-15-12-8/',
+        source: 'mirror',
+        covers: ['collection'],
+        quote: 'The term does not include a buyer of corn who buys less than one hundred thousand (100,000) bushels of corn annually for the buyer’s own use as seed or feed.',
+      },
+      {
+        citation: 'Ind. Code § 15-15-12-32(e)',
+        title: 'Exemption form',
+        url: 'https://law.justia.com/codes/indiana/title-15/article-15/chapter-12/section-15-15-12-32/',
+        source: 'mirror',
+        covers: ['collection'],
+        quote: 'A first purchaser who is not subject to the assessment under this section shall sign and date an exemption form. The council shall prepare the exemption form.',
+      },
+      {
         citation: 'Ind. Code § 15-15-12-32(a)',
         title: 'Corn assessment — rate and collection',
         url: 'https://codes.findlaw.com/in/title-15-agriculture-and-animals/in-code-sect-15-15-12-32/',
         source: 'mirror',
         covers: ['assessment', 'collection'],
-        quote: 'An assessment of one-half cent ($0.005) per bushel must be collected on all corn sold in Indiana.',
+        quote: 'An assessment of one-half cent ($0.005) per bushel must be collected on all corn sold in Indiana. … A buyer of corn who purchases more than one hundred thousand (100,000) bushels annually for the buyer’s own use as seed or feed is responsible only for collecting checkoff assessments on corn purchases made after the buyer exceeds the one hundred thousand (100,000) bushel threshold and becomes a first purchaser.',
       },
       {
         citation: 'Ind. Code § 15-15-12-32(c)',
@@ -269,7 +315,7 @@ const GOVERNING_STATUTES = {
         quote: '… on or before the fifteenth day of the month following the end of the month in which the corn is sold … remitted by the purchaser to the duly certified association …',
       },
     ],
-    notes: 'KRS 247.6017 and 247.6025 state the basis as “net marketed price”; this app applies the rate to gross value. Confirm the basis before filing.',
+    notes: 'KRS 247.6017 and 247.6025 state the basis as “net marketed price”. This app applies the rate to the value of the corn after its moisture and quality adjustments and before the pad and pull-out fees. Confirm the basis before filing.',
   },
   LA: {
     sourcing: 'sourced',
@@ -468,6 +514,22 @@ const GOVERNING_STATUTES = {
   ND: {
     sourcing: 'sourced',
     citations: [
+      {
+        citation: 'N.D.C.C. § 4.1-04-01(4)',
+        title: 'Definitions — designated handler',
+        url: 'https://ndlegis.gov/cencode/t04-1c04.pdf',
+        source: 'official',
+        covers: ['collection'],
+        quote: 'Any public warehouse, licensed grain buyer, roving grain buyer, processing plant, merchandising company, or ethanol plant that purchases corn from a producer',
+      },
+      {
+        citation: 'N.D.C.C. § 4.1-04-12',
+        title: 'Corn sold to a person that is not a designated handler',
+        url: 'https://ndlegis.gov/cencode/t04-1c04.pdf',
+        source: 'official',
+        covers: ['remittance', 'deadline'],
+        quote: 'If a producer sells corn to a person that is not a designated handler, the producer shall forward the assessment to the council within thirty days after the end of each calendar quarter.',
+      },
       {
         citation: 'N.D.C.C. § 4.1-04-10',
         title: 'Corn Utilization Council — assessment',
@@ -725,6 +787,14 @@ const GOVERNING_STATUTES = {
     sourcing: 'sourced',
     citations: [
       {
+        citation: 'Wis. Stat. § 96.11(3)(a)1.',
+        title: 'Additional corn assessment (created by 2007 Wisconsin Act 26)',
+        url: 'https://docs.legis.wisconsin.gov/document/statutes/96.11',
+        source: 'official',
+        covers: ['assessment', 'collection'],
+        quote: 'Except as provided under par. (c), a corn producer who sells corn that is subject to the assessment levied under sub. (1) under the marketing order for corn shall pay an additional assessment of 0.4 cents per bushel, to be collected and remitted to the marketing board in the manner provided in the marketing order for the assessment under sub. (1).',
+      },
+      {
         citation: 'Wis. Admin. Code ATCP 143.06(1)',
         title: 'Corn marketing order — assessment',
         url: 'https://docs.legis.wisconsin.gov/code/admin_code/atcp/140/143/06',
@@ -735,10 +805,10 @@ const GOVERNING_STATUTES = {
       {
         citation: 'Wis. Admin. Code ATCP 143.05(1)–(2)',
         title: 'Applicability of order; exclusions',
-        url: 'https://docs.legis.wisconsin.gov/code/admin_code/atcp/140/143/01/1',
+        url: 'https://docs.legis.wisconsin.gov/code/admin_code/atcp/140/143/05',
         source: 'official',
         covers: ['assessment'],
-        quote: 'This marketing order is applicable to all corn produced in the state and sold into commercial channels. … This marketing order does not include: … (b) Corn produced for the purpose of feeding the producer’s own livestock.',
+        quote: 'This marketing order is applicable to all corn produced in the state and sold into commercial channels. … This marketing order does not include: … (b) Corn produced for the purpose of feeding the producer’s own livestock. (c) Corn produced and sold directly to a producer of agricultural commodities for the purpose of feeding that producer’s own livestock.',
       },
       {
         citation: 'Wis. Admin. Code ATCP 143.06(2)',
@@ -757,7 +827,7 @@ const GOVERNING_STATUTES = {
         quote: 'Assessments shall be payable to the marketing board within 15 days from the end of the month in which assessments became due in accordance with procedures specified by the marketing board.',
       },
     ],
-    notes: 'Enabling authority is Wis. Stat. ch. 96 (§§ 96.11–96.12); the chapter text is not quoted here. ATCP 143.06(1) sets the assessment at one-tenth of one cent per bushel.',
+    notes: 'The two assessments add up to one-half cent ($0.005) per bushel: one-tenth of one cent under ATCP 143.06(1) and four-tenths of one cent under Wis. Stat. § 96.11(3)(a)1. Corn the order does not include pays neither.',
   },
 }
 
@@ -831,6 +901,12 @@ const CHECKOFF_STATES = [
     ratePerBu: 0.01,
     ratePct: 0,
     rateLabel: '$0.01 / bu (1¢)',
+    ownFeed: {
+      effect: 'ask',
+      citation: 'Colorado Corn Marketing Order',
+      url: 'https://coloradocorn.com/wp-content/uploads/2023/08/2023-Corn-Amended-MO.pdf',
+      note: 'The order does not say whether a buyer that feeds the corn itself must collect.',
+    },
     silageRatePerTon: null,
     appliesTo: 'Grain corn (HMC and dry corn; 1 bu = 56 lbs)',
     shortLabel: 'CCA',
@@ -897,6 +973,12 @@ const CHECKOFF_STATES = [
     ratePerBu: 0.01,
     ratePct: 0,
     rateLabel: '$0.01 / bu (1¢)',
+    ownFeed: {
+      effect: 'exempt',
+      citation: 'Iowa Code § 185C.1(8)',
+      url: 'https://www.legis.iowa.gov/docs/code/185C.pdf',
+      note: 'A buyer that feeds the corn to its own livestock is not a first purchaser, so nothing is held.',
+    },
     silageRatePerTon: null,
     appliesTo: 'Grain corn marketed in Iowa (dry and HMC)',
     shortLabel: 'IA Checkoff',
@@ -931,6 +1013,12 @@ const CHECKOFF_STATES = [
     ratePerBu: 0.00875,
     ratePct: 0,
     rateLabel: '$0.00875 / bu (7/8¢)',
+    ownFeed: {
+      effect: 'ask',
+      citation: '505 ILCS 40/3',
+      url: 'https://www.ilga.gov/Documents/legislation/ilcs/documents/050500400K3.htm',
+      note: 'The Act describes a first purchaser as one who resells the corn or a product made from it.',
+    },
     silageRatePerTon: null,
     appliesTo: 'Grain corn grown in Illinois and sold to a first purchaser (excludes popcorn & sweet corn)',
     shortLabel: 'IL Checkoff',
@@ -965,6 +1053,13 @@ const CHECKOFF_STATES = [
     ratePerBu: 0.005,
     ratePct: 0,
     rateLabel: '$0.005 / bu (1/2¢)',
+    ownFeed: {
+      effect: 'exempt',
+      allowanceBu: 100000,
+      citation: 'Ind. Code §§ 15-15-12-8(b), 15-15-12-32(a) and (e)',
+      url: 'https://law.justia.com/codes/indiana/title-15/article-15/chapter-12/section-15-15-12-8/',
+      note: 'Nothing is held on the first 100,000 bushels a calendar year bought for your own feed, High Moisture Corn and Dry Corn together. The assessment is held on the bushels after that. Sign and date the Indiana Corn Marketing Council exemption form.',
+    },
     silageRatePerTon: null,
     appliesTo: 'All grain corn sold in Indiana regardless of state of origin (at final settlement)',
     shortLabel: 'IN Checkoff',
@@ -1030,7 +1125,7 @@ const CHECKOFF_STATES = [
     rateType: 'percent_of_value',
     ratePerBu: 0,
     ratePct: 0.0025,
-    rateLabel: '0.25% of gross marketed price',
+    rateLabel: '0.25% of net marketed price',
     silageRatePerTon: null,
     appliesTo: 'Grain corn sold at first point of sale in Kentucky regardless of state of origin',
     shortLabel: 'KY Checkoff',
@@ -1047,7 +1142,7 @@ const CHECKOFF_STATES = [
     reportingFrequency: 'monthly',
     dueDateDescription: 'Monthly, due by the 15th day of the following month',
     timelyFilingRebatePct: 0,
-    exemptions: '0.25% of gross marketed price (after normal moisture/test-weight/FM discounts, before storage/marketing charges).',
+    exemptions: '0.25% of net marketed price (after normal moisture/test-weight/FM discounts, before storage/marketing charges).',
     notes: 'Established under KRS 247.6001–247.6035; deducted at time of payment to producer.',
     needsVerification: false,
     verificationNote: '',
@@ -1132,6 +1227,12 @@ const CHECKOFF_STATES = [
     ratePerBu: 0.01,
     ratePct: 0,
     rateLabel: '$0.01 / bu (1¢)',
+    ownFeed: {
+      effect: 'ask',
+      citation: 'Corn Marketing Program of Michigan',
+      url: 'https://micorn.org/cmpm/about-cmpm',
+      note: 'The program does not say whether a buyer that feeds the corn itself must collect.',
+    },
     silageRatePerTon: null,
     appliesTo: 'Grain corn grown in Michigan and sold (1 bu = 56 lbs)',
     shortLabel: 'MI Checkoff',
@@ -1162,6 +1263,12 @@ const CHECKOFF_STATES = [
     ratePerBu: 0.01,
     ratePct: 0,
     rateLabel: '$0.01 / bu (1¢)',
+    ownFeed: {
+      effect: 'ask',
+      citation: 'Minnesota Corn Promotion Order',
+      url: 'https://www.mncorn.org/wp-content/uploads/2016/09/MCRPC-Promotion-Order.pdf',
+      note: 'The order exempts occasional sales between farmers for livestock feed.',
+    },
     silageRatePerTon: null,
     appliesTo: 'Grain corn sold at first point of sale in Minnesota',
     shortLabel: 'MN Checkoff',
@@ -1295,6 +1402,13 @@ const CHECKOFF_STATES = [
     ratePerBu: 0,
     ratePct: 0.0025,
     rateLabel: '0.25% of bushel value',
+    ownFeed: {
+      effect: 'exempt',
+      growerPays: true,
+      citation: 'N.D.C.C. §§ 4.1-04-01(4), 4.1-04-10 and 4.1-04-12',
+      url: 'https://ndlegis.gov/cencode/t04-1c04.pdf',
+      note: 'A buyer that is not a designated handler holds nothing. Tell the grower: he must send the assessment to the North Dakota Corn Utilization Council himself, within 30 days after the end of each calendar quarter.',
+    },
     silageRatePerTon: null,
     appliesTo: 'Grain corn marketed to a first purchaser in North Dakota',
     shortLabel: 'ND Checkoff',
@@ -1427,6 +1541,12 @@ const CHECKOFF_STATES = [
     ratePerBu: 0.01,
     ratePct: 0,
     rateLabel: '$0.01 / bu (1¢)',
+    ownFeed: {
+      effect: 'ask',
+      citation: 'SDCL § 38-32-1(4)',
+      url: 'https://sdlegislature.gov/Statutes/38-32',
+      note: 'The law leaves out sales between growers that are not for resale.',
+    },
     silageRatePerTon: null,
     appliesTo: 'All grain corn marketed to a first purchaser in South Dakota (excludes sweet corn, popcorn, seed corn)',
     shortLabel: 'SD Checkoff',
@@ -1493,6 +1613,50 @@ const CHECKOFF_STATES = [
     ratePerBu: 0.02,
     ratePct: 0,
     rateLabel: '$0.02 / bu (2¢)',
+    silage: [
+      {
+        commodity: 'corn_silage',
+        ratePerTon: 0.148,
+        since: '2024-06-01',
+        rateLabel: '$0.148 / ton of corn silage',
+        assessmentName: 'Texas Corn Silage Assessment',
+        shortLabel: 'TX Corn Silage',
+        citation: 'Tex. Agric. Code ch. 41; Texas Corn Producers Board 2026 notice',
+        url: 'https://texascorn.org/wp-content/uploads/2026/04/AssessmentNotice_2026web.pdf',
+        report: {
+          formTitle: 'TEXAS CORN SILAGE ASSESSMENT REPORT',
+          formShortName: 'TX Corn Silage Report',
+          exemptions: 'No exemptions for producers or first handlers, dairies and feedyards included.',
+          notes: 'The assessment is on all corn silage produced in Texas since June 1, 2024. The app figures it on delivered (scale) tons.',
+        },
+      },
+      {
+        commodity: 'small_grains_silage',
+        ratePerTon: 0.16,
+        since: '2026-04-01',
+        /** The board assesses wheat. Whether other species pay is not confirmed. */
+        wheatOnly: true,
+        rateLabel: '$0.16 / ton of small grain silage',
+        assessmentName: 'Texas Wheat Silage Assessment',
+        shortLabel: 'TX Wheat Silage',
+        citation: 'Texas Wheat Producers Board 2026 notice',
+        url: 'https://texaswheat.org/wp-content/uploads/2026/03/2026-02-One-Pager-Assessment-Notice.pdf',
+        report: {
+          formTitle: 'TEXAS WHEAT PRODUCERS BOARD SILAGE ASSESSMENT REPORT',
+          formShortName: 'TX Wheat Silage Report',
+          councilName: 'Texas Wheat Producers Board',
+          remitToName: 'Texas Wheat Producers Board',
+          payableTo: 'Texas Wheat Producers Board',
+          remitAddress: ['5405 West I-40', 'Amarillo, TX 79106'],
+          remitPhone: '(806) 352-2191',
+          remitEmail: 'info@texaswheat.org',
+          portalUrl: 'https://texaswheat.org/about-us/',
+          dueDateDescription: 'Monthly deposits to Texas Wheat Producers Board',
+          exemptions: 'No exemptions. A producer can ask the board for a refund within 60 days.',
+          notes: 'The assessment is on small grain silage sold in Texas since April 1, 2026. The app holds it on wheat only and figures it on delivered (scale) tons.',
+        },
+      },
+    ],
     silageRatePerTon: 0.148,
     appliesTo: 'All corn produced in Texas ($0.02/bu grain/HMC at 56 lb/bu; $0.148/ton corn silage)',
     shortLabel: 'TX Checkoff',
@@ -1557,9 +1721,17 @@ const CHECKOFF_STATES = [
     name: 'Wisconsin',
     hasAssessment: true,
     rateType: 'per_bushel',
-    ratePerBu: 0.001,
+    ratePerBu: 0.005,
     ratePct: 0,
-    rateLabel: '$0.001 / bu (1/10¢)',
+    rateLabel: '$0.005 / bu (1/2¢)',
+    unansweredRatePerBu: 0.001,
+    unansweredRateLabel: '$0.001 / bu (1/10¢)',
+    ownFeed: {
+      effect: 'exempt',
+      citation: 'Wis. Admin. Code ATCP 143.05(2)(c)',
+      url: 'https://docs.legis.wisconsin.gov/code/admin_code/atcp/140/143/05',
+      note: 'Corn sold directly to a producer to feed that producer’s own livestock is not in the marketing order, so nothing is held.',
+    },
     silageRatePerTon: null,
     appliesTo: 'Corn grown in Wisconsin and sold into commercial channels',
     shortLabel: 'WI Checkoff',
@@ -1577,7 +1749,7 @@ const CHECKOFF_STATES = [
     dueDateDescription: 'Monthly, payable within 15 days after the end of each month',
     timelyFilingRebatePct: 0,
     exemptions: 'Wis. Admin. Code ATCP 143.05(2) excludes seed corn, own-livestock feed, and direct producer-to-producer livestock feed sales. Refundable within 90 days.',
-    notes: 'Wis. Stat. ch. 96 & ATCP 143; assessment is one-tenth of one cent ($0.001) per bushel under ATCP 143.06(1).',
+    notes: 'One-half cent ($0.005) per bushel: 1/10¢ under ATCP 143.06(1) plus 4/10¢ under Wis. Stat. § 96.11(3)(a)1.',
     needsVerification: false,
     verificationNote: '',
     sources: [
@@ -1624,7 +1796,18 @@ const NO_CHECKOFF_STATES_LIST = [
   ['WY', 'Wyoming'],
 ]
 
+/** Official pages that support "no corn assessment". Every other state in the list is marked not confirmed. */
+const NO_CHECKOFF_SOURCES = {
+  AZ: 'https://www.azleg.gov/ars/3/00581.htm',
+  CA: 'https://www.cdfa.ca.gov/mkt/mkt/mktbrds.html',
+  DE: 'https://delcode.delaware.gov/title3/c007/index.html',
+}
+
+/** The national association's list of state affiliates. It names no checkoff for these states, but it is not an official source. */
+const NCGA_LIST = 'https://ncga.com/about-ncga/who-we-are/state-affiliates'
+
 function makeNoCheckoffState(code, name) {
+  const official = NO_CHECKOFF_SOURCES[code]
   return {
     code,
     name,
@@ -1650,10 +1833,13 @@ function makeNoCheckoffState(code, name) {
     dueDateDescription: 'No state corn checkoff remittance required',
     timelyFilingRebatePct: 0,
     exemptions: '',
-    notes: `${name} does not have a statutory first-handler state corn checkoff assessment.`,
-    needsVerification: false,
-    verificationNote: '',
-    sources: ['https://ncga.com/about-ncga/who-we-are/state-affiliates'],
+    notes: official
+      ? `${name} does not have a statutory first-handler state corn checkoff assessment.`
+      : `No state corn checkoff assessment was found for ${name}. Not confirmed by an official source.`,
+    needsVerification: !official,
+    verificationNote: official ? '' : `No official source is stored for ${name}. Ask the state department of agriculture before you rely on this.`,
+    sourceStatus: official ? 'official' : 'not_confirmed',
+    sources: official ? [official, NCGA_LIST] : [NCGA_LIST],
     governingStatutes: [],
     statuteSourcing: 'none',
     statuteNotes: '',
@@ -1685,7 +1871,7 @@ const NONE_OPTION = {
   dueDateDescription: 'No state corn checkoff remittance required',
   timelyFilingRebatePct: 0,
   exemptions: 'Manual override — no state corn assessment withheld.',
-  notes: 'Use when your operation is exempt from state corn checkoff withholding (for example, direct livestock feed exemptions in IA or WI).',
+  notes: 'Use when your operation is exempt from state corn checkoff withholding for a reason of its own. If you feed the corn to your own livestock, choose your state and answer that question instead.',
   needsVerification: false,
   verificationNote: '',
   sources: [],
@@ -1724,6 +1910,8 @@ function normalizeStateCode(code) {
  */
 function getStateConfig(codeOrConfig) {
   if (codeOrConfig && typeof codeOrConfig === 'object' && codeOrConfig.code && BY_CODE[codeOrConfig.code]) {
+    // The state's entry with the rate this company is charged, from assessmentRules.cjs.
+    if (codeOrConfig.isCompanyRate) return codeOrConfig
     return BY_CODE[codeOrConfig.code]
   }
   return BY_CODE[normalizeStateCode(codeOrConfig)]
@@ -1746,6 +1934,12 @@ function formatPerBu(rate) {
   return `$${trimmed}`
 }
 
+/** A per-bushel rate the way the printed forms say it: 'one cent per bushel'. */
+function centsPerBushelText(rate) {
+  const cents = Math.round((Number(rate) || 0) * 1e5) / 1e3
+  return `${cents === 1 ? 'one cent' : `${cents} cents`} per bushel`
+}
+
 function formatPct(ratePct) {
   const pct = (Number(ratePct) || 0) * 100
   const trimmed = pct.toFixed(4).replace(/\.?0+$/, '')
@@ -1759,6 +1953,8 @@ function formatPct(ratePct) {
 function rateHint(codeOrConfig) {
   const cfg = getStateConfig(codeOrConfig)
   if (!cfg.hasAssessment || cfg.rateType === 'none') return 'No state assessment'
+  if (cfg.isNotHeld) return 'Not held: own feed'
+  if (cfg.freeBushels) return `Own feed: $0 on the first ${cfg.freeBushels.toLocaleString('en-US')} bu a year`
   if (cfg.rateType === 'percent_of_value') return `−${formatPct(cfg.ratePct)} of value`
   return `−${formatPerBu(cfg.ratePerBu)} / corrected bu`
 }
@@ -1769,8 +1965,9 @@ function rateHint(codeOrConfig) {
  */
 function settlementLineLabel(codeOrConfig) {
   const cfg = getStateConfig(codeOrConfig)
-  if (cfg.code === 'CO') return 'Colorado Corn Assessment $0.01/Bushel total'
   if (!cfg.hasAssessment || cfg.rateType === 'none') return 'State Corn Assessment (None)'
+  if (cfg.hasMixedRates) return `${cfg.assessmentName} total`
+  if (cfg.isNotHeld) return `${cfg.assessmentName} (not held) total`
   if (cfg.rateType === 'percent_of_value') return `${cfg.assessmentName} (${formatPct(cfg.ratePct)} of value) total`
   return `${cfg.assessmentName} ${formatPerBu(cfg.ratePerBu)}/Bushel total`
 }
@@ -1868,6 +2065,7 @@ module.exports = {
   settlementLineLabel,
   computeAssessment,
   dryCornAssessmentDefaults,
+  centsPerBushelText,
   bindStateGetter,
   setActiveState,
   getActiveState,

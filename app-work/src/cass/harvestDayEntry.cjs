@@ -17,6 +17,7 @@
 const M = require('./cassMath.cjs')
 const { scaleNumber } = require('./loadIdentity.cjs')
 const Checkoff = require('./cornCheckoffStates.cjs')
+const Rules = require('./assessmentRules.cjs')
 const { moistureProblem } = require('./moistureLimits.cjs')
 
 const { DC, DS, Held, Alloc } = M
@@ -117,11 +118,14 @@ function contractPrice(contract, settings) {
  * The HMC result strip and Recent loads read these names from the HMC load
  * calculation. Dry Corn fills them from its own figuring (dryCorn.cjs): base
  * moisture shrink, corrected bushels, the moisture premium or discount table
- * and the Colorado Corn Assessment, all from Pricing rules.
+ * and the state corn assessment. `savedLine` is the presented line when the load
+ * is already saved, so a paid load shows the assessment it was paid at.
  */
-function calculate(input, settings, parts) {
-  const dc = DC.normalizeSettings(settings)
+function calculate(input, settings, parts, savedLine) {
+  const typed = DC.normalizeSettings(settings)
   const moisture = positive(input?.testedMoisture)
+  const rule = savedLine?.assessmentRule || Rules.currentDryRule(typed.assessment, { ids: [], bushels: bushelsOf(input?.deliveredTons, moisture, typed) })
+  const dc = DC.normalizeSettings(Rules.withRule(typed, rule))
   const price = Math.max(0, num(input?.contractPricePerBu))
   const base = { moisturePct: moisture, foreignMaterialPct: num(input?.foreignMaterial), overnight: Boolean(input?.nightBefore), settings: dc }
   const wetTons = num(input?.deliveredTons)
@@ -158,7 +162,7 @@ function calculate(input, settings, parts) {
       ? dc.assessment.rateType === 'percent_of_value' && dc.assessment.ratePct > 0
         ? `−${Checkoff.formatPct(dc.assessment.ratePct)} of value`
         : `−${Checkoff.formatPerBu(dc.assessment.perBu)} / corrected bu`
-      : 'Off in Pricing rules',
+      : rule.use === 'feeds' && rule.per === 'none' ? 'Not held: own feed' : typed.assessment.enabled ? 'No state assessment' : 'Off in Pricing rules',
     contractHint: shared ? ` · Dry Corn, split across ${parts.length} contracts` : ' · Dry Corn',
     premiumHint: calc.fmDock < 0 ? 'Moisture + foreign material dock' : 'Moisture premium / discount',
   }
@@ -519,6 +523,7 @@ function settleLoads(draft, tickets, { as = 'finalized', now = new Date(), paidD
           settledAs: 'paid',
           settledAt: stamp,
           paidDate: effectivePaidDate,
+          paidAssessment: M.lineAssessment(line),
         }
         out.settled += 1
       }
@@ -536,7 +541,7 @@ function settleLoads(draft, tickets, { as = 'finalized', now = new Date(), paidD
         settled: true,
         settledAs: as === 'paid' ? 'paid' : 'finalized',
         settledAt: stamp,
-        ...(as === 'paid' ? { paidDate: effectivePaidDate } : {}),
+        ...(as === 'paid' ? { paidDate: effectivePaidDate, paidAssessment: M.lineAssessment(line) } : {}),
       }
       out.settled += 1
     }
@@ -557,6 +562,7 @@ function unsettleLoads(draft, tickets) {
     delete next.settledAs
     delete next.settledAt
     delete next.paidDate
+    delete next.paidAssessment
     hv.assign[key] = next
     count += 1
   }

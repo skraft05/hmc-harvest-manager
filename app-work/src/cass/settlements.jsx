@@ -8,7 +8,8 @@ import HmcSettled from './hmcSettled.cjs'
 import { CommodityPicker, CommodityBar, Header, Results, fmtMoney, fmtTons, Empty, useDocument, NoteLine } from './ui.jsx'
 import { useHarvestLines } from './cass.jsx'
 import { useView } from './pgcil.jsx'
-import { payTonsLabel, settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
+import { AssessmentReminder } from './assessmentReminder.jsx'
+import { payTonsLabel, silageAssessmentLabel, settlementSheet, loadSheet, payoutCalendarSheet, packerSettlementSheet } from './docs.js'
 import { ChopperFields } from './chopperShares.jsx'
 import Checkoff from './cornCheckoffStates.cjs'
 
@@ -131,6 +132,7 @@ export function CommoditySettlements({ commodity }) {
   const totalNet = parties.reduce((sum, p) => sum + (p.id ? p.s.net : 0), 0)
   return (
     <Fragment>
+      {dry ? <AssessmentReminder commodity={commodity} /> : null}
       <section className="panel panel-pad cass-section">
         <div className="btn-row" style={{ marginTop: 0 }}>
           {kinds.map(([id, text]) => (
@@ -245,6 +247,7 @@ export function CommoditySettlements({ commodity }) {
                     {current.s.mobilization ? <tr><td>Mobilization fee</td><td>{fmtMoney(current.s.mobilization)}</td></tr> : null}
                     {current.s.fuel?.deduct ? <tr><td>Fuel and DEF charged back</td><td>{fmtMoney(-current.s.fuel.deduct)}</td></tr> : null}
                     {kind === 'grower' ? <tr><td>Mileage deduct</td><td>{fmtMoney(-current.s.deductions)}</td></tr> : null}
+                    {current.s.silageAssessment ? <tr data-silage-assessment="1"><td>{silageAssessmentLabel(current.s.lines)}</td><td>{fmtMoney(-current.s.silageAssessment)}</td></tr> : null}
                     {kind === 'grower' ? <tr><td>Held off this check</td><td>{fmtMoney(current.s.held)}</td></tr> : null}
                     <tr><td><strong>Net payment due</strong></td><td><strong>{fmtMoney(current.s.net)}</strong></td></tr>
                   </tbody>
@@ -602,7 +605,7 @@ function HmcSettledPanel() {
 
   function settle(as) {
     const state = D.useStore.getState()
-    const result = HmcSettled.settleLoads({ growerId, contracts: state.contracts, loads: state.loads, bushelsOf, as, now: new Date(), paidDate })
+    const result = HmcSettled.settleLoads({ growerId, contracts: state.contracts, loads: state.loads, bushelsOf, as, now: new Date(), paidDate, assessmentOf: (load) => M.hmcLoadAssessment(load, state.contracts, state.dairySettings, D.calculateLoad) })
     const kept = result.settled ? saveRecord(() => D.useStore.setState({ loads: result.loads })) : { ok: true }
     if (!kept.ok) {
       setNote(kept.message)
@@ -625,6 +628,7 @@ function HmcSettledPanel() {
   return (
     <section className="panel panel-pad" style={{ marginTop: 16 }} data-hmc-settle="1">
       <h2 className="section-title" style={{ marginTop: 0 }}>Settled loads — {grower.name}</h2>
+      <AssessmentReminder commodity="hmc" />
       <p className="muted">Finalize or mark paid when this grower's settlement is final. Every load in its pay becomes settled and never moves: its contract, weights and moisture cannot be changed and it cannot be removed. Loads with no contract, no tons, no moisture, no CME price, or held off the check (over the contracted bushels) are left open and named in the message. Paid loads keep the prices they were paid at.</p>
       <p data-settled-count="1">{done.length} of {mine.length} load{mine.length === 1 ? '' : 's'} settled.</p>
       <div className="btn-row" style={{ alignItems: 'center' }}>

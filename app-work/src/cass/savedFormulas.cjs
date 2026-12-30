@@ -74,11 +74,12 @@ function silagePay(line, pricing, terms, step) {
   const mileageDeduct = line.mileageDeduct > 0
     ? money(step('mileageDeduct', { extraMiles: Math.max(0, num(line.miles) - num(pricing.includedMiles)), ratePerWetTonMile: num(pricing.extraMileDeductPerTon), wetTons: num(line.wetTons) }, line.mileageDeduct))
     : 0
-  return money(step('growerAmount', { growerGross, mileageDeduct }, growerGross - mileageDeduct))
+  const stateAssessment = num(line.silageAssessment)
+  return money(step('growerAmount', { growerGross, mileageDeduct, stateAssessment }, growerGross - mileageDeduct - stateAssessment))
 }
 
 function dryCornNet(line, pricing, share, pricePerBu, step) {
-  const calc = DC.calculateDryCornLoad({ wetTons: line.wetTons * share, moisturePct: line.moisturePct, foreignMaterialPct: line.foreignMaterial, overnight: line.nightBefore, settings: pricing.dryCorn, pricePerBu })
+  const calc = DC.calculateDryCornLoad({ wetTons: line.wetTons * share, moisturePct: line.moisturePct, foreignMaterialPct: line.foreignMaterial, overnight: line.nightBefore, settings: M.dryCornLineSettings(line, pricing), pricePerBu })
   const { assessment: rule, shrinkPctPerPoint } = calc.settings
   const shrinkFactor = step('dryShrinkFactor', { shrinkPctPerPoint, shrinkPoints: calc.shrinkPoints }, calc.factor)
   const correctedTons = step('dryCorrectedTons', { wetTons: calc.wetTons, shrinkFactor }, calc.wetTons * shrinkFactor)
@@ -105,7 +106,7 @@ function hmcPay(load, contract, r, step) {
   const correctedBushels = step('correctedBushels', { correctedTons }, correctedTons * DC.BUSHELS_PER_TON)
   // Price, premium and the state assessment are all per bushel (or a percent of dollars per bushel).
   const scale = r.correctedBushels > 0 ? correctedBushels / r.correctedBushels : 0
-  const assessment = step('coloradoCornAssessment', { correctedBushels }, r.coloradoCornAssessment * scale)
+  const assessment = step('coloradoCornAssessment', { correctedBushels, assessmentPerBu: r.correctedBushels > 0 ? -r.coloradoCornAssessment / r.correctedBushels : 0 }, r.coloradoCornAssessment * scale)
   const shares = (contract.tranches || []).reduce((sum, tranche) => sum + num(tranche && tranche.percentOfTons), 0)
   return r.grossPayout * scale + shares * assessment
 }

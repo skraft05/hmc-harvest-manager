@@ -13,6 +13,7 @@ const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
 const Report = require('../src/cass/cornCheckoffReport.cjs')
+const States = require('../src/cass/cornCheckoffStates.cjs')
 const Closed = require('../src/cass/closedSeasons.cjs')
 const HmcSettled = require('../src/cass/hmcSettled.cjs')
 const Entry = require('../src/cass/harvestDayEntry.cjs')
@@ -140,7 +141,9 @@ test('a later payment for a price change leaves the bushels where they were paid
   same(b, { '2026-12': 100 * BU })
 })
 
-test('a state that charges a percent of value counts the later money in its own month with no bushels', () => {
+test('a state that charges a percent of value counts the later money in its own month with no bushels', (t) => {
+  States.setActiveState('KY')
+  t.after(() => States.setActiveState('CO'))
   const b = book()
   send(b, 'hmc', '2026-12-10')
   b.hmc.contracts[0].tranches[0].cmePrice = 4.5
