@@ -3315,6 +3315,7 @@ const UPLOAD_KEPT = [
   'api/owner/audit.mjs',
   'api/owner/company.mjs',
   'api/owner/overview.mjs',
+  'api/qbo/callback.mjs',
   'api/question.mjs',
   'api/report-address.mjs',
   'api/report.mjs',
@@ -5909,7 +5910,7 @@ test('sendTrialMail distinguishes lead (checkout started) and completed emails o
   }
 })
 
-test('vercel.json redirects non-primary hosts to simpleharvestmanager.com except /api/report', () => {
+test('vercel.json redirects non-primary hosts to simpleharvestmanager.com except /api/report and /api/qbo/callback', () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'))
   assert.ok(Array.isArray(cfg.redirects) && cfg.redirects.length >= 7)
   const expectedHosts = ['simpleharvestmanager.com', 'www.simpleharvestmanager.com']
@@ -5932,6 +5933,9 @@ test('vercel.json redirects non-primary hosts to simpleharvestmanager.com except
   const re = new RegExp(`^${catchAll.source}$`)
   assert.equal(re.test('/api/report'), false)
   assert.equal(re.test('/api/report/'), false)
+  assert.equal(re.test('/api/qbo/callback'), false)
+  assert.equal(re.test('/api/qbo/callback/x'), false)
+  assert.equal(re.test('/api/qbo/other'), true)
   assert.equal(re.test('/api/download'), true)
   assert.equal(re.test('/anything-else'), true)
 })
@@ -7888,4 +7892,69 @@ test('the site has no built-in license code secret', () => {
     const src = fs.readFileSync(path.join(ROOT, name), 'utf8')
     assert.doesNotMatch(src, /DEFAULT_LICENSE_CODE_SECRET|offline-unlock-v1/)
   }
+})
+
+const QBO_STATE = 'ab'.repeat(32)
+
+test('the QuickBooks callback hands a complete sign-in to the desktop app from both hosts', async () => {
+  const ctx = await start()
+  try {
+    for (const host of ['simpleharvestmanager.com', 'www.simpleharvestmanager.com', 'simple-harvest.apps.grok.bot']) {
+      const get = (query) => new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port: ctx.port, path: `/api/qbo/callback?${query}`, headers: { Host: host } }, (res) => {
+          let body = ''
+          res.on('data', (chunk) => { body += chunk })
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }))
+        }).on('error', reject)
+      })
+      const done = await get(`code=made-up%2Bcode&state=${QBO_STATE}&realmId=9130350000000001&next=https://example.com`)
+      assert.equal(done.status, 303, host)
+      assert.equal(done.headers.location, `http://localhost:43821/qbo/callback?state=${QBO_STATE}&code=made-up%2Bcode&realmId=9130350000000001`)
+      assert.equal(done.headers['cache-control'], 'no-store')
+      assert.equal(done.headers['referrer-policy'], 'no-referrer')
+      assert.doesNotMatch(done.body, /made-up|abab|9130350000000001/)
+
+      const cancelled = await get(`error=access_denied&state=${QBO_STATE}`)
+      assert.equal(cancelled.headers.location, `http://localhost:43821/qbo/callback?state=${QBO_STATE}&error=access_denied`)
+    }
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the QuickBooks callback refuses incomplete, repeated or malformed values and logs nothing', async (t) => {
+  const logged = []
+  for (const name of ['log', 'info', 'warn', 'error']) t.mock.method(console, name, (...args) => logged.push(args))
+  const ctx = await start()
+  try {
+    for (const query of [
+      '',
+      'code=made-up-code&realmId=1',
+      `state=${QBO_STATE}&realmId=1`,
+      'code=made-up-code&state=short&realmId=1',
+      `code=made-up-code&state=${QBO_STATE}&state=${QBO_STATE}&realmId=1`,
+      `code=one&code=two&state=${QBO_STATE}&realmId=1`,
+      `code=made-up-code&state=${QBO_STATE}&realmId=1/../2`,
+      `code=made-up-code&error=access_denied&state=${QBO_STATE}`,
+      `code=made%0d%0aup&state=${QBO_STATE}&realmId=1`,
+      `error=%3Cb%3E&state=${QBO_STATE}`,
+    ]) {
+      const res = await fetch(`${ctx.base}/api/qbo/callback?${query}`, { redirect: 'manual' })
+      assert.equal(res.status, 400, query)
+      assert.equal(res.headers.get('location'), null, query)
+      assert.doesNotMatch(await res.text(), /made-up|abab/)
+    }
+    const posted = await fetch(`${ctx.base}/api/qbo/callback?code=made-up-code&state=${QBO_STATE}`, { method: 'POST', redirect: 'manual' })
+    assert.equal(posted.status, 405)
+    assert.deepEqual(logged, [])
+  } finally {
+    await stop(ctx)
+  }
+})
+
+test('the QuickBooks callback works as a Vercel web function', async () => {
+  const { default: route } = await import('./api/qbo/callback.mjs')
+  const res = await route(new Request(`https://simpleharvestmanager.com/api/qbo/callback?code=made-up-code&state=${QBO_STATE}&realmId=77`))
+  assert.equal(res.status, 303)
+  assert.equal(res.headers.get('location'), `http://localhost:43821/qbo/callback?state=${QBO_STATE}&code=made-up-code&realmId=77`)
 })
