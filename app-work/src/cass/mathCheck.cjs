@@ -27,7 +27,8 @@ const WHY = {
   price: 'The price is the grower contract price for this crop, or the Pricing Rules default when the contract does not set one, plus any information premium the contract earns.',
   growerGross: 'What the grower earns before deducts is the pay tons times the price per pay ton.',
   mileageDeduct: 'When the field is farther from home than the included miles, each extra mile costs the grower a set amount per wet ton hauled.',
-  growerAmount: 'The grower is paid the gross less the extra-mile deduct.',
+  growerAmount: 'The grower is paid the gross less the extra-mile deduct and any state assessment on silage.',
+  silageAssessment: 'Texas charges corn silage and wheat silage by the ton. It is taken from the grower and sent to the state board.',
   labourRate: 'Labour is spread over every ton in the period so each ton carries the same share of the crew cost.',
   coverRate: 'Cover cost per ton is the plastic roll cost per ton plus the oxygen barrier cost per ton.',
   inoculantRate: 'Inoculant cost per ton is the product cost per ton plus the water cost per ton.',
@@ -56,7 +57,7 @@ const WHY = {
   unpriced: 'A load with no price on its contract is paid nothing until the contract has a CME price.',
   band: 'The moisture premium or dock comes from the band the moisture falls in.',
   premium: 'The premium or dock is the corrected bushels times the band amount per bushel.',
-  cca: 'The Colorado Corn Assessment is a one cent per bushel check-off taken from the grower.',
+  cca: 'The state corn assessment is taken from the grower and sent to the state corn board. The rate is your state’s; a paid load keeps the rate it was paid at.',
   gross: 'Gross payout is the price times corrected bushels plus the premium less the Exhibit B docks, split across the pricing options by their shares.',
   padDock: 'Pad dock is a fee charged when the load was dumped on the pad.',
   pullOut: 'Pull-out is a fee charged when the load had to be pulled out.',
@@ -66,7 +67,7 @@ const WHY = {
 
 const HMC_WHY = {
   docks: 'Exhibit B docks foreign material over 2%, light corn, and heat damage over 1%, each in dollars per corrected bushel. A load the office rejects is paid nothing.',
-  net: 'Net payout is the gross less the Colorado Corn Assessment, split across the pricing options.',
+  net: 'Net payout is the gross less the state corn assessment, split across the pricing options.',
   price: 'The contract price per bushel is the CME price plus the basis (or the set offer price) of each pricing option, blended by their shares.',
   dryMatter: 'Dry matter is what is left once the water is taken out: 1 minus the moisture.',
 }
@@ -81,8 +82,8 @@ const DRY_CORN_WHY = {
   cornValue: 'The corn is worth the price per bushel times the corrected bushels.',
   premium: 'The premium or discount is the corrected bushels times the range amount per bushel.',
   gross: 'Gross payout is the corn value plus the moisture premium or discount.',
-  cca: 'The Colorado Corn Assessment is a per-bushel check-off taken from the grower. Pricing Rules sets whether it applies to dry corn and the rate.',
-  netPay: 'Net payout is the gross less the Colorado Corn Assessment.',
+  cca: 'The state corn assessment is taken from the grower and sent to the state corn board. It follows your state unless a rate was typed in Pricing Rules; a paid load keeps the rate it was paid at.',
+  netPay: 'Net payout is the gross less the state corn assessment.',
   lineMatches: 'The load line on CASS and the walkthrough run the same calculator, so they must give the same net payout.',
   growerAmount: 'The grower is paid the net payout less any extra-mile deduct.',
 }
@@ -180,7 +181,7 @@ function stepVars(commodity, formula, raw) {
       case 'correctedBushels':
         return { correctedTons: result.correctedTons }
       case 'coloradoCornAssessment':
-        return { correctedBushels: result.correctedBushels }
+        return { correctedBushels: result.correctedBushels, assessmentPerBu: result.correctedBushels > 0 ? -result.coloradoCornAssessment / result.correctedBushels : 0 }
       default:
         return null
     }
@@ -215,7 +216,7 @@ function stepVars(commodity, formula, raw) {
     case 'mileageDeduct':
       return { extraMiles: Math.max(0, num(line.miles) - num(pricing.includedMiles)), ratePerWetTonMile: num(pricing.extraMileDeductPerTon), wetTons: num(line.wetTons) }
     case 'growerAmount':
-      return { growerGross: num(line.growerGross), mileageDeduct: num(line.mileageDeduct) }
+      return { growerGross: num(line.growerGross), mileageDeduct: num(line.mileageDeduct), stateAssessment: num(line.silageAssessment) }
     default:
       return null
   }

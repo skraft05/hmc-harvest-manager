@@ -190,6 +190,7 @@ function payeeLoadsFrom(shares, amountField, idOf) {
         tons: facts.tons,
         moisturePct: facts.moisturePct,
         rate: facts.rate,
+        ...(facts.assessment ? { assessment: facts.assessment } : {}),
         contractId: share.contractId,
         // The mileage deduction taken out of each dollar on the check.
         deductRate: facts.onCheck > 0 ? facts.deduct / facts.onCheck : 0,

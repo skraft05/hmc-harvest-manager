@@ -114,6 +114,7 @@ function loadsPaid(entry, memo, amount, state, realmId) {
     tons: load.tons,
     moisturePct: load.moisturePct,
     rate: load.rate,
+    ...(load.assessment ? { assessment: load.assessment } : {}),
     net: nets[index],
   }))
 }

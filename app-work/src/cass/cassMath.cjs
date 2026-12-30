@@ -15,7 +15,7 @@ const F = require('../harvest-day/figuring.cjs')
 const forms = require('./contractForms.cjs')
 const R = require('./hmcRules.cjs')
 const HmcSettled = require('./hmcSettled.cjs')
-const Checkoff = require('./cornCheckoffStates.cjs')
+const Rules = require('./assessmentRules.cjs')
 const DC = require('./dryCorn.cjs')
 const DS = require('./dryCornSamples.cjs')
 const Alloc = require('./dryCornAlloc.cjs')
@@ -178,7 +178,7 @@ function silageRate({ paid, contractProblem, contract, terms, cutting }) {
   return growerRate(contract, terms, cutting)
 }
 
-/** The payments on a load when they cover it at the price they were made at, within rounding. */
+/** The payments on a load when they cover it at the price they were made at, within rounding. `deduct` is all that came off the check. */
 function paidInFull(paid, deduct) {
   return paid && paid.net >= paid.tons * paid.rate - deduct - 0.05 ? paid : null
 }
@@ -739,9 +739,14 @@ function dryCornParts(line, assigned, contract, contracts, pricing) {
 
 /** The calculator result for a presented Dry Corn line, split across contracts when the line is. For the audit and math-check walkthroughs. */
 function dryCornCalcForLine(line, pricing) {
-  const base = { moisturePct: line.moisturePct, foreignMaterialPct: line.foreignMaterial, overnight: line.nightBefore, settings: pricing.dryCorn, wetTons: line.wetTons }
+  const base = { moisturePct: line.moisturePct, foreignMaterialPct: line.foreignMaterial, overnight: line.nightBefore, settings: dryCornLineSettings(line, pricing), wetTons: line.wetTons }
   if ((line.portions || []).length > 1) return DC.calculateSplitLoad(base, line.portions.map((part) => ({ share: part.share, pricePerBu: part.pricePerBu }))).calc
   return DC.calculateDryCornLoad({ ...base, pricePerBu: line.growerPrice })
+}
+
+/** The Dry Corn pricing rules with the state assessment this load is charged. */
+function dryCornLineSettings(line, pricing) {
+  return line.assessmentRule ? Rules.withRule(pricing.dryCorn, line.assessmentRule) : pricing.dryCorn
 }
 
 /**
@@ -868,12 +873,17 @@ function presentHarvestLines(ctx, paid = NONE_PAID) {
     const { contract } = match
     const home = homeMilesOf(field)
     const mileageOff = mileageDeduct(line.wetTons, mileage.miles, pricing, home.miles)
-    const paidGrower = dry ? null : paidInFull(harvest.paid?.[line.ticketNumber], mileageOff)
+    const assessmentRule = ctx.withoutAssessment
+      ? null
+      : Rules.lineRule(commodity, { line, assigned, contract, harvest, assessment: pricing.dryCorn?.assessment })
+    // Silage is charged on the tons that crossed the scale.
+    const stateHeld = !dry && assessmentRule ? money(Rules.amountFor(assessmentRule, { tons: line.wetTons })) : 0
+    const paidGrower = dry ? null : paidInFull(harvest.paid?.[line.ticketNumber], mileageOff + stateHeld)
     const contractProblem = paidGrower ? '' : match.problem
     const cutting = commodity === 'alfalfa_silage' ? alfalfaCutting(assigned, contract) : ''
     const basis = commodity === 'alfalfa_silage' ? acreBasis(cutting, field, contract, line.customer) : { pool: '', acres: null }
     const terms = paidGrower && samePayTons(paidGrower.tons, line.payTons) ? pricing : contractTerms(pricing, contract)
-    const dryParts = dry && line.matched ? dryCornParts(line, assigned, contract, ctx.contracts, pricing) : null
+    const dryParts = dry && line.matched ? dryCornParts(line, assigned, contract, ctx.contracts, assessmentRule ? { ...pricing, dryCorn: Rules.withRule(pricing.dryCorn, assessmentRule) } : pricing) : null
     const rated = dry ? (dryParts ? dryParts.rated : dryCornRate(contract, pricing)) : silageRate({ paid: paidGrower, contractProblem, contract, terms, cutting })
     const dryCalc = dryParts ? dryParts.calc : null
     const payTonsNow = dryCalc ? dryCalc.correctedTons : dry ? null : line.matched ? payTons(line.wetTons, line.dryMatterPct, commodity, terms) : line.payTons
@@ -885,7 +895,8 @@ function presentHarvestLines(ctx, paid = NONE_PAID) {
     note(line.ticketNumber, 'grower', { basePrice: rated.rate, priceSource: rated.source, infoPremium, cutting, contractId: contract ? contract.id : '' })
     const growerGross = dryCalc ? (price > 0 ? dryCalc.netPay : null) : line.payTons != null && price > 0 ? money(line.payTons * price) : null
     const deduct = line.payTons != null ? mileageOff : 0
-    const growerAmount = growerGross == null ? null : money(growerGross - deduct)
+    const silageAssessment = growerGross == null ? 0 : stateHeld
+    const growerAmount = growerGross == null ? null : money(growerGross - deduct - silageAssessment)
     const holdGrower = Boolean(holds[line.ticketNumber])
     const dryPay = dryParts ? dryCornPayouts(dryParts.parts, growerAmount, deduct, holdGrower, ctx.contracts) : { portions: [], payouts: [] }
     const chopperId = chopperFor(full, field, assigned)
@@ -969,6 +980,8 @@ function presentHarvestLines(ctx, paid = NONE_PAID) {
       ...(dry ? { portions: dryPay.portions, payouts: dryPay.payouts, splitContracts: dryParts && dryParts.split ? dryParts.parts.length : 0, contractAuto: Boolean(assigned.auto), settled: Boolean(assigned.settled || assigned.settledAt), settledAs: assigned.settledAs || '', settledAt: assigned.settledAt || '', paidDate: assigned.paidDate || '', contractProvisional: Boolean(assigned.auto && !assigned.settled && (assigned.provisional || !(num(line.wetTons) > 0))) } : {}),
       growerGross,
       mileageDeduct: deduct,
+      ...(assessmentRule && (dry || assessmentRule.per !== 'none') ? { assessmentRule } : {}),
+      ...(silageAssessment ? { silageAssessment } : {}),
       homeMiles: home.miles,
       homeMilesSource: home.source,
       growerAmount,
@@ -1534,9 +1547,11 @@ function summarize(lines) {
     moistureAdjust: sum(list, (l) => l.dryCorn?.premium),
     fmDock: sum(list, (l) => l.dryCorn?.fmDock),
     assessment: sum(list, (l) => l.dryCorn?.assessment),
+    silageAssessment: sum(list, (l) => l.silageAssessment),
   }
   totals.growerTotal = totals.growerOnCheck + totals.growerHeld
-  totals.allIn = money(totals.growerTotal + totals.pgcil)
+  // What is held from a silage check still goes to the state board, so it stays a cost of the feed.
+  totals.allIn = money(totals.growerTotal + totals.silageAssessment + totals.pgcil)
   totals.perPayTon = pay > 0 ? totals.allIn / pay : null
   totals.perWetTon = wet > 0 ? totals.allIn / wet : null
   totals.perBushel = totals.correctedBushels > 0 ? totals.allIn / totals.correctedBushels : null
@@ -1575,7 +1590,7 @@ function commodityStatement(lines, options = {}) {
   const dmPounds = totals.avgDryMatterPct != null && totals.wetTons > 0 ? totals.wetTons * (totals.avgDryMatterPct / 100) * 2000 : null
   const facility = money(totals.packing + totals.cover + totals.inoculant + totals.labour)
   const trucking = money(totals.trucking + totals.fuelSurcharge)
-  const other = money(totals.swathing + totals.merging + totals.other + totals.supportVehicles)
+  const other = money(totals.swathing + totals.merging + totals.other + totals.supportVehicles + totals.silageAssessment)
   const base = money(totals.growerTotal + totals.chopping + trucking + facility + other)
   const shrink = shrinkPercent > 0 && shrinkPercent < 100 ? money((base * shrinkPercent) / (100 - shrinkPercent)) : 0
   const interest = money((base + shrink) * (annualInterestPercent / 100) * (interestDays / dayCountBasis))
@@ -1665,10 +1680,13 @@ function hmcTranchePrice(tranche) {
   return R.hmcRuleTranchePrice(tranche)
 }
 
-/** The state corn checkoff held from a grower's pay (negative), at the rate of the company's state. */
+/** The state corn checkoff held from a grower's pay (negative), each load at its own rule. */
 function hmcAssessment(tranches, pool) {
-  const grossValue = R.hmcRuleBlend(tranches, 0, pool.correctedBushels, pool.premium - num(pool.qualityDock), 0).gross
-  return Checkoff.computeAssessment(Checkoff.getActiveConfig(), { correctedBushels: pool.correctedBushels, grossValue })
+  return Rules.hmcAssessment({
+    items: pool.items,
+    bushels: pool.correctedBushels,
+    gross: () => R.hmcRuleBlend(tranches, 0, pool.correctedBushels, pool.premium - num(pool.qualityDock), 0).gross,
+  })
 }
 
 function hmcPool(loads, bands, fees, contract) {
@@ -1683,6 +1701,7 @@ function hmcPool(loads, bands, fees, contract) {
     moistureWeighted: 0,
     moistureW: 0,
     dmPounds: 0,
+    items: [],
   }
   for (const load of loads) {
     const moisture = asFraction(load.testedMoisture ?? load.moisturePct)
@@ -1692,6 +1711,7 @@ function hmcPool(loads, bands, fees, contract) {
     pool.deliveredTons += num(load.deliveredTons)
     pool.correctedTons += corrected
     pool.correctedBushels += bushels
+    pool.items.push({ load, bushels })
     pool.premium += bushels * hmcBandPayout(premiumMoisture, bands)
     pool.qualityDock += R.hmcRuleLoadDock(load, contract, moisture, bushels)
     if (load.padDockApplied ?? num(load.padDockFee) > 0) pool.padDock += R.hmcRulePadDock(load, fees)
@@ -2146,6 +2166,7 @@ function settlementFor(kind, id, lines, extras = {}) {
       totals,
       gross: money(totals.growerGross),
       deductions: money(totals.mileageDeduct),
+      silageAssessment: money(totals.silageAssessment),
       held: money(totals.growerHeld),
       net: money(totals.growerOnCheck),
     }
@@ -2204,7 +2225,7 @@ function hmcLoadPay(load, contract, settings, calculateLoad) {
   } else {
     const pool = hmcPool([load], settings.moistureBands, {}, contract)
     const blend = R.hmcRuleBlend(tranches, 0, pool.correctedBushels, pool.premium - pool.qualityDock, hmcAssessment(tranches, pool))
-    result = { correctedBushels: pool.correctedBushels, blendedPricePerBu: blend.price, tranchePayouts: blend.rows }
+    result = { correctedBushels: pool.correctedBushels, blendedPricePerBu: blend.price, tranchePayouts: blend.rows, grossPayout: blend.gross }
   }
   const fees = settings.fees || {}
   const padDock = (load.padDockApplied ?? num(load.padDockFee) > 0) ? R.hmcRulePadDock(load, fees) : 0
@@ -2212,12 +2233,19 @@ function hmcLoadPay(load, contract, settings, calculateLoad) {
   const shares = tranches.reduce((sum, tranche) => sum + num(tranche.percentOfTons), 0)
   return {
     bushels: num(result.correctedBushels),
+    assessment: Rules.savedRule(Rules.hmcRule(load), { bushels: result.correctedBushels, gross: result.grossPayout }),
     pricePerBu: num(result.blendedPricePerBu),
     byTranche: tranches.map((tranche, index) => {
       const row = result.tranchePayouts[index]
       return { tranche, amount: num(row.share) * num(row.net) - ((padDock + pullOut) * num(tranche.percentOfTons)) / shares }
     }),
   }
+}
+
+/** The assessment rule of one high moisture corn load with what it held, as kept when the load is paid. */
+function hmcLoadAssessment(load, contracts, settings, calculateLoad) {
+  const contract = (contracts || []).find((item) => item && item.id === load.contractId) || null
+  return hmcLoadPay(load, contract, settings || {}, calculateLoad).assessment
 }
 
 /** What the calendar says under a grower: loads held off the check, and payout shares that do not add up. */
@@ -2280,7 +2308,13 @@ function payFacts(line) {
     rate: num(line.growerPrice),
     deduct: num(line.mileageDeduct),
     onCheck: num(line.growerOnCheck),
+    ...(line.assessmentRule ? { assessment: lineAssessment(line) } : {}),
   }
+}
+
+/** The assessment rule of a Dry Corn or silage line with what it held, as kept with a payment. */
+function lineAssessment(line) {
+  return line.assessmentRule ? Rules.savedRule(line.assessmentRule, { bushels: line.dryCorn?.correctedBushels, gross: line.dryCorn?.grossPay, tons: line.wetTons }) : null
 }
 
 /**
@@ -2427,6 +2461,7 @@ function payoutCalendar(input = {}) {
             tons: num(load.deliveredTons),
             moisturePct: load.testedMoisture ?? load.moisturePct ?? null,
             rate: pay.pricePerBu,
+            assessment: pay.assessment,
             deduct: 0,
             onCheck: 0,
           }
@@ -3260,6 +3295,9 @@ module.exports = {
   workTonsNote,
   Alloc,
   dryCornCalcForLine,
+  dryCornLineSettings,
+  lineAssessment,
+  hmcLoadAssessment,
   defaultPricing,
   normalizePricing,
   payTons,

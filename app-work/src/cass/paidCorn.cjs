@@ -1,5 +1,6 @@
 /**
- * Which bushels of High Moisture Corn and Dry Corn were paid for, on what day.
+ * Which bushels of High Moisture Corn and Dry Corn were paid for, on what day,
+ * and the tons of silage in a state that charges silage by the ton.
  *
  * The state assessment form counts bushels in the month the money was sent, so
  * each payment takes the bushels it paid for and keeps them:
@@ -23,8 +24,10 @@
 const M = require('./cassMath.cjs')
 const QbOnline = require('./quickbooksOnline.cjs')
 const R = require('./hmcRules.cjs')
+const Rules = require('./assessmentRules.cjs')
 
 const CORN = ['hmc', 'dry_corn']
+const SILAGE = ['corn_silage', 'small_grains_silage']
 const BUSHELS_PER_TON = 35.71
 const BASE_MOISTURE = 0.155
 const UNSCHEDULED = 'unscheduled'
@@ -153,6 +156,7 @@ function hmcLoads(input) {
         amountOf,
       }),
       paid: rejected ? null : handPaid(load),
+      rule: Rules.hmcRule(load),
     }
   })
 }
@@ -179,20 +183,59 @@ function dryLoads(input) {
       }),
       // A load held off the check after it was marked is not paid.
       paid: line.holdGrower ? null : handPaid(line),
+      rule: line.assessmentRule || null,
+    }
+  })
+}
+
+/** Silage that is charged by the ton. `bushels` holds the delivered tons the charge is on, and `tons` the pay tons a payment is recorded with. */
+function silageLoads(input) {
+  const charged = list(input.lines).filter((line) => line.growerId && line.assessmentRule?.per === 'ton' && num(line.wetTons) > 0)
+  if (!charged.length) return []
+  const dues = new Map()
+  for (const { shares } of M.payoutCalendar(input).rows) {
+    for (const { load, key, contractId, grower, landowner } of shares) {
+      for (const [role, amount] of [['grower', grower], ['landowner', landowner]]) {
+        if (!(num(amount) > 0)) continue
+        const mine = dues.get(load.loadId) || new Map()
+        const id = [role, contractId, key].join('|')
+        const due = mine.get(id) || { role, contractId, key, amount: 0 }
+        due.amount += num(amount)
+        dues.set(load.loadId, mine.set(id, due))
+      }
+    }
+  }
+  return charged.map((line) => {
+    const loadId = text(line.loadId || line.ticketNumber)
+    const mine = [...(dues.get(loadId)?.values() || [])]
+    const whole = total(mine, (due) => due.amount)
+    return {
+      loadId,
+      ticketNumber: text(line.ticketNumber || line.loadId),
+      growerId: line.growerId,
+      date: M.F.localDay(line.arrivedAt || '') || isoDate(line.arrivedWall || line.sampleDate),
+      bushels: num(line.wetTons),
+      gross: 0,
+      tons: num(line.payTons),
+      moisturePct: line.moisturePct ?? null,
+      dues: mine.map((due) => ({ ...due, share: due.amount / whole })),
+      paid: null,
+      rule: line.assessmentRule,
     }
   })
 }
 
 /** Every delivered load of a live season, from the same input its payments are figured from. */
 function cornLoads(input) {
-  if (!CORN.includes(input?.commodity)) return []
-  return (input.commodity === 'hmc' ? hmcLoads(input) : dryLoads(input)).map((load) => ({ ...load, producer: producerOf(input.growers, load.growerId) }))
+  const loadsOf = { hmc: hmcLoads, dry_corn: dryLoads, corn_silage: silageLoads, small_grains_silage: silageLoads }[input?.commodity]
+  if (!loadsOf) return []
+  return loadsOf(input).map((load) => ({ ...load, producer: producerOf(input.growers, load.growerId) }))
 }
 
 /* ---------- the same facts on a closed season ---------- */
 
-/** One row per load, in this order. Loads share their contract's dates and growers their address: a shared record has a size limit. */
-const COLUMNS = ['loadId', 'ticketNumber', 'growerId', 'date', 'bushels', 'gross', 'tons', 'moisturePct', 'plan', 'amounts', 'paid']
+/** One row per load, in this order. A season closed before `rule` was kept has none, which means the old rate. Loads share their contract's dates and growers their address: a shared record has a size limit. */
+const COLUMNS = ['loadId', 'ticketNumber', 'growerId', 'date', 'bushels', 'gross', 'tons', 'moisturePct', 'plan', 'amounts', 'paid', 'rule']
 
 function packCorn(loads) {
   const plans = []
@@ -312,6 +355,7 @@ function bushelsPaidOn(payment, load, commodity) {
 function splitLoad(load, payments, commodity) {
   const dues = load.dues.length ? load.dues.map((due) => ({ ...due, covered: 0, counted: 0 })) : [{ role: 'grower', contractId: '', key: UNSCHEDULED, share: 1, amount: 0, covered: 0, counted: 0 }]
   const net = total(dues, (due) => due.amount)
+  const ruleOf = (event) => (event.byHand ? null : event.assessment) || load.rule || null
   const events = [
     ...payments.map((payment) => ({ ...payment, byHand: false })),
     ...(load.paid ? [{ ...load.paid, byHand: true }] : []),
@@ -356,7 +400,7 @@ function splitLoad(load, payments, commodity) {
     const value = event.byHand ? Math.max(0, load.gross - valued) : net > 0 && event.net > 0 ? (event.net * load.gross) / net : load.bushels > 0 ? (load.gross * added) / load.bushels : 0
     valued += value
     return added > 1e-6 || value > 0.005
-      ? [{ growerId: event.payeeId || load.growerId, producer: !event.payeeId || event.payeeId === load.growerId ? load.producer : null, date: event.date, bushels: added > 1e-6 ? added : 0, gross: value }]
+      ? [{ growerId: event.payeeId || load.growerId, producer: !event.payeeId || event.payeeId === load.growerId ? load.producer : null, date: event.date, bushels: added > 1e-6 ? added : 0, gross: value, rule: ruleOf(event) }]
       : []
   })
 }
@@ -373,26 +417,28 @@ function splitWithoutLoad(records, commodity) {
     let covered = 0
     let counted = 0
     return payments.sort((a, b) => String(a.at).localeCompare(String(b.at))).flatMap((payment) => {
-      const bushels = commodity === 'hmc' ? hmcBushels(payment.tons, payment.moisturePct) : num(payment.tons) * BUSHELS_PER_TON
+      const isSilage = SILAGE.includes(commodity)
+      const bushels = isSilage ? num(payment.assessment?.units) : commodity === 'hmc' ? hmcBushels(payment.tons, payment.moisturePct) : num(payment.tons) * BUSHELS_PER_TON
       if (!(bushels > 0)) return []
-      const worth = num(payment.rate) * bushels
+      const worth = num(payment.rate) * (isSilage ? num(payment.tons) : bushels)
       const isPart = (payment.due || payment.role === 'landowner') && worth > 0
       covered = Math.min(1, covered + (isPart ? payment.net / worth : 1))
       const added = Math.max(0, bushels * covered - counted)
       counted += added
-      return added > 1e-6 && payment.payeeId ? [{ growerId: payment.payeeId, producer: null, date: payment.date, bushels: added, gross: payment.net }] : []
+      return added > 1e-6 && payment.payeeId ? [{ growerId: payment.payeeId, producer: null, date: payment.date, bushels: added, gross: payment.net, rule: payment.assessment || null }] : []
     })
   })
 }
 
 /**
- * Every paid bushel, as { growerId, producer, date, bushels, gross }, from the
+ * Every paid bushel, as { commodity, growerId, producer, date, bushels, gross, rule }, from the
  * live seasons and the closed ones. `live` is the cornLoads of each live season
  * by commodity. `gross` is the value before deductions, for the states that
- * charge a percent of it.
+ * charge a percent of it. `rule` is the assessment it was paid at, or null when
+ * it was paid before rules were saved. Silage has tons in `bushels`.
  */
 function paidCorn({ live = {}, quickbooksOnline, closedSeasons } = {}) {
-  return CORN.flatMap((commodity) => {
+  return [...CORN, ...SILAGE].flatMap((commodity) => {
     const ledger = paymentRecords(quickbooksOnline?.postedLoads, commodity, { quickbooksOnline })
     const closed = list(closedSeasons).filter((season) => season.commodity === commodity)
     const known = new Set(closed.map((season) => season.id))
@@ -406,9 +452,9 @@ function paidCorn({ live = {}, quickbooksOnline, closedSeasons } = {}) {
     ]
     return seasons.flatMap(({ loads, records }) => {
       const { found, left } = matchRecords(loads, records)
-      return [...loads.filter((load) => load.bushels > 0).flatMap((load) => splitLoad(load, found.get(load), commodity)), ...splitWithoutLoad(left, commodity)]
+      return [...loads.filter((load) => load.bushels > 0).flatMap((load) => splitLoad(load, found.get(load), commodity)), ...splitWithoutLoad(left, commodity)].map((row) => ({ commodity, ...row }))
     })
   })
 }
 
-module.exports = { cornLoads, packCorn, hasHandPaid, paidCorn }
+module.exports = { cornLoads, packCorn, unpackCorn, hasHandPaid, paidCorn }

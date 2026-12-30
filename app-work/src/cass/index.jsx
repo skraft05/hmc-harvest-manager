@@ -49,10 +49,15 @@ import CmeSync from './cmeSync.cjs'
 import { CompanyStateSelector } from './companyStateSelector.jsx'
 import CheckoffStates from './cornCheckoffStates.cjs'
 import CheckoffReport from './cornCheckoffReport.cjs'
+import AssessmentRules from './assessmentRules.cjs'
 
 const checkoffApi = {
   ...CheckoffStates,
   ...CheckoffReport,
+  /** The state's entry at the rate this company is charged. */
+  getActiveConfig: AssessmentRules.companyConfig,
+  /** The assessment on High Moisture Corn loads (negative), each at its own rule. */
+  hmcAssessment: AssessmentRules.hmcAssessment,
   buildReports(growers, contracts, loads, opts = {}) {
     const cass = opts.cass !== undefined ? opts.cass : getCass()
     const { dairySettings: settings, truckUnits, truckingCompanies } = D.useStore.getState()
@@ -101,6 +106,10 @@ function install(deps) {
   setDeps(deps)
   if (deps.useStore && typeof deps.useStore.getState === 'function') {
     CheckoffStates.bindStateGetter(() => deps.useStore.getState()?.companyProfile?.state)
+    AssessmentRules.bindContext(() => {
+      const { companyProfile: profile, loads } = deps.useStore.getState() || {}
+      return { profile, loads, cass: getCass() }
+    })
   }
   if (deps.useStore && typeof deps.useStore.setState === 'function') {
     deps.useStore.setState({

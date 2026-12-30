@@ -122,7 +122,7 @@ inMain('Dairy sheet: cost column label', 'Pile after shrink + int.,Cost + intere
 inMain('Dairy table: total cost + interest', 'q(d.netPayout+d.pgcilCost+d.interestCarry)', 'q(d.allInCost+d.interestCarry)')
 inMain('Dairy sheet: total cost + interest', 'v=o.netPayout+o.pgcilCost+o.interestCarry,', 'v=o.allInCost+o.interestCarry,')
 
-const SCREEN_INTRO = 'What the corn cost you before shrink, all loads: price × corrected bushels (35.71 bu/ton) + moisture premium + PGCIL. The corn assessment is taken from the grower\'s check and sent to the Colorado Corn Promotion Council. It is not your cost, and the grower does not keep it. Pull-out, feed, and pad docks are paid by the grower, not by you. Growers are paid the Net after fees, as before.'
+const SCREEN_INTRO = 'What the corn cost you before shrink, all loads: price × corrected bushels (35.71 bu/ton) + moisture premium + PGCIL. The corn assessment is taken from the grower\'s check and sent to the state corn board. It is not your cost, and the grower does not keep it. Pull-out, feed, and pad docks are paid by the grower, not by you. Growers are paid the Net after fees, as before.'
 const PREV_SCREEN_INTRO = 'What the corn cost you before shrink, all loads. CCA and the pad dock / pull-out fees come off what growers are paid, but you still pay them out, so they stay in your cost. Growers are paid the Net after fees, as before.'
 const SCREEN_LINES = [
   ['Corn: price × corrected bushels (35.71 bu/ton)', 'corn', false],
@@ -207,7 +207,7 @@ if (!main.includes('__ccS&&__ccS.code!==`CO`')) {
   changes.push('already applied: Dairy sheet prints the all-in cost build-up line by line (multi-state checkoff)')
 }
 
-const DAIRY_INTRO = 'Grower payouts still use pre-shrink corrected tons. Pile before shrink is the all-in cost before shrink: price × corrected bushels at 35.71 bu/ton + moisture premium + PGCIL, after the corn assessment and the pull-out, feed, and pad docks come off (see All-in cost build-up below). The assessment is taken from the grower\'s check and sent to the Colorado Corn Promotion Council. It is not your cost, and the grower does not keep it. Pull-out, feed, and pad docks are paid by the grower, not by you. With 0% shrink, pile before shrink equals the all-in cost. PGCIL interest starts on `,y,'
+const DAIRY_INTRO = 'Grower payouts still use pre-shrink corrected tons. Pile before shrink is the all-in cost before shrink: price × corrected bushels at 35.71 bu/ton + moisture premium + PGCIL, after the corn assessment and the pull-out, feed, and pad docks come off (see All-in cost build-up below). The assessment is taken from the grower\'s check and sent to the state corn board. It is not your cost, and the grower does not keep it. Pull-out, feed, and pad docks are paid by the grower, not by you. With 0% shrink, pile before shrink equals the all-in cost. PGCIL interest starts on `,y,'
 const PREV_DAIRY_INTRO = 'Grower payouts still use pre-shrink corrected tons. Pile before shrink is the all-in cost before shrink: gross corn (price × corrected bushels at 35.71 bu/ton) + moisture premium + PGCIL $ (see All-in cost build-up below). That is what growers are paid (Net after fees) plus the CCA and the pad dock / pull-out fees that come off their pay, which you still pay out, plus PGCIL. With 0% shrink, pile before shrink equals the all-in cost. PGCIL interest starts on `,y,'
 inMain(
   'Dairy screen intro says what pile before shrink is',
@@ -225,7 +225,7 @@ inMain(
     '`Pile before shrink`}),` = all-in cost before shrink = price × corrected bushels (35.71 bu/ton) + moisture premium + PGCIL $ on corrected tons = Net after fees + CCA + pad dock + pull-out fees + PGCIL (CCA and fees come off grower pay but are your cost). With 0% shrink it equals the all-in cost.`',
     '`Pile before shrink`}),` = finished corrected tons × finish $/ton (remaining inventory at purchase $/ton — lower $).`',
   ],
-  '`Pile before shrink`}),` = all-in cost before shrink = price × corrected bushels (35.71 bu/ton) + moisture premium + PGCIL, after the corn assessment and the pull-out, feed, and pad docks come off. The assessment goes to the Colorado Corn Promotion Council, not to you and not to the grower. Those docks are paid by the grower. With 0% shrink it equals the all-in cost.`',
+  '`Pile before shrink`}),` = all-in cost before shrink = price × corrected bushels (35.71 bu/ton) + moisture premium + PGCIL, after the corn assessment and the pull-out, feed, and pad docks come off. The assessment goes to the state corn board, not to you and not to the grower. Those docks are paid by the grower. With 0% shrink it equals the all-in cost.`',
 )
 inMain(
   'How pile is calculated: pile after shrink',

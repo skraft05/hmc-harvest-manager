@@ -10,6 +10,7 @@ import QbCompany from './quickbooksCompany.cjs'
 import QbRecovery from './quickbooksRecovery.cjs'
 import Closed from './closedSeasons.cjs'
 import PaidSilage from './paidSilage.cjs'
+import AssessmentRules from './assessmentRules.cjs'
 import PaidHauling from './paidHauling.cjs'
 import { R } from './react.js'
 import { onSaveNow } from './recordGate.js'
@@ -126,7 +127,7 @@ function load() {
   next.closedSeasons = Closed.normalizeClosedSeasons(saved.closedSeasons)
   next.seededDemo = !!saved.seededDemo
   next.exampleTrucksApplied = !!saved.exampleTrucksApplied
-  return PaidHauling.stampPaidHauling(PaidSilage.stampPaidPrices(next))
+  return stampPaid(next)
 }
 
 function normalizeHome(home) {
@@ -149,6 +150,11 @@ function normalizePlace(place) {
     lng: row.lng ?? null,
     active: row.active !== false,
   }
+}
+
+/** What paid loads keep, worked out from the payment records each time the book changes. */
+function stampPaid(next) {
+  return AssessmentRules.stampPaidAssessments(PaidHauling.stampPaidHauling(PaidSilage.stampPaidPrices(next)))
 }
 
 let state = load()
@@ -205,7 +211,7 @@ export function applySyncedCassState(merged) {
   next.closedSeasons = Closed.normalizeClosedSeasons(merged.closedSeasons)
   next.seededDemo = !!merged.seededDemo
   next.exampleTrucksApplied = !!merged.exampleTrucksApplied
-  state = PaidHauling.stampPaidHauling(PaidSilage.stampPaidPrices(next))
+  state = stampPaid(next)
   writeState()
   for (const listener of listeners) listener()
 }
@@ -218,7 +224,7 @@ export function getCass() {
 export function updateCass(mutate) {
   const draft = structuredClone(state)
   mutate(draft)
-  state = PaidHauling.stampPaidHauling(PaidSilage.stampPaidPrices(draft))
+  state = stampPaid(draft)
   persist()
   for (const listener of listeners) listener()
 }

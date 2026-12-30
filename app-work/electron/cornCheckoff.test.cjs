@@ -315,10 +315,11 @@ test('no-checkoff states and NONE have no governing statute block', () => {
   assert.ok(States.getGoverningStatutes('TX').length > 0, 'TX shows governing statutes')
 })
 
-test('Wisconsin assessment is one-tenth of one cent per bushel and North Dakota cites ch. 4.1-04', () => {
+test('Wisconsin assessment is half a cent per bushel and North Dakota cites ch. 4.1-04', () => {
   const wi = States.getStateConfig('WI')
-  assert.equal(wi.ratePerBu, 0.001)
-  assert.equal(wi.rateLabel, '$0.001 / bu (1/10¢)')
+  assert.equal(wi.ratePerBu, 0.005)
+  assert.equal(wi.rateLabel, '$0.005 / bu (1/2¢)')
+  assert.ok(wi.governingStatutes.some((c) => c.citation.includes('96.11(3)')))
   assert.ok(wi.governingStatutes.some((c) => c.citation.includes('ATCP 143.06(1)') && c.quote.includes('one-tenth of one cent per bushel')))
 
   const nd = States.getStateConfig('ND')

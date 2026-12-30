@@ -10,8 +10,8 @@
  * What was paid stays in the usual ledgers (`quickbooksOnline.posted` and
  * `postedLoads`): the closed season's own records move onto its entry here, and
  * payments made later are recorded live under the ids above. A corn season also
- * keeps each load's bushels and due dates (`corn`), because the state assessment
- * form still counts them when they are paid.
+ * keeps each load's bushels, due dates and assessment rule (`corn`), because the
+ * state assessment form still counts them when they are paid.
  *
  * Pure functions: no DOM, no storage.
  */
@@ -22,6 +22,7 @@ const QbIif = require('./quickbooksIif.cjs')
 const QbOnline = require('./quickbooksOnline.cjs')
 const PaidCorn = require('./paidCorn.cjs')
 const PaidHauling = require('./paidHauling.cjs')
+const Rules = require('./assessmentRules.cjs')
 
 const { F } = M
 const CLOSED = 'closed:'
@@ -58,7 +59,7 @@ function commodityInput(commodity, hmc, cass, calculateLoad) {
   }
   const { lines } = M.presentHarvest({
     commodity,
-    harvest: PaidHauling.withPaidHauling(cass?.harvests?.[commodity], cass?.quickbooksOnline, commodity),
+    harvest: Rules.withPaidAssessments(PaidHauling.withPaidHauling(cass?.harvests?.[commodity], cass?.quickbooksOnline, commodity), cass?.quickbooksOnline, commodity),
     program: F.normalizeProgram(cass?.programs?.[commodity] || F.defaultSilageProgram()),
     pricing: cass?.pricing?.[commodity],
     contracts: list(cass?.contracts),

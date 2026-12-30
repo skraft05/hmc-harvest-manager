@@ -160,7 +160,7 @@ main = once(
 main = once(
   'main: Settlements CARF memo depends on companyProfile.state',
   main,
-  'let me=(0,J.useMemo)(()=>nt(e,t,n),[e,t,n,h?.state]);',
+  'let me=(0,J.useMemo)(()=>nt(e,t,n),[e,t,n,h?.state]',
   'let me=(0,J.useMemo)(()=>nt(e,t,n),[e,t,n]);',
   'let me=(0,J.useMemo)(()=>nt(e,t,n),[e,t,n,h?.state]);',
   mainName,

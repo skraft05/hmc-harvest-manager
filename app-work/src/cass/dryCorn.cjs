@@ -1,9 +1,9 @@
 /**
  * Dry corn figuring, modelled on high moisture corn (HMC): moisture shrink to a
  * base moisture, corrected tons and bushels at 35.71 bu / ton, a moisture
- * premium or discount per bushel, and the Colorado corn assessment. What HMC
+ * premium or discount per bushel, and the state corn assessment. What HMC
  * hard-codes (15.5% base, 1 point of shrink per point of moisture, the HMC
- * moisture bands, -$0.01 / bu) is a company setting here.
+ * moisture bands) is a company setting here.
  *
  * Moisture is a percent exactly as typed (15 is 15%). Every calculation returns
  * `steps` in the same shape the Audit all and Math Check walkthroughs use
@@ -128,6 +128,8 @@ function normalizeSettings(input) {
     assessment: {
       enabled: assessment.enabled === undefined ? base.assessment.enabled : assessment.enabled !== false,
       perBu: clampNumber(assessment.perBu, base.assessment.perBu, LIMITS.assessmentPerBu),
+      // 'state' follows the company's state; 'custom' was typed and is left alone.
+      ...(assessment.source === 'state' || assessment.source === 'custom' ? { source: assessment.source } : {}),
       ...(assessment.rateType ? { rateType: assessment.rateType } : {}),
       ...(assessment.ratePct != null ? { ratePct: Math.min(0.1, Math.max(0, Number(assessment.ratePct) || 0)) } : {}),
     },
@@ -163,7 +165,7 @@ function validateSettings(draft) {
   check('Shrink per point of moisture', src.shrinkPctPerPoint, LIMITS.shrinkPctPerPoint, '%')
   check('Moisture limit', src.maxMoisturePct, LIMITS.maxMoisturePct, '%')
   check('Default price per bushel', src.defaultPricePerBu ?? 0, LIMITS.defaultPricePerBu)
-  check('Colorado corn assessment per bushel', src.assessment?.perBu ?? 0, LIMITS.assessmentPerBu)
+  check('Corn assessment per bushel', src.assessment?.perBu ?? 0, LIMITS.assessmentPerBu)
   check('Foreign material allowed', src.foreignMaterial?.freePct ?? 2, LIMITS.fmFreePct, '%')
   check('Foreign material dock per bushel per point', src.foreignMaterial?.dockPerBuPerPoint ?? 0, LIMITS.fmDockPerBuPerPoint)
   check('Overnight moisture points', src.overnight?.pointsOff ?? 0, LIMITS.overnightPoints, ' points')
@@ -450,12 +452,12 @@ function calculateDryCornLoad(input = {}) {
     group: 'Grower pay',
     title: stateCfg.assessmentName,
     formula: !settings.assessment.enabled
-      ? `${stateCfg.shortLabel} is turned off in Pricing Rules`
+      ? `${stateCfg.shortLabel} is not held on this load`
       : isPctAssessment
         ? `${stateCfg.shortLabel} = Gross × −${Checkoff.formatPct(settings.assessment.ratePct)}`
         : `${stateCfg.shortLabel} = Corrected bushels × −Assessment $ / bu`,
     plugged: !settings.assessment.enabled
-      ? 'Off'
+      ? 'Not held'
       : isPctAssessment
         ? `${dollars(grossPay)} × −${Checkoff.formatPct(settings.assessment.ratePct)}`
         : `${fixed(correctedBushels, 2)} × −${dollars(settings.assessment.perBu, 4)}`,
@@ -468,7 +470,7 @@ function calculateDryCornLoad(input = {}) {
     id: 'netPay',
     group: 'Grower pay',
     title: 'Net payout',
-    formula: 'Net = Gross + CCA, to the cent',
+    formula: `Net = Gross + ${stateCfg.shortLabel}, to the cent`,
     plugged: `${dollars(grossPay)} + ${dollars(assessment)}`,
     result: netPay,
     shown: dollars(netPay),

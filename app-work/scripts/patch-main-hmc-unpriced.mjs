@@ -137,10 +137,10 @@ const edits = [
     '}),n>0&&(e.option===`opt7_set_offer`?e.setPricePerBu>0:e.cmePrice>0)?(0,X.jsxs)(`p`,{className:`muted`,style:{marginBottom:0},children:[`= `,q(n),',
   ],
   ['HMC entry preview shows UNPRICED net', '(0,X.jsx)(`div`,{className:`value`,children:q(G.netPayout)})', '(0,X.jsx)(`div`,{className:`value`,children:G.unpriced?`UNPRICED`:q(G.netPayout)})'],
-  ['HMC entry preview explains UNPRICED', '(0,X.jsxs)(`div`,{className:`hint`,children:[`Gross `,q(G.grossPayout),` after CCA`]})', '(0,X.jsxs)(`div`,{className:`hint`,children:[G.unpriced?`No CME price on the contract`:[`Gross `,q(G.grossPayout),` after CCA`]]})'],
+  ['HMC entry preview explains UNPRICED', '(0,X.jsxs)(`div`,{className:`hint`,children:[`Gross `,q(G.grossPayout),` after CCA`]})', '(0,X.jsxs)(`div`,{className:`hint`,children:[G.unpriced?`No CME price on the contract`:[`Gross `,q(G.grossPayout),` after CCA`]]})', 'children:[G.unpriced?`No CME price on the contract`:[`Gross `,q(G.grossPayout),'],
   ['Load editor preview shows UNPRICED net', '(0,X.jsxs)(`div`,{className:`hint`,children:[q(P.netPayout),` net`]})', '(0,X.jsxs)(`div`,{className:`hint`,children:[P.unpriced?`UNPRICED`:q(P.netPayout),P.unpriced?` (no CME price)`:` net`]})'],
 ]
-for (const [label, from, to] of edits) main = once(label, main, from, to, mainName)
+for (const [label, from, to, done] of edits) main = once(label, main, from, to, mainName, done)
 
 fs.writeFileSync(chunkPath, chunk)
 fs.writeFileSync(mainPath, main)

@@ -123,6 +123,7 @@ export function settlementSheet(opts) {
       ${t.moistureNeeded ? pair('Loads needing moisture (not figured)', String(t.moistureNeeded), '', '') : ''}
       ${gap}
       ${pair('Gross grower payout', usd(s.gross), 'Mileage deduct', usd(-s.deductions), 'top')}
+      ${s.silageAssessment ? pair(silageAssessmentLabel(s.lines), usd(-s.silageAssessment), '', '') : ''}
       ${pair('Held off this check', usd(s.held), 'Net payment due', `<strong>${usd(s.net)}</strong>`, 'bot')}
       ${lienNote(party)}`
   } else if (kind === 'chopper') {
@@ -231,6 +232,15 @@ function truckSummary(kind, settlement) {
       </thead>
       <tbody>${rows}</tbody>
     </table>`
+}
+
+/** The name and rate of the assessment held on a silage settlement. */
+export function silageAssessmentLabel(lines) {
+  const rules = (lines || []).map((line) => line.assessmentRule).filter((rule) => rule?.per === 'ton')
+  const charge = rules.length ? Checkoff.getStateConfig(rules[0].state).silage?.find((item) => item.commodity === rules[0].charge) : null
+  if (!charge) return 'State silage assessment'
+  const rates = [...new Set(rules.map((rule) => rule.rate))]
+  return `${charge.assessmentName}${rates.length === 1 ? `, $${rates[0]} / delivered ton` : ''}`
 }
 
 function amountOf(kind, line) {

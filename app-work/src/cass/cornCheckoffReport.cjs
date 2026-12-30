@@ -16,6 +16,7 @@
 const States = require('./cornCheckoffStates.cjs')
 const Closed = require('./closedSeasons.cjs')
 const PaidCorn = require('./paidCorn.cjs')
+const Rules = require('./assessmentRules.cjs')
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -94,15 +95,35 @@ function payeeNameFor(growerId, quickbooksOnline, closedSeasons) {
 }
 
 /** The live loads of one commodity, from the records the app saves. */
-function liveCorn(commodity, hmc, opts) {
-  if (commodity === 'dry_corn' && !opts.cass?.harvests?.dry_corn) return []
+function liveLoads(commodity, hmc, opts) {
+  if (commodity !== 'hmc' && !opts.cass?.harvests?.[commodity]) return []
   return PaidCorn.cornLoads(Closed.commodityInput(commodity, hmc, opts.cass, opts.calculateLoad))
+}
+
+const COMMODITIES = ['hmc', 'dry_corn', 'corn_silage', 'small_grains_silage']
+const chargeOf = (cfg, charge) => (charge && (cfg.silage || []).find((item) => item.commodity === charge)) || null
+
+/** The rates in a report, in words: the state's own label, or each rate that was charged. */
+function rateLabelOf(cfg, charge, rules) {
+  if (charge) return rules.length === 1 && rules[0].rate === charge.ratePerTon ? charge.rateLabel : rules.map((rule) => `$${rule.rate} / ton`).join(' and ')
+  const label = (rule) => {
+    if (rule.per === 'pct') return cfg.rateType === 'percent_of_value' && rule.rate === cfg.ratePct ? cfg.rateLabel : `${States.formatPct(rule.rate)} of value`
+    if (cfg.rateType === 'per_bushel' && rule.rate === cfg.ratePerBu) return cfg.rateLabel
+    return rule.rate === cfg.unansweredRatePerBu ? cfg.unansweredRateLabel : `${States.formatPerBu(rule.rate)} / bu`
+  }
+  return rules.map(label).join(' and ') || cfg.rateLabel
 }
 
 /**
  * Build remittance report data objects for the selected state from the High
  * Moisture Corn and Dry Corn that was actually paid for, in live and closed
- * seasons, grouped by the reporting period each payment was sent in.
+ * seasons, grouped by the reporting period each payment was sent in. Silage has a
+ * report of its own where the state charges it by the ton (`units: 'ton'`, with
+ * the tons in `bushels` and `totalBushels`).
+ *
+ * Each load is on the form at the rule it was paid at, so a filed month keeps its
+ * total when a rate changes. What was paid under another state is on that state's
+ * own report.
  *
  * @param {Array} growers
  * @param {Array} contracts
@@ -110,74 +131,78 @@ function liveCorn(commodity, hmc, opts) {
  * @param {{ stateCode?: string, calculateLoad?: Function, settings?: object, truckUnits?: Array, truckingCompanies?: Array, cass?: object }} [opts]
  */
 function buildReports(growers, contracts, loads, opts = {}) {
-  const cfg = States.getStateConfig(opts.stateCode ?? States.getActiveState())
-  if (!cfg.hasAssessment || cfg.rateType === 'none') return []
-
-  const freq = cfg.reportingFrequency === 'quarterly' ? 'quarterly' : 'monthly'
-  const byValue = cfg.rateType === 'percent_of_value'
+  const home = States.getStateConfig(opts.stateCode ?? States.getActiveState()).code
   const { quickbooksOnline, closedSeasons } = opts.cass || {}
   const hmc = { growers, contracts, loads, dairySettings: opts.settings, truckUnits: opts.truckUnits, truckingCompanies: opts.truckingCompanies }
-  const live = { hmc: liveCorn('hmc', hmc, opts), dry_corn: liveCorn('dry_corn', hmc, opts) }
+  const live = Object.fromEntries(COMMODITIES.map((commodity) => [commodity, liveLoads(commodity, hmc, opts)]))
 
-  const byPeriod = new Map()
+  const forms = new Map()
   const saved = new Map()
   for (const paid of PaidCorn.paidCorn({ live, quickbooksOnline, closedSeasons })) {
-    const pk = periodKeyFromDate(paid.date, freq)
+    if (!COMMODITIES.slice(0, 2).includes(paid.commodity) && paid.rule?.per !== 'ton') continue
+    const { share = 1, ...rule } = Rules.reportRule(paid.rule, home)
+    if (rule.per === 'none') continue
+    const cfg = States.getStateConfig(rule.state)
+    const pk = periodKeyFromDate(paid.date, cfg.reportingFrequency === 'quarterly' ? 'quarterly' : 'monthly')
     // More money for the same bushels only matters where the assessment is a percent of the value.
-    if (!pk || !(paid.bushels > 0 || byValue)) continue
+    if (!pk || !(paid.bushels > 0 || rule.per === 'pct')) continue
     if (paid.producer?.name) saved.set(paid.growerId, paid.producer)
-    if (!byPeriod.has(pk)) byPeriod.set(pk, new Map())
-    const prev = byPeriod.get(pk).get(paid.growerId) || { bushels: 0, grossValue: 0, purchaseDate: paid.date }
-    byPeriod.get(pk).set(paid.growerId, {
-      bushels: prev.bushels + paid.bushels,
-      grossValue: prev.grossValue + paid.gross,
+    const formId = [pk, cfg.code === home ? '' : cfg.code, rule.charge || ''].join('|')
+    if (!forms.has(formId)) forms.set(formId, { pk, cfg, charge: chargeOf(cfg, rule.charge), entries: new Map() })
+    const { entries } = forms.get(formId)
+    const entryId = `${paid.growerId}|${Rules.ruleKey(rule)}`
+    const prev = entries.get(entryId) || { growerId: paid.growerId, rule, bushels: 0, grossValue: 0, purchaseDate: paid.date }
+    entries.set(entryId, {
+      ...prev,
+      bushels: prev.bushels + paid.bushels * share,
+      grossValue: prev.grossValue + paid.gross * share,
       purchaseDate: paid.date < prev.purchaseDate ? paid.date : prev.purchaseDate,
     })
   }
 
   // A producer removed since is still on the form for what was paid.
-  const producers = new Map([...byPeriod.values()].flatMap((rows) => [...rows.keys()]).map((id) => {
+  const producers = new Map([...forms.values()].flatMap(({ entries }) => [...entries.values()].map((entry) => entry.growerId)).map((id) => {
     const grower = (growers || []).find((item) => item.id === id)
     if (grower) return [id, { name: grower.name, address: producerAddress(grower) }]
     return [id, saved.get(id) || { name: payeeNameFor(id, quickbooksOnline, closedSeasons), address: '' }]
   }))
+  const order = new Map([...producers.keys()].sort((a, b) => String(producers.get(a).name || '').localeCompare(String(producers.get(b).name || ''))).map((id, index) => [id, index]))
 
-  const reports = []
-  const sortedIds = [...producers.keys()].sort((a, b) => String(producers.get(a).name || '').localeCompare(String(producers.get(b).name || '')))
-
-  for (const pk of [...byPeriod.keys()].sort()) {
-    const gMap = byPeriod.get(pk)
-    const rows = []
-    for (const growerId of sortedIds) {
-      const entry = gMap.get(growerId)
-      if (!entry) continue
+  return [...forms.keys()].sort().map((formId) => {
+    const { pk, cfg, charge, entries } = forms.get(formId)
+    const sorted = [...entries.values()].sort((a, b) => order.get(a.growerId) - order.get(b.growerId) || a.rule.rate - b.rule.rate)
+    const rows = sorted.map((entry) => {
       const bushels = Math.round(entry.bushels * 100) / 100
       const grossValue = roundMoney(entry.grossValue)
-      const rawAssessment = -States.computeAssessment(cfg, { correctedBushels: bushels, grossValue })
-      const assessment = roundMoney(rawAssessment)
-      rows.push({
-        growerId,
+      return {
+        growerId: entry.growerId,
         purchaseDate: entry.purchaseDate,
-        producerName: producers.get(growerId).name,
-        producerAddress: producers.get(growerId).address,
+        producerName: producers.get(entry.growerId).name,
+        producerAddress: producers.get(entry.growerId).address,
         bushels,
         grossValue,
-        assessment,
-      })
-    }
+        assessment: roundMoney(Rules.amountFor(entry.rule, { bushels, gross: grossValue, tons: bushels })),
+      }
+    })
+    const rules = [...new Map(sorted.map(({ rule }) => [Rules.ruleKey(rule), rule])).values()].sort((a, b) => a.rate - b.rate)
     const totalBushels = Math.round(rows.reduce((s, r) => s + r.bushels, 0) * 100) / 100
     const totalGrossValue = roundMoney(rows.reduce((s, r) => s + r.grossValue, 0))
     const totalAssessment = roundMoney(rows.reduce((s, r) => s + r.assessment, 0))
-    const rebatePct = cfg.timelyFilingRebatePct || 0
+    const rebatePct = (!charge && cfg.timelyFilingRebatePct) || 0
     const timelyRebate = rebatePct > 0 ? roundMoney(totalAssessment * rebatePct) : 0
     const netRemittance = roundMoney(totalAssessment - timelyRebate)
-    reports.push({
-      monthKey: pk,
+    const what = [cfg.code === home ? '' : cfg.name, charge ? charge.shortLabel : ''].filter(Boolean).join(', ')
+    return {
+      monthKey: [pk, cfg.code === home ? '' : cfg.code, charge ? charge.commodity.replace(/_/g, '-') : ''].filter(Boolean).join('-'),
       periodKey: pk,
       stateCode: cfg.code,
       stateName: cfg.name,
-      reportingPeriodLabel: periodLabel(pk),
-      dueDateDescription: cfg.dueDateDescription,
+      reportingPeriodLabel: `${periodLabel(pk)}${what ? ` (${what})` : ''}`,
+      dueDateDescription: charge?.report?.dueDateDescription || cfg.dueDateDescription,
+      units: charge ? 'ton' : 'bu',
+      ...(charge ? { charge: charge.commodity } : {}),
+      rateLabel: rateLabelOf(cfg, charge, rules),
+      ...(rules.length === 1 && rules[0].per === 'bu' ? { ratePerBu: rules[0].rate } : {}),
       rows,
       totalBushels,
       totalGrossValue,
@@ -185,15 +210,14 @@ function buildReports(growers, contracts, loads, opts = {}) {
       timelyRebate,
       netRemittance,
       isZeroReport: totalBushels <= 0,
-    })
-  }
-  return reports
+    }
+  })
 }
 
 /**
  * Render exact Colorado CARF HTML (preserves 100% compatibility with existing Colorado users).
  */
-function renderColoradoCarf(report, purchaser, includeInstructions) {
+function renderColoradoCarf(cfg, report, purchaser, includeInstructions) {
   const rowsHtml = []
   const count = Math.max(16, (report.rows || []).length)
   for (let i = 0; i < count; i++) {
@@ -254,7 +278,7 @@ function renderColoradoCarf(report, purchaser, includeInstructions) {
         <th>Producer Name</th>
         <th>Producer Address<br/><span class="carf-th-sub">(Street, City, State, Zip Code)</span></th>
         <th># Bushels Purchased</th>
-        <th>Assessment Amt Collected<br/><span class="carf-th-sub">(one cent per bushel)</span></th>
+        <th>Assessment Amt Collected<br/><span class="carf-th-sub">(${escapeHtml(States.centsPerBushelText(report.ratePerBu ?? cfg.ratePerBu))})</span></th>
       </tr>
     </thead>
     <tbody>
@@ -276,7 +300,7 @@ function renderColoradoCarf(report, purchaser, includeInstructions) {
   <h2 class="carf-instr-h">Instructions</h2>
   <ol class="carf-instr-list">
     <li>The Corn Assessment Reporting Form (CARF) should be remitted to the Colorado Corn Administrative Committee either by sending to the address above or emailing 1stHandlers@coloradocorn.com on a monthly basis. Arrangements for quarterly submissions can be coordinated with the Colorado Corn Promotion Council office.</li>
-    <li>Indicate under the Purchase and Assessment Record the purchase date, producer name and address, number of bushels purchased, and assessment amount collected. (Please record all purchases in bushel amounts. One bushel equals 56 lbs.) The assessment rate is one cent per bushel. A computer generated report may be submitted provided it contains the same information requested on the CARF form.</li>
+    <li>Indicate under the Purchase and Assessment Record the purchase date, producer name and address, number of bushels purchased, and assessment amount collected. (Please record all purchases in bushel amounts. One bushel equals 56 lbs.) The assessment rate is ${escapeHtml(States.centsPerBushelText(cfg.ratePerBu))}. A computer generated report may be submitted provided it contains the same information requested on the CARF form.</li>
     <li>Purchasers should not collect an assessment if the producer provides a Multiple-Sale Tracking Receipt (MSTR) indicating the corn has already been assessed. If such a receipt is provided, then record all of the producers’ information along with that MSTR receipt number and the number of bushels. When totaling the columns, add only those bushels for which an assessment has been collected.</li>
   </ol>
   <p class="carf-instr-note"><strong>NOTE:</strong> A Multiple-Sale Tracking Receipt is provided to producers at the point of initial assessment and is essential in avoiding double assessments, particularly when the corn assessed is sold in partial quantities. Purchasers must complete the multiple-sale tracking portion of the receipt for the producers’ permanent record. The total bushel amount under the multiple-sale tracking portion must not exceed the assessed amount for which the receipt was issued.</p>
@@ -289,10 +313,17 @@ function renderColoradoCarf(report, purchaser, includeInstructions) {
 }
 
 function renderReportBody(report, purchaser, opts = {}) {
-  const cfg = States.getStateConfig(opts.stateCode ?? report?.stateCode ?? States.getActiveState())
+  const stateCfg = States.getStateConfig(opts.stateCode ?? report?.stateCode ?? States.getActiveState())
+  const charge = chargeOf(stateCfg, report?.charge)
+  const cfg = {
+    ...stateCfg,
+    ...(charge ? { ...charge.report, assessmentName: charge.assessmentName, appliesTo: charge.rateLabel, timelyFilingRebatePct: 0 } : {}),
+    ...(report?.rateLabel ? { rateLabel: report.rateLabel } : {}),
+  }
+  const unit = charge ? 'Tons' : 'Bushels'
   const includeInstructions = opts.includeInstructions !== false
 
-  if (cfg.code === 'CO') return renderColoradoCarf(report, purchaser, includeInstructions)
+  if (cfg.code === 'CO') return renderColoradoCarf(cfg, report, purchaser, includeInstructions)
 
   if (!cfg.hasAssessment || cfg.rateType === 'none') {
     return `
@@ -302,7 +333,7 @@ function renderReportBody(report, purchaser, opts = {}) {
 </div>`
   }
 
-  const isPct = cfg.rateType === 'percent_of_value'
+  const isPct = !charge && cfg.rateType === 'percent_of_value'
   const colCount = isPct ? 6 : 5
   const rowsHtml = []
   const count = Math.max(14, (report.rows || []).length)
@@ -374,14 +405,14 @@ function renderReportBody(report, purchaser, opts = {}) {
       <tr>
         <th colspan="${colCount}" class="carf-record-title">
           <div>PURCHASE AND ASSESSMENT RECORD (${escapeHtml(cfg.name.toUpperCase())})</div>
-          <div class="carf-note">Rate: ${escapeHtml(cfg.rateLabel)} · Include only bushels subject to ${escapeHtml(cfg.assessmentName)}.</div>
+          <div class="carf-note">Rate: ${escapeHtml(cfg.rateLabel)} · Include only ${unit.toLowerCase()} subject to ${escapeHtml(cfg.assessmentName)}.</div>
         </th>
       </tr>
       <tr>
         <th>Purchase Date</th>
         <th>Producer Name</th>
         <th>Producer Address<br/><span class="carf-th-sub">(Street, City, State, Zip Code)</span></th>
-        <th># Bushels Purchased</th>
+        <th># ${unit} Purchased</th>
         ${isPct ? '<th>Gross / Net Value</th>' : ''}
         <th>Assessment Collected<br/><span class="carf-th-sub">(${escapeHtml(cfg.rateLabel)})</span></th>
       </tr>
@@ -407,7 +438,7 @@ function renderReportBody(report, purchaser, opts = {}) {
   <h2 class="carf-instr-h">Remittance Summary &amp; Instructions (${escapeHtml(cfg.name)})</h2>
   <ol class="carf-instr-list">
     <li><strong>Filing schedule:</strong> ${escapeHtml(cfg.dueDateDescription)}.</li>
-    <li><strong>Assessment rate:</strong> ${escapeHtml(cfg.rateLabel)} (${escapeHtml(cfg.appliesTo)}).${cfg.silageRatePerTon ? ` Corn silage rate: $${cfg.silageRatePerTon.toFixed(3)}/ton.` : ''}</li>
+    <li><strong>Assessment rate:</strong> ${escapeHtml(cfg.rateLabel)} (${escapeHtml(cfg.appliesTo)}).${!charge && cfg.silage?.length ? ` Silage is on its own report: ${escapeHtml(cfg.silage.map((item) => item.rateLabel).join(', '))}.` : ''}</li>
     <li><strong>Remittance payee:</strong> Make check payable to ${escapeHtml(cfg.payableTo || cfg.remitToName)}${useVerifyAddressMsg ? ' — verify remittance address with the state before sending' : ` and mail to ${escapeHtml([cfg.remitToName, ...(cfg.remitAddress || [])].filter(Boolean).join(', '))}`}${cfg.portalUrl ? `, or file online via ${escapeHtml(cfg.portalUrl)}` : ''}.</li>
     ${cfg.exemptions ? `<li><strong>Exemptions &amp; refunds:</strong> ${escapeHtml(cfg.exemptions)}</li>` : ''}
     ${cfg.notes ? `<li><strong>Program notes:</strong> ${escapeHtml(cfg.notes)}</li>` : ''}

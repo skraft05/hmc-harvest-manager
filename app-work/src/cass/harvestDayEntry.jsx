@@ -44,7 +44,7 @@ export function useHarvestDayEntry(commodity) {
     selectedGrowerId: growerId,
     setSelectedGrowerId: setGrowerId,
     contractPrice: (contract) => Entry.contractPrice(contract, settings),
-    calculate: (input) => Entry.calculate(input, settings),
+    calculate: (input) => Entry.calculate(input, settings, null, lines.find((line) => line.ticketNumber && line.ticketNumber === String(input?.assessmentLoad?.ticketNumber || ''))),
     calculateNew: (input) => Entry.calculateFor(cass, growerId, filled, input, settings),
     findLoad: (ticket) => Entry.findLoad(harvest, ticket),
     save(load) {

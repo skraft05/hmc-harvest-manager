@@ -11,6 +11,7 @@
 const M = require('./cassMath.cjs')
 const R = require('./hmcRules.cjs')
 const Checkoff = require('./cornCheckoffStates.cjs')
+const Rules = require('./assessmentRules.cjs')
 
 const { num, money } = M
 
@@ -595,7 +596,13 @@ function cassSteps(ctx, present, line, rec) {
       })
     }
     if (line.growerGross != null) {
-      add({ id: 'growerAmount', group: 'Grower pay', title: 'Grower amount', formula: 'Grower amount = Grower gross − Extra-mile deduct', plugged: `${usd(line.growerGross)} − ${usd(line.mileageDeduct)}`, result: line.growerAmount, shown: `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ' on the grower check'}`, expected: money(line.growerGross - line.mileageDeduct) })
+      const held = num(line.silageAssessment)
+      if (held > 0) {
+        const { rate, state, charge } = line.assessmentRule
+        const name = Checkoff.getStateConfig(state).silage?.find((item) => item.commodity === charge)?.assessmentName || 'State silage assessment'
+        add({ id: 'silageAssessment', group: 'Grower pay', title: name, formula: 'Assessment = Delivered (scale) tons × $ / ton', plugged: `${fixed(line.wetTons, 3)} × ${usd(rate, 3)}`, result: held, shown: usd(held), expected: money(num(line.wetTons) * rate) })
+      }
+      add({ id: 'growerAmount', group: 'Grower pay', title: 'Grower amount', formula: `Grower amount = Grower gross − Extra-mile deduct${held > 0 ? ' − State assessment' : ''}`, plugged: `${usd(line.growerGross)} − ${usd(line.mileageDeduct)}${held > 0 ? ` − ${usd(held)}` : ''}`, result: line.growerAmount, shown: `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ' on the grower check'}`, expected: money(line.growerGross - line.mileageDeduct - held) })
     }
   }
 
@@ -741,8 +748,9 @@ function cassSteps(ctx, present, line, rec) {
     })
   }
   const growerDollars = line.growerAmount == null ? 0 : line.growerAmount
-  const allIn = money(growerDollars + num(line.pgcil.total))
-  add({ id: 'allIn', group: 'Totals', title: 'All-in cost of this load', formula: 'All-in = Grower amount + PGCIL and CPHT total', plugged: `${usd(growerDollars)} + ${usd(line.pgcil.total)}`, result: allIn, shown: usd(allIn), expected: money(growerDollars + num(line.pgcil.total)) })
+  const toState = num(line.silageAssessment)
+  const allIn = money(growerDollars + toState + num(line.pgcil.total))
+  add({ id: 'allIn', group: 'Totals', title: 'All-in cost of this load', formula: `All-in = Grower amount + ${toState ? 'State assessment + ' : ''}PGCIL and CPHT total`, plugged: `${usd(growerDollars)} + ${toState ? `${usd(toState)} + ` : ''}${usd(line.pgcil.total)}`, result: allIn, shown: usd(allIn), expected: money(growerDollars + toState + num(line.pgcil.total)) })
   if (num(line.payTons) > 0) {
     add({ id: 'perPayTon', group: 'Totals', title: 'All-in per pay ton', formula: 'All-in $ / pay ton = All-in ÷ Pay tons', plugged: `${usd(allIn)} ÷ ${fixed(line.payTons, 3)}`, result: allIn / line.payTons, shown: usd(allIn / line.payTons), expected: allIn / line.payTons })
   }
@@ -763,7 +771,7 @@ function cassResults(line) {
       ['Grower amount', line.growerAmount == null ? '—' : `${usd(line.growerAmount)}${line.holdGrower ? ' (held)' : ''}`],
     ]
   }
-  const allIn = money((line.growerAmount == null ? 0 : line.growerAmount) + num(line.pgcil.total))
+  const allIn = money((line.growerAmount == null ? 0 : line.growerAmount) + num(line.silageAssessment) + num(line.pgcil.total))
   return [
     ['Wet tons', fixed(line.wetTons, 3)],
     ['Pay tons', line.payTons == null ? '—' : fixed(line.payTons, 3)],
@@ -970,24 +978,21 @@ function hmcSteps(load, input, contract, r) {
     add({ id: 'docks', group: 'Grower pay', title: 'Exhibit B docks', formula: 'Docks = Corrected bushels × ($0.05 × FM points over 2% + $0.02 × lb under the limit + $0.12 if heat damage is over 1%)', plugged: r.rejected ? 'Rejected: no bushels are paid' : `${fixed(r.correctedBushels, 2)} × (${how.join(' + ')})`, result: r.qualityDock, shown: usd(-r.qualityDock), expected: dock, tolerance: 0.0001 })
   }
   const stateCfg = Checkoff.getActiveConfig()
-  const expectedCca = Checkoff.computeAssessment(stateCfg, { correctedBushels: r.correctedBushels, grossValue: r.grossPayout })
+  const rule = Rules.hmcRule(load)
+  const share = rule.share ?? 1
+  const rate = rule.per === 'pct' ? Checkoff.formatPct(rule.rate) : Checkoff.formatPerBu(rule.rate)
+  const chargedOn = rule.per === 'pct' ? usd(r.grossPayout * share) : fixed(r.correctedBushels * share, 2)
   add({
     id: 'cca',
     group: 'Grower pay',
     title: stateCfg.assessmentName,
-    formula: !stateCfg.hasAssessment
-      ? 'No state corn assessment for selected company state'
-      : stateCfg.rateType === 'percent_of_value'
-        ? `${stateCfg.shortLabel} = Gross × −${Checkoff.formatPct(stateCfg.ratePct)}`
-        : `${stateCfg.shortLabel} = Corrected bushels × −${Checkoff.formatPerBu(stateCfg.ratePerBu)}`,
-    plugged: !stateCfg.hasAssessment
-      ? 'None ($0.00)'
-      : stateCfg.rateType === 'percent_of_value'
-        ? `${usd(r.grossPayout)} × −${Checkoff.formatPct(stateCfg.ratePct)}`
-        : `${fixed(r.correctedBushels, 2)} × −${Checkoff.formatPerBu(stateCfg.ratePerBu)}`,
+    formula: rule.per === 'none'
+      ? rule.use === 'feeds' ? 'Not held: corn fed to your own livestock' : 'No state corn assessment for selected company state'
+      : `${stateCfg.shortLabel} = ${rule.per === 'pct' ? 'Gross' : share < 1 ? 'Corrected bushels over the yearly own-feed amount' : 'Corrected bushels'} × −${rate}`,
+    plugged: rule.per === 'none' ? 'None ($0.00)' : `${chargedOn} × −${rate}`,
     result: r.coloradoCornAssessment,
     shown: usd(r.coloradoCornAssessment),
-    expected: expectedCca,
+    expected: -Rules.amountFor(rule, { bushels: r.correctedBushels, gross: r.grossPayout }) || 0,
     tolerance: 0.0001,
   })
 
@@ -1000,7 +1005,7 @@ function hmcSteps(load, input, contract, r) {
   const optionNote = priced.length > 1 ? `This load is split across ${priced.length} pricing options by the contract’s shares, the same way Dairy Analytics splits it.` : ''
   add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price), plus the information premium when the form was returned. Blended = Σ Share × Price', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
   add({ id: 'gross', group: 'Grower pay', title: 'Gross payout', formula: 'Gross = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)})`).join(' + '), result: r.grossPayout, shown: usd(r.grossPayout), expected: priced.reduce((sum, row) => sum + row.share * rowGross(row), 0), tolerance: 0.0001 })
-  add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks + CCA)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
+  add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks + Assessment)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
 
   const settingsFees = hmcFees(input.settings)
   const charged = hmcLoadFees(load, input.settings)
@@ -1022,7 +1027,7 @@ function hmcSteps(load, input, contract, r) {
     id: 'dairy',
     group: 'Dairy Analytics',
     title: 'Grower dollars in Dairy Analytics',
-    formula: 'Σ over pricing options: Share × (Price × Corrected bu + Premium − Docks + CCA − Pad dock − Pull-out)',
+    formula: 'Σ over pricing options: Share × (Price × Corrected bu + Premium − Docks + Assessment − Pad dock − Pull-out)',
     plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)} − ${usd(feeShare)})`).join(' + '),
     result: statement.grower.total,
     shown: usd(statement.grower.total),

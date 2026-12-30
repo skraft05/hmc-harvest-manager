@@ -37,7 +37,7 @@ const block = `${START}${rules.SHARED_FUNCTIONS.map((fn) => fn.toString()).join(
 chunk = chunk.slice(0, chunk.indexOf(START)) + block + chunk.slice(chunk.indexOf(END) + END.length)
 
 const edits = [
-  ['Dairy Analytics uses the state checkoff', 'y=m*ne,__qk=l.qualityDock*n,b=i*m+v-__qk', 'y=hmcStateAssessment(l.correctedBushels,t.tranches,0,l.premium-l.qualityDock)*n,__qk=l.qualityDock*n,b=i*m+v-__qk'],
+  ['Dairy Analytics uses the state checkoff', 'y=m*ne,__qk=l.qualityDock*n,b=i*m+v-__qk', 'y=hmcStateAssessment(l.correctedBushels,t.tranches,0,l.premium-l.qualityDock)*n,__qk=l.qualityDock*n,b=i*m+v-__qk', 'l.premium-l.qualityDock,l.assessed)*n,__qk='],
   [
     'load sheets know which loads are held',
     'function hmcLoadSheets(e,t,n,r,f){[t,n]=hmcRulePaidView(t,n);let a=t.filter(c=>n.some(l=>l.contractId===c.id)).map(c=>Zt(e,c,n.filter(l=>l.contractId===c.id),r,f)).join(``),o=n.filter(l=>!t.some(c=>c.id===l.contractId));return n.length?a+(o.length?Zt(e,null,o,r,f):``):``}',
@@ -55,8 +55,8 @@ const edits = [
     '<td class="n"><strong>${T(me(o.net-o.fee))}</strong></td>\n        </tr>${n.some(e=>__h.has(e))?`<tr><td colspan="21">HELD loads are over the contracted bushels. They are held off the check and are not in the totals: ${n.filter(e=>__h.has(e)).length} load(s).</td></tr>`:``}\n      </tfoot>',
   ],
 ]
-for (const [label, from, to] of edits) {
-  if (chunk.includes(to)) {
+for (const [label, from, to, done] of edits) {
+  if (chunk.includes(to) || (done && chunk.includes(done))) {
     console.log(`already applied: ${label}`)
     continue
   }
