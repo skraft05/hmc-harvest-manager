@@ -211,6 +211,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
   const [busy, setBusy] = R.useState('')
   const [note, setNote] = R.useState('')
   const [error, setError] = R.useState('')
+  const [copiedRedirect, setCopiedRedirect] = R.useState(false)
   const [nextInvoiceInput, setNextInvoiceInput] = R.useState(() => String(currentNextInvoiceSeq))
   const [qboInvoiceSeq, setQboInvoiceSeq] = R.useState(null)
 
@@ -233,6 +234,31 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     () => QbCompany.forCompany(cass.quickbooksOnline, cass.quickbooksIif, activeRealmId, { accounts, items }),
     [cass.quickbooksOnline, cass.quickbooksIif, activeRealmId, accounts, items],
   )
+  const activeEnvironment = conn.connected ? conn.environment : qboConfig.environment
+  const activeRedirectUri = conn.redirectUris?.[activeEnvironment] || ''
+
+  async function handleCopyRedirectUri() {
+    if (!activeRedirectUri) return
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(activeRedirectUri)
+      } else {
+        const el = document.createElement('textarea')
+        el.value = activeRedirectUri
+        el.setAttribute('readonly', '')
+        el.style.position = 'fixed'
+        el.style.opacity = '0'
+        document.body.appendChild(el)
+        el.select()
+        document.execCommand('copy')
+        el.remove()
+      }
+      setCopiedRedirect(true)
+      setTimeout(() => setCopiedRedirect(false), 2000)
+    } catch {
+      setError('Could not copy the Redirect URI. Select and copy it manually.')
+    }
+  }
 
   function updateQboConfig(mutate) {
     updateCass((draft) => {
@@ -966,9 +992,55 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
                   : 'Not set'}
               </span>
             </div>
-            <p className="muted" style={{ marginTop: 4 }}>
-              Stored encrypted in the OS keychain (never in company data, exports, or logs). Redirect URI: <code data-qbo-redirect-uri="1">{conn.redirectUris?.[conn.connected ? conn.environment : qboConfig.environment] || ''}</code>
+            <p className="muted" style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span>
+                {conn.storageMode === 'os-keychain'
+                  ? 'Stored encrypted in the OS keychain'
+                  : 'Stored in an encrypted file on this computer'}{' '}
+                (never in company data, exports, or logs). Redirect URI:{' '}
+                <code data-qbo-redirect-uri="1">{activeRedirectUri}</code>
+              </span>
+              {activeRedirectUri ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: '2px 8px', fontSize: '0.82rem' }}
+                  data-qbo-copy-redirect="1"
+                  onClick={handleCopyRedirectUri}
+                >
+                  {copiedRedirect ? 'Copied' : 'Copy'}
+                </button>
+              ) : null}
             </p>
+            <details
+              style={{ marginTop: 8, padding: '8px 12px', borderRadius: 6, background: 'rgba(0,0,0,0.03)', border: '1px solid var(--border, #d8dde6)' }}
+              open={!conn.connected}
+              data-qbo-setup-guide="1"
+            >
+              <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+                How to set up QuickBooks Online ({activeEnvironment === 'production' ? 'Production' : 'Sandbox'})
+              </summary>
+              {activeEnvironment === 'production' ? (
+                <ol className="muted" style={{ margin: '8px 0 4px', paddingLeft: 20, lineHeight: 1.5 }}>
+                  <li>Select <strong>Production (live company)</strong> above.</li>
+                  <li>Sign in at <code>developer.intuit.com</code> and open your app&rsquo;s <strong>Production</strong> keys &amp; credentials settings.</li>
+                  <li>Add <code>{activeRedirectUri || 'https://simpleharvestmanager.com/api/qbo/callback'}</code> to your <strong>Production</strong> Redirect URIs (use the <strong>Copy</strong> button above).</li>
+                  <li>Paste your <strong>Production</strong> Client ID and Client Secret below and click <strong>Save</strong>. Do not use Development/Sandbox keys for Production, or Production keys for Sandbox.</li>
+                  <li>Click <strong>Connect QuickBooks Online</strong> and approve access in the browser on this same computer. The browser returns to Simple Harvest automatically.</li>
+                </ol>
+              ) : (
+                <ol className="muted" style={{ margin: '8px 0 4px', paddingLeft: 20, lineHeight: 1.5 }}>
+                  <li>Select <strong>Sandbox (recommended for first test)</strong> above.</li>
+                  <li>Sign in at <code>developer.intuit.com</code> and open your app&rsquo;s <strong>Development</strong> keys &amp; credentials settings.</li>
+                  <li>Add <code>{activeRedirectUri || 'http://localhost:43821/qbo/callback'}</code> to your <strong>Development</strong> Redirect URIs (use the <strong>Copy</strong> button above).</li>
+                  <li>Paste your <strong>Development</strong> Client ID and Client Secret below and click <strong>Save</strong>. Do not mix Development and Production keys.</li>
+                  <li>Click <strong>Connect QuickBooks Online</strong> and approve access to your Sandbox company in the browser on this same computer.</li>
+                </ol>
+              )}
+              <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+                Simple Harvest never asks for or stores your QuickBooks password.
+              </p>
+            </details>
             <div className="form-grid" style={{ marginTop: 8 }}>
               <div className="field">
                 <label>Client ID</label>

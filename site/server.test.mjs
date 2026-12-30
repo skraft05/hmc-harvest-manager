@@ -132,6 +132,7 @@ test('home page states the product, seller, prices, and demo', async () => {
       '/shots/shrink-and-cost.png',
       '/shots/rfv-and-board.png',
       '/shots/payout-calendar.png',
+      '/shots/state-assessment.png',
     ]) {
       assert.match(html, new RegExp(shot.slice(1).replaceAll('.', '\\.')))
       const res = await fetch(`${ctx.base}${shot}`)
@@ -169,7 +170,7 @@ test('home page describes Simple Track with what the app does and nothing more',
     ]) assert.match(section, phrase)
     assert.doesNotMatch(section, /<img|<video/)
     assert.match(html, /Simple Track makes a sample, prints its QR label, and packs the boxes for a lab shipment\./)
-    assert.equal((html.match(/<section class="ticket"/g) || []).length, 8)
+    assert.equal((html.match(/<section class="ticket"/g) || []).length, 9)
     assert.match(html, /we can help tailor the program to your exact needs/i)
     assert.match(html, /shots\/label-setup\.png/)
   } finally {
@@ -279,6 +280,25 @@ test('the demo video, its captions, and the demo script cover all six crops, rec
     assert.match(text, /we can help tailor the program to your exact needs/i)
   }
   assert.match(script, /Voice: Kokoro \(af_heart, speed 0\.95\)/)
+})
+
+test('the home page, demo captions, and script say a company can choose its state assessment, with no rate', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+  const start = html.indexOf('<section class="ticket" id="state-assessment">')
+  assert.ok(start > 0)
+  const section = html.slice(start, html.indexOf('</section>', start))
+  assert.match(section, /Choose the state assessment for where you operate/)
+  assert.match(section, /for the High Moisture Corn and Dry Corn you buy/)
+  assert.match(section, /One state covers the whole company/)
+  assert.match(section, /shots\/state-assessment\.png/)
+  const vtt = fs.readFileSync(path.join(ROOT, 'media', 'simple-harvest-demo.vtt'), 'utf8')
+  const script = fs.readFileSync(path.join(ROOT, 'simple-harvest-demo-script.txt'), 'utf8')
+  const spoken = vtt.split('\n\n').slice(1).map((cue) => cue.trim().split('\n').slice(2).join(' '))
+  for (const line of spoken) assert.ok(script.includes(line), `script is missing: ${line}`)
+  const step = spoken.filter((line) => /assessment|your own state|your state/i.test(line)).join(' ')
+  assert.match(step, /I'll choose Nebraska/)
+  assert.match(step, /check your state's current rules/i)
+  for (const text of [section, step]) assert.doesNotMatch(text, /\$|\bcents?\b|¢|%|per bushel|Wisconsin/i)
 })
 
 test('icon is the jpeg shipped with the site', async () => {
@@ -2586,8 +2606,9 @@ test('screenshots stay on the page and contain only the picture', () => {
     ['shrink-and-cost.png', 1440, 900],
     ['rfv-and-board.png', 1500, 1000],
     ['payout-calendar.png', 1901, 1124],
+    ['state-assessment.png', 1400, 875],
   ]
-  assert.equal(shots.length, 6)
+  assert.equal(shots.length, 7)
   for (const [name, width, height] of shots) {
     assert.match(html, new RegExp(`shots/${name}`))
     const bytes = fs.readFileSync(path.join(ROOT, 'shots', name))
@@ -3364,6 +3385,7 @@ const UPLOAD_KEPT = [
   'shots/rfv-and-board.png',
   'shots/season-board.png',
   'shots/shrink-and-cost.png',
+  'shots/state-assessment.png',
   'simple-harvest-icon.jpg',
   'site.js',
   'sitemap.xml',
