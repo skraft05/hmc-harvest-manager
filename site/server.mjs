@@ -70,6 +70,13 @@
  * and a report can only be emailed to the owner.
  * GET /api/report-address is kept for older app builds and always answers
  * null.
+ *
+ * QuickBooks sign-in: Intuit only sends a live company's sign-in back to an
+ * https address, so GET /api/qbo/callback passes it on to the desktop app on
+ * the same computer (http://localhost:43821/qbo/callback). The destination is
+ * fixed. Nothing is saved or logged, and an incomplete request is refused. Only
+ * the app knows the state it made and the Client Secret, so the app does the
+ * state check and trades the code for tokens. Both hosts answer it directly.
  */
 import http from 'node:http'
 import fs from 'node:fs'
@@ -196,6 +203,8 @@ const DEFAULT_DOWNLOAD_CEILING = 60
 const DEFAULT_DOWNLOAD_WINDOW_MS = 10 * 60 * 1000
 export const REPORT_PATH = '/api/report'
 export const REPORT_BODY_MAX = 64000
+export const QBO_CALLBACK_PATH = '/api/qbo/callback'
+export const QBO_APP_CALLBACK_URL = 'http://localhost:43821/qbo/callback'
 export const TRIAL_CHECKOUT_PATH = '/api/trial/checkout'
 export const SIGNUP_CONSENT_VERSION = '2026-12-16-draft'
 export const TRIAL_STATUS_PATH = '/api/trial/status'
@@ -623,6 +632,11 @@ export function createServer(options = {}) {
 async function handle(req, res, ctx) {
   const url = parseUrl(req.url)
   if (!url) return sendText(res, 400, ERRORS.bad)
+  if (url.pathname === QBO_CALLBACK_PATH) {
+    if (req.method === 'GET') return getQboCallback(res, url)
+    if (typeof req.resume === 'function') req.resume()
+    return sendText(res, 405, 'Method not allowed.')
+  }
   if (isGrokHost(req) && !(req.method === 'POST' && url.pathname === REPORT_PATH)) {
     if (typeof req.resume === 'function') req.resume()
     const target = `https://${PUBLIC_HOST}${url.pathname}${url.search}`
@@ -729,6 +743,30 @@ async function handle(req, res, ctx) {
   }
   if (req.method === 'GET') return sendFile(req, res, ctx, url)
   sendText(res, 405, 'Method not allowed.')
+}
+
+const QBO_CALLBACK_SHAPES = {
+  state: /^[0-9a-f]{64}$/,
+  code: /^[\x21-\x7e]{1,1024}$/,
+  realmId: /^\d{1,32}$/,
+  error: /^[a-z_]{1,64}$/,
+}
+
+function getQboCallback(res, url) {
+  const passed = new URLSearchParams()
+  let valid = true
+  for (const [name, shape] of Object.entries(QBO_CALLBACK_SHAPES)) {
+    const values = url.searchParams.getAll(name)
+    if (!values.length) continue
+    if (values.length === 1 && shape.test(values[0])) passed.set(name, values[0])
+    else valid = false
+  }
+  if (!valid || !passed.has('state') || passed.has('code') === passed.has('error')) {
+    return sendText(res, 400, 'QuickBooks did not send back a complete sign-in, so nothing was connected. Go back to Simple Harvest and connect again.')
+  }
+  // The code stays out of the body: only the browser needs it, in Location.
+  res.writeHead(303, { ...SECURITY, Location: `${QBO_APP_CALLBACK_URL}?${passed}`, 'Content-Type': 'text/plain; charset=utf-8' })
+  res.end('Returning to Simple Harvest.\n')
 }
 
 const REPORT_ADDRESS_MAX = 254

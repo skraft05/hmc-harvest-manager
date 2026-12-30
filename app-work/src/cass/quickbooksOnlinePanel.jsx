@@ -181,7 +181,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
     realmId: '',
     companyName: '',
     environment: cass.quickbooksOnline?.environment || 'sandbox',
-    redirectUri: 'http://localhost:43821/qbo/callback',
+    redirectUris: {},
     storageMode: 'os-keychain',
   })
   const [syncMode, setSyncMode] = R.useState(defaultMode === 'resell' ? 'resell' : 'settlements')
@@ -967,7 +967,7 @@ export function QuickBooksOnlinePanel({ commodity = 'all', style, defaultMode = 
               </span>
             </div>
             <p className="muted" style={{ marginTop: 4 }}>
-              Stored encrypted in the OS keychain (never in company data, exports, or logs). Redirect URI: <code>{conn.redirectUri || 'http://localhost:43821/qbo/callback'}</code>
+              Stored encrypted in the OS keychain (never in company data, exports, or logs). Redirect URI: <code data-qbo-redirect-uri="1">{conn.redirectUris?.[conn.connected ? conn.environment : qboConfig.environment] || ''}</code>
             </p>
             <div className="form-grid" style={{ marginTop: 8 }}>
               <div className="field">

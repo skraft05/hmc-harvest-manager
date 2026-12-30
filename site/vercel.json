@@ -58,7 +58,7 @@
       ]
     },
     {
-      "source": "/((?!api/report(?:/|$)).+)",
+      "source": "/((?!api/(?:report|qbo/callback)(?:/|$)).+)",
       "destination": "https://simpleharvestmanager.com/",
       "statusCode": 301,
       "missing": [

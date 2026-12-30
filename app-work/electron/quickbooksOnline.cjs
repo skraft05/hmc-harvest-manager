@@ -24,6 +24,10 @@ const Recovery = require('../src/cass/quickbooksRecovery.cjs')
 const TOKEN_FILE_NAME = 'qbo-tokens.enc'
 const CREDENTIALS_FILE_NAME = 'qbo-credentials.enc'
 const DEFAULT_REDIRECT_URI = 'http://localhost:43821/qbo/callback'
+// Intuit takes only an https address for a live company. The website passes the
+// sign-in on to DEFAULT_REDIRECT_URI on this computer.
+const PRODUCTION_REDIRECT_URI = 'https://simpleharvestmanager.com/api/qbo/callback'
+const PRODUCTION_REDIRECT_URIS = new Set([PRODUCTION_REDIRECT_URI, 'https://simple-harvest.apps.grok.bot/api/qbo/callback'])
 const INTUIT_AUTH_URL = 'https://appcenter.intuit.com/connect/oauth2'
 const INTUIT_TOKEN_URL = 'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer'
 const INTUIT_REVOKE_URL = 'https://developer.api.intuit.com/v2/oauth2/tokens/revoke'
@@ -42,13 +46,16 @@ const REQUEST_TIMEOUT_MS = 90 * 1000
 function readEnvConfig(env = process.env) {
   const clientId = String(env.QBO_CLIENT_ID || env.INTUIT_CLIENT_ID || '').trim()
   const clientSecret = String(env.QBO_CLIENT_SECRET || env.INTUIT_CLIENT_SECRET || '').trim()
-  const redirectUri = String(env.QBO_REDIRECT_URI || DEFAULT_REDIRECT_URI).trim() || DEFAULT_REDIRECT_URI
+  const redirectUris = {
+    sandbox: String(env.QBO_REDIRECT_URI || '').trim() || DEFAULT_REDIRECT_URI,
+    production: String(env.QBO_PRODUCTION_REDIRECT_URI || '').trim() || PRODUCTION_REDIRECT_URI,
+  }
   const rawEnv = String(env.QBO_ENVIRONMENT || '').trim().toLowerCase()
   const defaultEnvironment = rawEnv === 'production' || rawEnv === 'prod' ? 'production' : 'sandbox'
   return {
     clientId,
     clientSecret,
-    redirectUri,
+    redirectUris,
     defaultEnvironment,
     configured: Boolean(clientId && clientSecret),
   }
@@ -234,7 +241,7 @@ function resolveOAuthConfig(userDataDir, { safeStorage, env = process.env } = {}
     return {
       clientId: saved.clientId,
       clientSecret: saved.clientSecret,
-      redirectUri: envCfg.redirectUri,
+      redirectUris: envCfg.redirectUris,
       defaultEnvironment: envCfg.defaultEnvironment,
       configured: true,
       credentialSource: 'in-app',
@@ -259,7 +266,7 @@ function publicConnectionStatus(userDataDir, { safeStorage, env = process.env } 
     configured: oauthCfg.configured,
     credentialSource: oauthCfg.credentialSource,
     hasSavedCredentials: oauthCfg.hasSavedCredentials,
-    redirectUri: oauthCfg.redirectUri,
+    redirectUris: oauthCfg.redirectUris,
     defaultEnvironment: oauthCfg.defaultEnvironment,
     storageMode,
     connected: Boolean(tokens && tokens.refreshToken && tokens.realmId),
@@ -281,7 +288,15 @@ function sanitizeErrorMessage(err, secrets = []) {
   return msg
 }
 
-function parseRedirectUri(rawUri) {
+/** The address Intuit sends the browser to, and where this app listens for it. */
+function parseRedirectUri(rawUri, environment = 'sandbox') {
+  if (environment === 'production') {
+    const url = rawUri || PRODUCTION_REDIRECT_URI
+    if (!PRODUCTION_REDIRECT_URIS.has(url)) {
+      throw new Error(`QBO_PRODUCTION_REDIRECT_URI must be ${[...PRODUCTION_REDIRECT_URIS].join(' or ')}.`)
+    }
+    return { ...parseRedirectUri(DEFAULT_REDIRECT_URI), url }
+  }
   let parsed
   try {
     parsed = new URL(rawUri || DEFAULT_REDIRECT_URI)
@@ -289,7 +304,7 @@ function parseRedirectUri(rawUri) {
     throw new Error('QBO_REDIRECT_URI is not a valid URL.')
   }
   if (parsed.protocol !== 'http:' || (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost')) {
-    throw new Error('QBO_REDIRECT_URI must use http://127.0.0.1:<port>/... or http://localhost:<port>/... for desktop OAuth.')
+    throw new Error('QBO_REDIRECT_URI must use http://127.0.0.1:<port>/... or http://localhost:<port>/... for Sandbox sign-in.')
   }
   const port = Number(parsed.port) || 80
   return {
@@ -343,7 +358,7 @@ async function exchangeTokenRequest(params, { clientId, clientSecret, fetchImpl 
   }
   if (!response.ok || !data.access_token) {
     const detail = data.error_description || data.error || `HTTP ${response.status}`
-    throw new Error(`QuickBooks OAuth token request failed: ${sanitizeErrorMessage(detail, [clientSecret])}`)
+    throw new Error(`QuickBooks OAuth token request failed: ${sanitizeErrorMessage(detail, [clientSecret, params.code, params.refresh_token])}`)
   }
   const now = Date.now()
   return {
@@ -355,7 +370,9 @@ async function exchangeTokenRequest(params, { clientId, clientSecret, fetchImpl 
 }
 
 /**
- * Runs the interactive OAuth 2.0 loopback flow in the system browser (macOS & Windows).
+ * Runs the interactive OAuth 2.0 flow in the system browser (macOS & Windows).
+ * Sandbox comes straight back to this computer. Production comes back through
+ * the website, which passes it on to the same local listener.
  */
 async function connectOAuth({
   userDataDir,
@@ -377,11 +394,12 @@ async function connectOAuth({
   }
 
   const targetEnv = environment === 'production' ? 'production' : (environment === 'sandbox' ? 'sandbox' : envCfg.defaultEnvironment)
-  const redirect = parseRedirectUri(envCfg.redirectUri)
+  const redirectUri = envCfg.redirectUris[targetEnv]
+  const redirect = parseRedirectUri(redirectUri, targetEnv)
   const state = crypto.randomBytes(32).toString('hex')
   const authUrl = buildAuthorizeUrl({
     clientId: envCfg.clientId,
-    redirectUri: envCfg.redirectUri,
+    redirectUri,
     state,
   })
 
@@ -392,6 +410,8 @@ async function connectOAuth({
   const callbackResult = await new Promise((resolve, reject) => {
     let settled = false
     const server = http.createServer((req, res) => {
+      // A kept-open connection would carry the next try to this finished listener.
+      res.setHeader('Connection', 'close')
       try {
         const reqUrl = new URL(req.url || '/', `http://${redirect.hostname}:${redirect.port}`)
         if (reqUrl.pathname !== redirect.pathname) {
@@ -399,24 +419,27 @@ async function connectOAuth({
           res.end('Not found')
           return
         }
+        const only = (name) => {
+          const values = reqUrl.searchParams.getAll(name)
+          return values.length === 1 ? values[0] : ''
+        }
         const errorParam = reqUrl.searchParams.get('error')
-        const returnedState = reqUrl.searchParams.get('state') || ''
-        const code = reqUrl.searchParams.get('code') || ''
-        const realmId = reqUrl.searchParams.get('realmId') || ''
+        const code = only('code')
+        const realmId = only('realmId')
 
+        if (!timingSafeEquals(state, only('state'))) {
+          res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end('<html><body><h2>Invalid OAuth state</h2><p>Please retry connecting from Simple Harvest.</p></body></html>')
+          finish(new Error('QuickBooks Online OAuth state mismatch.'))
+          return
+        }
         if (errorParam) {
           res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
           res.end('<html><body><h2>QuickBooks Online connection cancelled</h2><p>You can close this tab and return to Simple Harvest.</p></body></html>')
           finish(new Error(`QuickBooks Online authorization failed: ${errorParam}`))
           return
         }
-        if (!timingSafeEquals(state, returnedState)) {
-          res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
-          res.end('<html><body><h2>Invalid OAuth state</h2><p>Please retry connecting from Simple Harvest.</p></body></html>')
-          finish(new Error('QuickBooks Online OAuth state mismatch.'))
-          return
-        }
-        if (!code || !realmId) {
+        if (!code || !/^\d+$/.test(realmId)) {
           res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
           res.end('<html><body><h2>Incomplete callback</h2><p>Missing authorization code or company ID.</p></body></html>')
           finish(new Error('QuickBooks Online callback did not include code and realmId.'))
@@ -465,7 +488,7 @@ async function connectOAuth({
     {
       grant_type: 'authorization_code',
       code: callbackResult.code,
-      redirect_uri: envCfg.redirectUri,
+      redirect_uri: redirectUri,
     },
     {
       clientId: envCfg.clientId,
@@ -1144,6 +1167,7 @@ module.exports = {
   TOKEN_FILE_NAME,
   CREDENTIALS_FILE_NAME,
   DEFAULT_REDIRECT_URI,
+  PRODUCTION_REDIRECT_URI,
   INTUIT_AUTH_URL,
   INTUIT_TOKEN_URL,
   INTUIT_REVOKE_URL,
