@@ -437,3 +437,9 @@ test('the shipped High Moisture Corn math charges each load its own rule', async
   near(figured(b.hmc.loads[1]), -17.86)
   near(figured(undefined), -17.86, 'a load being typed in')
 })
+
+test('the main window names no state’s assessment in texts every state sees', () => {
+  const assets = path.join(__dirname, '../dist/assets')
+  const main = fs.readFileSync(path.join(assets, fs.readFileSync(path.join(assets, '../index.html'), 'utf8').match(/assets\/(main-[\w-]+\.js)/)[1]), 'utf8')
+  for (const text of ['and monthly Colorado Corn Assessment (CARF) forms', 'sent to the Colorado Corn Promotion Council. It is not your cost', '`CCA purchaser information', '[`CCA `,q(V.cca)', '$0.01/bu)', '−$0.01 / corrected bu']) assert.ok(!main.includes(text), text)
+})

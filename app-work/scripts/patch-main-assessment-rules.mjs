@@ -11,6 +11,7 @@
  *      - the same for its Colorado 1 cent texts.
  *      - the assessment forms are figured again when the company profile changes,
  *        and a silage form lists tons.
+ *      - texts every state sees no longer name Colorado or its assessment.
  *
  * Same method as the other patch scripts: exact-text replacements, each must
  * match once, safe to run again.
@@ -79,6 +80,28 @@ inMain(
 )
 inMain('assessment forms follow the company profile', '[e,t,n,h?.state].concat([h])', 'nt(e,t,n),[e,t,n,h?.state]);(0,J.useEffect)', 'nt(e,t,n),[e,t,n,h?.state].concat([h]));(0,J.useEffect)')
 inMain('a silage form lists tons', 'e.units===`ton`?` tons ·`', 'K(e.totalBushels,0),` bu ·`,` `,q(e.totalAssessment)', 'K(e.totalBushels,0),e.units===`ton`?` tons ·`:` bu ·`,` `,q(e.totalAssessment)')
+
+/** Colorado wording that every state sees. Each text is replaced wherever it stands. */
+const wording = [
+  ['and monthly Colorado Corn Assessment (CARF) forms.`', 'and the state corn assessment forms.`'],
+  ['` — monthly Colorado Corn Assessment (CARF) forms for state remittance`', '` — monthly state corn assessment forms for remittance`'],
+  ['label:`CARF (Colorado Corn Assessment)`', 'label:`State corn assessment forms`'],
+  ['`Open Settlements — Colorado Corn Assessment (CARF).`', '`Open Settlements and scroll to the state corn assessment.`'],
+  ['CCA purchaser details are admin-only', 'Purchaser details are admin-only'],
+  ['`CCA purchaser information', '`Assessment purchaser information'],
+  ["check and sent to the Colorado Corn Promotion Council. It is not your cost", "check and sent to the state corn board. It is not your cost"],
+  ['The assessment goes to the Colorado Corn Promotion Council, not to you', 'The assessment goes to the state corn board, not to you'],
+  ['children:[`CCA `,q(V.cca)', 'children:[`State assessment `,q(V.cca)'],
+  ['` after CCA`', '` after the state assessment`'],
+  ['title:`Net grower payout after CCA`', 'title:`Net grower payout after the state assessment`'],
+]
+for (const [from, to] of wording) {
+  if (main.includes(from)) {
+    main = main.split(from).join(to)
+    changes.push(`patched: wording: ${to}`)
+  } else if (main.includes(to)) changes.push(`already applied: wording: ${to}`)
+  else throw new Error(`wording not found: ${from}`)
+}
 
 fs.writeFileSync(chunkPath, chunk)
 fs.writeFileSync(mainPath, main)
