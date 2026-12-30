@@ -2133,3 +2133,16 @@ test('syncDecompose preserves quickbooksOnline postedLoads ledger across multi-s
   const rehydrated = rehydrateCassState(entities, {})
   assert.deepEqual(rehydrated.quickbooksOnline.postedLoads, original.quickbooksOnline.postedLoads)
 })
+
+test('QuickBooks Online and Desktop (.IIF) panels include setup steps, copyable redirect URI, and key-mixing warning', () => {
+  const qboPanel = fs.readFileSync(path.join(__dirname, '..', 'src', 'cass', 'quickbooksOnlinePanel.jsx'), 'utf8')
+  const iifPanel = fs.readFileSync(path.join(__dirname, '..', 'src', 'cass', 'quickbooksIifPanel.jsx'), 'utf8')
+  assert.match(qboPanel, /data-qbo-copy-redirect="1"/)
+  assert.match(qboPanel, /data-qbo-setup-guide="1"/)
+  assert.match(qboPanel, /https:\/\/simpleharvestmanager\.com\/api\/qbo\/callback/)
+  assert.match(qboPanel, /Do not use Development\/Sandbox keys for Production/)
+  assert.match(qboPanel, /never asks for or stores your QuickBooks password/)
+  assert.match(iifPanel, /data-qb-iif-setup-guide="1"/)
+  assert.match(iifPanel, /Back Up Company/)
+  assert.match(iifPanel, /Import → IIF Files/)
+})

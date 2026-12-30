@@ -275,6 +275,23 @@ export function QuickBooksIifPanel({ commodity, style }) {
         </button>
       </div>
 
+      <details
+        style={{ marginTop: 10, padding: '8px 12px', borderRadius: 6, background: 'rgba(0,0,0,0.03)', border: '1px solid var(--border, #d8dde6)' }}
+        data-qb-iif-setup-guide="1"
+      >
+        <summary style={{ cursor: 'pointer', fontWeight: 600 }}>
+          How to set up and import QuickBooks Desktop (.IIF)
+        </summary>
+        <ol className="muted" style={{ margin: '8px 0 4px', paddingLeft: 20, lineHeight: 1.5 }}>
+          <li>Open <strong>QuickBooks mapping</strong> above and enter your bank, Accounts Payable, expense, and income account names to match your QuickBooks Desktop Chart of Accounts (exact spelling).</li>
+          <li>Match vendor or customer names to QuickBooks Desktop, or use <strong>Copy Simple Harvest names into blank rows</strong> to let QuickBooks create new names on import.</li>
+          <li>Back up your QuickBooks Desktop company file before importing (<strong>File → Back Up Company</strong>).</li>
+          <li>Choose the entry type and transaction date below, then click <strong>Export .IIF</strong> (or <strong>Save to folder</strong>).</li>
+          <li>In QuickBooks Desktop, choose <strong>File → Utilities → Import → IIF Files</strong> and pick the exported <code>.iif</code> file.</li>
+          <li>Review the imported entries in QuickBooks Desktop, and mark closed-season payouts paid on the payout calendar so they are not exported again.</li>
+        </ol>
+      </details>
+
       <div className="form-grid" style={{ marginTop: 12 }}>
         <div className="field">
           <label>QuickBooks entry type</label>
