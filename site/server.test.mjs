@@ -170,7 +170,7 @@ test('home page describes Simple Track with what the app does and nothing more',
     ]) assert.match(section, phrase)
     assert.doesNotMatch(section, /<img|<video/)
     assert.match(html, /Simple Track makes a sample, prints its QR label, and packs the boxes for a lab shipment\./)
-    assert.equal((html.match(/<section class="ticket"/g) || []).length, 9)
+    assert.equal((html.match(/<section class="ticket"/g) || []).length, 10)
     assert.match(html, /we can help tailor the program to your exact needs/i)
     assert.match(html, /shots\/label-setup\.png/)
   } finally {
@@ -299,6 +299,21 @@ test('the home page, demo captions, and script say a company can choose its stat
   assert.match(step, /I'll choose Nebraska/)
   assert.match(step, /check your state's current rules/i)
   for (const text of [section, step]) assert.doesNotMatch(text, /\$|\bcents?\b|¢|%|per bushel|Wisconsin/i)
+})
+
+test('the home page says how settlements reach QuickBooks Desktop and QuickBooks Online, and the question page links to it', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+  const start = html.indexOf('<section class="ticket" id="quickbooks">')
+  assert.ok(start > 0)
+  const section = html.slice(start, html.indexOf('</section>', start))
+  assert.match(section, /QuickBooks Desktop\.<\/strong> Export settlements and payouts as an \.IIF file, ready to import/)
+  assert.match(section, /QuickBooks Online\.<\/strong> Connect the app straight to your live QuickBooks company/)
+  assert.match(section, /never asks for your QuickBooks password and never stores it/)
+  assert.match(section, /needs a Client ID and Client Secret from an Intuit developer account/)
+  const stubs = [...html.matchAll(/<p class="stub">(\d+)<\/p>/g)].map((match) => Number(match[1]))
+  assert.deepEqual(stubs, stubs.map((_, index) => index + 1))
+  const question = fs.readFileSync(path.join(ROOT, 'question.html'), 'utf8')
+  assert.match(question, /QuickBooks Desktop as \.IIF files, or straight to QuickBooks Online, <a href="index\.html#quickbooks">/)
 })
 
 test('icon is the jpeg shipped with the site', async () => {
