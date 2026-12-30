@@ -706,6 +706,142 @@ test('uses http://localhost:43821/qbo/callback as default redirect URI and accep
   assert.equal(status.companyName, 'Localhost Sandbox Co')
 })
 
+test('Production uses only the https website address and Sandbox only an http one on this computer', () => {
+  const production = 'https://simpleharvestmanager.com/api/qbo/callback'
+  const grokCopy = 'https://simple-harvest.apps.grok.bot/api/qbo/callback'
+  const local = { hostname: 'localhost', port: 43821, pathname: '/qbo/callback' }
+  assert.equal(qboMain.PRODUCTION_REDIRECT_URI, production)
+  assert.deepEqual(qboMain.parseRedirectUri('', 'production'), { url: production, ...local })
+  assert.deepEqual(qboMain.parseRedirectUri(grokCopy, 'production'), { url: grokCopy, ...local })
+  for (const bad of [
+    qboMain.DEFAULT_REDIRECT_URI,
+    'https://localhost:43821/qbo/callback',
+    'http://simpleharvestmanager.com/api/qbo/callback',
+    'https://simpleharvestmanager.com/',
+    `${production}?next=1`,
+    'https://simpleharvestmanager.com.example.com/api/qbo/callback',
+    'https://user@simpleharvestmanager.com/api/qbo/callback',
+    'not a url',
+  ]) assert.throws(() => qboMain.parseRedirectUri(bad, 'production'), /QBO_PRODUCTION_REDIRECT_URI/, bad)
+
+  assert.equal(qboMain.parseRedirectUri('http://127.0.0.1:5000/cb').port, 5000)
+  for (const bad of [production, 'https://localhost:43821/qbo/callback', 'http://example.com/qbo/callback', 'not a url']) {
+    assert.throws(() => qboMain.parseRedirectUri(bad, 'sandbox'), /QBO_REDIRECT_URI/, bad)
+  }
+
+  // A Sandbox override does not change where Production signs in.
+  const status = qboMain.publicConnectionStatus(tmpDir(), { env: { QBO_REDIRECT_URI: 'http://localhost:5000/cb' } })
+  assert.deepEqual(status.redirectUris, { sandbox: 'http://localhost:5000/cb', production })
+})
+
+test('the website hands sign-ins to the address the app listens on', async () => {
+  const site = await import('../../site/server.mjs')
+  assert.equal(site.QBO_APP_CALLBACK_URL, qboMain.DEFAULT_REDIRECT_URI)
+  assert.equal(new URL(qboMain.PRODUCTION_REDIRECT_URI).pathname, site.QBO_CALLBACK_PATH)
+})
+
+/** Signs in to Production with the real site handler in between and Intuit made up. */
+async function productionSignIn(dir, callback, { tokenReply } = {}) {
+  const site = await import('../../site/server.mjs')
+  const requests = []
+  const seen = {}
+  const visit = async (auth) => {
+    seen.redirectUri = auth.searchParams.get('redirect_uri')
+    const params = new URLSearchParams(callback(auth.searchParams.get('state')))
+    const handed = await site.acceptWeb(new Request(`${seen.redirectUri}?${params}`), site.QBO_CALLBACK_PATH, site.createHandler({ storage: 'file' }))
+    assert.equal(handed.status, 303)
+    const res = await fetch(handed.headers.get('location'))
+    seen.status = res.status
+    seen.page = await res.text()
+  }
+  const status = qboMain.connectOAuth({
+    userDataDir: dir,
+    environment: 'production',
+    env: {},
+    openExternal: (authUrl) => {
+      seen.browser = visit(new URL(authUrl))
+      return seen.browser
+    },
+    fetchImpl: async (url, init) => {
+      requests.push({ url: String(url), body: String(init?.body || '') })
+      if (url === qboMain.INTUIT_TOKEN_URL) {
+        return tokenReply || { ok: true, status: 200, text: async () => JSON.stringify({ access_token: 'made_up_access', refresh_token: 'made_up_refresh', expires_in: 3600 }) }
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ CompanyInfo: { CompanyName: 'Made-up Live Co' } }) }
+    },
+  })
+  return { status, requests, seen }
+}
+
+function productionDir() {
+  const dir = tmpDir()
+  qboMain.saveCredentials(dir, { clientId: 'cid_production', clientSecret: 'csec_production' })
+  return dir
+}
+
+test('Production signs in through the https website callback and stores the tokens encrypted', async () => {
+  const dir = productionDir()
+  const run = await productionSignIn(dir, (state) => ({ code: 'made_up_code', state, realmId: '9130350000000042' }))
+  const status = await run.status
+  await run.seen.browser
+  assert.equal(run.seen.redirectUri, qboMain.PRODUCTION_REDIRECT_URI)
+  assert.equal(new URLSearchParams(run.requests[0].body).get('redirect_uri'), qboMain.PRODUCTION_REDIRECT_URI)
+  assert.ok(run.requests[1].url.startsWith(`${qboMain.QBO_PROD_BASE}/9130350000000042/companyinfo/`))
+  assert.equal(status.connected, true)
+  assert.equal(status.environment, 'production')
+  assert.equal(status.companyName, 'Made-up Live Co')
+  const saved = fs.readFileSync(qboMain.tokenFilePath(dir), 'utf8')
+  assert.doesNotMatch(saved, /made_up|9130350000000042/)
+  assert.doesNotMatch(run.seen.page, /made_up_code/)
+})
+
+test('a Production sign-in with a wrong state, no company or a cancel is refused before any token request', async () => {
+  const wrong = 'cd'.repeat(32)
+  for (const [callback, message] of [
+    [() => ({ code: 'made_up_code', state: wrong, realmId: '42' }), /state mismatch/],
+    [() => ({ error: 'access_denied', state: wrong }), /state mismatch/],
+    [(state) => ({ code: 'made_up_code', state }), /did not include code and realmId/],
+    [(state) => ({ error: 'access_denied', state }), /authorization failed: access_denied/],
+  ]) {
+    const dir = productionDir()
+    const run = await productionSignIn(dir, callback)
+    await assert.rejects(run.status, (err) => message.test(err.message) && !err.message.includes('made_up_code'))
+    await run.seen.browser
+    assert.equal(run.seen.status, 400)
+    assert.deepEqual(run.requests, [])
+    assert.equal(fs.existsSync(qboMain.tokenFilePath(dir)), false)
+  }
+})
+
+test('the app itself refuses a missing or repeated state, and repeated codes', async () => {
+  for (const query of [
+    () => 'code=made_up_code&realmId=42',
+    (state) => `code=made_up_code&realmId=42&state=${state}&state=${state}`,
+    (state) => `code=one&code=two&realmId=42&state=${state}`,
+    (state) => `code=made_up_code&realmId=not-a-number&state=${state}`,
+  ]) {
+    const dir = productionDir()
+    await assert.rejects(qboMain.connectOAuth({
+      userDataDir: dir,
+      environment: 'production',
+      env: {},
+      openExternal: async (authUrl) => {
+        const res = await fetch(`${qboMain.DEFAULT_REDIRECT_URI}?${query(new URL(authUrl).searchParams.get('state'))}`)
+        assert.equal(res.status, 400)
+      },
+      fetchImpl: async () => assert.fail('no request may be sent'),
+    }), /state mismatch|did not include/)
+    assert.equal(fs.existsSync(qboMain.tokenFilePath(dir)), false)
+  }
+})
+
+test('a refused token request does not repeat the sign-in code or the Client Secret', async () => {
+  const run = await productionSignIn(productionDir(), (state) => ({ code: 'made_up_code', state, realmId: '42' }), {
+    tokenReply: { ok: false, status: 400, text: async () => JSON.stringify({ error_description: 'bad made_up_code for csec_production' }) },
+  })
+  await assert.rejects(run.status, (err) => /token request failed/.test(err.message) && !/made_up_code|csec_production/.test(err.message))
+})
+
 test('syncSettlements auto-creates missing QBO Vendors with contact info, caches within batch, and blocks inactive vendors', async () => {
   const dir = tmpDir()
   qboMain.saveTokens(dir, {
