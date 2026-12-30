@@ -1005,7 +1005,7 @@ function hmcSteps(load, input, contract, r) {
   const optionNote = priced.length > 1 ? `This load is split across ${priced.length} pricing options by the contract’s shares, the same way Dairy Analytics splits it.` : ''
   add({ id: 'price', group: 'Grower pay', title: 'Contract $ / bu', formula: 'Each option’s price = CME + basis (or the set offer price), plus the information premium when the form was returned. Blended = Σ Share × Price', plugged: contract?.tranches?.length ? priced.map((row, index) => `option ${index + 1}: ${pct(row.share * 100, 0)} × ${usd(row.price, 4)}`).join(' + ') : 'No contract pricing', result: r.blendedPricePerBu ?? null, shown: `${usd(blended, 4)} / bu${priced.length > 1 ? ' blended' : ''}`, expected: r.blendedPricePerBu == null ? null : blended, tolerance: 1e-9, note: optionNote })
   add({ id: 'gross', group: 'Grower pay', title: 'Gross payout', formula: 'Gross = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)})`).join(' + '), result: r.grossPayout, shown: usd(r.grossPayout), expected: priced.reduce((sum, row) => sum + row.share * rowGross(row), 0), tolerance: 0.0001 })
-  add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks + CCA)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
+  add({ id: 'net', group: 'Grower pay', title: 'Net payout (Load audit)', formula: 'Net = Σ over pricing options: Share × (Price × Corrected bushels + Premium − Docks + Assessment)', plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)})`).join(' + '), result: r.netPayout, shown: usd(r.netPayout), expected: priced.reduce((sum, row) => sum + row.share * rowNet(row), 0), tolerance: 0.0001 })
 
   const settingsFees = hmcFees(input.settings)
   const charged = hmcLoadFees(load, input.settings)
@@ -1027,7 +1027,7 @@ function hmcSteps(load, input, contract, r) {
     id: 'dairy',
     group: 'Dairy Analytics',
     title: 'Grower dollars in Dairy Analytics',
-    formula: 'Σ over pricing options: Share × (Price × Corrected bu + Premium − Docks + CCA − Pad dock − Pull-out)',
+    formula: 'Σ over pricing options: Share × (Price × Corrected bu + Premium − Docks + Assessment − Pad dock − Pull-out)',
     plugged: priced.map((row) => `${pct(row.share * 100, 0)} × (${usd(row.price, 4)} × ${fixed(r.correctedBushels, 2)} + ${usd(r.premiumPerLoad)} − ${usd(r.qualityDock)} + ${usd(r.coloradoCornAssessment)} − ${usd(feeShare)})`).join(' + '),
     result: statement.grower.total,
     shown: usd(statement.grower.total),

@@ -167,7 +167,9 @@ function amountFor(rule, { bushels, gross, tons } = {}) {
 function savedRule(rule, figures) {
   if (!rule) return null
   const { units: _units, amount: _amount, ...kept } = rule
-  return { ...kept, units: Number(chargedUnits(rule, figures).toFixed(4)), amount: money(amountFor(rule, figures)) }
+  const held = amountFor(rule, figures)
+  // Corn pay rounds the assessment as a negative number, so half a cent goes the other way.
+  return { ...kept, units: Number(chargedUnits(rule, figures).toFixed(4)), amount: rule.per === 'ton' ? money(held) : -money(-held) || 0 }
 }
 
 const ruleKey = (rule) => [rule.state, rule.charge || '', rule.per, rule.rate].join('|')

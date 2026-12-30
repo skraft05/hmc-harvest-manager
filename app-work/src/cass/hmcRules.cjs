@@ -22,7 +22,7 @@
  *  8. All-in cost is what the pile cost the buyer: price x corrected bushels
  *     at 35.71 bu/ton + moisture premium + PGCIL, after the corn assessment
  *     and the pull-out, feed, and pad docks come off. The assessment is taken
- *     from the grower's check and sent to the Colorado Corn Promotion Council.
+ *     from the grower's check and sent to the state corn board.
  *     It is not the buyer's cost, and the grower does not keep it. Pull-out,
  *     feed, and pad docks are paid by the grower, not by the buyer. A moisture
  *     dock stays inside the moisture premium. Pile before shrink is that
@@ -124,7 +124,7 @@ function hmcRuleUnpriced(result) {
 /**
  * Pay for one load. With pricing options, each option pays its share of the
  * load: share × (price × bushels + premium + CCA). Without any, the single price.
- * `cca` is the Colorado Corn Assessment already figured on the bushels (negative).
+ * `cca` is the state corn assessment already figured on the bushels (negative).
  */
 function hmcRuleBlend(tranches, singlePrice, bushels, premium, cca) {
   const list = Array.isArray(tranches) ? tranches.filter(Boolean) : []
@@ -436,7 +436,7 @@ function hmcRuleTonsPatch(current, patch) {
 /**
  * All-in cost of one Dairy Analytics row: what growers are paid (net after the
  * assessment and the docks) plus PGCIL $. The assessment is withheld for the
- * Colorado Corn Promotion Council. Pull-out, feed, and pad docks are paid by
+ * state corn board. Pull-out, feed, and pad docks are paid by
  * the grower. None of those are the buyer's cost, so cca, padDockFees, and
  * pullOutFees are accepted and ignored. A row with no price is out of every
  * total, so it has no cost either.
